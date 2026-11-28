@@ -4,7 +4,8 @@
 //! Offscreen light and dark screenshots of every state of the born-v3
 //! ceremonies on the mock source: creating an account with a recovery phrase
 //! (name, get ready, the 24 words, the words covered, three words being
-//! chosen, the words asked, the passphrase, the result with its networking
+//! chosen, the words asked (masked, and one shown with its Show toggle),
+//! the passphrase, the result with its networking
 //! state, the Escape question and the ways it ends) and recovering one (the
 //! entry on the account, the intro, the fingerprint and phrase screen in its
 //! states, checking, the result and the ways it ends). The words are the
@@ -270,6 +271,10 @@ mod shots {
         run.shot("c08_words_asked");
         run.type_words(["ab", Run::right_words()[1], "zzzzz"]);
         run.shot("c09_words_hints");
+        // The recovery words are masked; each field has its own Show toggle.
+        run.window(|window, cx| window.within("ceremony-word-1").click("toggle-mask", cx));
+        run.shot("c09b_word_one_shown");
+        run.window(|window, cx| window.within("ceremony-word-1").click("toggle-mask", cx));
         let panel = run.cx.update(|cx| run.shell.read(cx).entry().read(cx).ceremony().clone());
         run.window(|window, cx| {
             let inputs = panel.read(cx).word_inputs().clone();

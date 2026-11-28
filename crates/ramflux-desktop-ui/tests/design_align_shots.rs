@@ -3,7 +3,9 @@
 
 //! Offscreen screenshots of the production shell at the design reference
 //! size (1440×900), one per reviewed design board, in Simplified Chinese
-//! and English, light and dark, with the developer panel closed.
+//! and English, light and dark, with the developer panel closed. UX-FIX-01
+//! round 3 adds an agent's chat row and cards (the "AI" chip and the
+//! "· Agent" sender line) and the confirmation of an agent's tool request.
 //!
 //! Not part of `cargo test`; run explicitly:
 //!
@@ -31,7 +33,8 @@ mod shots {
         WindowHandle, WindowOptions, px, size,
     };
     use ramflux_desktop_core::{
-        ContactRequest, ContextId, DomainEvent, ParticipantId, RequestDirection, RequestState,
+        AgentAccess, AgentApproval, AgentLifecycle, AgentPersona, AgentRecord, ContactRequest,
+        ContextId, DomainEvent, ParticipantId, RequestDirection, RequestState,
     };
     use ramflux_desktop_test::load_fixture;
     use ramflux_desktop_ui::AppAssets as Assets;
@@ -149,6 +152,20 @@ mod shots {
                 .expect("window");
             self.cx.run_until_parked();
             result
+        }
+
+        /// Feeds the mock daemon events as its reads would report them.
+        fn inject(&mut self, events: Vec<DomainEvent>) {
+            let store = self.cx.update(|cx| self.shell.read(cx).store().clone());
+            self.cx.update(|cx| {
+                store.update(cx, |h, _| {
+                    let mock = h.mock_mut().expect("a mock source");
+                    for event in events {
+                        mock.inject(0, event);
+                    }
+                })
+            });
+            self.advance(100);
         }
 
         fn show(&mut self, context: &str) {
@@ -322,6 +339,56 @@ mod shots {
             &["agent-roster", "conversation-title", "composer-receiver"],
         );
         run.window(|window, cx| window.click("composer-mode", cx));
+        // UX-FIX-01 round 3: the agent's chat row with its "AI" chip in the
+        // list, and its cards with the "· Agent" sender line.
+        run.route(WorkspaceRoute::Messages);
+        run.show("c-orbit");
+        run.shot("r3_agent_chat_row_and_cards", &["stack-c-orbit", "conversation-header"]);
+        // UX-FIX-01 round 3: allowing an agent's tool request is confirmed
+        // first, with the focus on Cancel (lead decision 10.9). The request
+        // and the owner's roster are fed as the daemon reports them.
+        run.inject(vec![
+            DomainEvent::AgentsListed {
+                records: vec![AgentRecord {
+                    agent_anchor: "agent-orbit".into(),
+                    custodian_anchor: "local".into(),
+                    persona: AgentPersona {
+                        name: "Orbit".into(),
+                        avatar: "preset:spark:teal".into(),
+                        responsibility: "Keeps the studio digest".into(),
+                    },
+                    lifecycle: AgentLifecycle::Active,
+                    access: AgentAccess::owner_only(),
+                    role: "named".into(),
+                    base: serde_json::json!({ "id": "base-orbit" }),
+                    runtime_name: "orbit".into(),
+                    settings: None,
+                }],
+                journal_cursor: String::new(),
+            },
+            DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+                approval_id: "ap-1".into(),
+                conversation_id: "c-orbit".into(),
+                agent: "orbit".into(),
+                tool: "files.delete".into(),
+                preview: "Delete last week's draft of the digest".into(),
+                status: "pending".into(),
+                expires_at: None,
+            }]),
+        ]);
+        run.window(|window, cx| window.click("rail-approvals", cx));
+        run.window(|window, cx| window.click("agent-approval-allow-ap-1", cx));
+        let focused = run.window(|window, _| window.find("confirm-cancel").focused());
+        assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
+        run.window(|window, cx| window.press("escape", cx));
+        run.shot_with(
+            "r3_agent_tool_approval_confirm",
+            &["agent-approval-allow-ap-1", "confirm-strip", "confirm-cancel"],
+            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
+                window.click("agent-approval-allow-ap-1", cx);
+            }),
+        );
+        run.window(|window, cx| window.click("rail-approvals", cx));
         // Board 03 / C05: groups.
         run.route(WorkspaceRoute::Groups);
         run.shot("03_groups", &["groups-search-input"]);
