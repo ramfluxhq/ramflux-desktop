@@ -174,9 +174,13 @@ impl AgentRoster {
     fn groups(&self, cx: &App) -> gpui_kit::AnyElement {
         let theme = ramflux_desktop_navigation::palette(cx);
         let store = self.store.read(cx).store();
+        // The agents listed below the roster count as loaded content too.
+        let listed = selectors::contacts(store).iter().any(|p| p.kind == ParticipantKind::Agent);
         let loaded = !roster_groups(store).is_empty();
         let body = match store.agent_roster() {
-            // A loading line shows only while the list is empty.
+            // A loading line shows only while nothing is listed: never above
+            // the agents already shown.
+            AgentRosterState::Loading if listed && !loaded => div().into_any_element(),
             AgentRosterState::Loading if !loaded => {
                 state_line("agents-roster-loading", tr("agents.roster.loading"), cx)
             }

@@ -121,7 +121,7 @@ fn no_daemon_offers_a_start_and_starts_nothing_by_itself(cx: &mut TestAppContext
     let launcher = launcher(cx, &shell);
     advance(cx, 3_000);
     assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Daemon));
-    for id in ["entry-daemon-start", "entry-daemon-settings", "entry-daemon-binary"] {
+    for id in ["entry-daemon-start", "entry-daemon-settings", "entry-daemon-details-toggle"] {
         assert!(exists(cx, handle, id), "{id} is offered");
     }
     assert!(!exists(cx, handle, "entry-daemon-missing"));

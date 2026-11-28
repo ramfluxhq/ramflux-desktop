@@ -28,7 +28,7 @@ use ramflux_desktop_core::{
 use ramflux_desktop_test::fake_backup::{Archive, Counts, FakeBackup};
 use ramflux_desktop_test::fake_bus::FakeBus;
 use ramflux_desktop_ui::Shell;
-use ramflux_desktop_ui::i18n::tr_args;
+use ramflux_desktop_ui::i18n::{tr, tr_args};
 use ramflux_desktop_ui::route::{EntryStep, Page};
 use ramflux_desktop_ui::settings::SettingsSection;
 use ramflux_desktop_ui::settings::backup::{BackupPanel, Form};
@@ -493,7 +493,8 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     advance(cx, 50);
     assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Account));
     assert!(exists(cx, handle, "backup-result"), "the result stays in view");
-    assert!(exists(cx, handle, "passphrase"), "and the account can be unlocked");
+    // The account is on the picker; its row opens its lock page.
+    assert!(exists(cx, handle, &format!("account-{ACCOUNT}")), "and the account can be unlocked");
     if let Ok(fake) = Arc::try_unwrap(fake) {
         fake.shutdown();
     }
@@ -699,7 +700,7 @@ fn a_daemon_that_goes_away_during_the_hold_releases_it(cx: &mut TestAppContext) 
         cx.update(|cx| shell.read(cx).entry().read(cx).step(cx)) == EntryStep::Daemon
     });
     assert!(!cx.update(|cx| shell.read(cx).entry().read(cx).awaits_restore_listing(cx)));
-    assert!(exists(cx, handle, "entry-daemon-socket"), "the daemon step is rendered");
+    assert!(exists(cx, handle, "entry-daemon-state"), "the daemon step is rendered");
     // Only now let the held listing go (its answer has nowhere to arrive).
     account_jobs.open();
 }
@@ -773,7 +774,7 @@ fn a_freshly_unlocked_account_shows_a_loading_line_not_the_daemon_step(cx: &mut 
     // daemon step (the daemon is there).
     assert_eq!(world.step(cx), EntryStep::Account);
     assert!(exists(cx, world.handle, "entry-session-loading"));
-    assert!(!exists(cx, world.handle, "entry-daemon-socket"), "no daemon step is rendered");
+    assert!(!exists(cx, world.handle, "entry-daemon-state"), "no daemon step is rendered");
     // The page value agrees with the rendered step, and the title bar
     // reads the daemon's own status, not the empty session's.
     assert_eq!(page(cx, &world.shell), Page::Entry(EntryStep::Account));
@@ -870,16 +871,18 @@ fn an_account_that_never_loads_says_so_and_try_again_opens_it_anew(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn an_account_without_a_label_is_named_by_its_id_in_the_error(cx: &mut TestAppContext) {
+fn an_account_without_a_label_is_never_named_by_its_id_in_the_error(cx: &mut TestAppContext) {
     let world = restoring(cx, "ui-backup-entry-never-id");
-    // The daemon lists the account with a blank label: its id names it.
+    // The daemon lists the account with a blank label: "Account" names it,
+    // never its id (D-1).
     let account_reads = never_loading_as(cx, &world, "  ");
     let named = |cx: &mut TestAppContext, id: &'static str| {
         in_window(cx, world.handle, move |window, _| {
             window.try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
-    let failed = tr_args("entry.account.load_failed", &[("name", ACCOUNT)]);
+    let fallback = tr("entry.account.fallback");
+    let failed = tr_args("entry.account.load_failed", &[("name", &fallback)]);
     assert_eq!(named(cx, "entry-session-failed-text"), Some(failed.to_string()));
     account_reads.open();
     world.finish();

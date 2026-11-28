@@ -471,6 +471,9 @@ impl Render for ContextStack {
                         content.unread = entry.unread;
                         content.attention = entry.needs_me;
                         content.kind = entry.kind;
+                        // The AI marker after an agent's name (D-8).
+                        content.marker =
+                            (entry.kind == AvatarKind::Agent).then(|| tr("stack.ai_marker"));
                         Some(
                             div()
                                 .pb(gpui_kit::rems(16.0 / 15.0))

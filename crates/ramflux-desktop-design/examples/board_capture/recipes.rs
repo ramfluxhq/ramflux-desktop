@@ -681,7 +681,7 @@ pub fn plan(key: &str) -> Option<Plan> {
         "04" | "I27" => capture!(
             S02,
             "board_zh Agents, conversation with Nova, request mode",
-            ["agent-roster", "conversation-agent-profile", "composer-receiver"],
+            ["agent-roster", "conversation-title", "composer-receiver"],
             agent_conversation
         ),
         "D01" => capture!(

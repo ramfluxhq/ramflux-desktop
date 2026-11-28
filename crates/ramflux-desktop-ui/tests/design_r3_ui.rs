@@ -194,10 +194,9 @@ fn the_agents_section_opens_the_private_conversation_with_its_profile(cx: &mut T
         },
         Some(ramflux_desktop_core::ContextId::new("c-orbit"))
     );
-    assert!(exists(cx, handle, "conversation-agent-profile"), "View profile in the header");
+    // One profile entry: the rail's Profile, no second button in the header.
+    assert!(!exists(cx, handle, "conversation-agent-profile"));
     assert!(exists(cx, handle, "composer-receiver"), "the composer names the receiver");
-    click(cx, handle, "conversation-agent-profile");
-    assert!(cx.update(|cx| shell.read(cx).is_settings_open()), "View profile opens its page");
 }
 
 #[gpui_kit::test]

@@ -144,8 +144,11 @@ pub fn render(
             .child(selectors::context_title(store, context))
             .into_any_element()
     });
+    // A fact is clipped with an ellipsis before it reaches the rail.
     let fact = |text: SharedString| {
         div()
+            .min_w_0()
+            .truncate()
             .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
             .text_color(muted_color)
             .child(text)
@@ -166,6 +169,7 @@ pub fn render(
     let context_line = h_flex()
         .gap(space(1.))
         .min_w_0()
+        .overflow_hidden()
         .children(agent_line.map(|line| fact(line).id("header-agent-status").test_support()))
         .when(members > 0, |line| {
             line.child(fact(tr_args("conversation.members", &[("count", &members.to_string())])))
@@ -188,8 +192,8 @@ pub fn render(
         // Design `RF / Chat header`: 88 px, contents centred.
         .h(gpui_kit::rems(88.0 / 15.0))
         .items_center()
-        // An agent's private conversation (design 04): its avatar leads
-        // and "View profile" opens its management page.
+        // An agent's private conversation (design 04): its avatar leads.
+        // Its profile is the rail's Profile entry, the one way to it.
         .when(peer_agent, |row| {
             row.child(
                 div()
@@ -207,15 +211,6 @@ pub fn render(
             )
         })
         .child(v_flex().flex_1().min_w_0().gap(gpui_kit::px(2.)).child(title).child(context_line))
-        .when(peer_agent, |row| {
-            row.child(
-                crate::style::secondary_button("conversation-agent-profile", cx)
-                    .label(tr("conversation.agent_profile"))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::OpenAgentsSettings), cx)
-                    }),
-            )
-        })
         .when(context.kind == ContextKind::Direct, |row| {
             row.child(call_button(store, context, &sink, &call_ack))
         })

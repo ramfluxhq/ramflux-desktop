@@ -661,10 +661,27 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
     let moment = &row.moment;
     let (label, tone) = state_label(row);
     let marker = tone.map(|tone| (label, crate::tone::text(tone.color(cx), cx)));
+    // An agent's card says so beside its name, as its messages do.
+    let agent = row
+        .refs
+        .people
+        .get(&moment.origin)
+        .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
+    let author = if agent {
+        i18n::join(&row.author, &i18n::tr("message_ui.agent"))
+    } else {
+        row.author.clone()
+    };
     h_flex()
         .gap(space(2.))
         .text_size(text_caption())
-        .child(div().font_semibold().text_color(cx.theme().foreground).child(row.author.clone()))
+        .child(
+            div()
+                .id("moment-sender")
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(author),
+        )
         // A name that could pass for another's: a visible word, the full
         // id and an explanation, next to the name (never a mark on the
         // name itself).

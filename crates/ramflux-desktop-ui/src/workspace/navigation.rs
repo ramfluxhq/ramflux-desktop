@@ -405,10 +405,12 @@ pub fn rail_item(
                 .gap(space(1.))
                 .child(Icon::new(icon).with_size(gpui_kit::px(RAIL_ICON_PX)))
                 .child(
+                    // The caption may use the rail's own inset on both sides
+                    // (centred, wider than the item), so "Messages" fits; a
+                    // longer one still ends in an ellipsis.
                     div()
-                        .w_full()
-                        .min_w_0()
-                        .px(space(0.5))
+                        .flex_none()
+                        .w(design_px(RAIL_LABEL_PX))
                         .text_center()
                         .truncate()
                         .design_text(text_style::caption())
@@ -416,6 +418,9 @@ pub fn rail_item(
                 ),
         )
 }
+
+/// The width a rail item's caption may take: the rail less 4 px each side.
+const RAIL_LABEL_PX: f32 = ramflux_desktop_navigation::geometry::RAIL - 8.0;
 
 /// A rail item's side.
 const RAIL_ITEM_PX: f32 = 52.0;

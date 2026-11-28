@@ -340,7 +340,9 @@ impl Render for ContactProfile {
                     crate::page_header::page_header(
                         ramflux_desktop_navigation::row::list_text(&contact.display),
                         ramflux_desktop_navigation::scale::style::subheading(),
-                        SharedString::from(contact.id.to_string()),
+                        // The id is never a subtitle (D-1); no username is
+                        // listed for a contact yet.
+                        SharedString::default(),
                         Some(
                             crate::avatar::avatar(
                                 ramflux_desktop_navigation::row::initial(&contact.display),

@@ -83,9 +83,13 @@ impl DockTool {
         let agent_present = selectors::participants(store, &context.id)
             .into_iter()
             .any(|p| p.kind == ParticipantKind::Agent);
+        // Only approvals of this conversation count: a grant presented in
+        // it, or an agent's approval asked in it (D-14).
         let approvals = agent_present
-            || store.grants().next().is_some()
-            || store.standing_approvals().next().is_some();
+            || store
+                .grants()
+                .any(|grant| store.grant_presenters(&grant.id).any(|m| m.context_id == context.id))
+            || store.agent_approvals().iter().any(|a| a.conversation_id == context.id.as_str());
         let direct = context.kind == ContextKind::Direct;
         let group = context.kind == ContextKind::Group;
         Self::ALL

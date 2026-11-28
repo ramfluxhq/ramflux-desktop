@@ -319,7 +319,7 @@ mod shots {
         run.window(|window, cx| window.click("composer-mode", cx));
         run.shot(
             "04_agent_conversation",
-            &["agent-roster", "conversation-agent-profile", "composer-receiver"],
+            &["agent-roster", "conversation-title", "composer-receiver"],
         );
         run.window(|window, cx| window.click("composer-mode", cx));
         // Board 03 / C05: groups.
