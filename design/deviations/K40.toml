@@ -359,10 +359,10 @@ h = 8
 
 [[deviation]]
 id = "r31"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -801,10 +801,10 @@ h = 9
 
 [[deviation]]
 id = "r65"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 364,34 33x17"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 364
@@ -814,10 +814,10 @@ h = 17
 
 [[deviation]]
 id = "r66"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1251,37 42x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1251
@@ -827,10 +827,10 @@ h = 13
 
 [[deviation]]
 id = "r67"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1315,37 41x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1315
@@ -840,13 +840,26 @@ h = 13
 
 [[deviation]]
 id = "r68"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1384,42 16x4"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1384
 y = 42
 w = 16
 h = 4
+
+[[deviation]]
+id = "r69"
+class = "extra"
+reason = "drawn by the app, not on the board at 251,255 20x19"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 251
+y = 255
+w = 20
+h = 19

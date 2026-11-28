@@ -737,7 +737,7 @@ h = 46
 [[deviation]]
 id = "r57"
 class = "layout"
-reason = "geometry differs (ink box board 416.5,785.0 79.5x11.0, app 416.0,774.5 81.0x32.0)"
+reason = "element moved further than its region (ink within 24 px) at 416,774 81x33"
 decision = "unreviewed"
 reviewer = ""
 
@@ -748,14 +748,27 @@ w = 81
 h = 33
 
 [[deviation]]
-id = "r58"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 505,774 55x33"
-decision = "unreviewed"
-reviewer = ""
+id = "r59"
+class = "extra"
+reason = "drawn by the app, not on the board at 884,774 52x33"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
-x = 505
+x = 884
 y = 774
-w = 55
+w = 52
+h = 33
+
+[[deviation]]
+id = "r60"
+class = "extra"
+reason = "drawn by the app, not on the board at 944,774 80x33"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 944
+y = 774
+w = 80
 h = 33

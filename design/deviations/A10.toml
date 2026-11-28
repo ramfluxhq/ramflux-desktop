@@ -22,7 +22,7 @@ h = 18
 [[deviation]]
 id = "r04"
 class = "layout"
-reason = "geometry differs (ink box board 416.5,114.0 153.5x77.5, app 417.0,94.5 153.0x127.0)"
+reason = "geometry differs (ink box board 416.5,114.0 153.5x77.5, app 556.0,107.5 14.0x109.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -35,7 +35,7 @@ h = 128
 [[deviation]]
 id = "r07"
 class = "layout"
-reason = "geometry differs (ink box board 432.5,242.0 316.0x39.5, app 416.5,249.5 264.5x13.0)"
+reason = "geometry differs (ink box board 432.5,242.0 316.0x39.5, app 556.5,246.5 17.5x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -47,10 +47,10 @@ h = 40
 
 [[deviation]]
 id = "r08"
-class = "missing"
-reason = "drawn on the board, absent in the app at 757,268 96x12"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 757.5,268.0 95.0x12.0, app 772.0,275.5 81.0x4.5)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 757
@@ -59,37 +59,11 @@ w = 96
 h = 12
 
 [[deviation]]
-id = "r10"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 526,290 74x37"
-decision = "unreviewed"
-reviewer = ""
-
-[deviation.region]
-x = 526
-y = 290
-w = 74
-h = 37
-
-[[deviation]]
-id = "r11"
-class = "extra"
-reason = "drawn by the app, not on the board at 608,290 74x37"
+id = "r12"
+class = "missing"
+reason = "drawn on the board, absent in the app at 417,341 188x37"
 decision = "fix"
 reviewer = "rf-design classify"
-
-[deviation.region]
-x = 608
-y = 290
-w = 74
-h = 37
-
-[[deviation]]
-id = "r12"
-class = "layout"
-reason = "geometry differs (ink box board 417.0,341.0 144.0x36.5, app 420.0,356.0 185.0x16.5)"
-decision = "unreviewed"
-reviewer = ""
 
 [deviation.region]
 x = 417
@@ -99,10 +73,10 @@ h = 37
 
 [[deviation]]
 id = "r13"
-class = "layout"
-reason = "geometry differs (ink box board 415.5,417.5 112.5x33.0, app 416.0,390.5 600.0x60.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 415,390 601x61"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 415
@@ -112,10 +86,10 @@ h = 61
 
 [[deviation]]
 id = "r21"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 560,73 185x17"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 560
@@ -125,8 +99,8 @@ h = 17
 
 [[deviation]]
 id = "r22"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
+class = "layout"
+reason = "geometry differs (ink box board 416.5,114.0 153.5x77.5, app 556.0,107.5 328.0x81.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -138,10 +112,10 @@ h = 85
 
 [[deviation]]
 id = "r23"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 556,204 168x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 556
@@ -151,10 +125,10 @@ h = 14
 
 [[deviation]]
 id = "r24"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 734,204 142x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 734
@@ -164,10 +138,10 @@ h = 13
 
 [[deviation]]
 id = "r25"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 556,225 83x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 556
@@ -177,10 +151,10 @@ h = 13
 
 [[deviation]]
 id = "r26"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 647,225 134x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 647
@@ -190,13 +164,26 @@ h = 14
 
 [[deviation]]
 id = "r27"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码) and plain wording; the account creation step carries the one-try line"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 790,225 90x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 790
 y = 225
 w = 90
 h = 13
+
+[[deviation]]
+id = "r28"
+class = "layout"
+reason = "geometry differs (ink box board 757.5,268.0 95.0x12.0, app 772.0,275.5 112.0x32.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 757
+y = 268
+w = 127
+h = 40

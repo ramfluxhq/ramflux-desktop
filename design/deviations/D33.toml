@@ -9,7 +9,7 @@ reference_sha256 = "d0ca88c7a5dcdb1fd1b3aa13b0443b5ebf9de9dc7023ac35bffe7cbfc98c
 [[deviation]]
 id = "r01"
 class = "layout"
-reason = "geometry differs (ink box board 364.5,28.0 100.0x22.0, app 376.0,35.0 73.5x22.5)"
+reason = "geometry differs (ink box board 364.5,28.0 100.0x22.0, app 364.5,33.0 71.5x23.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -74,7 +74,7 @@ h = 18
 [[deviation]]
 id = "r06"
 class = "layout"
-reason = "geometry differs (ink box board 89.5,78.5 47.5x13.0, app 92.5,92.5 25.5x12.5)"
+reason = "geometry differs (ink box board 89.5,78.5 47.5x13.0, app 92.5,92.5 24.5x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -333,8 +333,8 @@ h = 8
 
 [[deviation]]
 id = "r26"
-class = "token"
-reason = "same geometry, colour differs (board bg #E6E5E2 ink #545353, capture bg #EDECE8 ink #474746; ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -542,7 +542,7 @@ h = 13
 [[deviation]]
 id = "r45"
 class = "layout"
-reason = "geometry differs (ink box board 596.5,396.0 51.0x12.5, app 519.5,407.0 45.5x2.0)"
+reason = "geometry differs (ink box board 596.5,396.0 51.0x12.5, app 518.0,407.0 60.0x2.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -580,10 +580,10 @@ h = 15
 
 [[deviation]]
 id = "r49"
-class = "token"
-reason = "same geometry, colour differs (board bg #FFFFFF ink #545454, capture bg #FFFFFF ink #323232; ink box board 608.5,510.0 169.5x14.5, app 608.0,510.0 170.0x15.0)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 608.5,510.0 169.5x14.5, app 617.0,510.0 161.0x15.0)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 608
@@ -593,10 +593,10 @@ h = 15
 
 [[deviation]]
 id = "r50"
-class = "token"
-reason = "same geometry, colour differs (board bg #FFFFFF ink #4E4E4E, capture bg #FFFFFF ink #393939; ink box board 789.0,510.0 64.0x14.5, app 789.0,510.0 64.0x15.0)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 789.0,510.0 64.0x14.5, app 797.0,510.0 48.5x15.0)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 789
@@ -606,10 +606,10 @@ h = 15
 
 [[deviation]]
 id = "r51"
-class = "layout"
-reason = "geometry differs (ink box board 863.5,510.0 185.0x14.5, app 875.0,510.0 1.0x15.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 863,510 186x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 863
@@ -789,7 +789,7 @@ h = 33
 [[deviation]]
 id = "r65"
 class = "layout"
-reason = "geometry differs (ink box board 608.5,510.0 440.0x14.5, app 569.0,503.5 307.0x32.0)"
+reason = "geometry differs (ink box board 608.5,510.0 440.0x14.5, app 569.0,503.5 289.0x32.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -996,10 +996,10 @@ h = 11
 
 [[deviation]]
 id = "r81"
-class = "copy"
-reason = "UX-FIX-01: agents are named 智能体 in zh-CN; the loading line shows only while the list is empty"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 517,407 66x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 517
@@ -1009,10 +1009,10 @@ h = 13
 
 [[deviation]]
 id = "r82"
-class = "copy"
-reason = "UX-FIX-01: agents are named 智能体 in zh-CN; the loading line shows only while the list is empty"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 517,445 79x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 517
@@ -1022,10 +1022,10 @@ h = 13
 
 [[deviation]]
 id = "r83"
-class = "copy"
-reason = "UX-FIX-01: agents are named 智能体 in zh-CN; the loading line shows only while the list is empty"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 506,651 75x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 506
@@ -1035,10 +1035,10 @@ h = 15
 
 [[deviation]]
 id = "r84"
-class = "copy"
-reason = "UX-FIX-01: agents are named 智能体 in zh-CN; the loading line shows only while the list is empty"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 606,804 180x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 606

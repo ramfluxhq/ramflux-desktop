@@ -9,7 +9,7 @@ reference_sha256 = "7ed9c22c364f06a052a63527a42cc0b27abd25bb97d8e561931cc81b6c24
 [[deviation]]
 id = "r01"
 class = "layout"
-reason = "geometry differs (ink box board 1266.5,34.5 133.0x19.0, app 1271.0,8.0 153.0x32.0)"
+reason = "geometry differs (ink box board 1266.5,34.5 133.0x19.0, app 1275.0,8.0 149.0x32.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -190,10 +190,10 @@ h = 17
 
 [[deviation]]
 id = "r15"
-class = "type"
-reason = "text height -3.0 px: type scale (ink box board 89.0,78.0 14.0x14.0, app 90.0,79.5 11.0x11.0)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 89.0,78.0 14.0x14.0, app 90.0,78.0 13.0x13.5)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 89
@@ -203,10 +203,10 @@ h = 14
 
 [[deviation]]
 id = "r16"
-class = "spacing"
-reason = "same element moved by +6.0,-1.0 px (ink box board 112.5,79.5 25.0x12.0, app 118.5,78.5 24.5x12.5)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 112.5,79.5 25.0x12.0, app 112.0,78.5 26.0x13.0)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 112
@@ -606,10 +606,10 @@ h = 13
 
 [[deviation]]
 id = "r50"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -1100,10 +1100,10 @@ h = 12
 
 [[deviation]]
 id = "r88"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 364,83 33x17"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 364
@@ -1113,10 +1113,10 @@ h = 17
 
 [[deviation]]
 id = "r89"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1251,86 42x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1251
@@ -1126,10 +1126,10 @@ h = 13
 
 [[deviation]]
 id = "r90"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1315,86 41x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1315
@@ -1139,13 +1139,26 @@ h = 13
 
 [[deviation]]
 id = "r91"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1384,91 16x4"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1384
 y = 91
 w = 16
 h = 4
+
+[[deviation]]
+id = "r92"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 256,341 9x9"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 256
+y = 341
+w = 9
+h = 9

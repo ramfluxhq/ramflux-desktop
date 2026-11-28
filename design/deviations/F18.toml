@@ -61,7 +61,7 @@ h = 18
 [[deviation]]
 id = "r05"
 class = "layout"
-reason = "geometry differs (ink box board 148.5,72.0 103.0x12.0, app 90.0,83.0 92.5x12.5)"
+reason = "geometry differs (ink box board 148.5,72.0 103.0x12.0, app 90.0,82.5 90.5x13.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -138,10 +138,10 @@ h = 8
 
 [[deviation]]
 id = "r11"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -372,10 +372,10 @@ h = 12
 
 [[deviation]]
 id = "r31"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 136,381 120x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 136
@@ -385,10 +385,10 @@ h = 15
 
 [[deviation]]
 id = "r32"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 136,406 30x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 136
@@ -398,10 +398,10 @@ h = 14
 
 [[deviation]]
 id = "r33"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 136,438 119x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 136
@@ -411,10 +411,10 @@ h = 15
 
 [[deviation]]
 id = "r34"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 136,463 34x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 136
@@ -424,10 +424,10 @@ h = 15
 
 [[deviation]]
 id = "r35"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 181,463 75x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 181
@@ -437,10 +437,10 @@ h = 14
 
 [[deviation]]
 id = "r36"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 136,487 66x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 136
@@ -450,10 +450,10 @@ h = 15
 
 [[deviation]]
 id = "r37"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 137,813 116x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 137

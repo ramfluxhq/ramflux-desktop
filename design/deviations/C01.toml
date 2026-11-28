@@ -35,7 +35,7 @@ h = 53
 [[deviation]]
 id = "r03"
 class = "layout"
-reason = "geometry differs (ink box board 1338.5,33.5 65.0x17.0, app 1334.5,20.0 78.0x32.0)"
+reason = "geometry differs (ink box board 1338.5,33.5 65.0x17.0, app 1337.5,20.0 75.0x32.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -86,10 +86,10 @@ h = 20
 
 [[deviation]]
 id = "r07"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 1194,33 20x17"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1194,33 20x17"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1194
@@ -99,10 +99,10 @@ h = 17
 
 [[deviation]]
 id = "r08"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 1233,33 14x18"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1233,33 14x18"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1233
@@ -151,10 +151,10 @@ h = 11
 
 [[deviation]]
 id = "r12"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 1109,37 11x11"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1109,37 11x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1109
@@ -164,10 +164,10 @@ h = 11
 
 [[deviation]]
 id = "r13"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 1134,37 11x11"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1134,37 11x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1134
@@ -178,7 +178,7 @@ h = 11
 [[deviation]]
 id = "r14"
 class = "layout"
-reason = "geometry differs (ink box board 641.5,56.0 121.0x12.0, app 770.0,38.5 12.0x10.5)"
+reason = "geometry differs (ink box board 641.5,56.0 121.0x12.0, app 771.0,38.5 11.0x10.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -229,10 +229,10 @@ h = 12
 
 [[deviation]]
 id = "r19"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 1165,38 7x10"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1165,38 7x10"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1165
@@ -295,7 +295,7 @@ h = 12
 [[deviation]]
 id = "r24"
 class = "layout"
-reason = "geometry differs (ink box board 1193.5,102.0 87.0x13.0, app 980.0,64.0 292.0x71.0)"
+reason = "geometry differs (ink box board 1193.5,102.0 87.0x13.0, app 980.0,64.0 104.0x72.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -308,7 +308,7 @@ h = 72
 [[deviation]]
 id = "r25"
 class = "layout"
-reason = "geometry differs (ink box board 101.5,65.5 149.0x40.5, app 90.0,83.0 79.5x12.5)"
+reason = "geometry differs (ink box board 101.5,65.5 149.0x40.5, app 90.5,83.0 76.0x13.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -438,7 +438,7 @@ h = 12
 [[deviation]]
 id = "r35"
 class = "layout"
-reason = "geometry differs (ink box board 84.5,144.0 147.0x39.5, app 106.5,140.0 137.5x30.5)"
+reason = "geometry differs (ink box board 84.5,144.0 147.0x39.5, app 106.0,140.0 138.0x30.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -515,10 +515,10 @@ h = 32
 
 [[deviation]]
 id = "r41"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 21.0,253.0 29.5x10.0, app 21.0,253.0 30.0x10.0)"
-decision = "accepted"
-reviewer = "lead"
+class = "token"
+reason = "same geometry, colour differs (board bg #A5A5A2 ink #2D2D2D, capture bg #A5A5A2 ink #2D2D2D; ink box board 21.0,253.0 29.5x10.0, app 21.0,253.0 29.5x9.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 21
@@ -1335,7 +1335,7 @@ h = 12
 [[deviation]]
 id = "r104"
 class = "token"
-reason = "same geometry, colour differs (board bg #FFFFFF ink #3E3E3F, capture bg #FFFFFF ink #939291; ink box board 415.0,740.0 610.0x79.0, app 415.0,740.0 610.0x79.0)"
+reason = "same geometry, colour differs (board bg #FFFFFF ink #3E3E3F, capture bg #FFFFFF ink #939292; ink box board 415.0,740.0 610.0x79.0, app 415.0,740.0 610.0x79.0)"
 decision = "fix"
 reviewer = "rf-design classify"
 

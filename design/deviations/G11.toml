@@ -21,8 +21,8 @@ h = 27
 
 [[deviation]]
 id = "r02"
-class = "layout"
-reason = "geometry differs (ink box board 365.0,34.0 118.0x23.0, app 376.5,32.0 47.0x23.0)"
+class = "copy"
+reason = "same start and height, width 61% off: text differs? (ink box board 365.0,34.0 118.0x23.0, app 365.0,33.0 46.5x23.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -61,7 +61,7 @@ h = 18
 [[deviation]]
 id = "r05"
 class = "layout"
-reason = "geometry differs (ink box board 100.5,89.5 28.5x14.0, app 92.5,92.5 25.5x12.5)"
+reason = "geometry differs (ink box board 100.5,89.5 28.5x14.0, app 92.5,92.5 24.5x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -346,10 +346,10 @@ h = 9
 
 [[deviation]]
 id = "r27"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -477,7 +477,7 @@ h = 15
 [[deviation]]
 id = "r37"
 class = "layout"
-reason = "geometry differs (ink box board 518.5,461.0 375.5x11.0, app 506.5,465.5 312.0x11.0)"
+reason = "geometry differs (ink box board 518.5,461.0 375.5x11.0, app 549.5,465.5 78.5x11.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -490,7 +490,7 @@ h = 17
 [[deviation]]
 id = "r38"
 class = "layout"
-reason = "geometry differs (ink box board 505.5,497.5 81.0x98.0, app 514.0,500.0 706.0x100.5)"
+reason = "geometry differs (ink box board 505.5,497.5 81.0x98.0, app 506.5,497.0 379.0x104.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -502,10 +502,10 @@ h = 104
 
 [[deviation]]
 id = "r39"
-class = "type"
-reason = "text height -3.5 px: type scale (ink box board 506.5,625.5 44.0x14.5, app 506.5,623.5 102.0x11.0)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 506.5,625.5 44.0x14.5, app 517.5,623.0 91.0x10.0)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 506
@@ -541,8 +541,8 @@ h = 12
 
 [[deviation]]
 id = "r42"
-class = "missing"
-reason = "drawn on the board, absent in the app at 1233,626 24x12"
+class = "type"
+reason = "text height -3.0 px: type scale (ink box board 1233.5,626.5 23.0x11.5, app 1233.0,626.0 18.0x8.5)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -555,7 +555,7 @@ h = 12
 [[deviation]]
 id = "r43"
 class = "layout"
-reason = "geometry differs (ink box board 507.0,678.0 58.5x14.5, app 507.0,670.0 28.0x14.0)"
+reason = "geometry differs (ink box board 507.0,678.0 58.5x14.5, app 512.0,670.0 54.0x23.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -567,10 +567,10 @@ h = 23
 
 [[deviation]]
 id = "r44"
-class = "missing"
-reason = "drawn on the board, absent in the app at 663,679 20x11"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 663,679 20x11"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 663
@@ -581,7 +581,7 @@ h = 11
 [[deviation]]
 id = "r46"
 class = "type"
-reason = "text height -2.5 px: type scale (ink box board 506.5,730.0 290.5x14.5, app 506.5,729.0 379.0x12.0)"
+reason = "text height +1.5 px: type scale (ink box board 506.5,730.0 290.5x14.5, app 506.0,729.0 52.0x16.0)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -593,10 +593,10 @@ h = 16
 
 [[deviation]]
 id = "r47"
-class = "layout"
-reason = "geometry differs (ink box board 506.5,782.0 59.0x14.5, app 506.5,762.5 142.0x43.5)"
-decision = "unreviewed"
-reviewer = ""
+class = "type"
+reason = "text height -3.5 px: type scale (ink box board 506.5,782.0 59.0x14.5, app 506.5,771.5 142.0x11.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 506
@@ -606,10 +606,10 @@ h = 44
 
 [[deviation]]
 id = "r48"
-class = "missing"
-reason = "drawn on the board, absent in the app at 663,782 56x13"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 663.5,782.5 55.0x12.0, app 673.5,782.0 40.0x0.5)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 663
@@ -619,10 +619,10 @@ h = 13
 
 [[deviation]]
 id = "r49"
-class = "missing"
-reason = "drawn on the board, absent in the app at 790,782 25x13"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 790.0,782.5 25.0x12.5, app 806.0,782.0 1.5x1.5)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 790
@@ -632,10 +632,10 @@ h = 13
 
 [[deviation]]
 id = "r50"
-class = "missing"
-reason = "drawn on the board, absent in the app at 727,783 43x11"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 727,783 43x11"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 727
@@ -645,10 +645,10 @@ h = 11
 
 [[deviation]]
 id = "r51"
-class = "missing"
-reason = "drawn on the board, absent in the app at 778,787 4x3"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 778,787 4x3"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 778
@@ -672,7 +672,7 @@ h = 13
 [[deviation]]
 id = "r54"
 class = "layout"
-reason = "geometry differs (ink box board 508.5,857.5 82.0x16.0, app 517.5,860.0 133.5x12.5)"
+reason = "geometry differs (ink box board 508.5,857.5 82.0x16.0, app 508.0,857.0 143.0x9.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -723,8 +723,8 @@ h = 12
 
 [[deviation]]
 id = "r59"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 505.5,497.5 81.0x33.0, app 506.5,489.5 200.5x46.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -736,8 +736,8 @@ h = 47
 
 [[deviation]]
 id = "r60"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 715,489 171x13"
 decision = "unreviewed"
 reviewer = ""
 
@@ -749,10 +749,10 @@ h = 13
 
 [[deviation]]
 id = "r61"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 570,620 81x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 570
@@ -762,8 +762,8 @@ h = 13
 
 [[deviation]]
 id = "r62"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 1233.5,626.5 23.0x11.5, app 1210.5,621.0 40.5x13.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -775,8 +775,8 @@ h = 17
 
 [[deviation]]
 id = "r63"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 507.0,678.0 176.0x14.5, app 506.5,659.0 396.0x44.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -788,10 +788,10 @@ h = 45
 
 [[deviation]]
 id = "r64"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1210,690 41x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1210
@@ -801,8 +801,8 @@ h = 14
 
 [[deviation]]
 id = "r65"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 506.5,730.0 89.0x14.5, app 506.0,724.0 52.0x32.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -814,10 +814,10 @@ h = 32
 
 [[deviation]]
 id = "r66"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "type"
+reason = "text height -2.5 px: type scale (ink box board 506.5,782.0 308.5x14.5, app 506.5,771.5 577.0x12.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 506
@@ -827,10 +827,10 @@ h = 26
 
 [[deviation]]
 id = "r67"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 506,818 60x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 506
@@ -840,10 +840,10 @@ h = 14
 
 [[deviation]]
 id = "r68"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 623,853 96x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 623
@@ -853,8 +853,8 @@ h = 13
 
 [[deviation]]
 id = "r69"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 518,888 84x12"
 decision = "unreviewed"
 reviewer = ""
 

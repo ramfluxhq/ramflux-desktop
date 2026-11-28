@@ -139,7 +139,7 @@ h = 18
 [[deviation]]
 id = "r11"
 class = "layout"
-reason = "geometry differs (ink box board 101.5,84.0 206.0x30.5, app 90.0,83.0 218.0x23.5)"
+reason = "geometry differs (ink box board 101.5,84.0 206.0x30.5, app 90.0,82.5 218.0x24.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -204,7 +204,7 @@ h = 13
 [[deviation]]
 id = "r16"
 class = "layout"
-reason = "geometry differs (ink box board 92.0,129.5 199.5x40.0, app 106.0,140.5 142.5x36.0)"
+reason = "geometry differs (ink box board 92.0,129.5 199.5x40.0, app 105.5,140.5 143.0x36.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -346,10 +346,10 @@ h = 8
 
 [[deviation]]
 id = "r27"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -503,7 +503,7 @@ h = 30
 [[deviation]]
 id = "r44"
 class = "layout"
-reason = "geometry differs (ink box board 1139.5,851.5 127.0x33.0, app 1138.0,852.5 114.5x32.0)"
+reason = "geometry differs (ink box board 1139.5,851.5 127.0x33.0, app 1145.0,852.5 110.5x32.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -554,10 +554,10 @@ h = 13
 
 [[deviation]]
 id = "r48"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 1286.5,862.0 27.0x13.0, app 1287.5,862.0 25.5x12.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "layout"
+reason = "geometry differs (ink box board 1286.5,862.0 27.0x13.0, app 1288.5,862.0 25.5x12.5)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 1286
@@ -632,10 +632,10 @@ h = 12
 
 [[deviation]]
 id = "r54"
-class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 137,813 116x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 137
@@ -646,7 +646,7 @@ h = 13
 [[deviation]]
 id = "r55"
 class = "layout"
-reason = "UX-FIX-01: the account's contact tools (add, my card, requests, auto-accept, invitations, blocked) sit beside the people table in the Contacts section; zh-CN uses 账户 and 账户码; plumbing text replaced by plain sentences"
+reason = "geometry differs (ink box board 1139.5,851.5 174.5x33.0, app 1145.0,852.5 169.0x32.0)"
 decision = "unreviewed"
 reviewer = ""
 

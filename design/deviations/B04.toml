@@ -48,7 +48,7 @@ h = 12
 [[deviation]]
 id = "r04"
 class = "layout"
-reason = "geometry differs (ink box board 1302.5,34.5 19.0x19.0, app 1303.0,38.5 12.0x11.0)"
+reason = "geometry differs (ink box board 1302.5,34.5 19.0x19.0, app 1313.5,38.5 8.5x11.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -74,7 +74,7 @@ h = 17
 [[deviation]]
 id = "r06"
 class = "layout"
-reason = "geometry differs (ink box board 1233.0,35.5 52.5x17.0, app 1250.0,38.5 37.0x11.0)"
+reason = "geometry differs (ink box board 1233.0,35.5 52.5x17.0, app 1251.0,37.5 36.0x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -87,7 +87,7 @@ h = 18
 [[deviation]]
 id = "r07"
 class = "layout"
-reason = "geometry differs (ink box board 1338.5,35.5 19.0x17.0, app 1329.5,38.0 38.5x12.0)"
+reason = "geometry differs (ink box board 1338.5,35.5 19.0x17.0, app 1330.0,37.5 25.0x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -99,10 +99,10 @@ h = 18
 
 [[deviation]]
 id = "r08"
-class = "layout"
-reason = "geometry differs (ink box board 1384.5,42.0 15.0x4.0, app 1391.5,43.0 10.0x2.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "token"
+reason = "same geometry, colour differs (board bg #FCFBF9 ink #464645, capture bg #E6E5E2 ink #636362; ink box board 1384.5,42.0 15.0x4.0, app 1384.5,42.5 15.0x3.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1384
@@ -190,10 +190,10 @@ h = 27
 
 [[deviation]]
 id = "r15"
-class = "type"
-reason = "text height -3.0 px: type scale (ink box board 89.0,78.0 14.0x14.0, app 90.0,79.5 11.0x11.0)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 89.0,78.0 14.0x14.0, app 90.0,78.0 13.0x13.5)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 89
@@ -203,10 +203,10 @@ h = 14
 
 [[deviation]]
 id = "r16"
-class = "spacing"
-reason = "same element moved by +6.0,-1.0 px (ink box board 112.5,79.5 25.0x12.0, app 118.5,78.5 24.5x12.5)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 112.5,79.5 25.0x12.0, app 112.0,78.5 26.0x13.0)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 112
@@ -334,7 +334,7 @@ h = 22
 [[deviation]]
 id = "r26"
 class = "layout"
-reason = "geometry differs (ink box board 498.0,155.5 561.5x63.0, app 498.0,152.0 575.0x60.5)"
+reason = "geometry differs (ink box board 498.0,155.5 561.5x63.0, app 498.0,152.0 575.0x59.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -476,10 +476,10 @@ h = 8
 
 [[deviation]]
 id = "r37"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -854,7 +854,7 @@ h = 9
 [[deviation]]
 id = "r66"
 class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
+reason = "element moved further than its region (ink within 24 px) at 1311,68 2x271"
 decision = "unreviewed"
 reviewer = ""
 
@@ -866,10 +866,10 @@ h = 271
 
 [[deviation]]
 id = "r67"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1402,76 31x265"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1402
@@ -879,10 +879,10 @@ h = 265
 
 [[deviation]]
 id = "r68"
-class = "layout"
-reason = "UX-FIX-01: the conversation header rail is labelled (Files, Profile, Members in groups, Approvals when applicable) and Evidence is not on the rail"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1339,317 22x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1339

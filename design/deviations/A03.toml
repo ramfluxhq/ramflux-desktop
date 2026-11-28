@@ -21,10 +21,10 @@ h = 18
 
 [[deviation]]
 id = "r04"
-class = "layout"
-reason = "geometry differs (ink box board 415.5,114.0 287.5x138.5, app 416.5,94.5 264.5x168.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 415,94 288x169"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 415
@@ -34,10 +34,10 @@ h = 169
 
 [[deviation]]
 id = "r07"
-class = "layout"
-reason = "geometry differs (ink box board 416.0,279.5 230.5x50.0, app 416.0,290.5 266.0x36.5)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 416,279 266x51"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 416
@@ -47,10 +47,10 @@ h = 51
 
 [[deviation]]
 id = "r08"
-class = "layout"
-reason = "geometry differs (ink box board 416.5,348.0 101.0x51.5, app 429.0,364.0 580.5x31.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 416,348 606x52"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 416
@@ -73,10 +73,10 @@ h = 5
 
 [[deviation]]
 id = "r10"
-class = "layout"
-reason = "geometry differs (ink box board 415.5,422.5 140.5x33.0, app 416.0,428.5 75.5x65.5)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 415,422 141x72"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 415
@@ -86,10 +86,10 @@ h = 72
 
 [[deviation]]
 id = "r12"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 418,506 152x24"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 418,506 152x24"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 418
@@ -112,10 +112,10 @@ h = 17
 
 [[deviation]]
 id = "r14"
-class = "missing"
-reason = "drawn on the board, absent in the app at 415,571 170x34"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 415.5,571.5 169.0x33.0, app 551.5,571.0 33.5x12.0)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 415
@@ -151,10 +151,10 @@ h = 34
 
 [[deviation]]
 id = "r17"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 712,424 15x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 712
@@ -164,10 +164,10 @@ h = 15
 
 [[deviation]]
 id = "r18"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 703,465 33x16"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 703
@@ -177,10 +177,10 @@ h = 16
 
 [[deviation]]
 id = "r19"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 704,502 32x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 704
@@ -190,10 +190,10 @@ h = 11
 
 [[deviation]]
 id = "r20"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 655,533 122x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 655
@@ -203,10 +203,10 @@ h = 13
 
 [[deviation]]
 id = "r21"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 878,573 11x8"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 878
@@ -216,10 +216,10 @@ h = 8
 
 [[deviation]]
 id = "r22"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 682,604 75x32"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 682
@@ -229,10 +229,10 @@ h = 32
 
 [[deviation]]
 id = "r23"
-class = "layout"
-reason = "UX-FIX-01: the lock page names the bound account with Locked under it and shows one status line; zh-CN 账户码 wording"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 659,648 122x32"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 659

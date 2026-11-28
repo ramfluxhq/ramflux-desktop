@@ -204,7 +204,7 @@ h = 4
 [[deviation]]
 id = "r16"
 class = "layout"
-reason = "geometry differs (ink box board 52.0,255.0 52.0x32.0, app 17.0,252.5 134.5x43.0)"
+reason = "geometry differs (ink box board 52.0,255.0 52.0x32.0, app 18.0,251.5 133.5x44.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -736,10 +736,10 @@ h = 29
 
 [[deviation]]
 id = "r57"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 364,26 143x37"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 364

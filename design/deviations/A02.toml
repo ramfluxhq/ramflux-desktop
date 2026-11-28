@@ -165,7 +165,7 @@ h = 2
 [[deviation]]
 id = "r13"
 class = "layout"
-reason = "geometry differs (ink box board 428.5,403.0 143.0x11.5, app 442.5,410.0 178.5x13.5)"
+reason = "geometry differs (ink box board 428.5,403.0 143.0x11.5, app 433.5,406.0 126.5x16.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -178,7 +178,7 @@ h = 27
 [[deviation]]
 id = "r14"
 class = "layout"
-reason = "geometry differs (ink box board 416.5,459.0 243.0x39.0, app 442.5,443.5 463.5x50.5)"
+reason = "geometry differs (ink box board 416.5,459.0 243.0x39.0, app 433.5,446.0 153.5x35.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -204,7 +204,7 @@ h = 12
 [[deviation]]
 id = "r16"
 class = "layout"
-reason = "geometry differs (ink box board 415.5,523.5 141.0x33.0, app 442.5,510.5 290.5x48.5)"
+reason = "geometry differs (ink box board 415.5,523.5 141.0x33.0, app 435.0,510.0 107.0x36.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -217,7 +217,7 @@ h = 49
 [[deviation]]
 id = "r20"
 class = "layout"
-reason = "geometry differs (ink box board 416.5,604.0 51.0x12.5, app 442.5,611.0 148.5x15.0)"
+reason = "element moved further than its region (ink within 24 px) at 416,604 606x24"
 decision = "unreviewed"
 reviewer = ""
 
@@ -230,7 +230,7 @@ h = 24
 [[deviation]]
 id = "r21"
 class = "layout"
-reason = "geometry differs (ink box board 429.0,641.5 171.0x14.0, app 442.5,644.5 179.0x15.0)"
+reason = "geometry differs (ink box board 429.0,641.5 171.0x14.0, app 418.0,641.0 604.0x27.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -243,7 +243,7 @@ h = 27
 [[deviation]]
 id = "r22"
 class = "layout"
-reason = "geometry differs (ink box board 415.5,690.5 182.5x33.0, app 433.0,682.0 144.0x32.0)"
+reason = "geometry differs (ink box board 415.5,690.5 182.5x33.0, app 416.0,682.0 158.5x33.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -268,10 +268,10 @@ h = 13
 
 [[deviation]]
 id = "r31"
-class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 767,355 122x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 767
@@ -282,7 +282,7 @@ h = 13
 [[deviation]]
 id = "r32"
 class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
+reason = "geometry differs (ink box board 416.5,459.0 243.0x39.0, app 433.5,446.0 153.5x66.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -294,10 +294,10 @@ h = 66
 
 [[deviation]]
 id = "r33"
-class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 853,563 52x32"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 853
@@ -307,10 +307,10 @@ h = 32
 
 [[deviation]]
 id = "r34"
-class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 913,563 94x32"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 913
@@ -321,7 +321,7 @@ h = 32
 [[deviation]]
 id = "r35"
 class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
+reason = "geometry differs (ink box board 415.5,641.5 184.5x82.0, app 416.0,636.0 608.0x79.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -333,10 +333,10 @@ h = 98
 
 [[deviation]]
 id = "r36"
-class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 417,743 77x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 417
@@ -346,10 +346,10 @@ h = 13
 
 [[deviation]]
 id = "r37"
-class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 416,777 55x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 416
@@ -359,10 +359,10 @@ h = 11
 
 [[deviation]]
 id = "r38"
-class = "layout"
-reason = "UX-FIX-01: node trust is one page (name, one address, neutral status line, collapsed Technical details, Cancel and Trust this node); no socket line, no field list, no second confirmation"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 481,777 74x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 481

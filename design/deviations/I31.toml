@@ -22,7 +22,7 @@ h = 32
 [[deviation]]
 id = "r02"
 class = "structure"
-reason = "screen structure differs over 17,23 905x278 (board bg #121211 ink #BAB6B6, capture bg #171716 ink #C0C0C0)"
+reason = "screen structure differs over 17,23 905x278 (board bg #121211 ink #BAB6B6, capture bg #0A0A0A ink #5E5E5E)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -34,10 +34,10 @@ h = 278
 
 [[deviation]]
 id = "r05"
-class = "layout"
-reason = "geometry differs (ink box board 966.0,96.0 91.5x12.0, app 980.0,64.0 292.0x32.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 966,64 306x44"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 966
@@ -48,7 +48,7 @@ h = 44
 [[deviation]]
 id = "r08"
 class = "layout"
-reason = "geometry differs (ink box board 994.5,145.5 34.5x11.5, app 981.5,151.5 136.0x12.5)"
+reason = "element moved further than its region (ink within 24 px) at 981,145 137x19"
 decision = "unreviewed"
 reviewer = ""
 
@@ -61,7 +61,7 @@ h = 19
 [[deviation]]
 id = "r10"
 class = "layout"
-reason = "geometry differs (ink box board 984.5,184.5 81.5x68.0, app 972.0,181.5 135.0x71.5)"
+reason = "geometry differs (ink box board 984.5,184.5 81.5x68.0, app 972.0,181.0 135.0x72.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -294,10 +294,10 @@ h = 31
 
 [[deviation]]
 id = "r54"
-class = "layout"
-reason = "geometry differs (ink box board 966.0,596.5 131.0x12.0, app 972.5,595.5 76.5x10.5)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 966,595 131x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 966
@@ -307,10 +307,10 @@ h = 14
 
 [[deviation]]
 id = "r55"
-class = "missing"
-reason = "drawn on the board, absent in the app at 499,596 155x13"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 499,596 155x13"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 499
@@ -321,7 +321,7 @@ h = 13
 [[deviation]]
 id = "r58"
 class = "layout"
-reason = "geometry differs (ink box board 994.5,646.5 34.5x11.5, app 972.5,629.0 121.0x39.0)"
+reason = "element moved further than its region (ink within 24 px) at 972,629 122x39"
 decision = "unreviewed"
 reviewer = ""
 
@@ -360,7 +360,7 @@ h = 17
 [[deviation]]
 id = "r62"
 class = "layout"
-reason = "geometry differs (ink box board 985.5,685.5 135.5x16.5, app 972.5,680.0 51.5x10.5)"
+reason = "geometry differs (ink box board 985.5,685.5 135.5x16.5, app 972.0,680.0 27.0x22.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -411,10 +411,10 @@ h = 13
 
 [[deviation]]
 id = "r67"
-class = "layout"
-reason = "geometry differs (ink box board 985.0,725.0 239.0x63.0, app 972.5,712.0 170.0x84.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 972,711 252x85"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 972
@@ -502,10 +502,10 @@ h = 17
 
 [[deviation]]
 id = "r84"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1251,37 42x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1251
@@ -515,10 +515,10 @@ h = 13
 
 [[deviation]]
 id = "r85"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1313,37 42x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1313
@@ -528,10 +528,10 @@ h = 13
 
 [[deviation]]
 id = "r86"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1384,42 16x4"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1384
@@ -541,10 +541,10 @@ h = 4
 
 [[deviation]]
 id = "r87"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 882,110 48x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 882
@@ -554,8 +554,8 @@ h = 11
 
 [[deviation]]
 id = "r88"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 519.0,183.0 547.0x69.5, app 498.5,173.0 588.0x90.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -567,10 +567,10 @@ h = 91
 
 [[deviation]]
 id = "r89"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1096,249 105x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1096
@@ -580,10 +580,10 @@ h = 15
 
 [[deviation]]
 id = "r90"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 1236,276 46x10"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1236
@@ -593,10 +593,10 @@ h = 10
 
 [[deviation]]
 id = "r91"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 455,322 12x12"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 455
@@ -606,10 +606,10 @@ h = 12
 
 [[deviation]]
 id = "r92"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 498,323 26x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 498
@@ -619,10 +619,10 @@ h = 13
 
 [[deviation]]
 id = "r93"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 603,348 308x17"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 603
@@ -632,10 +632,10 @@ h = 17
 
 [[deviation]]
 id = "r94"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 761,384 3x4"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 761
@@ -645,10 +645,10 @@ h = 4
 
 [[deviation]]
 id = "r95"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 791,384 2x4"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 791
@@ -658,10 +658,10 @@ h = 4
 
 [[deviation]]
 id = "r96"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 684,385 39x3"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 684
@@ -671,10 +671,10 @@ h = 3
 
 [[deviation]]
 id = "r97"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 442,420 101x17"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 442
@@ -684,10 +684,10 @@ h = 17
 
 [[deviation]]
 id = "r98"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 441,467 314x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 441
@@ -697,10 +697,10 @@ h = 15
 
 [[deviation]]
 id = "r99"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 764,467 225x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 764
@@ -710,10 +710,10 @@ h = 15
 
 [[deviation]]
 id = "r100"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 441,492 21x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 441
@@ -723,10 +723,10 @@ h = 15
 
 [[deviation]]
 id = "r101"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 441,531 52x13"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 441
@@ -736,10 +736,10 @@ h = 13
 
 [[deviation]]
 id = "r102"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 450,564 159x11"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 450
@@ -749,8 +749,8 @@ h = 11
 
 [[deviation]]
 id = "r103"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 33.0,597.0 166.5x150.5, app 105.0,578.0 201.0x33.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -762,8 +762,8 @@ h = 322
 
 [[deviation]]
 id = "r104"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 519.5,644.5 168.5x16.0, app 457.5,624.0 119.5x15.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -775,10 +775,10 @@ h = 37
 
 [[deviation]]
 id = "r105"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
-decision = "unreviewed"
-reviewer = ""
+class = "extra"
+reason = "drawn by the app, not on the board at 831,675 80x33"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 831
@@ -788,8 +788,8 @@ h = 33
 
 [[deviation]]
 id = "r106"
-class = "copy"
-reason = "UX-FIX-01: zh-CN glossary (账户, 账户码, 智能体), This device / Other device, plain error sentences instead of raw backend text"
+class = "layout"
+reason = "geometry differs (ink box board 985.5,685.5 135.5x16.5, app 919.0,675.5 80.0x32.0)"
 decision = "unreviewed"
 reviewer = ""
 
