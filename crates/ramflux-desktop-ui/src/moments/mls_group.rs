@@ -182,9 +182,9 @@ pub fn render(
         .text_color(muted)
         .child(Icon::new(icon(inner)).xsmall())
         .child(div().min_w_0().child(text))
-        .children(
-            voided.then(|| div().id("mls-undone-mark").flex_none().child(tr("group.void.undone"))),
-        )
+        .children(voided.then(|| {
+            div().id("mls-undone-mark").test_support().flex_none().child(tr("group.void.undone"))
+        }))
         .children(action)
         .test_support()
 }

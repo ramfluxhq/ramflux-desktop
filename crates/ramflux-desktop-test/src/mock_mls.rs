@@ -500,6 +500,19 @@ impl MockMls {
         log_seq: Option<u64>,
         kind: GroupEventKind,
     ) -> DomainEvent {
+        // A row that is in the log is in every later history page as well,
+        // as it was sent (a reload must not turn a commit or an undo back
+        // into a plain fixture message).
+        if let (
+            Some(ls),
+            GroupEventKind::Post(post)
+            | GroupEventKind::Membership(post)
+            | GroupEventKind::Settings(post)
+            | GroupEventKind::Void(post),
+        ) = (log_seq, &kind)
+        {
+            self.sent_posts.entry(group.to_owned()).or_default().insert(ls, (**post).clone());
+        }
         DomainEvent::MlsGroupEvent { seq: self.seq(), group_id: group.to_owned(), log_seq, kind }
     }
 

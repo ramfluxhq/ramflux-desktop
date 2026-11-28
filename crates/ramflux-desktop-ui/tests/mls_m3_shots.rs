@@ -138,6 +138,20 @@ mod shots {
             self.window(move |window, _| window.try_find(id).is_some())
         }
 
+        /// Whether `id` is drawn and inside the window (not only laid out
+        /// in a list's overscan).
+        fn in_view(&mut self, id: &str) -> bool {
+            let id = id.to_owned();
+            self.window(move |window, _| {
+                window.try_find(id).is_some_and(|element| {
+                    let bounds = element.bounds();
+                    let top = f32::from(bounds.origin.y);
+                    let bottom = top + f32::from(bounds.size.height);
+                    element.visible() && top >= 0. && bottom <= 900.
+                })
+            })
+        }
+
         /// Clicks `id`, which must be on screen.
         fn tap(&mut self, id: &str) {
             assert!(self.exists(id), "{id} is on screen");
@@ -249,20 +263,23 @@ mod shots {
             self.tap(&format!("mls-member-menu-{ix}"));
         }
 
-        /// Scrolls the conversation of `group` up until `id` is on screen
+        /// Scrolls the conversation of `group` up until `id` is in view
         /// (the wheel goes to a message row, which the scroller handles).
+        /// The walk fails when `id` never comes into view: an image without
+        /// its subject is not evidence.
         fn scroll_to(&mut self, group: &str, id: &str) {
-            for _ in 0..12 {
-                if self.exists(id) {
+            for _ in 0..24 {
+                if self.in_view(id) {
                     return;
                 }
-                let row = (200..=300)
+                let row = (100..=300)
                     .rev()
                     .map(|n| format!("moment-mls:{group}:{n}"))
                     .find(|moment| self.exists(moment))
                     .expect("a message row on screen");
-                self.scroll(&row, -250.);
+                self.scroll(&row, -120.);
             }
+            panic!("{id} did not come into view in {group}");
         }
 
         fn confirm(&mut self) {
@@ -428,8 +445,7 @@ mod shots {
         r.tap("mls-member-remove");
         r.shot("w3_03h_remove_confirm");
         r.confirm();
-        let double = r.exists("mls-confirm-ok");
-        println!("double tap: confirm dialog still open after the first tap: {double}");
+        assert!(!r.exists("mls-confirm-ok"), "the first tap closes the confirmation");
         r.advance(500);
         r.shot("w3_03i_remove_updating");
         r.advance(3_500);
@@ -599,16 +615,25 @@ mod shots {
         r.tap("mls-header-info");
         r.advance(300);
         r.shot("w3_08n_info_every_warning");
-        // Show on the undecryptable banner: the placeholder row comes into view.
+        // Show on the undecryptable banner: the older pages load ("Finding…"),
+        // then the placeholder row comes into view.
         r.escape();
         r.advance(200);
-        if let Some(show) =
-            ["mls-banner-show-0", "mls-banner-show-1"].into_iter().find(|id| r.exists(id))
-        {
-            r.tap(show);
-            r.advance(1_500);
-            r.shot("w3_08q_undecryptable_placeholder_after_show");
-        }
+        let show = ["mls-banner-show-0", "mls-banner-show-1"]
+            .into_iter()
+            .find(|id| r.exists(id))
+            .expect("the undecryptable banner has Show");
+        r.click(show);
+        r.advance(50);
+        assert!(r.exists("mls-banner-finding"), "Show reads in progress while pages load");
+        r.shot("w3_08r_undecryptable_finding");
+        r.advance(1_500);
+        assert!(
+            r.in_view("moment-mls:g-design:undecryptable"),
+            "the placeholder row is in view after Show"
+        );
+        assert!(!r.exists("mls-banner-finding"), "Show is back once the row is found");
+        r.shot("w3_08q_undecryptable_placeholder_after_show");
         // The unknown code in the group info reads the generic row (active
         // 45.0 to 48.0 s after the first refresh).
         let mut r = Run::open(out, locale);
@@ -725,8 +750,8 @@ mod shots {
         r.tap("mls-info-requests");
         r.advance(500);
         let first = r.active();
-        r.add_account("a-second", "s09_work_account");
-        r.switch_to(&AccountId::new("a-second"));
+        r.add_account("a-work", "s09_work_account");
+        r.switch_to(&AccountId::new("a-work"));
         r.shot("w3_12e_second_account_sees_nothing");
         r.switch_to(&first);
         r.shot("w3_12f_back_nothing_reopens");

@@ -169,6 +169,10 @@ fn the_head_commit_of_design_is_250_and_an_undo_marks_it_undone() {
     assert!(matches!(rig.store.mls_admin_state(G), AdminState::Idle));
     assert!(rig.store.mls_voided(G).contains(&250));
     assert_eq!(rig.store.mls_head_commit(G), None, "the void row is the newest commit");
+    // A reload of the newest page serves the undo row as it was sent: the
+    // mark stays.
+    rig.history(G);
+    assert!(rig.store.mls_voided(G).contains(&250), "still undone after a reload");
     // An older commit row is never offered.
     assert!(matches!(
         handle_intent(

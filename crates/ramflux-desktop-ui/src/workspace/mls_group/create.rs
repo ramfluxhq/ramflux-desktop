@@ -112,8 +112,10 @@ impl MlsCreate {
         cx.notify();
     }
 
-    /// Closes the dialog.
+    /// Closes the dialog. A create still on its way is no longer followed:
+    /// its result lands in the store, and nothing opens for it.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.phase = Phase::Editing;
         if self.open {
             self.open = false;
             cx.notify();
@@ -150,6 +152,9 @@ impl MlsCreate {
     /// Follows the store: the outcome of the create this dialog asked for.
     fn observe(&mut self, cx: &mut Context<Self>) {
         let Phase::Creating(since) = self.phase else { return };
+        if !self.open {
+            return;
+        }
         let create = self.store.read(cx).store().mls_create().clone();
         if create.seq <= since {
             return;

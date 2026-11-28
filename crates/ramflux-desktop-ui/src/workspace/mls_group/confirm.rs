@@ -8,10 +8,13 @@
 //! catch-up and turning approval off.
 //!
 //! One tap on the confirm button emits the action's event, once; Escape, the
-//! scrim and the cancel button close it with no action. Return does not
-//! activate the confirm button: the dialog holds focus itself, and the
-//! buttons are pressed by a click or by Space while focused. Nothing is
-//! confirmed by itself.
+//! scrim and the cancel button close it with no action. Every question opens
+//! with the keyboard focus on Cancel (each one admits, empowers or removes
+//! someone, or cannot be taken back), so Tab or the pointer has to reach the
+//! confirm button. Return and Space press only the focused button, and only
+//! after a fresh key-down inside the open dialog: the key that opened it,
+//! held down or repeating, presses nothing in it. Nothing is confirmed by
+//! itself.
 //!
 //! A confirmation names the person it is about: the display name, "this
 //! member" when there is none (never an id), the AI marker with its note when
@@ -21,10 +24,11 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FocusHandle, IntoElement, Render, SharedString, Subscription, Window, div,
+    ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Role,
+    SharedString, Subscription, Window, div,
 };
 use ramflux_desktop_core::mls_group::{MlsPanel, OpaqueId, SettingsField};
 use ramflux_desktop_core::{Scope, Store, Timestamp, UiEventKind};
@@ -44,7 +48,13 @@ pub struct MlsConfirm {
     store: Entity<StoreHandle>,
     sink: EventSink,
     panel: Option<MlsPanel>,
+    /// The focus trap of the dialog card.
     focus: FocusHandle,
+    /// Tracked by the Cancel button: the focus a question opens with.
+    cancel_focus: FocusHandle,
+    /// Whether Return or Space went down fresh (not a repeat) since the
+    /// question opened; keyboard presses count only after one.
+    fresh_key: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -131,6 +141,8 @@ impl MlsConfirm {
             sink: sink.scoped(Scope::Panel("mls_confirm".to_owned())),
             panel: None,
             focus: cx.focus_handle(),
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            fresh_key: false,
             _subscriptions: subscriptions,
         }
     }
@@ -153,7 +165,8 @@ impl MlsConfirm {
                 | MlsPanel::ConfirmApprovalOff { .. }
         ) {
             self.panel = Some(panel);
-            window.focus(&self.focus, cx);
+            self.fresh_key = false;
+            window.focus(&self.cancel_focus, cx);
             cx.notify();
         }
     }
@@ -168,6 +181,23 @@ impl MlsConfirm {
     /// Whether a question is open.
     pub fn is_open(&self) -> bool {
         self.panel.is_some()
+    }
+
+    /// The focus a question opens with (its Cancel button).
+    pub fn cancel_focus(&self) -> &FocusHandle {
+        &self.cancel_focus
+    }
+
+    /// Whether a click may act: a pointer click always, a keyboard press
+    /// only after a fresh key-down inside the open dialog.
+    fn accepts(&self, event: &ClickEvent) -> bool {
+        !event.is_keyboard() || self.fresh_key
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
+            self.fresh_key = true;
+        }
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,26 +390,48 @@ impl MlsConfirm {
 }
 
 impl Render for MlsConfirm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(panel) = self.panel.clone() else {
             return div().id("mls-confirm").into_any_element();
         };
         let text = self.text(&panel, cx);
         let muted = cx.theme().muted_foreground;
         let this = cx.weak_entity();
-        // Cancel is the default (non-destructive) button of a destructive
-        // question; it never sends anything.
-        let cancel = Button::new("mls-confirm-cancel")
-            .design_secondary(cx)
-            .design_label(text.cancel.clone())
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        // Cancel is the default button of every question and holds the focus
+        // it opens with; it never sends anything. The button inside is drawn
+        // only: the wrapper takes the focus, the click and the keyboard press
+        // (the kit button keeps its focus handle to itself).
+        let cancel_focused = self.cancel_focus.is_focused(window);
+        let cancel = div()
+            .id("mls-confirm-cancel")
+            .role(Role::Button)
+            .aria_label(text.cancel.clone())
+            .test_support()
+            .track_focus(&self.cancel_focus)
+            .rounded(cx.theme().radius)
+            .when(cancel_focused, |control| control.focus_ring_style(window, cx))
+            .child(
+                Button::new("mls-confirm-cancel-face")
+                    .design_secondary(cx)
+                    .design_label(text.cancel.clone())
+                    .tab_stop(false),
+            )
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if this.accepts(event) {
+                    this.close(cx);
+                }
+            }));
         let ok = {
             let button = Button::new("mls-confirm-ok");
             let button =
                 if text.destructive { button.design_danger(cx) } else { button.design_primary(cx) };
-            button
-                .design_label(text.confirm.clone())
-                .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))
+            button.design_label(text.confirm.clone()).on_click(cx.listener(
+                |this, event: &ClickEvent, window, cx| {
+                    if this.accepts(event) {
+                        this.confirm(window, cx);
+                    }
+                },
+            ))
         };
         let hint = text.hint.then(|| {
             let group = match &panel {
@@ -443,6 +495,12 @@ impl Render for MlsConfirm {
                     .child(paragraph),
             );
         }
-        modal.children_of(hint).button(cancel).button(ok).render(cx)
+        div()
+            .id("mls-confirm-keys")
+            .absolute()
+            .inset_0()
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(modal.children_of(hint).button(cancel).button(ok).render(cx))
+            .into_any_element()
     }
 }

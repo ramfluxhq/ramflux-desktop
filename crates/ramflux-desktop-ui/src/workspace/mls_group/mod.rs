@@ -36,7 +36,7 @@ pub mod settings;
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Role, SharedString, div};
 use ramflux_desktop_core::mls_group::{
@@ -176,7 +176,8 @@ pub struct Notice {
 
 /// A refusal notice with Close, independent of the control that acted: it
 /// stays until it is closed or the next action starts. Closing calls
-/// nothing.
+/// nothing. A refusal reads in the warning tone with its icon, as the undo
+/// refusal under the banners does; news reads neutral.
 pub fn failure_notice(
     id: &'static str,
     notice: Notice,
@@ -188,7 +189,7 @@ pub fn failure_notice(
     let color = if neutral {
         cx.theme().muted_foreground
     } else {
-        crate::tone::text(cx.theme().danger, cx)
+        crate::tone::text(cx.theme().warning, cx)
     };
     let group = group.to_owned();
     h_flex()
@@ -197,6 +198,11 @@ pub fn failure_notice(
         .w_full()
         .items_center()
         .gap(space(2.))
+        .children((!neutral).then(|| {
+            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::TriangleAlert)
+                .xsmall()
+                .text_color(color)
+        }))
         .child(
             v_flex().flex_1().min_w_0().child(
                 div()

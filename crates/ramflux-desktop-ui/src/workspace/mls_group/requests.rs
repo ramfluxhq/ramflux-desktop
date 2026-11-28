@@ -149,6 +149,9 @@ impl MlsRequests {
 
     /// Closes the screen.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        // The rows built for the last group (names) go with it.
+        self.lines = Rc::new(Vec::new());
+        self.sizes = Rc::new(Vec::new());
         if self.group.take().is_some() {
             self.wake = None;
             cx.notify();

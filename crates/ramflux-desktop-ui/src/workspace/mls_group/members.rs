@@ -173,6 +173,9 @@ impl MlsMembers {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         self.details_open = false;
+        // The rows built for the last group (names) go with it.
+        self.lines = Rc::new(Vec::new());
+        self.sizes = Rc::new(Vec::new());
         if self.group.take().is_some() {
             cx.notify();
         }

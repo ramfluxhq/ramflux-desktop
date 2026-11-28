@@ -691,13 +691,16 @@ fn a_commit_arriving_as_a_post_resolves_the_action_in_either_order_and_only_in_i
     assert!(matches!(feed.store.mls_admin_state(G), AdminState::Updating(_)));
     post_event(&mut feed, 100, G, removed("anc-ben", 311));
     assert!(matches!(feed.store.mls_admin_state(G), AdminState::Idle), "resolved by the post");
-    assert!(
+    let info_wanted = |feed: &Feed| {
         feed.store
             .mls_followups(Timestamp(10_000))
             .iter()
-            .any(|k| matches!(k, IntentKind::MlsGroupInfo { group_id } if group_id == G)),
-        "the group is read again"
-    );
+            .any(|k| matches!(k, IntentKind::MlsGroupInfo { group_id } if group_id == G))
+    };
+    assert!(info_wanted(&feed), "the group is read again");
+    // That read goes out: nothing is wanted until the next commit row.
+    ask(&mut feed, IntentKind::MlsGroupInfo { group_id: G.to_owned() }).expect("an info read");
+    assert!(!info_wanted(&feed), "the read was sent");
 
     // Settings as a post, the event first.
     let (_, body) = ask(
@@ -718,6 +721,8 @@ fn a_commit_arriving_as_a_post_resolves_the_action_in_either_order_and_only_in_i
     );
     post_event(&mut feed, 101, G, settings);
     assert!(matches!(feed.store.mls_admin_state(G), AdminState::Running(_)), "still waiting");
+    // The post alone, before any reply, asks for the group again (2.6).
+    assert!(info_wanted(&feed), "a commit row as a post asks for the group again");
     outcome(
         &mut feed,
         &body,

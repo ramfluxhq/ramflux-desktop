@@ -121,6 +121,9 @@ struct MlsViews {
     /// lock, a removal or an account switch changes it, and every panel,
     /// dialog and confirmation closes with its state.
     scope: (Option<ramflux_desktop_core::AccountId>, u64),
+    /// The oldest loaded position the last older page of a seek was asked
+    /// before: the same page is not asked for twice.
+    seek_asked: Option<u64>,
 }
 
 impl MlsViews {
@@ -151,7 +154,7 @@ impl MlsViews {
         self.members.update(cx, |d, cx| d.close(cx));
         self.info.update(cx, |d, cx| d.close(cx));
         self.requests.update(cx, |d, cx| d.close(cx));
-        self.settings.update(cx, |d, cx| d.close(cx));
+        self.settings.update(cx, |d, cx| d.close(window, cx));
         self.notice.update(cx, |d, cx| d.close(cx));
         self.confirm.update(cx, |d, cx| d.close(cx));
     }
@@ -268,6 +271,7 @@ impl Workspace {
                 let handle = store.read(cx);
                 (handle.active_account().cloned(), handle.store().mls_epoch())
             },
+            seek_asked: None,
         };
         let stack = cx.new(|cx| ContextStack::new(store.clone(), window, cx));
         let conversation =
@@ -361,6 +365,7 @@ impl Workspace {
                     if scope != this.mls.scope {
                         this.mls.scope = scope;
                         this.mls.close_all(window, cx);
+                        this.conversation.update(cx, |field, cx| field.cancel_seek(cx));
                     }
                     if changes.touches_context_stack() {
                         this.ensure_current(window, cx);
@@ -381,6 +386,7 @@ impl Workspace {
                     }
                     if !changes.domain().mls.is_empty() {
                         this.mls_mark_read(window, cx);
+                        this.seek_step(window, cx);
                     }
                 }
             }),
@@ -773,8 +779,13 @@ impl Workspace {
     /// A group was created: it opens, then the invite panel, then the
     /// one-time notice about the group's server (once per account and group
     /// while the app runs; it is not kept on disk).
+    /// While a confirmation is in front, the group opens behind it and no
+    /// panel opens or takes the keyboard focus from it.
     fn mls_created(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_mls_group(ramflux_desktop_core::mls_group::context_id(&group_id), window, cx);
+        if self.mls.confirm.read(cx).is_open() {
+            return;
+        }
         self.mls.invites.update(cx, |panel, cx| panel.open(group_id.clone(), window, cx));
         self.mls.raise(MlsLayer::Invites);
         let account = self.store.read(cx).active_account().cloned();
@@ -918,35 +929,78 @@ impl Workspace {
     }
 
     /// Brings the placeholder row of the messages this device could not read
-    /// into view: the older page it may sit in is asked for through the
-    /// existing paging path (once), then the row is scrolled to.
+    /// into view: the older pages it may sit on are asked for through the
+    /// existing paging path, one at a time, then the row is scrolled to. The
+    /// banner reads "Finding…" meanwhile, and says so when the row is not
+    /// there once the pages are in.
     fn show_unreadable(&mut self, group_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let moment = ramflux_desktop_core::MomentId::new(format!("mls:{group_id}:undecryptable"));
+        self.mls.seek_asked = None;
+        self.conversation.update(cx, |field, cx| field.seek(moment, cx));
+        self.seek_step(window, cx);
+    }
+
+    /// One step of a seek: asks for the next older page while the
+    /// placeholder's first position is older than the oldest loaded post and
+    /// older posts exist, waits while a page is on its way, and otherwise
+    /// tells the conversation that the pages are in.
+    fn seek_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ramflux_desktop_core::mls_group::{HistoryDirection, WarningCode};
-        let id = ramflux_desktop_core::mls_group::context_id(group_id);
-        let ask = {
+        if self.conversation.read(cx).seeking().is_none() {
+            return;
+        }
+        let Some(context) = self.current.clone() else { return };
+        let Some(group) = ramflux_desktop_core::mls_group::group_of(&context).map(str::to_owned)
+        else {
+            self.conversation.update(cx, |field, cx| field.cancel_seek(cx));
+            return;
+        };
+        enum Step {
+            Wait,
+            Ask(u64),
+            Ready,
+        }
+        let step = {
             let store = self.store.read(cx).store();
-            let from = store.mls_warnings(group_id).into_iter().find_map(|w| match w {
+            let from = store.mls_warnings(&group).into_iter().find_map(|w| match w {
                 WarningCode::Undecryptable { from_log_seq, .. } => *from_log_seq,
                 _ => None,
             });
-            store.mls_timeline(group_id).and_then(|tl| {
-                let oldest = tl.posted.keys().next().copied()?;
-                (tl.more_older && !tl.older_in_flight && from.is_some_and(|f| f < oldest))
-                    .then_some(oldest)
-            })
-        };
-        if let Some(oldest) = ask {
-            IntentRoot::sink(&self.root).scoped(Scope::Context(id)).emit(
-                UiEventKind::MlsHistoryRequested {
-                    group_id: group_id.to_owned(),
-                    direction: HistoryDirection::Before(oldest),
+            match (from, store.mls_timeline(&group)) {
+                (Some(_), Some(tl)) if tl.older_in_flight => Step::Wait,
+                (Some(from), Some(tl)) => match tl.posted.keys().next().copied() {
+                    // The same page is not asked for twice: a refused or failed
+                    // page ends the seek with what is loaded.
+                    Some(oldest)
+                        if tl.more_older
+                            && from < oldest
+                            && self.mls.seek_asked != Some(oldest) =>
+                    {
+                        Step::Ask(oldest)
+                    }
+                    _ => Step::Ready,
                 },
-                window,
-                cx,
-            );
+                _ => Step::Ready,
+            }
+        };
+        match step {
+            Step::Wait => {}
+            Step::Ask(oldest) => {
+                self.mls.seek_asked = Some(oldest);
+                IntentRoot::sink(&self.root).scoped(Scope::Context(context)).emit(
+                    UiEventKind::MlsHistoryRequested {
+                        group_id: group,
+                        direction: HistoryDirection::Before(oldest),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Step::Ready => {
+                self.mls.seek_asked = None;
+                self.conversation.update(cx, |field, cx| field.seek_ready(cx));
+            }
         }
-        let moment = ramflux_desktop_core::MomentId::new(format!("mls:{group_id}:undecryptable"));
-        self.conversation.update(cx, |field, cx| field.focus_moment(&moment, cx));
     }
 
     /// Opens the new-group dialog over the shown screen and focuses its

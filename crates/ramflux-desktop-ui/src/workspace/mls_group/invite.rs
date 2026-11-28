@@ -19,7 +19,7 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClipboardItem, Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString,
@@ -153,20 +153,23 @@ impl MlsInvites {
     }
 }
 
-/// A preset button of a row.
+/// A preset button of a row. The chosen preset reads selected the way the
+/// push choices do (filled, with a check, and the toggled state), never by a
+/// light tint alone.
 fn preset(
     id: SharedString,
     label: SharedString,
     selected: bool,
+    cx: &gpui_kit::App,
     on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .selected(selected)
-        .toggled(selected)
-        .label(label)
-        .on_click(move |_, window, cx| on_click(window, cx))
+    let button = Button::new(id).small();
+    let button = if selected {
+        button.design_primary(cx).icon(gpui_kit::assets::IconName::Check)
+    } else {
+        button.design_secondary(cx)
+    };
+    button.toggled(selected).design_label(label).on_click(move |_, window, cx| on_click(window, cx))
 }
 
 impl Render for MlsInvites {
@@ -240,6 +243,7 @@ impl Render for MlsInvites {
                     SharedString::from(format!("mls-invite-ttl-{ix}")),
                     tr_count("group.invite.duration.day", days),
                     self.ttl == ix,
+                    cx,
                     {
                         let this = this.clone();
                         move |_, cx| {
@@ -259,6 +263,7 @@ impl Render for MlsInvites {
                     SharedString::from(format!("mls-invite-uses-{ix}")),
                     tr_count("group.invite.max_uses", u64::from(*uses)),
                     self.uses == ix,
+                    cx,
                     {
                         let this = this.clone();
                         move |_, cx| {

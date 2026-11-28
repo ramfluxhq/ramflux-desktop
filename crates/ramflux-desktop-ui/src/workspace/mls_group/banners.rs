@@ -13,8 +13,9 @@
 //! - **Warnings.** At most two banners show, in severity order (critical
 //!   first); a "+N" control opens the rest in the group info. `fork_alarm`,
 //!   `rejoin_needed` and `head_commit_rejected` cannot be hidden; the other
-//!   three can, for the session. `undecryptable` has Show (it brings the
-//!   placeholder row into view through the older-page path), and
+//!   three can, for the session. `undecryptable` has Show (it loads the
+//!   older pages the placeholder row sits on, reading "Finding…" meanwhile,
+//!   then scrolls to the row, or says the messages could not be shown), and
 //!   `head_commit_rejected` has "Undo the change", which opens the same
 //!   confirmation as the row entry. Nothing here calls anything by itself
 //!   (A2).
@@ -40,6 +41,15 @@ use crate::i18n::{tr, tr_count};
 
 /// Banners shown at once.
 const SHOWN: usize = 2;
+
+/// Where Show of the unreadable-messages banner stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seek {
+    /// The older pages are being loaded to find the placeholder row.
+    Finding,
+    /// The pages are in and the placeholder row is not in the timeline.
+    Missing,
+}
 
 /// How serious a banner is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +106,7 @@ pub fn banners(
     handle: Entity<StoreHandle>,
     group_id: &str,
     sink: EventSink,
+    seek: Option<Seek>,
     cx: &App,
 ) -> Option<AnyElement> {
     if store.mls_read_only(group_id).is_some() {
@@ -186,6 +197,16 @@ pub fn banners(
         let key = code.code().to_owned();
         let group = group_id.to_owned();
         let action: Option<AnyElement> = match code {
+            // While Show loads the older pages, it reads as in progress (as
+            // Skip does while skipping); it comes back when they are in.
+            WarningCode::Undecryptable { .. } if seek == Some(Seek::Finding) => Some(
+                div()
+                    .id("mls-banner-finding")
+                    .test_support()
+                    .role(Role::Status)
+                    .child(tr("group.warning.undecryptable_finding"))
+                    .into_any_element(),
+            ),
             WarningCode::Undecryptable { .. } => {
                 let sink = sink.clone();
                 let group = group.clone();
@@ -262,7 +283,19 @@ pub fn banners(
                 })
                 .xsmall(),
             )
-            .child(div().flex_1().min_w_0().child(text))
+            .child(
+                v_flex().flex_1().min_w_0().child(div().child(text)).children(
+                    (matches!(code, WarningCode::Undecryptable { .. })
+                        && seek == Some(Seek::Missing))
+                    .then(|| {
+                        div()
+                            .id("mls-banner-unreadable-missing")
+                            .test_support()
+                            .role(Role::Alert)
+                            .child(tr("group.warning.undecryptable_missing"))
+                    }),
+                ),
+            )
             .children(action)
             .children(hide)
             .into_any_element(),

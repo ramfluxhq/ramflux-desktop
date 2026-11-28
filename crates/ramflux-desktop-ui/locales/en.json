@@ -2076,6 +2076,8 @@
   "group.warning.undecryptable.one": "%{count} message can't be read on this device.",
   "group.warning.undecryptable.other": "%{count} messages can't be read on this device.",
   "group.warning.undecryptable_show": "Show",
+  "group.warning.undecryptable_finding": "Finding…",
+  "group.warning.undecryptable_missing": "The messages could not be shown.",
   "group.timeline.undecryptable.one": "%{count} message can't be read on this device",
   "group.timeline.undecryptable.other": "%{count} messages can't be read on this device",
   "group.warning.admission_needs_online": "New members can join only while a member's device or an agent is online.",

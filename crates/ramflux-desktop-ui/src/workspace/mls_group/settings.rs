@@ -71,7 +71,7 @@ impl MlsSettings {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
-                    this.close(cx);
+                    this.close(window, cx);
                 }
             }),
         ];
@@ -104,10 +104,11 @@ impl MlsSettings {
         cx.notify();
     }
 
-    /// Closes the form (a local error goes with it).
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    /// Closes the form (a local error and the typed name go with it).
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.local = None;
         if self.group.take().is_some() {
+            self.name.update(cx, |name, cx| name.set_value("", window, cx));
             cx.notify();
         }
     }
@@ -205,8 +206,8 @@ impl Render for MlsSettings {
                 "mls-settings",
                 tr("group.settings.title"),
                 &self.focus,
-                move |_, cx| {
-                    this.update(cx, |form, cx| form.close(cx)).ok();
+                move |window, cx| {
+                    this.update(cx, |form, cx| form.close(window, cx)).ok();
                 },
             )
             .child(
@@ -294,8 +295,8 @@ impl Render for MlsSettings {
             "mls-settings",
             tr("group.settings.title"),
             &self.focus,
-            move |_, cx| {
-                this.update(cx, |form, cx| form.close(cx)).ok();
+            move |window, cx| {
+                this.update(cx, |form, cx| form.close(window, cx)).ok();
             },
         )
         .child(body)

@@ -2035,6 +2035,8 @@
   "group.warning.rejoin_needed.generic": "此设备需要重新加入群组才能阅读新消息。",
   "group.warning.undecryptable.other": "%{count} 条消息无法在此设备上阅读。",
   "group.warning.undecryptable_show": "查看",
+  "group.warning.undecryptable_finding": "正在查找…",
+  "group.warning.undecryptable_missing": "无法显示这些消息。",
   "group.timeline.undecryptable.other": "%{count} 条消息无法在此设备上阅读",
   "group.warning.admission_needs_online": "只有在某位成员的设备或智能体在线时，新成员才能加入。",
   "group.warning.host_unusual": "群组服务器行为异常。消息可能会延迟。",

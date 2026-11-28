@@ -74,7 +74,21 @@ pub struct Conversation {
     /// The wake for the end of group commit pacing (an MLS group shown): it
     /// only redraws, so the admin entries come back; nothing is called.
     paced_timer: Option<(ramflux_desktop_core::Timestamp, gpui_kit::Task<()>)>,
+    /// A row to bring into view that may sit on an older page (the
+    /// placeholder of the messages this device could not read): the
+    /// workspace asks for the older pages, then the row is scrolled to.
+    seek: Option<Seek>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A row being brought into view.
+#[derive(Debug, Clone)]
+struct Seek {
+    moment: MomentId,
+    /// The older pages are in: the row is scrolled to once it is a row.
+    ready: bool,
+    /// The pages are in and the row is not there.
+    missing: bool,
 }
 
 impl EventEmitter<PanelEvent> for Conversation {}
@@ -163,6 +177,7 @@ impl Conversation {
             older_asked: None,
             rate_timer: None,
             paced_timer: None,
+            seek: None,
             view: ViewState::default(),
             highlighted: None,
             composer,
@@ -432,6 +447,7 @@ impl Conversation {
         self.rename_subscription = None;
         self.view = ViewState::default();
         self.highlighted = None;
+        self.seek = None;
         self.rows.clear();
         self.sync_rows(None, cx);
     }
@@ -444,6 +460,54 @@ impl Conversation {
             let _ = state.scroll_to_item(ix, cx);
         });
         cx.notify();
+    }
+
+    /// Starts bringing `id` into view: the older pages it may sit on are
+    /// asked for by the workspace, which calls [`Self::seek_ready`] once
+    /// they are in. Until then the banner reads that the row is being found.
+    pub fn seek(&mut self, id: MomentId, cx: &mut Context<Self>) {
+        self.seek = Some(Seek { moment: id, ready: false, missing: false });
+        cx.notify();
+    }
+
+    /// The row being brought into view while its pages are asked for.
+    pub fn seeking(&self) -> Option<&MomentId> {
+        self.seek.as_ref().filter(|s| !s.ready && !s.missing).map(|s| &s.moment)
+    }
+
+    /// How the seek stands for the banner: being found, or not found.
+    pub fn seek_state(&self) -> Option<crate::workspace::mls_group::banners::Seek> {
+        use crate::workspace::mls_group::banners::Seek as State;
+        self.seek.as_ref().map(|s| if s.missing { State::Missing } else { State::Finding })
+    }
+
+    /// The older pages are in: the row is scrolled to and highlighted, or,
+    /// when it is not in the timeline, the seek ends as not found.
+    pub fn seek_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(seek) = self.seek.as_mut().filter(|s| !s.ready && !s.missing) else { return };
+        seek.ready = true;
+        let moment = seek.moment.clone();
+        if self.rows.position(&moment).is_some() {
+            self.seek = None;
+            self.focus_moment(&moment, cx);
+            return;
+        }
+        // A row the store has and these rows do not yet: the next sync
+        // scrolls to it.
+        let pending = self.context_id.as_ref().is_some_and(|context| {
+            self.store.read(cx).store().moment(&moment).is_some_and(|m| &m.context_id == context)
+        });
+        if !pending && let Some(seek) = self.seek.as_mut() {
+            seek.missing = true;
+        }
+        cx.notify();
+    }
+
+    /// Ends a seek with no scrolling.
+    pub fn cancel_seek(&mut self, cx: &mut Context<Self>) {
+        if self.seek.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Moves keyboard focus to the highlighted row, so Tab reaches its
@@ -542,6 +606,17 @@ impl Conversation {
                 }
             }
         });
+        // A seek whose pages are in scrolls once its row is a row.
+        if let Some(moment) = self
+            .seek
+            .as_ref()
+            .filter(|s| s.ready && !s.missing)
+            .map(|s| s.moment.clone())
+            .filter(|m| self.rows.position(m).is_some())
+        {
+            self.seek = None;
+            self.focus_moment(&moment, cx);
+        }
         cx.notify();
     }
 
@@ -744,7 +819,14 @@ impl Render for Conversation {
             .as_deref()
             .and_then(|g| super::mls_group::chrome::read_only_banner(store, g, cx));
         let mls_banners = mls_group.as_deref().zip(context_sink.clone()).and_then(|(g, sink)| {
-            super::mls_group::banners::banners(store, self.store.clone(), g, sink, cx)
+            super::mls_group::banners::banners(
+                store,
+                self.store.clone(),
+                g,
+                sink,
+                self.seek_state(),
+                cx,
+            )
         });
         let mls_strip = mls_group.as_deref().zip(context_sink.clone()).and_then(|(g, sink)| {
             super::mls_group::chrome::mention_strip(store, self.store.clone(), g, sink, cx)
