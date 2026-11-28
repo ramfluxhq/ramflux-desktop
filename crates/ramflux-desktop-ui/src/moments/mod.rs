@@ -567,7 +567,7 @@ fn is_compact(kind: &MomentKind) -> bool {
 }
 
 /// What assistive technology announces for a row: its kind, author, time
-/// and lifecycle state, plus the risk of a decision. A row that shows no
+/// and lifecycle state. A row that shows no
 /// author (a membership record from a signed group state) is announced
 /// without one: the account it is filed under did not make the change.
 pub fn accessible_label(row: &MomentRow) -> SharedString {
@@ -591,12 +591,8 @@ pub fn accessible_label(row: &MomentRow) -> SharedString {
             ("state", &state_label(row).0),
         ],
     );
-    match &moment.kind {
-        MomentKind::Intervention(p) => {
-            i18n::tr_args("moment.a11y.with_risk", &[("row", &base), ("risk", &i18n::risk(p.risk))])
-        }
-        _ => base,
-    }
+    // No spoken risk level (D-7), as there is no risk badge on screen.
+    base
 }
 
 /// A day header: its rules share the row content's inset (`px_2`), so they

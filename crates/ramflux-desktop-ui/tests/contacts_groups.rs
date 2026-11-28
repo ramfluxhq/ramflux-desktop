@@ -152,12 +152,13 @@ fn a_principal_id_is_added_unverified_and_a_conversation_starts_at_once(cx: &mut
     assert_eq!((kai.link_state(), kai.safety), (ContactLink::Accepted, SafetyState::Unverified));
     assert_eq!(seen(&state, "contact.add")[0]["principal_id"], "principal-kai");
     wait(cx, "the field cleared", |cx| note(cx, &shell).is_none());
+    // Trust is automatic: no "Not verified" status on the Contacts page,
+    // and the row tells Kai apart by the short id line.
+    assert_eq!(label_in(cx, handle, "contacts-principal-kai", "contact-safety"), None);
     assert_eq!(
-        label_in(cx, handle, "contacts-principal-kai", "contact-safety").as_deref(),
-        Some(tr("dock.contacts.unverified").as_ref()),
-        "the safety line is a status, never a request to compare"
+        label_in(cx, handle, "contacts-principal-kai", "contact-short-id").as_deref(),
+        Some("kai")
     );
-    assert!(has_label(cx, handle, &tr("dock.contacts.reachable")));
     // A name lookup's kind is only claimed: the mark says so.
     let claimed_person = kind_text(KindClaim::Asserted(PeerKind::Human)).expect("a kind");
     assert_eq!(
@@ -484,13 +485,22 @@ fn a_looked_up_identity_is_provisional_until_a_card_replaces_it_after_confirmati
         adds.iter().filter(|b| b.get("replace_provisional_root").is_some()).count() == 1,
         "only the confirmed card names the root it replaces"
     );
-    wait(cx, "pinned label", |cx| {
-        label_in(cx, handle, "contacts-principal-kai", "contact-root").as_deref()
-            == Some(tr("dock.contacts.root.card").as_ref())
+    // A card's identity is no longer provisional: the row says nothing more.
+    wait(cx, "provisional label gone", |cx| {
+        label_in(cx, handle, "contacts-principal-kai", "contact-root").is_none()
     });
 
-    // Verify compares the number first; then the identity is confirmed.
-    click_in(cx, handle, "contacts-principal-kai", "verify");
+    // Verify compares the number first; then the identity is confirmed. The
+    // Contacts page offers no comparison (trust is automatic); the
+    // conversation's Profile panel opens it.
+    let dock = {
+        let workspace = workspace(cx, &shell);
+        cx.update(|cx| workspace.read(cx).contacts_dock().clone())
+    };
+    cx.update(|cx| {
+        dock.update(cx, |dock, cx| dock.start_verify(ParticipantId::new("principal-kai"), cx))
+    });
+    cx.run_until_parked();
     assert!(exists(cx, handle, "contact-verify-number"));
     assert!(seen(&state, "contact.verify").is_empty(), "opening the comparison changes nothing");
     click(cx, handle, "verify-confirm");

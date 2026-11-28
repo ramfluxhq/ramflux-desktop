@@ -43,6 +43,20 @@ fn objects_dock_lists_transfers_and_pulls(cx: &mut TestAppContext) {
     assert_eq!(body["object_id"], "o-specs");
 }
 
+fn start_verify(
+    cx: &mut TestAppContext,
+    shell: &gpui_kit::Entity<ramflux_desktop_ui::Shell>,
+    id: &str,
+) {
+    let dock = {
+        let workspace = workspace(cx, shell);
+        cx.update(|cx| workspace.read(cx).contacts_dock().clone())
+    };
+    let id = ramflux_desktop_core::ParticipantId::new(id);
+    cx.update(|cx| dock.update(cx, |dock, cx| dock.start_verify(id, cx)));
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn contacts_dock_answers_requests_and_verifies(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s04_safety");
@@ -58,12 +72,16 @@ fn contacts_dock_answers_requests_and_verifies(cx: &mut TestAppContext) {
         bodies(cx, &shell).iter().filter(|(m, _)| m == methods::SAFETY_VERIFY).count()
     };
     let before = verifies(cx);
-    in_window(cx, handle, |window, cx| window.within("contacts-p-mira").click("verify", cx));
+    // The Contacts page offers no comparison (trust is automatic); the
+    // conversation's Profile panel opens it through the dock.
+    start_verify(cx, &shell, "p-mira");
     assert!(exists(cx, handle, "contact-verify-number"), "the number to compare is shown");
     assert_eq!(verifies(cx), before, "opening the comparison verifies nothing");
     in_window(cx, handle, |window, cx| window.click("verify-cancel", cx));
     assert!(!exists(cx, handle, "contact-verify"));
-    in_window(cx, handle, |window, cx| window.within("contacts-p-mira").click("verify", cx));
+    // The Contacts page offers no comparison (trust is automatic); the
+    // conversation's Profile panel opens it through the dock.
+    start_verify(cx, &shell, "p-mira");
     in_window(cx, handle, |window, cx| window.click("verify-confirm", cx));
     assert_eq!(last_body(cx, &shell, methods::SAFETY_VERIFY)["participant_id"], "p-mira");
     advance(cx, 200);

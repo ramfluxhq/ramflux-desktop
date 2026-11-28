@@ -77,9 +77,7 @@ fn sent(world: &World, method: &str) -> Vec<serde_json::Value> {
 }
 
 #[gpui_kit::test]
-fn a_request_shows_its_note_held_messages_and_safety_number_and_is_accepted(
-    cx: &mut TestAppContext,
-) {
+fn a_request_shows_its_note_and_held_messages_and_is_accepted(cx: &mut TestAppContext) {
     let world = open_requests(cx, "ui-request-accept", true);
     let id = world.requests.incoming(ACCOUNT, "principal-new", Some("we met at the meetup"));
     world.requests.hold(&id, "hi, it's me from the meetup");
@@ -90,7 +88,8 @@ fn a_request_shows_its_note_held_messages_and_safety_number_and_is_accepted(
                 .is_some_and(|held| held.contains("hi, it's me from the meetup"))
     });
     assert!(exists_in(cx, world.handle, &row("principal-new"), "request-note"));
-    assert!(exists_in(cx, world.handle, &row("principal-new"), "request-safety"));
+    // Trust is automatic: no safety number on the request.
+    assert!(!exists_in(cx, world.handle, &row("principal-new"), "request-safety"));
     let held = label_in(cx, &world, &row("principal-new"), "request-held").unwrap_or_default();
     assert!(held.contains("hi, it's me from the meetup"), "{held}");
     assert!(exists(cx, world.handle, "contacts-auto-accept"));

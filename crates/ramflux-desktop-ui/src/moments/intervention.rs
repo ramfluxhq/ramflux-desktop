@@ -132,24 +132,18 @@ impl RenderOnce for InterventionBody {
                                     .text_color(cx.theme().foreground)
                                     .child(self.payload.summary.clone()),
                             )
-                            .child(
-                                h_flex()
-                                    .gap(space(2.))
-                                    .text_size(text_caption())
-                                    .child(div().text_color(risk_color).child(i18n::tr_args(
-                                        "moment.intervention.risk",
-                                        &[("risk", &i18n::risk(self.payload.risk))],
-                                    )))
-                                    .when_some(self.grant.as_ref(), |row, grant| {
-                                        row.child(
-                                            div()
-                                                .font_family(cx.theme().mono_font_family.clone())
-                                                .text_color(cx.theme().muted_foreground)
-                                                .text_ltr()
-                                                .child(i18n::bidi::ltr(&grant.scope)),
-                                        )
-                                    }),
-                            ),
+                            // No risk badge (D-7): the request in plain
+                            // words carries the weight; the scope stays.
+                            .when_some(self.grant.as_ref(), |col, grant| {
+                                col.child(
+                                    div()
+                                        .text_size(text_caption())
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_color(cx.theme().muted_foreground)
+                                        .text_ltr()
+                                        .child(i18n::bidi::ltr(&grant.scope)),
+                                )
+                            }),
                     )
                     .child(
                         Button::new("details")
@@ -195,7 +189,7 @@ fn details(grant: Option<&Grant>, risk: Risk) -> impl IntoElement {
 }
 
 /// The host-drawn decision: Deny then Allow in the RF approval controls.
-/// The trusted facts it binds stay visible in the header (risk, scope) and
+/// The trusted facts it binds stay visible in the header (the scope) and
 /// in full in the details disclosure, so the card keeps its height in the
 /// conversation. Allowing a high-risk grant opens the host's confirm strip
 /// first; nothing here authorizes on its own.

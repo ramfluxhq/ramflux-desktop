@@ -211,7 +211,7 @@ fn unblocking_needs_no_confirmation(cx: &mut TestAppContext) {
     assert!(exists(cx, handle, "contacts-p-ivo"));
     // Removing an accepted contact goes through its menu and the confirmation.
     click_in(cx, handle, "contacts-p-ivo", "contact-actions");
-    click_label(cx, handle, &tr("dock.contacts.remove"));
+    click_label(cx, handle, &tr("dock.contacts.remove_contact"));
     assert!(strip_open(cx, &shell));
     tap_confirm(cx, handle);
     assert_eq!(last_body(cx, &shell, methods::CONTACT_REMOVE)["participant_id"], "p-ivo");

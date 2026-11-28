@@ -6,7 +6,7 @@
 //! grant can be revoked with a confirmation), standing approvals (revocable with a
 //! confirmation) and the read-only audit trail.
 
-use crate::style::DesignButton as _;
+use crate::style::{ButtonKind, DesignButton as _};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -84,8 +84,16 @@ fn pending_row(store: &Store, grant: &Grant, sink: &EventSink, cx: &App) -> AnyE
         let scoped =
             sink.scoped(Scope::Context(m.context_id.clone())).scoped(Scope::Moment(m.id.clone()));
         let deny = scoped.clone();
+        // Deny first, the granting action rightmost (D-7).
         h_flex()
             .gap(space(2.))
+            .child(
+                Button::new("deny")
+                    .xsmall()
+                    .design_secondary(cx)
+                    .design_label(tr("moment.intervention.deny"))
+                    .on_click(move |_, window, cx| deny.emit(UiEventKind::DenyPressed, window, cx)),
+            )
             .child(
                 Button::new("approve")
                     .xsmall()
@@ -98,13 +106,6 @@ fn pending_row(store: &Store, grant: &Grant, sink: &EventSink, cx: &App) -> AnyE
                     .on_click(move |_, window, cx| {
                         scoped.emit(UiEventKind::ApprovePressed, window, cx)
                     }),
-            )
-            .child(
-                Button::new("deny")
-                    .xsmall()
-                    .design_secondary(cx)
-                    .design_label(tr("moment.intervention.deny"))
-                    .on_click(move |_, window, cx| deny.emit(UiEventKind::DenyPressed, window, cx)),
             )
     });
     // A failed grant is closed: its failure replaces the decision.
@@ -256,7 +257,8 @@ fn agent_approval_row(
             id,
         ))
         .xsmall()
-        .design_secondary(cx)
+        // Allow is the primary action (it must not read as disabled).
+        .design(if approved { ButtonKind::Primary } else { ButtonKind::Secondary }, cx)
         .design_label(tr(key))
         .on_click(move |_, window, cx| {
             sink.emit(
@@ -301,16 +303,12 @@ fn agent_approval_row(
         .when_some(owner.filter(|_| pending), |row, owner| {
             // Only an agent the owner's roster holds can be allowed; an
             // unknown agent can be denied.
+            // Deny first, Allow rightmost (D-7).
             let known = store.agent_of_approval(approval).is_some();
-            row.children(known.then(|| {
-                decide(true, "dock.approvals.allow", &approval.approval_id, owner.clone())
-            }))
-            .child(decide(
-                false,
-                "dock.approvals.deny",
-                &approval.approval_id,
-                owner.clone(),
-            ))
+            row.child(decide(false, "dock.approvals.deny", &approval.approval_id, owner.clone()))
+                .children(known.then(|| {
+                    decide(true, "dock.approvals.allow", &approval.approval_id, owner.clone())
+                }))
         })
         .into_any_element()
 }

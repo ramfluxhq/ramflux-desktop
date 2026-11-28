@@ -105,14 +105,20 @@ fn lists_show_loading_then_an_explicit_empty_state(cx: &mut TestAppContext) {
     let loading = Some(tr("list.loading").to_string());
     assert_eq!(label(cx, handle, "stack-list-state"), loading);
     assert_eq!(label(cx, handle, "conversation-list-state"), loading);
-    // The contact tools live in the Contacts section.
+    // The contacts are listed once, on the Contacts page.
     click(cx, handle, "nav-contacts");
-    assert_eq!(label(cx, handle, "contacts-list-state"), loading);
+    let state = |key: &str, help: &str| {
+        Some(ramflux_desktop_ui::i18n::sentences(&tr(key), &tr(help)).to_string())
+    };
+    assert_eq!(
+        label(cx, handle, "contacts-state"),
+        state("sections.contacts.loading", "sections.loading_help")
+    );
 
     advance(cx, 500);
     assert_eq!(
-        label(cx, handle, "contacts-list-state"),
-        Some(tr("dock.contacts.empty").to_string())
+        label(cx, handle, "contacts-state"),
+        state("sections.contacts.empty", "sections.contacts.empty_help")
     );
     // The chat lists are in the Messages section.
     click(cx, handle, "nav-messages");

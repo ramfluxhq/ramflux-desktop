@@ -469,26 +469,30 @@ fn decision(ix: usize, grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement 
         .border_1()
         .border_color(cx.theme().warning)
         .rounded(cx.theme().radius)
+        // No risk badge (D-7): the step above says what it does; the scope
+        // stays as the grant's evidence.
         .child(
-            h_flex()
-                .gap(space(2.))
+            div()
                 .text_size(text_caption())
-                .child(div().text_color(card_text(cx.theme().warning, cx)).child(tr_args(
-                    "moment.intervention.risk",
-                    &[("risk", &i18n::risk(grant.risk))],
-                )))
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(cx.theme().muted_foreground)
-                        .text_ltr()
-                        .child(i18n::bidi::ltr(&grant.scope)),
-                ),
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_color(cx.theme().muted_foreground)
+                .text_ltr()
+                .child(i18n::bidi::ltr(&grant.scope)),
         )
         .child(match grant.failure {
             Some(failure) => super::grant_failure::render(failure, cx),
+            // Deny first, the granting action rightmost (D-7).
             None if open => h_flex()
                 .gap(space(2.))
+                .child(
+                    Button::new("step-deny")
+                        .design_secondary(cx)
+                        .small()
+                        .design_label(tr("moment.intervention.deny"))
+                        .on_click(move |_, window, cx| {
+                            deny_sink.emit(UiEventKind::DenyPressed, window, cx)
+                        }),
+                )
                 .child(
                     Button::new("step-approve")
                         .design_primary(cx)
@@ -500,15 +504,6 @@ fn decision(ix: usize, grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement 
                         }))
                         .on_click(move |_, window, cx| {
                             step_sink.emit(UiEventKind::ApprovePressed, window, cx)
-                        }),
-                )
-                .child(
-                    Button::new("step-deny")
-                        .design_secondary(cx)
-                        .small()
-                        .design_label(tr("moment.intervention.deny"))
-                        .on_click(move |_, window, cx| {
-                            deny_sink.emit(UiEventKind::DenyPressed, window, cx)
                         }),
                 )
                 .into_any_element(),

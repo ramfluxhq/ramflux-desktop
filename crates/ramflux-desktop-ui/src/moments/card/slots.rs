@@ -11,7 +11,8 @@
 //!
 //! An approval draws its verified facts only from the host slot's `facts`,
 //! which the SDK stamps from the verified approval row (requester, action,
-//! scope, expiry, risk); never from tree text. Without facts the approval is
+//! scope, expiry); never from tree text. No risk row (D-7): the action and
+//! the author's words carry the weight. Without facts the approval is
 //! not awaiting this account's decision: it shows its outcome line and no
 //! buttons. The card's explanation is shown as the author's words, labelled
 //! as such; the author's task binding is not shown.
@@ -77,7 +78,6 @@ struct Facts {
     action: Option<String>,
     scope: Vec<(String, String)>,
     expires_at: Option<i64>,
-    risk: Option<String>,
 }
 
 impl Facts {
@@ -107,7 +107,6 @@ impl Facts {
             action: text("action"),
             scope,
             expires_at: facts.get("expires_at").and_then(JsonValue::as_i64),
-            risk: text("risk"),
         })
     }
 }
@@ -166,9 +165,6 @@ pub fn approval(view: &View<'_>, node: &CardNode, window: &mut Window, cx: &mut 
         if let Some(at) = facts.expires_at {
             let at = crate::i18n::format::date_time(Timestamp(at.saturating_mul(1000)));
             rows = rows.child(fact_row(tr("moment.card.fact_expires"), at, cx));
-        }
-        if let Some(risk) = &facts.risk {
-            rows = rows.child(fact_row(tr("moment.card.fact_risk"), risk.clone(), cx));
         }
         body = body.child(rows);
     }

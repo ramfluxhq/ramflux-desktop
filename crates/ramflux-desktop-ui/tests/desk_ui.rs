@@ -88,7 +88,12 @@ fn rail_routes_to_existing_features_and_settings_restores_focus(cx: &mut TestApp
         "group projection cannot include direct conversations"
     );
     click(cx, handle, "nav-messages");
-    click(cx, handle, "strangers-entry");
+    // With nobody waiting the Strangers row is hidden; the area is still
+    // a route of its own.
+    assert!(!exists(cx, handle, "strangers-entry"), "no Strangers row at zero");
+    in_window(cx, handle, |window, cx| {
+        workspace.update(cx, |w, cx| w.navigate(WorkspaceRoute::Strangers, window, cx));
+    });
     assert_eq!(
         cx.update(|cx| workspace.read(cx).route()),
         WorkspaceRoute::Strangers,

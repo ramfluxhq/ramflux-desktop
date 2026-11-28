@@ -5,7 +5,10 @@
 //! size (1440×900), one per reviewed design board, in Simplified Chinese
 //! and English, light and dark, with the developer panel closed. UX-FIX-01
 //! round 3 adds an agent's chat row and cards (the "AI" chip and the
-//! "· Agent" sender line) and the confirmation of an agent's tool request.
+//! "· Agent" sender line) and the confirmation of an agent's tool request;
+//! round 4 adds the agents roster while it loads and once loaded, two
+//! contacts with look-alike names told apart by their short id lines, and
+//! a contact row's "…" menu.
 //!
 //! Not part of `cargo test`; run explicitly:
 //!
@@ -295,6 +298,33 @@ mod shots {
         scenario
     }
 
+    /// Two contacts named alike, each flagged as resembling the other.
+    fn look_alikes() -> Vec<DomainEvent> {
+        let a = ParticipantId::new("principal-7Hq2mK9xVbE1");
+        let b = ParticipantId::new("principal-7Hq2nR4yWcF2");
+        [(a.clone(), b.clone()), (b, a)]
+            .into_iter()
+            .map(|(id, other)| {
+                DomainEvent::ParticipantUpserted(ramflux_desktop_core::Participant {
+                    id,
+                    kind: ramflux_desktop_core::ParticipantKind::Human,
+                    display: "Mira Chen".to_owned(),
+                    safety: ramflux_desktop_core::SafetyState::Unverified,
+                    contact: true,
+                    safety_number: None,
+                    link: ramflux_desktop_core::ContactLink::Accepted,
+                    reachable: Some(true),
+                    kind_claim: ramflux_desktop_core::KindClaim::None,
+                    name_warnings: ramflux_desktop_core::NameWarnings {
+                        mixed_script: false,
+                        confusable_with: Some(other),
+                    },
+                    root_source: None,
+                })
+            })
+            .collect()
+    }
+
     pub fn run() {
         let out = std::env::var_os("RAMFLUX_SHOTS_DIR").map_or_else(
             || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("design-align-shots"),
@@ -331,6 +361,14 @@ mod shots {
         run.window(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx));
         // Board 04: the Agents section, the private conversation with Orbit.
         run.route(WorkspaceRoute::Agents);
+        // UX-FIX-01 round 4 (P1-1): the roster still loading while Orbit is
+        // already listed shows no loading line above the list.
+        let loading = run.window(|window, _| window.try_find("agents-roster-loading").is_some());
+        assert!(!loading, "no loading line above a listed agent");
+        run.shot(
+            "r4_agents_roster_loading",
+            &["agent-roster", "agents-roster-groups", "agent-p-orbit"],
+        );
         run.window(|window, cx| window.click("agent-p-orbit", cx));
         // The board's task request: help line, "Ask Orbit", the placeholder.
         run.window(|window, cx| window.click("composer-mode", cx));
@@ -389,12 +427,35 @@ mod shots {
             }),
         );
         run.window(|window, cx| window.click("rail-approvals", cx));
+        // UX-FIX-01 round 4 (P1-1): the roster once the daemon listed it.
+        run.route(WorkspaceRoute::Agents);
+        run.shot("r4_agents_roster_loaded", &["agent-roster", "agents-group-agent-orbit"]);
         // Board 03 / C05: groups.
         run.route(WorkspaceRoute::Groups);
         run.shot("03_groups", &["groups-search-input"]);
-        // Board 07: contacts (people, strangers card, table).
+        // Board 07: contacts (people, strangers card, table). Two contacts
+        // share a name: their short id lines tell them apart.
+        run.inject(look_alikes());
         run.route(WorkspaceRoute::Contacts);
-        run.shot("07_contacts", &["contacts-people", "contacts-strangers-table", "contacts-table"]);
+        run.shot(
+            "07_contacts",
+            &[
+                "contacts-people",
+                "contacts-strangers-table",
+                "contacts-request-guzhou@node.example.org",
+                "contacts-table",
+                "contacts-principal-7Hq2mK9xVbE1",
+                "contacts-principal-7Hq2nR4yWcF2",
+            ],
+        );
+        // UX-FIX-01 round 4: a contact row's "…" menu (Block, Remove contact).
+        run.shot_with(
+            "r4_contacts_row_menu",
+            &["contacts-principal-7Hq2mK9xVbE1"],
+            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
+                window.within("contacts-principal-7Hq2mK9xVbE1").click("contact-actions", cx);
+            }),
+        );
         // Board F17 / I26: strangers, one request chosen.
         run.route(WorkspaceRoute::Strangers);
         let workspace = run.cx.update(|cx| run.shell.read(cx).workspace().clone());
@@ -428,6 +489,11 @@ mod shots {
         nodes.settings(SettingsSection::Nodes);
         nodes.shot("g09_settings_nodes", &["settings-header"]);
         nodes.close_settings();
+        // UX-FIX-01 round 4 (P1-1): with no agent listed yet, the roster's
+        // loading line is the only content.
+        nodes.route(WorkspaceRoute::Agents);
+        nodes.shot("r4_agents_roster_loading_empty", &["agent-roster", "agents-roster-loading"]);
+        nodes.route(WorkspaceRoute::Messages);
         // Board B01: the identity popover, two accounts (Current / Switch).
         nodes.shot_with(
             "b01_account_menu",

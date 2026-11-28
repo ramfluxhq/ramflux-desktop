@@ -338,6 +338,14 @@ impl Workspace {
                     ContactsDirectoryEvent::Groups => {
                         this.navigate(WorkspaceRoute::Groups, window, cx)
                     }
+                    ContactsDirectoryEvent::Message(participant) => {
+                        // From the Contacts section the chat takes the window.
+                        this.route = WorkspaceRoute::Messages;
+                        this.stack.update(cx, |stack, cx| {
+                            stack.set_filter(context_stack::ListFilter::Messages, cx)
+                        });
+                        this.open_conversation_with(participant.clone(), window, cx);
+                    }
                 },
             ),
             cx.subscribe_in(

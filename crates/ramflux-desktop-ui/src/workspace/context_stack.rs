@@ -608,7 +608,8 @@ impl Render for ContextStack {
                 )
             })
             // The strangers entry belongs to the message list only (boards 02, E01).
-            .when(self.filter == ListFilter::Messages, |pane| {
+            // Shown only while someone waits for an answer.
+            .when(self.filter == ListFilter::Messages && request_count > 0, |pane| {
                 pane.child({
                     let mut row = Row::new(
                         tr("navigation.strangers"),

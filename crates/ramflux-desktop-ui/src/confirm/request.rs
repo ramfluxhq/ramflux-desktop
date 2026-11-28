@@ -155,6 +155,19 @@ impl ConfirmRequest {
     }
 }
 
+/// How much of the agent's preview the strip shows (one line).
+const PREVIEW_SHOWN: usize = 160;
+
+/// `text` cut to `max` characters, with an ellipsis when cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
 fn display_name(store: &Store, id: &ParticipantId) -> String {
     store.participant(id).map_or_else(|| id.short(), |p| p.display.clone())
 }
@@ -291,8 +304,9 @@ fn describe_kind(
             (tr_args("confirm.contact.clear_floors", &[("count", &count)]), None, Risk::High)
         }
         // Allowing an agent's request grants it authority: the confirmation
-        // names the agent (from the owner's roster) and the tool, as the
-        // agent's own words.
+        // names the agent (from the owner's roster) and says what will
+        // happen, in the agent's own words, marked as such. The tool id is
+        // not a consequence: it stays in the Approvals panel.
         IntentKind::AgentApprovalDecide { approval_id, approved: true, .. } => {
             let approval = store.agent_approvals().iter().find(|a| a.approval_id == *approval_id);
             let agent = approval
@@ -300,10 +314,17 @@ fn describe_kind(
                 .map(|record| record.persona.name.trim().to_owned())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| tr("dock.approvals.agent_unknown").to_string());
-            let tool = approval
-                .filter(|a| !a.tool.is_empty())
-                .map(|a| tr_args("dock.approvals.agent_tool", &[("tool", a.tool.as_str())]));
-            (tr_args("confirm.agent_approval", &[("agent", &agent)]), tool, Risk::High)
+            let preview = approval
+                .map(|a| ramflux_desktop_navigation::row::list_text(&a.preview))
+                .filter(|preview| !preview.trim().is_empty());
+            let summary = match preview {
+                Some(preview) => tr_args(
+                    "confirm.agent_approval_preview",
+                    &[("agent", &agent), ("preview", &clip(&preview, PREVIEW_SHOWN))],
+                ),
+                None => tr_args("confirm.agent_approval", &[("agent", &agent)]),
+            };
+            (summary, None, Risk::High)
         }
         // An install runs a program from this computer's search path: the
         // confirmation names the file that would run.
