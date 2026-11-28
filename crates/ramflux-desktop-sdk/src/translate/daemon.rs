@@ -236,7 +236,12 @@ impl Translator {
                 } else {
                     LockState::Locked
                 };
-            if let Some(label) = field(detail, "label") {
+            // The account's own display name names it (core falls back to
+            // the label itself); the bare label only when no name is listed.
+            if let Some(label) = field(detail, "display_name")
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| field(detail, "label"))
+            {
                 account.label = label;
             }
             if let Some(kind) = account_kind(detail) {

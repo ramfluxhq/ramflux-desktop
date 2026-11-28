@@ -242,20 +242,15 @@ pub fn username_refusal(code: &str, retry_after_ms: Option<u64>) -> SharedString
 
 /// A backend reason or message: translated when it is a locale key
 /// (`backend.*`) or a typed code the desktop knows. Any other text (a daemon
-/// or transport message) is never shown as written: it goes to the app log
-/// and the user reads the generic sentence. A key may be followed by one
-/// space and a JSON object of string arguments, substituted into the
-/// translation (`backend.failure.partial {"done":"1","total":"2",…}`).
+/// or transport message) is never shown as written: the user reads the
+/// generic sentence. This runs while views render, so it logs nothing; the
+/// text went to the app log once, where the failure entered the store
+/// ([`log_unmapped`]). A key may be followed by one space and a JSON object
+/// of string arguments, substituted into the translation
+/// (`backend.failure.partial {"done":"1","total":"2",…}`).
 pub fn backend_text(text: &str) -> SharedString {
     if !text.starts_with("backend.") {
-        return known_code(text).unwrap_or_else(|| {
-            if !text.is_empty() {
-                ramflux_desktop_sdk::local::app_log::warn(&format!(
-                    "unmapped failure text: {text}"
-                ));
-            }
-            tr("backend.failure.generic")
-        });
+        return known_code(text).unwrap_or_else(|| tr("backend.failure.generic"));
     }
     let Some((key, args)) = text.split_once(' ') else { return tr(text) };
     let Ok(serde_json::Value::Object(args)) = serde_json::from_str::<serde_json::Value>(args)
@@ -282,6 +277,38 @@ pub fn backend_text(text: &str) -> SharedString {
 /// The sentence for a typed failure code the desktop knows, or `None`.
 /// A code may carry its message after a colon (`code: message`): only the
 /// code is read.
+/// How many distinct unmapped texts [`log_unmapped`] remembers before it
+/// starts afresh.
+const LOGGED_TEXTS: usize = 256;
+
+/// Writes a failure text that [`backend_text`] shows as the generic sentence
+/// to the app log, once per distinct text: called where a failure enters the
+/// store, never from a render path. Only a hash of each logged text is kept.
+pub fn log_unmapped(text: &str) {
+    use std::hash::{Hash as _, Hasher as _};
+    if text.is_empty() || text.starts_with("backend.") || known_code(text).is_some() {
+        return;
+    }
+    // The store is applied on the UI thread: no lock is needed.
+    thread_local! {
+        static LOGGED: std::cell::RefCell<std::collections::HashSet<u64>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let digest = hasher.finish();
+    let first = LOGGED.with(|logged| {
+        let mut seen = logged.borrow_mut();
+        if seen.len() >= LOGGED_TEXTS {
+            seen.clear();
+        }
+        seen.insert(digest)
+    });
+    if first {
+        ramflux_desktop_sdk::local::app_log::warn(&format!("unmapped failure text: {text}"));
+    }
+}
+
 fn known_code(text: &str) -> Option<SharedString> {
     let code = text.split_once(':').map_or(text, |(code, _)| code).trim();
     match code {

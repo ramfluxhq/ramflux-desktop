@@ -300,6 +300,9 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 timeout_ms: *timeout_ms,
             }
         }
+        UiEventKind::AppLockNowPressed { account_id } => {
+            IntentKind::LockAppNow { account_id: account_id.clone() }
+        }
         UiEventKind::RevokeDevicePressed { device_id } => {
             IntentKind::RevokeDevice { device_id: device_id.clone() }
         }

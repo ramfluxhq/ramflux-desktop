@@ -369,6 +369,11 @@ pub enum UiEventKind {
         /// Timeout in milliseconds.
         timeout_ms: u64,
     },
+    /// "Lock now" pressed in the app lock section.
+    AppLockNowPressed {
+        /// Account.
+        account_id: AccountId,
+    },
     /// Revoke pressed on a device.
     RevokeDevicePressed {
         /// Device.

@@ -51,6 +51,7 @@ use crate::root::{ConfirmHost, IntentRoot};
 use crate::route::{EntryStep, Page, page_for};
 use crate::settings::backup::BackupPanel;
 
+pub(crate) use account_step::display_name;
 pub use ceremony::{CeremonyEvent, CeremonyPanel, Held, Pending};
 pub use daemon_step::failure_text as daemon_failure_text;
 pub use node_card::NodeCard;
@@ -130,6 +131,8 @@ pub struct EntryPage {
     lock_notice: Option<remove::LockNotice>,
     /// The node step's "Technical details" disclosure is open.
     node_details: bool,
+    /// The daemon step's "Technical details" disclosure is open.
+    daemon_details: bool,
     /// The operator key field under the node's technical details is open.
     node_operator: bool,
     /// A card of a node whose key changed was cancelled: it stays hidden
@@ -139,6 +142,11 @@ pub struct EntryPage {
     node_looked_up: Option<String>,
     /// The name of an account just removed from this device.
     removed_notice: Option<gpui_kit::SharedString>,
+    /// The held account the user picked on the account picker; its lock
+    /// page is shown until the user goes back to the picker.
+    lock_choice: Option<AccountId>,
+    /// The user asked to add another account from the picker.
+    adding_account: bool,
     node: Option<NodeId>,
     review_nodes: bool,
     submitted: Option<AccountId>,
@@ -234,6 +242,7 @@ impl EntryPage {
                     cx.notify();
                 }
                 this.sync_session_wait(cx);
+                this.sync_picker(cx);
                 this.sync_lock_mark(cx);
                 this.sync_remove(cx);
             }),
@@ -282,7 +291,10 @@ impl EntryPage {
             remove_focus: cx.focus_handle(),
             lock_notice: None,
             removed_notice: None,
+            lock_choice: None,
+            adding_account: false,
             node_details: false,
+            daemon_details: false,
             node_operator: false,
             changed_dismissed: false,
             node_looked_up: None,

@@ -89,12 +89,14 @@ fn entry_offers_only_the_full_restore(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_lock_shows_the_lock_page_and_unlock_sends_the_secret(cx: &mut TestAppContext) {
+fn an_account_lock_shows_the_lock_page_and_unlock_sends_the_secret(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s09_multi_account_day");
     advance(cx, 1_000);
     assert_eq!(page(cx, &shell), Page::Workspace);
     settings(cx, handle, &shell, SettingsSection::Account);
-    click(cx, handle, "settings-lock");
+    // Settings offers no session lock beside the app lock (one lock concept).
+    assert!(!exists(cx, handle, "settings-lock"));
+    lock_active_account(cx, handle, &shell);
     assert!(last_body(cx, &shell, methods::ACCOUNT_LOCK)["account_id"].is_string());
     advance(cx, 100);
     assert_eq!(page(cx, &shell), Page::Lock, "locking shows the lock page, not the entry steps");
@@ -170,18 +172,18 @@ fn settings_rotate_passphrase_and_export_diagnostics(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s09_multi_account_day");
     advance(cx, 1_000);
     settings(cx, handle, &shell, SettingsSection::Account);
-    type_into(cx, handle, "rotate-current", "old words here");
-    type_into(cx, handle, "rotate-next", "new words here");
-    type_into(cx, handle, "rotate-repeat", "new words here");
+    type_into(cx, handle, "rotate-current", "135792");
+    type_into(cx, handle, "rotate-next", "864213");
+    type_into(cx, handle, "rotate-repeat", "864213");
     click(cx, handle, "settings-rotate");
     let body = last_body(cx, &shell, methods::ACCOUNT_ROTATE_PASSPHRASE);
     assert_eq!(body["account_id"], "a-personal");
-    assert!(!body.to_string().contains("words"));
+    assert!(!body.to_string().contains("864213") && !body.to_string().contains("135792"));
     let page = cx.update(|cx| shell.read(cx).settings().clone());
     let cleared =
         cx.update(|cx| page.read(cx).rotate_inputs().iter().all(|i| i.read(cx).value().is_empty()));
     assert!(cleared, "both passphrases leave their inputs");
-    assert!(!inspector_text(cx, &shell).contains("words"));
+    assert!(!inspector_text(cx, &shell).contains("864213"));
 
     settings(cx, handle, &shell, SettingsSection::Diagnostics);
     assert!(exists(cx, handle, "diagnostics-preview"));

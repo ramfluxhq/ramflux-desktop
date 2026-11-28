@@ -341,6 +341,12 @@ fn map(
             "account.app_lock.configure",
             json!({ "enabled": body["enabled"], "timeout_ms": body["timeout_ms"] }),
         )),
+        methods::APP_LOCK_LOCK => call(BusRequest::new(
+            Some(text(body, "account_id")),
+            "account",
+            "account.app_lock.lock",
+            json!({}),
+        )),
         methods::APP_LOCK_LIFECYCLE => call(BusRequest::new(
             Some(text(body, "account_id")),
             "account",

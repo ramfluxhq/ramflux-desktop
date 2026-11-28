@@ -185,6 +185,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::ExportDiagnostics { .. } => "ExportDiagnostics",
         IntentKind::AnswerAppLockCode { .. } => "AnswerAppLockCode",
         IntentKind::ConfigureAppLock { .. } => "ConfigureAppLock",
+        IntentKind::LockAppNow { .. } => "LockAppNow",
         IntentKind::AppLockLifecycle { .. } => "AppLockLifecycle",
         IntentKind::StartCall { .. } => "StartCall",
         IntentKind::AnswerContactRequest { .. } => "AnswerContactRequest",
@@ -226,7 +227,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 98;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 99;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -282,6 +283,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::NodeActionPressed { .. } => "NodeActionPressed",
         UiEventKind::LockPressed { .. } => "LockPressed",
         UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
+        UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",
         UiEventKind::DeviceSyncRequested { .. } => "DeviceSyncRequested",
         UiEventKind::DiagnosticsExportRequested { .. } => "DiagnosticsExportRequested",
@@ -295,7 +297,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::CallHangUpPressed { .. } => "CallHangUpPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 63;
+const UI_EVENT_KIND_VARIANTS: usize = 64;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     vec![
@@ -1070,6 +1072,7 @@ fn all_intent_kinds() -> Vec<IntentKind> {
             enabled: true,
             timeout_ms: 60_000,
         },
+        IntentKind::LockAppNow { account_id: AccountId::new("a-1") },
         IntentKind::AppLockLifecycle {
             account_id: AccountId::new("a-1"),
             phase: AppLockPhase::Background,
@@ -1245,6 +1248,7 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             enabled: false,
             timeout_ms: 0,
         },
+        UiEventKind::AppLockNowPressed { account_id: AccountId::new("a-1") },
         UiEventKind::RevokeDevicePressed { device_id: DeviceId::new("dev-2") },
         UiEventKind::DeviceSyncRequested {
             direction: SyncDirection::Export,

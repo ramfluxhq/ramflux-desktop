@@ -171,12 +171,12 @@ impl AgentsPanel {
                             .id("agent-runtime-model")
                             .aria_label(tr("agent_wizard.model")),
                     )
-                    .child(
+                    .child(crate::secret_field::no_copy(
                         Input::new(&self.runtime_inputs.key)
                             .id("agent-runtime-key")
                             .aria_label(tr("agents.runtime.key"))
                             .mask_toggle(),
-                    )
+                    ))
                     .child(
                         Button::new("agent-runtime-install")
                             .small()

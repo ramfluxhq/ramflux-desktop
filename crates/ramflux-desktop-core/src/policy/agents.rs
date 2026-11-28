@@ -156,10 +156,13 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                     None => return Err(IntentError::AgentApprovalOwner(approval_id.clone())),
                 }
                 let decision = if *approved { "approved" } else { "denied" };
-                Ok(Decision::Call(
-                    methods::AGENT_APPROVAL_DECIDE,
-                    json!({ "approval_id": approval_id, "decision": decision }),
-                ))
+                let body = json!({ "approval_id": approval_id, "decision": decision });
+                // Allowing grants the agent authority: it is confirmed first
+                // (the confirmation opens on Cancel). Denying is one click.
+                if *approved && !p.human_confirmed {
+                    return Ok(Decision::Confirm(methods::AGENT_APPROVAL_DECIDE));
+                }
+                Ok(Decision::Call(methods::AGENT_APPROVAL_DECIDE, body))
             })
         }
         IntentKind::AgentRuntime { action, provider, model, key, nonce, confirmed_path } => {

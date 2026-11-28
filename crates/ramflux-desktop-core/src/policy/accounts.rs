@@ -163,6 +163,10 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
+        IntentKind::LockAppNow { account_id } => p.human_only("lock the app").and_then(|()| {
+            account(p, account_id)?;
+            Ok(Decision::Call(methods::APP_LOCK_LOCK, json!({ "account_id": account_id })))
+        }),
         IntentKind::AppLockLifecycle { account_id, phase } => {
             account(p, account_id).map(|()| {
                 let state = match phase {

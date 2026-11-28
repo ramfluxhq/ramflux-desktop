@@ -273,6 +273,7 @@ fn runs_on_daemon(kind: &IntentKind) -> bool {
         || matches!(
             kind,
             IntentKind::ConfigureAppLock { .. }
+                | IntentKind::LockAppNow { .. }
                 | IntentKind::AnswerAppLockCode { .. }
                 | IntentKind::AppLockLifecycle { .. }
                 | IntentKind::Unlock { .. }

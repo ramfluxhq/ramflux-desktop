@@ -27,6 +27,9 @@ pub struct ConfirmRequest {
     /// Confirming grants authority (an approval, a role or member change, a
     /// program install, trust in a node): the strip opens on Cancel.
     grants_authority: bool,
+    /// Confirming cannot be undone and takes something away (delete, leave,
+    /// remove, revoke, block, a node's new key): the red confirm button.
+    destructive: bool,
     /// The label of the confirming button when it is not the plain one.
     accept: Option<SharedString>,
 }
@@ -55,14 +58,30 @@ impl ConfirmRequest {
                 | IntentKind::SurfaceAction { .. }
                 | IntentKind::Governance { .. }
                 | IntentKind::ConfirmNode { .. }
+                | IntentKind::AgentApprovalDecide { approved: true, .. }
                 | IntentKind::AgentRuntime { action: AgentRuntimeAction::Install, .. }
         );
+        // An affirmative grant is never red; taking away is, and so is
+        // trusting a node's changed key or removing a member.
+        let destructive = match &intent.kind {
+            IntentKind::ConfirmNode { node_id, .. } => {
+                store.node(node_id).is_some_and(|n| n.key_changed)
+            }
+            IntentKind::Governance { op, .. } => {
+                matches!(op, GovernanceOp::Kick { .. } | GovernanceOp::RemoveMember { .. })
+            }
+            _ if grants_authority => false,
+            _ => risk.requires_confirmation(),
+        };
         // A node whose key changed is trusted with its new key, said so.
         let accept = match &intent.kind {
             IntentKind::ConfirmNode { node_id, .. }
                 if store.node(node_id).is_some_and(|n| n.key_changed) =>
             {
                 Some(tr("node.trust_new_key"))
+            }
+            IntentKind::AgentApprovalDecide { approved: true, .. } => {
+                Some(tr("dock.approvals.allow"))
             }
             _ => None,
         };
@@ -74,6 +93,7 @@ impl ConfirmRequest {
             runtime_path,
             confirmable,
             grants_authority,
+            destructive,
             accept,
         }
     }
@@ -104,10 +124,12 @@ impl ConfirmRequest {
         self.risk
     }
 
-    /// Whether the request is destructive (high or critical risk): its
-    /// strip opens with the focus on Cancel, never on Confirm.
+    /// Whether the request is destructive (it takes something away, or
+    /// trusts a changed key): its confirm button is red and its strip opens
+    /// with the focus on Cancel, never on Confirm. A grant of authority is
+    /// not destructive, though it opens on Cancel too.
     pub fn is_destructive(&self) -> bool {
-        self.risk.requires_confirmation()
+        self.destructive
     }
 
     /// The label of the confirming button: "Confirm" unless the request names
@@ -267,6 +289,21 @@ fn describe_kind(
         IntentKind::ClearRequestFloors => {
             let count = store.request_floors().map_or(0, |f| f.clearable).to_string();
             (tr_args("confirm.contact.clear_floors", &[("count", &count)]), None, Risk::High)
+        }
+        // Allowing an agent's request grants it authority: the confirmation
+        // names the agent (from the owner's roster) and the tool, as the
+        // agent's own words.
+        IntentKind::AgentApprovalDecide { approval_id, approved: true, .. } => {
+            let approval = store.agent_approvals().iter().find(|a| a.approval_id == *approval_id);
+            let agent = approval
+                .and_then(|a| store.agent_of_approval(a))
+                .map(|record| record.persona.name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| tr("dock.approvals.agent_unknown").to_string());
+            let tool = approval
+                .filter(|a| !a.tool.is_empty())
+                .map(|a| tr_args("dock.approvals.agent_tool", &[("tool", a.tool.as_str())]));
+            (tr_args("confirm.agent_approval", &[("agent", &agent)]), tool, Risk::High)
         }
         // An install runs a program from this computer's search path: the
         // confirmation names the file that would run.

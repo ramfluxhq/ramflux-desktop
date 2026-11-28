@@ -432,6 +432,7 @@ async fn schema_gate_table_per_generation_and_support() {
 /// completeness test below.
 const INVENTORY: &[(&str, bool)] = &[
     ("account.app_lock.configure", false),
+    ("account.app_lock.lock", false),
     ("account.app_lock.lifecycle", false),
     ("account.app_lock.state", false),
     ("account.backup.cancel", false),

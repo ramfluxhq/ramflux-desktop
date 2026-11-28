@@ -218,6 +218,49 @@ fn confirming_a_tofu_node_needs_confirmation_and_is_human_only() {
     let by_agent =
         Intent::agent(ParticipantId::new("p-agent"), confirm("n-tofu", PinSource::Manual));
     assert!(matches!(decide(&store, by_agent), Err(IntentError::AgentForbidden(_))));
+
+    // Lead decision 10.8. A first-use pin sends the key the user was shown.
+    assert_eq!(body["public_key"], "key-aa");
+    let mut feed = Feed::new();
+    let changed = Node { key_changed: true, ..node("n-changed", PinSource::Manual, false) };
+    let http = Node {
+        discovery_url: Some("HTTP://node.example.test".to_owned()),
+        ..node("n-http", PinSource::Manual, false)
+    };
+    feed.ok(1, DomainEvent::NodeUpserted(changed));
+    feed.ok(1, DomainEvent::NodeUpserted(http));
+    let nodes = feed.store;
+    let with_key = |id: &str, key: Option<&str>| IntentKind::ConfirmNode {
+        node_id: NodeId::new(id),
+        pin_source: PinSource::Operator,
+        operator_key: key.map(str::to_owned),
+    };
+    let refused = |kind| decide(&nodes, tapped(Intent::human(kind))).err();
+    // A changed key has no first-use way on, even confirmed.
+    assert_eq!(
+        refused(confirm("n-changed", PinSource::Manual)),
+        Some(IntentError::PinMismatch(NodeId::new("n-changed")))
+    );
+    // Only an operator key equal to the discovered one: a wrong, blank or
+    // missing key is refused.
+    for key in [Some("key-bb"), Some("  "), None] {
+        assert_eq!(
+            refused(with_key("n-changed", key)),
+            Some(IntentError::OperatorKeyMismatch(NodeId::new("n-changed"))),
+            "{key:?}"
+        );
+    }
+    let pinned = decide(&nodes, tapped(Intent::human(with_key("n-changed", Some(" key-aa ")))))
+        .expect("the operator key matches");
+    let pinned = pinned.body().expect("body");
+    assert_eq!(pinned["pin_source"], "Operator");
+    assert_eq!(pinned["operator_key"], "key-aa", "the key is compared and sent trimmed");
+    // Plain http is refused on first use, allowed with the operator key.
+    assert_eq!(
+        refused(confirm("n-http", PinSource::Manual)),
+        Some(IntentError::HttpNeedsOperatorKey(NodeId::new("n-http")))
+    );
+    assert!(refused(with_key("n-http", Some("key-aa"))).is_none());
 }
 
 #[test]

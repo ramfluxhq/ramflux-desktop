@@ -23,7 +23,7 @@ use ramflux_desktop_core::{
     CeremonyAccount, CeremonyFailure, Networking, PHRASE_WORDS, RecoveryCeremony, RecoveryPhase,
     check_phrase,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_body, text_secondary, text_subheading};
 
 use super::{RecoveryPanel, RecoveryPending, Screen};
@@ -43,14 +43,11 @@ fn failure_key(failure: CeremonyFailure) -> &'static str {
 }
 
 impl RecoveryPanel {
-    /// The account's name as the page lists it (its id when unknown).
+    /// The account's name as the page lists it ("Account" when unknown,
+    /// never its id).
     fn name(&self, cx: &App) -> String {
         let Some(id) = &self.account else { return String::new() };
-        self.store
-            .read(cx)
-            .entry_store()
-            .account(id)
-            .map_or_else(|| id.to_string(), |account| account.label.clone())
+        crate::entry::display_name(self.store.read(cx).entry_store().account(id)).to_string()
     }
 
     fn heading(&self, text: SharedString, window: &Window, cx: &App) -> AnyElement {
@@ -125,17 +122,14 @@ impl RecoveryPanel {
                 )
             }))
             .child(
-                h_flex()
-                    .gap(space(2.))
-                    .child(
-                        Button::new("recovery-continue")
-                            .design_primary(cx)
-                            .design_label(tr("recovery.continue"))
-                            .loading(waiting)
-                            .design_disabled(self.pending.is_some() || self.abandon.is_some(), cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
-                    )
-                    .child(self.cancel_button(cx)),
+                h_flex().justify_row_end().gap(space(2.)).child(self.cancel_button(cx)).child(
+                    Button::new("recovery-continue")
+                        .design_primary(cx)
+                        .design_label(tr("recovery.continue"))
+                        .loading(waiting)
+                        .design_disabled(self.pending.is_some() || self.abandon.is_some(), cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                ),
             )
             .into_any_element()
     }
@@ -207,9 +201,9 @@ impl RecoveryPanel {
         let field = |label: &'static str, input: &gpui_kit::Entity<_>, id: &'static str, masked| {
             let input = Input::new(input).id(id).aria_label(tr(label));
             v_flex().gap(space(1.)).child(muted(tr(label), cx)).child(if masked {
-                input.mask_toggle()
+                crate::secret_field::no_copy(input.mask_toggle())
             } else {
-                input
+                div().w_full().child(input)
             })
         };
         v_flex()
@@ -217,12 +211,6 @@ impl RecoveryPanel {
             .test_support()
             .gap(space(3.))
             .child(self.heading(tr("recovery.check.title"), window, cx))
-            .child(announced(
-                "recovery-fingerprint-help",
-                Role::Status,
-                tr("recovery.fingerprint.help"),
-                muted(tr("recovery.fingerprint.help"), cx),
-            ))
             .child(announced(
                 "recovery-anchor",
                 Role::Status,
@@ -255,16 +243,13 @@ impl RecoveryPanel {
             .child(muted(tr("recovery.passphrase.help"), cx))
             .child(self.countdown(record, cx))
             .child(
-                h_flex()
-                    .gap(space(2.))
-                    .child(
-                        Button::new("recovery-submit")
-                            .design_primary(cx)
-                            .design_label(tr("recovery.submit"))
-                            .design_disabled(!self.can_recover(cx), cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.recover(window, cx))),
-                    )
-                    .child(self.cancel_button(cx)),
+                h_flex().justify_row_end().gap(space(2.)).child(self.cancel_button(cx)).child(
+                    Button::new("recovery-submit")
+                        .design_primary(cx)
+                        .design_label(tr("recovery.submit"))
+                        .design_disabled(!self.can_recover(cx), cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.recover(window, cx))),
+                ),
             )
             .into_any_element()
     }
@@ -375,7 +360,14 @@ impl RecoveryPanel {
             ))
             .child(
                 h_flex()
+                    .justify_row_end()
                     .gap(space(2.))
+                    .child(
+                        Button::new("recovery-close")
+                            .design_secondary(cx)
+                            .design_label(tr("recovery.close"))
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    )
                     .child(
                         Button::new("recovery-restart")
                             .design_primary(cx)
@@ -383,12 +375,6 @@ impl RecoveryPanel {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.start_over(window, cx)),
                             ),
-                    )
-                    .child(
-                        Button::new("recovery-close")
-                            .design_secondary(cx)
-                            .design_label(tr("recovery.close"))
-                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     ),
             )
             .into_any_element()

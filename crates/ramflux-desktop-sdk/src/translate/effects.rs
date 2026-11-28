@@ -138,7 +138,7 @@ impl Translator {
                 self.accounts.remove(&id);
                 vec![DomainEvent::AccountRemoved { account_id: id }]
             }
-            methods::APP_LOCK_STATE | methods::APP_LOCK_CONFIGURE => {
+            methods::APP_LOCK_STATE | methods::APP_LOCK_CONFIGURE | methods::APP_LOCK_LOCK => {
                 self.app_lock_answer(&AccountId::new(text(body, "account_id")), answer)
             }
             methods::APP_LOCK_LIFECYCLE => {

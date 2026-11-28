@@ -410,6 +410,11 @@ impl Shell {
             {
                 page = Page::Entry(EntryStep::Account);
             }
+            // "Add another account" on the picker of held accounts: the
+            // account step's create and restore paths.
+            if account_lock && entry.adds_account() {
+                page = Page::Entry(EntryStep::Account);
+            }
             if entry.restore_session_lost(cx) {
                 page = Page::Entry(EntryStep::Daemon);
             }

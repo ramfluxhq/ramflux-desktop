@@ -6,7 +6,6 @@
 
 use ramflux_desktop_core::{LockState, SourceStatus};
 use ramflux_desktop_ui::route::Page;
-use ramflux_desktop_ui::settings::SettingsSection;
 
 use super::{Demo, probe};
 use crate::rehearsal::daemon::DemoDaemon;
@@ -20,8 +19,7 @@ pub fn lock_and_restart<H: Host, D: DemoDaemon>(
 ) -> Result<(), String> {
     let limit = demo.config.limits.answer;
     let desk = demo.sides[0].desk()?;
-    desk.open_settings(demo.host, SettingsSection::Account);
-    desk.click(demo.host, None, "settings-lock")?;
+    desk.lock_account(demo.host)?;
     demo.wait(0, limit, "the lock page after lock", |desk, host| {
         desk.page(host) == Page::Lock
             && desk.store(host, |s| {

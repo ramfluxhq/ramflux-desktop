@@ -242,8 +242,11 @@ impl CeremonyPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = i18n::localized_input("ceremony.name.placeholder", window, cx, |input| input);
+        // The words are secret: masked until the field's own Show toggle.
         let word = |window: &mut Window, cx: &mut App| {
-            i18n::localized_input("ceremony.confirm.placeholder", window, cx, |input| input)
+            i18n::localized_input("ceremony.confirm.placeholder", window, cx, |input| {
+                input.masked(true)
+            })
         };
         let words = [word(window, cx), word(window, cx), word(window, cx)];
         let secret = |key: &'static str, window: &mut Window, cx: &mut App| {
@@ -861,15 +864,12 @@ impl Drop for CeremonyPanel {
     }
 }
 
-/// What a typed word says, for the hint under its input.
+/// What a typed word says, for the hint under its input. A hint never names
+/// the word (typed, resolved or suggested): the field is secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Hint {
-    /// Nothing typed.
+    /// Nothing to say: nothing typed, a word, or the start of one.
     Nothing,
-    /// The word it stands for.
-    Reads(&'static str),
-    /// Candidates to pick from while it is being typed.
-    Suggest(Vec<&'static str>),
     /// Not a recovery word.
     Unknown,
     /// More than one word.
@@ -880,12 +880,10 @@ impl Hint {
     /// The hint for what is typed.
     pub(crate) fn of(typed: &str) -> Self {
         match resolve_word(typed) {
-            WordInput::Empty => Self::Nothing,
-            WordInput::Word(word) | WordInput::Prefix(word) => Self::Reads(word),
-            WordInput::Incomplete => {
-                let candidates = ramflux_desktop_core::suggestions(typed);
-                if candidates.is_empty() { Self::Nothing } else { Self::Suggest(candidates) }
-            }
+            WordInput::Empty
+            | WordInput::Word(_)
+            | WordInput::Prefix(_)
+            | WordInput::Incomplete => Self::Nothing,
             WordInput::Unknown => Self::Unknown,
             WordInput::NotOneWord => Self::NotOneWord,
         }

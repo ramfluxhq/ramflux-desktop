@@ -28,8 +28,9 @@ fn field(label: SharedString, body: impl IntoElement, cx: &App) -> AnyElement {
     crate::settings::presentation::field(label, body, cx)
 }
 
-fn masked(input: &Entity<InputState>, id: &'static str, label: SharedString) -> Input {
-    Input::new(input).id(id).aria_label(label).mask_toggle()
+/// A secret field: masked with its Show toggle, and never copied out.
+fn masked(input: &Entity<InputState>, id: &'static str, label: SharedString) -> gpui_kit::Div {
+    crate::secret_field::no_copy(Input::new(input).id(id).aria_label(label).mask_toggle())
 }
 
 /// A chosen path, or a muted note that none is chosen yet.

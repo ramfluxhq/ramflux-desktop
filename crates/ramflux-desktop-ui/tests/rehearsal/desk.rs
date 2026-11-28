@@ -361,6 +361,29 @@ impl Desk {
         Ok("dialog result handed to the composer (offscreen: no dialog to answer)")
     }
 
+    /// Locks the active account with `account.lock`, as `rf account lock`
+    /// or a restart does (Settings offers only the app lock's Lock now).
+    pub fn lock_account(&self, host: &mut impl Host) -> Result<(), String> {
+        let (root, store) = host
+            .app(|cx| (self.shell.read(cx).root().clone(), self.shell.read(cx).store().clone()));
+        let tag = self.tag;
+        host.window(self.handle.into(), move |window, cx| {
+            let Some(account_id) = store.read(cx).active_account().cloned() else {
+                return Err(format!("desktop {tag}: no active account to lock"));
+            };
+            root.update(cx, |root, cx| {
+                root.submit(
+                    ramflux_desktop_core::Intent::human(
+                        ramflux_desktop_core::IntentKind::LockAccount { account_id },
+                    ),
+                    window,
+                    cx,
+                )
+            });
+            Ok(())
+        })?
+    }
+
     /// Opens Settings at `section`.
     pub fn open_settings(
         &self,

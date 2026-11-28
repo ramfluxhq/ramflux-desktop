@@ -224,7 +224,6 @@ fn the_fingerprint_is_shown_and_must_be_typed_before_the_phrase_can_be_sent(
     to_check(cx, handle);
     let shown = tr_args("recovery.fingerprint.shown", &[("value", &grouped())]).to_string();
     assert!(has_label(cx, handle, &shown), "{shown}");
-    assert!(has_label(cx, handle, &tr("recovery.fingerprint.help")));
     assert_eq!(disabled(cx, handle, "recovery-submit"), Some(true), "nothing typed");
 
     // The words and the passphrase alone are not enough.

@@ -513,12 +513,18 @@ fn with_approvals(feed: Feed, approvals: Vec<AgentApproval>) -> Store {
 #[test]
 fn an_approval_is_decided_by_the_owner_of_the_agent_it_names() {
     let store = with_approvals(world(), vec![approval("ap-1", "agent-1", None)]);
-    let sent = decide(&store, decide_approval("owner", "ap-1")).expect("the owner decides");
+    // Allowing grants authority: it waits for the owner's confirmation.
+    let asked = decide(&store, decide_approval("owner", "ap-1")).expect("asked to confirm");
+    assert!(matches!(asked.as_slice(), [Effect::RequireConfirmation { .. }]));
+    let sent = handle_intent(&store, confirmed(decide_approval("owner", "ap-1")), Timestamp(10))
+        .expect("the owner decides");
     assert_eq!(sent[0].method(), Some("agent.approval.decide"));
     assert_eq!(sent[0].body().expect("call")["decision"], "approved");
     // The runtime name PRX uses names the same agent.
     let store = with_approvals(world(), vec![approval("ap-1", "a_agent-1", None)]);
-    assert!(decide(&store, decide_approval("owner", "ap-1")).is_ok());
+    assert!(
+        handle_intent(&store, confirmed(decide_approval("owner", "ap-1")), Timestamp(10)).is_ok()
+    );
 }
 
 #[test]

@@ -107,13 +107,7 @@ fn an_unlocked_account_opens_the_workspace_and_lock_returns_to_entry(cx: &mut Te
     show_context(cx, handle, &shell, "thread-team");
     assert!(!exists(cx, handle, "composer-unavailable"), "groups can be sent to");
 
-    cx.update(|cx| {
-        shell.update(cx, |shell, cx| {
-            shell.open_settings_at(ramflux_desktop_ui::settings::SettingsSection::Account, cx)
-        })
-    });
-    cx.run_until_parked();
-    click(cx, handle, "settings-lock");
+    lock_active_account(cx, handle, &shell);
     // The locked account is met on its own lock page, not the onboarding.
     wait(cx, "lock page after lock", |cx| page(cx, &shell) == Page::Lock);
     assert!(locked.load(Ordering::SeqCst), "the daemon locked the account");

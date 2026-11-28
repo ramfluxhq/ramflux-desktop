@@ -27,6 +27,7 @@
 //! - [`preferences`]: the per-device theme and language choices.
 //! - [`notify`]: operating-system notifications with preview privacy.
 //! - [`chrome`]: whether the window draws its own title bar.
+//! - [`secret_field`]: secret inputs that never write to the clipboard.
 
 #![forbid(unsafe_code)]
 // Production code: no unwrap, expect, panic or `std::sync` locks (see the
@@ -67,6 +68,7 @@ pub mod preferences;
 pub mod qr;
 pub mod root;
 pub mod route;
+pub mod secret_field;
 pub mod settings;
 pub mod shell;
 pub mod status;

@@ -377,3 +377,27 @@ pub fn exists_in(
     let (scope, id) = (scope.to_owned(), id.to_owned());
     in_window(cx, handle, move |window, _| window.within(scope).try_find(id).is_some())
 }
+
+/// Locks the active account with `account.lock` (as `rf account lock` or a
+/// restart does). Settings no longer offers a session lock beside the app
+/// lock, so the tests that cover a locked account start it here.
+pub fn lock_active_account(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    shell: &Entity<Shell>,
+) {
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    let store = store_handle(cx, shell);
+    in_window(cx, handle, move |window, cx| {
+        let account_id = store.read(cx).active_account().cloned().expect("test: an active account");
+        root.update(cx, |root, cx| {
+            root.submit(
+                ramflux_desktop_core::Intent::human(
+                    ramflux_desktop_core::IntentKind::LockAccount { account_id },
+                ),
+                window,
+                cx,
+            )
+        });
+    });
+}
