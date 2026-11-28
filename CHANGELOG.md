@@ -48,6 +48,7 @@ Versioning.
 
 ### Added
 
+- Screenshot program `mls_m3_shots` for the MLS group admin and edge states (walk list W3), light and dark, `RAMFLUX_SHOTS_LOCALE` en and zh-CN, on the mock source; run explicitly, not part of `cargo test`.
 - `deny.toml` for `cargo deny`: advisories, bans, licences and sources policy modelled on the core, with the workspace AGPL-3.0-or-later licence allowed and the local SQLCipher exceptions of the core. Advisories outside this change are not yet ignored.
 - Usernames (G08): Settings > Account shows the claimed `@name` and claims or
   changes it. The account's recovery phrase authorizes the change; it is held
