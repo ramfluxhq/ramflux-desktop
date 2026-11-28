@@ -290,9 +290,6 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 }
             }
         }
-        UiEventKind::LockPressed { account_id } => {
-            IntentKind::LockAccount { account_id: account_id.clone() }
-        }
         UiEventKind::AppLockConfigureRequested { account_id, enabled, timeout_ms } => {
             IntentKind::ConfigureAppLock {
                 account_id: account_id.clone(),
@@ -377,5 +374,52 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// One lock concept (D-6, lead decision 10.12): the manual lock the user
+    /// is offered is the app lock's "Lock now" (`account.app_lock.lock`).
+    #[test]
+    fn the_manual_lock_is_the_app_lock() {
+        let s09 = player("s09_multi_account_day", 1_000);
+        let account = ramflux_desktop_core::AccountId::new("a-personal");
+        let event = UiEvent::new(
+            Scope::Panel("settings".into()),
+            UiEventKind::AppLockNowPressed { account_id: account.clone() },
+        )
+        .within(Scope::Workspace);
+        assert!(matches!(
+            intent_for(&event, s09.store()),
+            Some(IntentKind::LockAppNow { account_id }) if account_id == account
+        ));
+    }
+
+    /// No control of the UI leads to the session lock (`account.lock`): no
+    /// source file builds the intent except the inspector's name table and
+    /// the dispatcher's routing of an intent submitted by a test helper.
+    #[test]
+    fn no_user_path_builds_the_session_lock() {
+        let needle = ["IntentKind", "::", "LockAccount"].concat();
+        let allowed = ["app/names.rs", "app/live.rs"];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root.clone()];
+        let mut offenders = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("source dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let relative = path.strip_prefix(&root).expect("under src");
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                if path.extension().is_some_and(|e| e == "rs")
+                    && !allowed.contains(&relative.as_str())
+                    && std::fs::read_to_string(&path).expect("source").contains(&needle)
+                {
+                    offenders.push(relative);
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "session lock built by {offenders:?}");
     }
 }

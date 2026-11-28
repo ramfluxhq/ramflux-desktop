@@ -281,7 +281,6 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AddNodeRequested { .. } => "AddNodeRequested",
         UiEventKind::ConfirmNodePressed { .. } => "ConfirmNodePressed",
         UiEventKind::NodeActionPressed { .. } => "NodeActionPressed",
-        UiEventKind::LockPressed { .. } => "LockPressed",
         UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
         UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",
@@ -1242,7 +1241,6 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             node_id: NodeId::new("n-1"),
             action: NodeAction::SetEnabled(false),
         },
-        UiEventKind::LockPressed { account_id: AccountId::new("a-1") },
         UiEventKind::AppLockConfigureRequested {
             account_id: AccountId::new("a-1"),
             enabled: false,

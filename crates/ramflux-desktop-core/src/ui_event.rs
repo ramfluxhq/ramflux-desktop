@@ -355,11 +355,6 @@ pub enum UiEventKind {
         /// Action.
         action: NodeAction,
     },
-    /// Lock pressed for an account.
-    LockPressed {
-        /// Account.
-        account_id: AccountId,
-    },
     /// The app lock switch or timeout was changed for an account.
     AppLockConfigureRequested {
         /// Account.

@@ -287,7 +287,10 @@ impl Store {
     }
 
     /// Whether the app lock holds the account closed now: the lock screen
-    /// stands in for it until the account code opens it.
+    /// stands in for it until the account code opens it. This is the broad
+    /// reading used to cover content (it also counts a session-locked
+    /// account whose app lock is on); which account a lock page binds to,
+    /// and whether the picker is offered, follow [`Store::app_lock_engaged`].
     pub fn app_locked(&self, id: &AccountId) -> bool {
         self.app_lock(id).is_some_and(|lock| {
             // A lock on an account the daemon reports locked holds it closed too.
@@ -297,6 +300,17 @@ impl Store {
                         .account(id)
                         .is_some_and(|a| a.lock_state == crate::model::LockState::Locked))
         })
+    }
+
+    /// Whether the app lock is engaged on the account: its lock is closed
+    /// (`AppLockState::Locked`) while the account itself is open. An account
+    /// the daemon reports session-locked is held by its account lock, not by
+    /// its app lock, whatever its app lock reports (D-6: a locked account is
+    /// met from the account picker). An account the store does not list
+    /// counts as open, so an engaged lock is never missed.
+    pub fn app_lock_engaged(&self, id: &AccountId) -> bool {
+        self.app_lock(id).is_some_and(|lock| lock.state == AppLockState::Locked)
+            && !self.is_locked(id)
     }
 
     /// Whether the daemon reports the account locked (an account the store

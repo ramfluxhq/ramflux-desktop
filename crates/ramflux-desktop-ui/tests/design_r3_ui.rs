@@ -45,6 +45,17 @@ fn the_identity_popover_switches_accounts_and_the_palette_has_a_visible_entry(
     for id in ["identity-palette", "identity-theme", "identity-settings"] {
         assert!(!exists(cx, handle, id), "{id}: the popover is identity only (board B01)");
     }
+    // One lock concept (D-6, lead decision 10.12): the only manual lock is
+    // "Lock now" in Settings › App lock; the popover offers no session lock.
+    assert!(!exists(cx, handle, "identity-lock"), "no lock in the identity popover");
+    // Accounts are named by their display name, never by their id.
+    let spoken = in_window(cx, handle, |window, _| {
+        ["identity-a-personal", "identity-a-work"]
+            .map(|id| window.find(id).label().map(str::to_owned).unwrap_or_default())
+    });
+    for label in spoken {
+        assert!(!label.is_empty() && !label.contains("a-personal") && !label.contains("a-work"));
+    }
     click(cx, handle, "identity-switch-a-work");
     let store = store_handle(cx, &shell);
     assert_eq!(

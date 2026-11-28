@@ -393,9 +393,12 @@ impl Shell {
         // The lock and the cover come first: nothing else is routed over them.
         // A locked account without an app lock shows the lock page too, but a
         // restore result that is still in view takes the window back (below).
+        // Only an app lock engaged on an open account holds the page; a
+        // session-locked account (app lock on or off) is the account lock,
+        // with the picker and "Add another account" (D-6).
         let app_held = {
             let locks = handle.entry_store();
-            locks.accounts().any(|a| locks.app_locked(&a.id))
+            locks.accounts().any(|a| locks.app_lock_engaged(&a.id))
         };
         let account_lock = page == Page::Lock && !app_held;
         if !matches!(page, Page::Lock | Page::Cover) || account_lock {

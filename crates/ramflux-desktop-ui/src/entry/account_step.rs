@@ -21,12 +21,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, SharedString, Window, div};
 use ramflux_desktop_core::{
     Account, AccountId, AccountKind, BackupPhase, IntentKind, LockState, Networking, NodeId,
-    SecretInput, Store, UiEventKind, methods,
+    SecretInput, Store, methods,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
-use unicode_segmentation::UnicodeSegmentation as _;
-use unicode_width::UnicodeWidthStr;
 
 use super::remove::LockNotice;
 use super::{AccountPath, EntryPage};
@@ -49,31 +47,66 @@ pub(crate) fn display_name(account: Option<&Account>) -> SharedString {
         .filter(|label| {
             !label.is_empty()
                 && account.is_none_or(|a| *label != a.id.as_str())
-                && !label.starts_with("account-")
+                && !is_ceremony_id(label)
         })
         .map_or_else(|| tr("entry.account.fallback"), |label| SharedString::from(label.to_owned()))
 }
 
+/// Whether `label` has the shape of a core account id: `account-` and 43
+/// base64url characters (a 32-byte value without padding). A real name that
+/// merely starts with `account-` ("account-team") is a name.
+fn is_ceremony_id(label: &str) -> bool {
+    label.strip_prefix("account-").is_some_and(|rest| {
+        rest.len() == 43
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+/// The account a lock page binds to (lead decisions 10.5 and 10.12, D-6).
+///
+/// - While an app lock is engaged on an open account
+///   ([`Store::app_lock_engaged`]), the page binds to that account and to no
+///   other: a pick made earlier and every session-locked account are
+///   ignored, so a code typed for the app lock is never sent for another
+///   account. With several engaged accounts it binds to the one the window
+///   presented last (`presented`), else to the first engaged one by id. An
+///   engaged lock on an AI participant alone binds the page to nothing.
+/// - Otherwise the account the user picked, while it is held; else the one
+///   the window presented last, while it is held; else the first held one.
+///
+/// AI participants are started by the agent host and never unlocked here.
+pub(crate) fn bound_account(
+    store: &Store,
+    choice: Option<&AccountId>,
+    presented: Option<&AccountId>,
+) -> Option<AccountId> {
+    let person =
+        |id: &AccountId| store.account(id).is_some_and(|a| a.kind != AccountKind::HeadlessAi);
+    if store.accounts().any(|a| store.app_lock_engaged(&a.id)) {
+        let engaged = |id: &&AccountId| person(id) && store.app_lock_engaged(id);
+        return presented
+            .filter(engaged)
+            .or_else(|| store.accounts().map(|a| &a.id).find(engaged))
+            .cloned();
+    }
+    let held = |id: &&AccountId| {
+        person(id)
+            && store
+                .account(id)
+                .is_some_and(|a| a.lock_state == LockState::Locked || store.app_locked(id))
+    };
+    choice
+        .filter(held)
+        .or_else(|| presented.filter(held))
+        .cloned()
+        .or_else(|| EntryPage::locked_account(store).map(|a| a.id.clone()))
+}
+
 impl EntryPage {
-    /// The locked account the passphrase unlocks: a person's. An AI
-    /// participant is started by the agent host, never unlocked here.
-    /// The account the lock or unlock form unlocks: the one last rendered,
-    /// when it is held, else the first held one.
+    /// The account the lock or unlock form unlocks (see [`bound_account`]).
     pub(super) fn unlock_target(&self, cx: &App) -> Option<AccountId> {
         let handle = self.store.read(cx);
-        let store = handle.entry_store();
-        let held = |id: &&AccountId| {
-            store.account(id).is_some_and(|a| {
-                (a.lock_state == LockState::Locked || store.app_locked(id))
-                    && a.kind != AccountKind::HeadlessAi
-            })
-        };
-        self.lock_choice
-            .as_ref()
-            .filter(held)
-            .or_else(|| handle.remembered_account().filter(held))
-            .cloned()
-            .or_else(|| Self::locked_account(store).map(|a| a.id.clone()))
+        bound_account(handle.entry_store(), self.lock_choice.as_ref(), handle.remembered_account())
     }
 
     /// The people's accounts held closed (locked, or behind their app lock).
@@ -88,11 +121,13 @@ impl EntryPage {
             .count()
     }
 
-    /// Whether an app lock holds an account: its lock page stays bound to
-    /// that account (no picker, no other account's paths behind it).
+    /// Whether an app lock is engaged on an open account: its lock page
+    /// stays bound to that account (no picker, no other account's paths
+    /// behind it). A session-locked account with its app lock on does not
+    /// count: it is met from the picker like any locked account (D-6).
     fn app_held(&self, cx: &App) -> bool {
         let store = self.store.read(cx).entry_store();
-        store.accounts().any(|a| store.app_locked(&a.id))
+        store.accounts().any(|a| store.app_lock_engaged(&a.id))
     }
 
     /// Whether the account picker is reachable from the lock page: more than
@@ -379,30 +414,12 @@ impl EntryPage {
                     .child(Alert::error("entry-session-failed-alert", text))
             })
             .child(
-                h_flex()
-                    .gap(space(2.))
-                    .child(
-                        Button::new("entry-session-retry")
-                            .design_primary(cx)
-                            .design_label(tr("entry.account.retry"))
-                            .on_click(cx.listener(|this, _, _, cx| this.retry_session(cx))),
-                    )
-                    .children(account.map(|account_id| {
-                        let lock = LockLabel::new(&name);
-                        Button::new("entry-session-lock")
-                            .design_secondary(cx)
-                            // The visible text is the clipped one; swapping it
-                            // for `lock.full` would let the button grow unbounded.
-                            .label(lock.visible)
-                            // Only the visible text is clipped: the control is
-                            // still named, and the tooltip shows, the whole label.
-                            .accessibility_label(lock.full)
-                            .when_some(lock.tooltip, |button, full| button.tooltip(full))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let account_id = account_id.clone();
-                                this.sink.emit(UiEventKind::LockPressed { account_id }, window, cx);
-                            }))
-                    })),
+                h_flex().gap(space(2.)).child(
+                    Button::new("entry-session-retry")
+                        .design_primary(cx)
+                        .design_label(tr("entry.account.retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_session(cx))),
+                ),
             )
             .into_any_element()
     }
@@ -418,7 +435,11 @@ impl EntryPage {
     ) -> impl IntoElement {
         let app_closed: Vec<AccountId> = {
             let store = self.store.read(cx).entry_store();
-            store.accounts().filter(|a| store.app_locked(&a.id)).map(|a| a.id.clone()).collect()
+            store
+                .accounts()
+                .filter(|a| store.app_lock_engaged(&a.id))
+                .map(|a| a.id.clone())
+                .collect()
         };
         let muted = cx.theme().muted_foreground;
         let palette = ramflux_desktop_navigation::palette(cx);
@@ -665,57 +686,6 @@ impl EntryPage {
     }
 }
 
-/// How many terminal cells of an account label the Lock button shows
-/// (a CJK character or an emoji takes two).
-const LOCK_LABEL_CELLS: usize = 24;
-
-/// The Lock button's text for an account named `name`.
-#[derive(Debug, PartialEq, Eq)]
-struct LockLabel {
-    /// What the button shows: the label clipped to its width budget.
-    visible: SharedString,
-    /// The whole label: the control's accessible name.
-    full: SharedString,
-    /// The whole account name, when the visible text was clipped, so the
-    /// way back to it stays one hover away.
-    tooltip: Option<SharedString>,
-}
-
-impl LockLabel {
-    fn new(name: &str) -> Self {
-        let (short, clipped) = clip_label(name, LOCK_LABEL_CELLS);
-        Self {
-            visible: tr_args("entry.account.lock", &[("name", &short)]),
-            full: tr_args("entry.account.lock", &[("name", name)]),
-            tooltip: clipped.then(|| SharedString::from(name.to_owned())),
-        }
-    }
-}
-
-/// `label` cut to at most `max` terminal cells with a trailing ellipsis, and
-/// whether it was cut. The cut falls between grapheme clusters (a combining
-/// mark or a joined emoji is never split) and wide characters count double,
-/// so a CJK label is not twice as wide as a Latin one. The error text above
-/// the button keeps the full label.
-fn clip_label(label: &str, max: usize) -> (String, bool) {
-    if UnicodeWidthStr::width(label) <= max {
-        return (label.to_owned(), false);
-    }
-    // One cell is kept for the ellipsis.
-    let budget = max.saturating_sub(1);
-    let mut head = String::new();
-    let mut used = 0;
-    for cluster in label.graphemes(true) {
-        let width = UnicodeWidthStr::width(cluster);
-        if used + width > budget {
-            break;
-        }
-        used += width;
-        head.push_str(cluster);
-    }
-    (format!("{}…", head.trim_end()), true)
-}
-
 impl EntryPage {
     /// The lock view: the app name for the cover; for the lock page the
     /// bound account's initial and display name with "Locked" under it, the
@@ -793,7 +763,16 @@ impl EntryPage {
                         ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
                         ramflux_desktop_navigation::palette(cx),
                     ))
-                    .child(div().id("lock-title").text_size(text_subheading()).child(name))
+                    .child(
+                        div()
+                            .id("lock-title")
+                            // The bound account is announced as the page's heading.
+                            .role(gpui_kit::Role::Heading)
+                            .aria_label(name.clone())
+                            .test_support()
+                            .text_size(text_subheading())
+                            .child(name),
+                    )
                     .into_any_element()
             }
             None => div()
@@ -1044,81 +1023,156 @@ impl EntryPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCK_LABEL_CELLS, LockLabel, clip_label};
-    use unicode_segmentation::UnicodeSegmentation as _;
-    use unicode_width::UnicodeWidthStr;
+    use ramflux_desktop_core::{
+        Account, AccountId, AccountKind, AppLock, AppLockState, DomainEvent, EventEnvelope,
+        LockState, Networking, SecureSessions, Store, Timestamp,
+    };
 
-    fn cells(text: &str) -> usize {
-        UnicodeWidthStr::width(text)
+    use super::{bound_account, display_name};
+
+    /// A store fed the way the daemon's listing and app lock reads feed it.
+    struct Daemon {
+        store: Store,
+        seq: u64,
     }
 
-    /// The label, clipped, with everything the button needs from it.
-    fn assert_clipped(name: &str) -> LockLabel {
-        let lock = LockLabel::new(name);
-        assert!(lock.visible.ends_with('…'), "the visible text is clipped: {}", lock.visible);
-        assert!(!lock.visible.contains(name));
-        let (short, _) = clip_label(name, LOCK_LABEL_CELLS);
-        assert!(cells(&short) <= LOCK_LABEL_CELLS, "{short}");
-        assert!(lock.visible.contains(&short), "the button shows the clipped label");
-        assert_eq!(lock.tooltip.as_deref(), Some(name), "the tooltip is the whole name");
-        assert!(lock.full.ends_with(name), "the accessible name is whole: {}", lock.full);
-        assert_ne!(lock.visible, lock.full);
-        lock
+    impl Daemon {
+        fn new() -> Self {
+            Self { store: Store::new(), seq: 0 }
+        }
+
+        fn apply(&mut self, event: DomainEvent) {
+            self.seq += 1;
+            let envelope = EventEnvelope::new(self.seq, Timestamp(self.seq as i64), event);
+            self.store.apply(&envelope).expect("applied");
+        }
+
+        fn account(&mut self, id: &str, lock_state: LockState, kind: AccountKind) {
+            self.apply(DomainEvent::AccountUpdated(Account {
+                id: AccountId::new(id),
+                label: id.to_owned(),
+                kind,
+                node_id: None,
+                device_id: None,
+                lock_state,
+                self_participant_id: None,
+                secure_sessions: SecureSessions::Ready,
+                networking_session: None,
+                networking_custody: None,
+                authority_blocked: false,
+                networking_failure: None,
+                networking_reason: None,
+                networking: Networking::Live,
+            }));
+        }
+
+        fn app_lock(&mut self, id: &str, enabled: bool, state: AppLockState) {
+            self.apply(DomainEvent::AppLockChanged {
+                account_id: AccountId::new(id),
+                lock: AppLock { enabled, timeout_ms: 0, state, ..AppLock::default() },
+            });
+        }
     }
 
+    fn id(id: &str) -> AccountId {
+        AccountId::new(id)
+    }
+
+    /// R2-M2: account A is open behind its engaged app lock, account B is
+    /// session-locked and sorts first. The page binds to A whatever was
+    /// picked or presented, so A's code is never sent for B.
     #[test]
-    fn a_short_label_is_kept_whole_with_no_tooltip() {
-        assert_eq!(clip_label("Personal", 24), ("Personal".to_owned(), false));
-        let lock = LockLabel::new("Personal");
-        assert_eq!(lock.visible, lock.full);
-        assert_eq!(lock.tooltip, None);
-    }
-
-    #[test]
-    fn a_long_latin_label_is_clipped_with_a_whole_tooltip_and_accessible_name() {
-        let name = "Quarterly planning and archive account of the operations team";
-        let (short, clipped) = clip_label(name, 24);
-        assert!(clipped);
-        assert!((22..=24).contains(&cells(&short)), "{short}");
-        assert_clipped(name);
-        let accented = "Ünïcödé ".repeat(10);
-        assert_clipped(&accented);
-    }
-
-    #[test]
-    fn a_long_cjk_label_is_clipped_by_width_not_by_character_count() {
-        let name = "\u{7b2c}\u{56db}\u{5b63}\u{5ea6}\u{8fd0}\u{8425}\u{56e2}\u{961f}\u{7684}\u{89c4}\u{5212}\u{4e0e}\u{5f52}\u{6863}\u{8d26}\u{6237}\u{7b2c}\u{56db}\u{5b63}\u{5ea6}\u{8fd0}\u{8425}\u{56e2}\u{961f}";
-        let (short, clipped) = clip_label(name, 24);
-        assert!(clipped);
-        assert!(cells(&short) <= 24, "{short} is {} cells", cells(&short));
-        // Eleven wide characters and the ellipsis: not 23 characters.
-        assert_eq!(short.chars().count(), 12);
-        assert_clipped(name);
-        // Twelve wide characters fit exactly; one more does not.
-        assert!(!clip_label(&"\u{8d26}".repeat(12), 24).1);
-        assert!(clip_label(&"\u{8d26}".repeat(13), 24).1);
-    }
-
-    #[test]
-    fn a_cut_never_splits_a_combining_mark_or_a_joined_emoji() {
-        let marks = "e\u{301}".repeat(30);
-        let (short, clipped) = clip_label(&marks, 24);
-        assert!(clipped);
-        let body = short.trim_end_matches('…');
-        assert!(body.graphemes(true).all(|g| g == "e\u{301}"), "{short:?}");
-        assert_eq!(body.graphemes(true).count(), 23);
-        assert_clipped(&marks);
-
-        let family = "👨\u{200d}👩\u{200d}👧\u{200d}👦";
-        let name = format!("Team {}", family.repeat(12));
-        let (short, clipped) = clip_label(&name, 24);
-        assert!(clipped);
-        let body = short.trim_end_matches('…').trim_start_matches("Team ");
-        assert!(
-            body.graphemes(true).all(|g| g == family),
-            "only whole emoji sequences remain: {short:?}"
+    fn an_engaged_app_lock_binds_the_page_to_its_own_account_only() {
+        let mut d = Daemon::new();
+        d.account("a-b-locked", LockState::Locked, AccountKind::HumanInteractive);
+        d.account("a-z-open", LockState::Unlocked, AccountKind::HumanInteractive);
+        d.app_lock("a-z-open", true, AppLockState::Locked);
+        let (a, b) = (id("a-z-open"), id("a-b-locked"));
+        assert!(d.store.app_lock_engaged(&a));
+        assert!(!d.store.app_lock_engaged(&b));
+        assert_eq!(bound_account(&d.store, None, None), Some(a.clone()), "not the first by id");
+        assert_eq!(
+            bound_account(&d.store, Some(&b), Some(&b)),
+            Some(a.clone()),
+            "an earlier pick or presentation of B is ignored"
         );
-        assert!(cells(&short) <= 24);
-        assert_clipped(&name);
+        // B's own app lock being on changes nothing: it is session-locked.
+        d.app_lock("a-b-locked", true, AppLockState::Locked);
+        assert!(!d.store.app_lock_engaged(&b));
+        assert_eq!(bound_account(&d.store, Some(&b), None), Some(a.clone()));
+        // Once A is open again, B is reached as an ordinary locked account.
+        d.app_lock("a-z-open", true, AppLockState::Unlocked);
+        assert_eq!(bound_account(&d.store, None, None), Some(b.clone()));
+    }
+
+    /// Several engaged app locks: the account the window presented last,
+    /// else the first engaged one by id; never a session-locked one.
+    #[test]
+    fn with_several_engaged_app_locks_the_presented_account_wins() {
+        let mut d = Daemon::new();
+        d.account("a-1-locked", LockState::Locked, AccountKind::HumanInteractive);
+        d.account("a-2-open", LockState::Unlocked, AccountKind::HumanInteractive);
+        d.account("a-3-open", LockState::Unlocked, AccountKind::HumanInteractive);
+        d.app_lock("a-2-open", true, AppLockState::Locked);
+        d.app_lock("a-3-open", true, AppLockState::Locked);
+        let presented = id("a-3-open");
+        assert_eq!(bound_account(&d.store, None, Some(&presented)), Some(presented.clone()));
+        assert_eq!(bound_account(&d.store, None, None), Some(id("a-2-open")));
+        assert_eq!(
+            bound_account(&d.store, Some(&id("a-1-locked")), Some(&id("a-1-locked"))),
+            Some(id("a-2-open"))
+        );
+    }
+
+    /// An engaged lock on an AI participant alone binds the page to nothing:
+    /// it never falls through to another account's session lock.
+    #[test]
+    fn an_engaged_lock_on_an_agent_never_falls_through_to_a_locked_person() {
+        let mut d = Daemon::new();
+        d.account("a-1-person", LockState::Locked, AccountKind::HumanInteractive);
+        d.account("a-2-agent", LockState::Unlocked, AccountKind::HeadlessAi);
+        d.app_lock("a-2-agent", true, AppLockState::Locked);
+        assert_eq!(bound_account(&d.store, Some(&id("a-1-person")), None), None);
+    }
+
+    /// The second case of R2-M2: two session-locked accounts with their app
+    /// locks on are account locks (no app lock is engaged), so the user's
+    /// pick decides and the picker stays reachable.
+    #[test]
+    fn session_locked_accounts_with_their_app_lock_on_are_account_locks() {
+        let mut d = Daemon::new();
+        d.account("a-1", LockState::Locked, AccountKind::HumanInteractive);
+        d.account("a-2", LockState::Locked, AccountKind::HumanInteractive);
+        d.app_lock("a-1", true, AppLockState::Locked);
+        d.app_lock("a-2", true, AppLockState::Locked);
+        assert!(!d.store.accounts().any(|a| d.store.app_lock_engaged(&a.id)));
+        assert!(d.store.app_locked(&id("a-1")), "content stays covered all the same");
+        assert_eq!(bound_account(&d.store, Some(&id("a-2")), None), Some(id("a-2")));
+        assert_eq!(bound_account(&d.store, None, Some(&id("a-2"))), Some(id("a-2")));
+        assert_eq!(bound_account(&d.store, None, None), Some(id("a-1")));
+    }
+
+    /// R2-F3: only the core id shape is hidden; a real name that starts with
+    /// `account-` is shown.
+    #[test]
+    fn only_the_core_id_shape_is_no_name() {
+        let named = |label: &str| {
+            let mut d = Daemon::new();
+            d.account("a-1", LockState::Locked, AccountKind::HumanInteractive);
+            let mut account = d.store.account(&id("a-1")).cloned().expect("listed");
+            account.label = label.to_owned();
+            display_name(Some(&account)).to_string()
+        };
+        let fallback = crate::i18n::tr("entry.account.fallback").to_string();
+        assert_eq!(named("account-team"), "account-team");
+        assert_eq!(named(&format!("account-{}", "A".repeat(43))), fallback);
+        assert_eq!(named(&format!("account-{}_-9", "x".repeat(40))), fallback);
+        assert_eq!(
+            named(&format!("account-{}", "A".repeat(42))),
+            format!("account-{}", "A".repeat(42))
+        );
+        assert_eq!(named("a-1"), fallback, "the account's own id is no name");
+        assert_eq!(named("  "), fallback);
+        assert_eq!(named("Personal"), "Personal");
     }
 }

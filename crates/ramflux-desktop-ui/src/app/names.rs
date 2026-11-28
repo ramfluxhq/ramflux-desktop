@@ -79,7 +79,6 @@ pub fn ui_event_name(event: &UiEvent) -> &'static str {
         UiEventKind::AddNodeRequested { .. } => "AddNodeRequested",
         UiEventKind::ConfirmNodePressed { .. } => "ConfirmNodePressed",
         UiEventKind::NodeActionPressed { .. } => "NodeActionPressed",
-        UiEventKind::LockPressed { .. } => "LockPressed",
         UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
         UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",

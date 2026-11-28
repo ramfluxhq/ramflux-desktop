@@ -238,15 +238,24 @@ impl Workspace {
         let agents = item("nav-agents", "navigation.agents", IconName::Bot, WorkspaceRoute::Agents);
         let account = self.store.read(cx);
         let active = account.active_account().and_then(|id| account.store().account(id));
-        let initial = active
-            .map_or_else(|| "?".into(), |a| ramflux_desktop_navigation::row::initial(&a.label));
+        // The active account by its display name ("Account" when it has
+        // none), never by its id.
+        let initial = active.map_or_else(
+            || "?".into(),
+            |a| ramflux_desktop_navigation::row::initial(&crate::entry::display_name(Some(a))),
+        );
         // The button names the active account, not only "Current identity".
         let account_name = active.map_or_else(
             || tr("status.account.current"),
             |a| {
                 crate::i18n::tr_args(
                     "status.account.current_named",
-                    &[("name", &ramflux_desktop_navigation::row::list_text(&a.label))],
+                    &[(
+                        "name",
+                        &ramflux_desktop_navigation::row::list_text(&crate::entry::display_name(
+                            Some(a),
+                        )),
+                    )],
                 )
             },
         );
@@ -342,9 +351,8 @@ impl Workspace {
             )
             .child({
                 // Design B01: the avatar opens the identity popover (switch
-                // account, lock the current one).
+                // account; no lock, see `identity_popover`).
                 let store = self.store.downgrade();
-                let sink = crate::root::IntentRoot::sink(&self.root);
                 gpui_kit::component::popover::Popover::new("identity-popover")
                     .anchor(gpui_kit::Anchor::BottomLeft)
                     .trigger(
@@ -368,7 +376,7 @@ impl Workspace {
                                     .child(initial),
                             ),
                     )
-                    .content(move |_, _, cx| identity_popover(&store, &sink, cx).into_any_element())
+                    .content(move |_, _, cx| identity_popover(&store, cx).into_any_element())
             })
             .into_any_element()
     }
@@ -429,29 +437,34 @@ const RAIL_ICON_PX: f32 = 20.0;
 
 /// The identity popover (design B01): every account of this window with
 /// its kind and state (and what needs the user there), "Current" on the
-/// shown one and "Switch" on the others, then "Lock the current account".
+/// shown one and "Switch" on the others. There is no lock here: the one
+/// manual lock is "Lock now" in Settings › App lock (D-6, one lock concept).
 fn identity_popover(
     store: &gpui_kit::WeakEntity<crate::app::StoreHandle>,
-    sink: &crate::bubble::EventSink,
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
 ) -> AnyElement {
     use gpui_kit::DismissEvent;
     let palette = ramflux_desktop_navigation::palette(cx);
     let rem = |px: f32| rems(px / 15.0);
     let Some(handle) = store.upgrade() else { return v_flex().into_any_element() };
-    let (rows, lockable) = {
+    let rows = {
         let handle = handle.read(cx);
         let active = handle.active_account().cloned();
         let rows: Vec<_> = handle
             .accounts()
             .map(|id| {
                 let account = handle.store().account(id);
-                let name = match handle.account_label(id) {
-                    Some(name) => name,
+                // The display name of the slot's own record, else "Account":
+                // never the id (D-1).
+                let record = handle
+                    .account_store(id)
+                    .and_then(|store| store.account(id).or_else(|| store.accounts().next()));
+                let name = match record {
+                    Some(record) => crate::entry::display_name(Some(record)).to_string(),
                     None if id.as_str() == crate::app::LOCAL_ACCOUNT => {
                         tr("status.account.local").to_string()
                     }
-                    None => id.to_string(),
+                    None => crate::entry::display_name(None).to_string(),
                 };
                 let detail = account.map_or_else(
                     || tr("status.account.local_detail"),
@@ -460,12 +473,7 @@ fn identity_popover(
                 (id.clone(), name, detail, active.as_ref() == Some(id), handle.needs_me_count(id))
             })
             .collect();
-        let lockable = handle
-            .active_account()
-            .and_then(|id| handle.store().account(id))
-            .filter(|a| a.lock_state == ramflux_desktop_core::LockState::Unlocked)
-            .map(|a| a.id.clone());
-        (rows, lockable)
+        rows
     };
     v_flex()
         .id("identity-menu")
@@ -563,26 +571,5 @@ fn identity_popover(
                     )
                 })
         }))
-        .when_some(lockable, |menu, account_id| {
-            let sink = sink.clone();
-            menu.child(
-                Button::new("identity-lock")
-                    .ghost()
-                    .w_full()
-                    .justify_row_start()
-                    .small()
-                    .label(tr("status.account.lock"))
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        sink.emit(
-                            ramflux_desktop_core::UiEventKind::LockPressed {
-                                account_id: account_id.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                        cx.emit(DismissEvent);
-                    })),
-            )
-        })
         .into_any_element()
 }
