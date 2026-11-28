@@ -55,6 +55,19 @@ fn itest_vault() -> bool {
     std::env::var(ITEST_VAULT_ENV).is_ok_and(|value| value == "1")
 }
 
+/// The prefix of the line a live test writes when it does not run: a test
+/// runner counts these lines (a skipped live test still passes).
+pub const SKIP_MARK: &str = "LIVE-TEST-SKIPPED";
+
+/// Reports that the live test `test` did not run and why, on one line that
+/// starts with [`SKIP_MARK`]. It is written to the process's standard error
+/// directly, past the test harness's output capture, so it shows in every
+/// run (also without `--nocapture`).
+pub fn report_skip(test: &str, reason: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{SKIP_MARK} {test}: {reason}");
+}
+
 /// Whether live tests are switched on.
 pub fn enabled() -> bool {
     std::env::var(ENABLE_ENV).is_ok_and(|value| value == "1")
