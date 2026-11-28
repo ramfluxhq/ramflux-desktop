@@ -187,11 +187,13 @@ impl Render for MlsInvites {
         let newest = invites.iter().find(|i| !i.revoked && i.expires_at > now).cloned();
         let this = cx.weak_entity();
 
-        let note = div()
-            .id("mls-invite-note")
-            .test_support()
-            .text_size(text_secondary())
-            .child(tr("group.invite.secret_note"));
+        let note = div().id("mls-invite-note").test_support().text_size(text_secondary()).child(
+            tr(if store.mls_group(&group).is_some_and(|g| !g.approval) {
+                "group.invite.secret_note_open"
+            } else {
+                "group.invite.secret_note"
+            }),
+        );
         let link_block = newest.map(|invite| {
             let copied = self.copied.as_ref() == Some(&invite.invite_id);
             let for_copy = invite.clone();

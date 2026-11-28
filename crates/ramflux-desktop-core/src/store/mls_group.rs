@@ -1103,13 +1103,18 @@ impl Store {
                 changes.contexts.insert(context.id.clone());
             }
         }
+        // A commit row counts the same whether it arrives as its dedicated
+        // event or as a `post` event carrying that kind (common amendment 2.6).
         if matches!(
             kind,
             GroupEventKind::Membership(_) | GroupEventKind::Settings(_) | GroupEventKind::Void(_)
+        ) || matches!(
+            post.body,
+            PostBody::Membership { .. } | PostBody::Settings { .. } | PostBody::Void { .. }
         ) {
             self.mls.info_wanted.insert(group.to_owned());
         }
-        if matches!(kind, GroupEventKind::Void(_)) {
+        if matches!(kind, GroupEventKind::Void(_)) || matches!(post.body, PostBody::Void { .. }) {
             // The roster may revert with an undone change.
             self.mls.admin.members_wanted.insert(group.to_owned());
         }

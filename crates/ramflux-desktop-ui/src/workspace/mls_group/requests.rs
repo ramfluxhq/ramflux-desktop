@@ -220,7 +220,7 @@ impl MlsRequests {
                     expires: request.expires_at.map(|at| when(at).into()),
                     expired,
                     state: row.state,
-                    failure: row.failure.as_deref().map(mls::error_key),
+                    failure: row.failure.as_deref().filter(|c| *c != "paced").map(mls::error_key),
                     can_approve: idle && !expired && !busy && !paced,
                     can_decline: idle && !expired,
                 }))
@@ -275,8 +275,9 @@ impl Render for MlsRequests {
                 )
             } else if store.mls_admin_busy(&group) {
                 (Some(tr("group.member.action.busy")), false)
-            } else if let Some(failure) =
-                store.mls_admin_failure(&group).filter(|f| f.kind == mls::AdminKind::Approve)
+            } else if let Some(failure) = store
+                .mls_admin_failure(&group)
+                .filter(|f| f.kind == mls::AdminKind::Approve && f.code != "paced")
             {
                 (Some(tr(mls::error_key(&failure.code))), true)
             } else {

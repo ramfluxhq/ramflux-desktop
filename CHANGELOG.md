@@ -9,6 +9,7 @@ Versioning.
 
 ### Fixed
 
+- MLS groups M3 amendments (desktop): the invite panel note follows the approval setting (new `group.invite.secret_note_open`); the host notice is dismissed with Close; the requests entry in group info is hidden when there are no requests; the local account reads "you" mid-sentence in system lines; the group Members panel has a collapsed "Technical details" disclosure (host node, size tier, latest position); the catch-up banner no longer counts toward the two-banner limit, `rejoin_needed` counts as one of them and stays critical, and rejoining after a skip uses the warning tint; a commit that arrives as a `post` event resolves the pending admin action and asks for the info re-read like the dedicated event; a stale "paced" refusal no longer shows the raw "%{time}" text.
 - MLS groups catch-up banner (MLS GUI batch M3): a `rejoin_needed` warning now always wins over a running catch-up. The banner shows the rejoining text with no Skip, and the policy refuses a catch-up skip while the warning is present (typed refusal `MlsRejoining`).
 
 ### Changed

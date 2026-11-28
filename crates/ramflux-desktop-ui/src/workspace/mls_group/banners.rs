@@ -8,7 +8,8 @@
 //!   when the total is 0) and Skip, which opens the skip dialog: the only
 //!   path to `skip: true` (A3). While the skip call runs the banner reads
 //!   "Skipping…". While the device rejoins (the state, or a `rejoin_needed`
-//!   warning) the banner has no action; its text follows the reason.
+//!   warning) the banner has no action; its text follows the reason. The
+//!   catch-up banner does not count toward the two-banner limit.
 //! - **Warnings.** At most two banners show, in severity order (critical
 //!   first); a "+N" control opens the rest in the group info. `fork_alarm`,
 //!   `rejoin_needed` and `head_commit_rejected` cannot be hidden; the other
@@ -74,7 +75,8 @@ fn card(id: &'static str, tone: Tone, cx: &App) -> gpui_kit::Stateful<gpui_kit::
     let palette = ramflux_desktop_navigation::palette(cx);
     let color = match tone {
         Tone::Critical => crate::tone::text(cx.theme().danger, cx),
-        Tone::Warning | Tone::Info => cx.theme().muted_foreground,
+        Tone::Warning => crate::tone::text(cx.theme().warning, cx),
+        Tone::Info => cx.theme().muted_foreground,
     };
     h_flex()
         .id(id)
@@ -100,15 +102,13 @@ pub fn banners(
         return None;
     }
     let mut rows: Vec<AnyElement> = Vec::new();
-    let rejoin = store.mls_warnings(group_id).into_iter().find_map(|w| match w {
-        WarningCode::RejoinNeeded { reason } => Some(reason.key()),
-        _ => None,
-    });
-    // `rejoin_needed` always wins over a running catch-up: the catch-up row
-    // is replaced by the rejoining banner, with no Skip.
-    let catch_up = store
-        .mls_catch_up(group_id)
-        .filter(|r| rejoin.is_none() || r.state != CatchUpState::Running);
+    // `rejoin_needed` always wins over a running catch-up: the catch-up row is
+    // dropped (no Skip) and the warning below, which counts as one of the two
+    // banners, says why. The catch-up row itself is not a warning and does not
+    // count toward that limit.
+    let rejoin_forced =
+        store.mls_warnings(group_id).iter().any(|w| matches!(w, WarningCode::RejoinNeeded { .. }));
+    let catch_up = store.mls_catch_up(group_id).filter(|_| !rejoin_forced);
     if let Some(record) = catch_up {
         match record.state {
             CatchUpState::Running => {
@@ -162,10 +162,12 @@ pub fn banners(
                         .into_any_element(),
                 );
             }
+            // Rejoining after a skip the user chose: the warning tint (a forced
+            // rejoin is the critical `rejoin_needed` banner below).
             CatchUpState::Rejoining => {
-                let text = tr(rejoin.unwrap_or("group.catchup.rejoining"));
+                let text = tr("group.catchup.rejoining");
                 rows.push(
-                    card("mls-banner-rejoining", Tone::Critical, cx)
+                    card("mls-banner-rejoining", Tone::Warning, cx)
                         .role(Role::Status)
                         .aria_label(text.clone())
                         .child(Icon::new(IconName::RefreshCw).xsmall())
@@ -176,26 +178,7 @@ pub fn banners(
             CatchUpState::Idle => {}
         }
     }
-    // A `rejoin_needed` warning with no rejoining state still reads as a
-    // rejoining banner (its text follows the reason).
-    if rows.is_empty()
-        && let Some(key) = rejoin
-    {
-        let text = tr(key);
-        rows.push(
-            card("mls-banner-rejoining", Tone::Critical, cx)
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .child(Icon::new(IconName::RefreshCw).xsmall())
-                .child(div().flex_1().min_w_0().child(text))
-                .into_any_element(),
-        );
-    }
-    let warnings: Vec<&WarningCode> = store
-        .mls_banner_warnings(group_id)
-        .into_iter()
-        .filter(|w| !matches!(w, WarningCode::RejoinNeeded { .. }))
-        .collect();
+    let warnings: Vec<&WarningCode> = store.mls_banner_warnings(group_id);
     let more = warnings.len().saturating_sub(SHOWN);
     for (ix, code) in warnings.iter().take(SHOWN).enumerate() {
         let tone = tone_of(code);
@@ -261,8 +244,9 @@ pub fn banners(
         });
         rows.push(
             card(
-                match ix {
-                    0 => "mls-banner-0",
+                match (code, ix) {
+                    (WarningCode::RejoinNeeded { .. }, _) => "mls-banner-rejoining",
+                    (_, 0) => "mls-banner-0",
                     _ => "mls-banner-1",
                 },
                 tone,
@@ -271,9 +255,10 @@ pub fn banners(
             .role(if tone == Tone::Critical { Role::Alert } else { Role::Status })
             .aria_label(text.clone())
             .child(
-                Icon::new(match tone {
-                    Tone::Critical => IconName::TriangleAlert,
-                    Tone::Warning | Tone::Info => IconName::Info,
+                Icon::new(match (code, tone) {
+                    (WarningCode::RejoinNeeded { .. }, _) => IconName::RefreshCw,
+                    (_, Tone::Critical | Tone::Warning) => IconName::TriangleAlert,
+                    (_, Tone::Info) => IconName::Info,
                 })
                 .xsmall(),
             )

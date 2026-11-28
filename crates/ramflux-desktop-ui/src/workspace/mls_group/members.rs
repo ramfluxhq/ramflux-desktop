@@ -93,6 +93,8 @@ pub struct MlsMembers {
     /// The member whose actions are shown (view-local; nothing is sent by
     /// choosing one).
     menu: Option<String>,
+    /// Whether the "Technical details" disclosure is open (view-local).
+    details_open: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -134,6 +136,7 @@ impl MlsMembers {
             scroll: VirtualListScrollHandle::new(),
             asked: None,
             menu: None,
+            details_open: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -150,6 +153,7 @@ impl MlsMembers {
         self.mode = if mentions { Mode::Mentions } else { Mode::List };
         self.asked = None;
         self.menu = None;
+        self.details_open = false;
         self.search.update(cx, |search, cx| search.set_value("", window, cx));
         let loaded = self.store.read(cx).store().mls_members(&group_id).is_some_and(|p| p.loaded);
         if !loaded {
@@ -168,6 +172,7 @@ impl MlsMembers {
     /// Closes the panel.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        self.details_open = false;
         if self.group.take().is_some() {
             cx.notify();
         }
@@ -176,6 +181,46 @@ impl MlsMembers {
     /// Whether the panel is open.
     pub fn is_open(&self) -> bool {
         self.group.is_some()
+    }
+
+    /// The "Technical details" disclosure at the bottom of the panel: the
+    /// group's protocol facts, collapsed until the user asks.
+    fn details(&mut self, group: &str, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let open = self.details_open;
+        let rows: Vec<(SharedString, SharedString)> = self
+            .store
+            .read(cx)
+            .store()
+            .mls_group(group)
+            .map(|g| {
+                vec![
+                    (tr("group.members.details_host"), i18n::bidi::ltr(&g.host_node).into()),
+                    (tr("group.members.details_tier"), g.tier.to_string().into()),
+                    (tr("group.members.details_position"), g.last_log_seq.to_string().into()),
+                ]
+            })
+            .unwrap_or_default();
+        v_flex()
+            .id("mls-members-details")
+            .test_support()
+            .gap(space(1.))
+            .child(
+                Button::new("mls-members-details-toggle")
+                    .design_quiet(cx)
+                    .design_label(tr("group.members.details"))
+                    .toggled(open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.details_open = !this.details_open;
+                        cx.notify();
+                    })),
+            )
+            .children(open.then(|| {
+                rows.into_iter().fold(
+                    gpui_kit::component::description_list::DescriptionList::new().columns(1),
+                    |list, (key, value)| list.item(key, value, 1),
+                )
+            }))
+            .into_any_element()
     }
 
     fn ask(&mut self, cursor: Option<String>, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -274,7 +319,7 @@ impl MlsMembers {
         } else if busy {
             Some((tr("group.member.action.busy"), muted))
         } else {
-            failure.map(|f| (tr(mls::error_key(&f.code)), danger))
+            failure.filter(|f| f.code != "paced").map(|f| (tr(mls::error_key(&f.code)), danger))
         };
         Some(
             v_flex()
@@ -587,6 +632,7 @@ impl Render for MlsMembers {
         .track_scroll(&self.scroll);
         let empty = self.lines.is_empty() && loaded;
         let bar = self.action_bar(&group, cx);
+        let details = (!mentions).then(|| self.details(&group, cx));
         let this = cx.weak_entity();
         let body = v_flex()
             .id("mls-members-body")
@@ -601,6 +647,7 @@ impl Render for MlsMembers {
             ))
             .child(div().h(gpui_kit::rems(360.0 / 15.0)).min_h_0().child(list))
             .children(bar)
+            .children(details)
             .children(empty.then(|| {
                 div()
                     .id("mls-members-empty")

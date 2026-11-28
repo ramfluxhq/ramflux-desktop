@@ -205,7 +205,10 @@ impl Render for MlsSettings {
             })
             .design_disabled(!changed || busy, cx)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
-        let text = self.local.clone().or_else(|| failure.map(|f| tr(error_key(&f.code))));
+        let text = self
+            .local
+            .clone()
+            .or_else(|| failure.filter(|f| f.code != "paced").map(|f| tr(error_key(&f.code))));
         let body = v_flex()
             .id("mls-settings-body")
             .test_support()

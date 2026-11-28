@@ -28,6 +28,12 @@ fn name(who: &MlsName) -> SharedString {
     name_text(who.display.as_deref(), who.is_me)
 }
 
+/// A name that is not the first word of its sentence: the local account reads
+/// with the lower-case pronoun ("Ana removed you").
+fn object(who: &MlsName) -> SharedString {
+    if who.is_me { tr("group.members.you_object") } else { name(who) }
+}
+
 fn opt(who: Option<&MlsName>) -> Option<SharedString> {
     who.map(name)
 }
@@ -53,18 +59,20 @@ pub fn sentence(line: &MlsServiceLine) -> SharedString {
             many("group.timeline.left", "group.timeline.left_many", who)
         }
         MlsServiceLine::Removed { by, target } => match opt(by.as_ref()) {
-            Some(by) => tr_args("group.timeline.removed", &[("by", &by), ("name", &name(target))]),
+            Some(by) => {
+                tr_args("group.timeline.removed", &[("by", &by), ("name", &object(target))])
+            }
             None => tr_args("group.timeline.removed_passive", &[("name", &name(target))]),
         },
         MlsServiceLine::Banned { by, target } => match opt(by.as_ref()) {
-            Some(by) => tr_args("group.timeline.banned", &[("by", &by), ("name", &name(target))]),
+            Some(by) => tr_args("group.timeline.banned", &[("by", &by), ("name", &object(target))]),
             None => tr_args("group.timeline.banned_passive", &[("name", &name(target))]),
         },
         MlsServiceLine::RoleChanged { by, target, admin } => {
             let key =
                 if *admin { "group.timeline.role_admin" } else { "group.timeline.role_member" };
             match opt(by.as_ref()) {
-                Some(by) => tr_args(key, &[("by", &by), ("name", &name(target))]),
+                Some(by) => tr_args(key, &[("by", &by), ("name", &object(target))]),
                 // A role change with nobody named reads as a plain update.
                 None => tr("group.timeline.updated"),
             }

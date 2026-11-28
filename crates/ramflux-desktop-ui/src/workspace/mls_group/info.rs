@@ -363,31 +363,34 @@ impl Render for MlsInfo {
                     .flex_wrap()
                     // The admin entries: the join requests of an approval group
                     // (with the count of the rows loaded) and the settings.
-                    .children((admin && summary.approval).then(|| {
-                        let label = match requests {
-                            Some((count, more)) if more => tr_args(
-                                "group.requests.entry_more",
-                                &[("count", &count.to_string())],
-                            ),
-                            Some((count, _)) if count > 0 => {
-                                tr_count("group.requests.entry", count as u64)
-                            }
-                            _ => tr("group.requests.title"),
-                        };
-                        Button::new("mls-info-requests")
-                            .design_secondary(cx)
-                            .design_label(label)
-                            .on_click({
-                                let group = group.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    this.panel(
-                                        mls::MlsPanel::Requests { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            })
-                    }))
+                    .children((admin && summary.approval).then_some(requests).flatten().and_then(
+                        |(count, more)| {
+                            // Hidden while there is nothing to answer (no "0 join requests").
+                            let label = match (count, more) {
+                                (_, true) => tr_args(
+                                    "group.requests.entry_more",
+                                    &[("count", &count.to_string())],
+                                ),
+                                (0, false) => return None,
+                                (count, false) => tr_count("group.requests.entry", count as u64),
+                            };
+                            Some(
+                                Button::new("mls-info-requests")
+                                    .design_secondary(cx)
+                                    .design_label(label)
+                                    .on_click({
+                                        let group = group.clone();
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.panel(
+                                                mls::MlsPanel::Requests { group_id: group.clone() },
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    }),
+                            )
+                        },
+                    ))
                     .children(admin.then(|| {
                         Button::new("mls-info-settings")
                             .design_secondary(cx)
@@ -525,7 +528,7 @@ impl Render for MlsHostNotice {
         let this = cx.weak_entity();
         let ok = Button::new("mls-host-notice-ok")
             .design_primary(cx)
-            .design_label(tr("group.notice.host_ip.ok"))
+            .design_label(tr("common.close"))
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         crate::modal::Modal::new(
             "mls-host-notice",
