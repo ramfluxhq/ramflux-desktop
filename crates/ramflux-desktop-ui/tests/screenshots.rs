@@ -268,8 +268,12 @@ mod shots {
         s.click("nav-contacts");
 
         // 9. Objects dock: transfers in a table with their actions.
+        // The header tools show only beside a conversation: the dock is
+        // opened by its command, as Cmd+Alt+1 does.
         s.scenario("s02_daily", 3_000);
-        s.click("rail-objects");
+        s.in_window(|window, cx| {
+            window.dispatch_action(Box::new(ramflux_desktop_ui::actions::ToggleObjectsDock), cx)
+        });
         s.both("09_objects_dock");
     }
 

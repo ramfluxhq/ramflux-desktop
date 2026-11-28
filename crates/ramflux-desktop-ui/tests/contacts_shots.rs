@@ -224,8 +224,9 @@ mod shots {
         run.click("contact-card-hide");
 
         // First direct message to the contact added by id.
+        // "Message" opens the conversation itself (the Messages section).
         run.window(|window, cx| window.within("contacts-principal-kai").click("message", cx));
-        run.click("nav-contacts");
+        run.settle();
         run.type_into("composer-input", "Hello Kai, I added you by your id");
         run.shot("f14_07_first_dm_draft");
         run.click("composer-send");
