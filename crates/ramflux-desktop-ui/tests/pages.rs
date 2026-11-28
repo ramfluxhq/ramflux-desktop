@@ -158,6 +158,21 @@ fn app_lock(id: &str, state: AppLockState) -> DomainEvent {
     }
 }
 
+/// A closed account with app lock on that the daemon never opened since it
+/// started (reason `cold_start`): merely closed, never held (10.17).
+fn cold_lock(id: &str) -> DomainEvent {
+    DomainEvent::AppLockChanged {
+        account_id: AccountId::new(id),
+        lock: AppLock {
+            enabled: true,
+            timeout_ms: 0,
+            state: AppLockState::Locked,
+            reason: Some("cold_start".to_owned()),
+            ..AppLock::default()
+        },
+    }
+}
+
 /// R2-M2: the app lock holds the open account "Personal" while another
 /// account, "Archive", is session-locked and sorts first by id. The lock page
 /// is bound to Personal: its code goes to Personal, never to Archive, and no
@@ -201,8 +216,8 @@ fn session_locked_accounts_with_their_app_lock_on_start_at_the_picker(cx: &mut T
         vec![
             person("a-0-archive", "Archive", LockState::Locked),
             person("a-personal", "Personal", LockState::Locked),
-            app_lock("a-0-archive", AppLockState::Locked),
-            app_lock("a-personal", AppLockState::Locked),
+            cold_lock("a-0-archive"),
+            cold_lock("a-personal"),
         ],
     );
     assert_eq!(page(cx, &shell), Page::Lock);

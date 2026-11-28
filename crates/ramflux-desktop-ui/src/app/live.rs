@@ -143,21 +143,26 @@ impl StoreHandle {
         self.emit_reset(cx);
     }
 
+    /// Follows the daemon's accounts: a session per open person account, the
+    /// rendered account, and the presented account of lead decision 10.17.
     fn reconcile_live(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.active.clone()
+        let Some(link) = self.live.as_ref() else { return };
+        let daemon = link.daemon.store();
+        // P stays while its app lock holds it (the cover stays bound to it,
+        // also once core's hard app lock closed its session and the rendered
+        // account moves on); else it follows the rendered account. An
+        // account the daemon no longer lists is never presented.
+        let held = self.presented.as_ref().is_some_and(|id| daemon.app_lock_holds(id));
+        if !held
+            && let Some(id) = self.active.clone()
             && self.sessions.contains_key(&id)
         {
-            self.remembered = Some(id);
+            self.presented = Some(id);
         }
-        let Some(link) = self.live.as_ref() else { return };
-        // An account the daemon no longer lists (removed from this device)
-        // is not remembered as the lock page's target.
-        if self.remembered.as_ref().is_some_and(|id| link.daemon.store().account(id).is_none()) {
-            self.remembered = None;
+        if self.presented.as_ref().is_some_and(|id| daemon.account(id).is_none()) {
+            self.presented = None;
         }
-        let unlocked: Vec<AccountId> = link
-            .daemon
-            .store()
+        let unlocked: Vec<AccountId> = daemon
             .accounts()
             // An AI participant is started by the agent host: the daemon may
             // list it unlocked (it opens the account it just created), but
@@ -170,7 +175,11 @@ impl StoreHandle {
             self.sessions.keys().filter(|id| !unlocked.contains(id)).cloned().collect();
         let fresh: Vec<AccountId> =
             unlocked.iter().filter(|id| !self.sessions.contains_key(*id)).cloned().collect();
-        if stale.is_empty() && fresh.is_empty() {
+        if self.prefer.is_some() && self.prefer == self.active {
+            self.prefer = None;
+        }
+        let preferred = self.prefer.clone().filter(|id| unlocked.contains(id));
+        if stale.is_empty() && fresh.is_empty() && preferred.is_none() {
             return;
         }
         for id in stale {
@@ -190,9 +199,22 @@ impl StoreHandle {
             session.bind_account(id.clone());
             self.sessions.insert(id.clone(), session);
         }
+        if let Some(id) = preferred {
+            // The account the user just unlocked is shown and presented.
+            self.prefer = None;
+            self.active = Some(id.clone());
+            self.presented = Some(id);
+        }
         let active_gone = self.active.as_ref().is_some_and(|id| !self.sessions.contains_key(id));
         if self.active.is_none() || active_gone {
-            self.active = self.sessions.keys().next().cloned();
+            // The first open account the daemon's app lock does not hold.
+            let daemon = link.daemon.store();
+            self.active = self
+                .sessions
+                .keys()
+                .find(|id| !daemon.app_locked(id))
+                .or_else(|| self.sessions.keys().next())
+                .cloned();
         }
         self.emit_reset(cx);
     }

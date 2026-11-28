@@ -111,9 +111,18 @@ pub struct StoreHandle {
     /// one (an answer to an older report, or any other app lock change,
     /// does not release it) or has closed the lock.
     resume_hold: resume_hold::ResumeHold,
-    /// The account last rendered while its session existed: the lock screen
-    /// asks for it first (a held account drops out of the daemon's open list).
-    remembered: Option<AccountId>,
+    /// The presented account on a live daemon ("P" of lead decision 10.17):
+    /// the person account the window shows. It follows the rendered account,
+    /// except that it stays on an account while that account's app lock holds
+    /// it (core's hard app lock closes the session and the rendered account
+    /// moves on; the cover stays bound to P). Memory only.
+    presented: Option<AccountId>,
+    /// An account the user just unlocked or asked to open: it becomes the
+    /// rendered and presented account as soon as its session exists.
+    prefer: Option<AccountId>,
+    /// A request of the account switcher for the entry page (lead decision
+    /// 10.17, rows 3 and 4), taken by the entry page.
+    accounts_request: Option<crate::route::AccountsRequest>,
     sessions: BTreeMap<AccountId, AccountSession>,
     active: Option<AccountId>,
     inspector: Inspector,
@@ -154,7 +163,9 @@ impl StoreHandle {
             card_budget: ramflux_desktop_core::ResumedBudget::new(),
             card_waits: Vec::new(),
             resume_hold: resume_hold::ResumeHold::default(),
-            remembered: None,
+            presented: None,
+            prefer: None,
+            accounts_request: None,
             sessions: BTreeMap::new(),
             active: None,
             inspector: Inspector::default(),
@@ -232,12 +243,49 @@ impl StoreHandle {
         }
     }
 
-    /// Switches the rendered account. Switching keeps every store; nothing reloads.
+    /// Switches the rendered account. Switching keeps every store; nothing
+    /// reloads. An account the daemon's app lock holds is never switched to:
+    /// it is met on its own lock page (lead decision 10.17).
     pub fn set_active_account(&mut self, account: &AccountId, cx: &mut Context<Self>) {
+        if self.entry_store().app_locked(account) {
+            return;
+        }
         if self.sessions.contains_key(account) && self.active.as_ref() != Some(account) {
             self.active = Some(account.clone());
+            if self.live.is_some() {
+                self.presented = Some(account.clone());
+            }
             self.emit_reset(cx);
         }
+    }
+
+    /// The presented account ("P" of lead decision 10.17): on a live daemon
+    /// the one kept by [`StoreHandle::reconcile_live`], else the rendered
+    /// account (a scenario keeps every session).
+    pub fn presented_account(&self) -> Option<&AccountId> {
+        if self.live.is_some() { self.presented.as_ref() } else { self.active.as_ref() }
+    }
+
+    /// The account the user just unlocked: it is rendered and presented as
+    /// soon as the daemon opens it.
+    pub fn prefer_account(&mut self, account: AccountId) {
+        self.prefer = Some(account);
+    }
+
+    /// Asks the entry page for a lock page, the picker or the add paths from
+    /// the account switcher (lead decision 10.17, row 3).
+    pub fn request_accounts(
+        &mut self,
+        request: crate::route::AccountsRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.accounts_request = Some(request);
+        cx.emit(StoreEvent::Inspected);
+    }
+
+    /// The pending request of the account switcher, once.
+    pub fn take_accounts_request(&mut self) -> Option<crate::route::AccountsRequest> {
+        self.accounts_request.take()
     }
 
     /// Every account slot, ordered by id.
@@ -739,11 +787,6 @@ impl StoreHandle {
         if released {
             self.emit_reset(cx);
         }
-    }
-
-    /// The account last rendered (see the field).
-    pub fn remembered_account(&self) -> Option<&AccountId> {
-        self.remembered.as_ref()
     }
 
     /// Whether an account's app lock is still awaited after a resume.

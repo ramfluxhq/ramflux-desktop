@@ -475,6 +475,30 @@ fn identity_popover(
             .collect();
         rows
     };
+    // Lead decision 10.17 row 3: every closed person account (session
+    // closed, or held by its app lock) is listed as locked, and opens its own
+    // lock page; nothing of it (counts, previews) is shown.
+    let (closed, held_sessions): (
+        Vec<(ramflux_desktop_core::AccountId, String, gpui_kit::SharedString)>,
+        Vec<ramflux_desktop_core::AccountId>,
+    ) = {
+        let handle = handle.read(cx);
+        let locks = handle.entry_store();
+        let closed = locks
+            .accounts()
+            .filter(|a| crate::route::closed(locks, a))
+            .map(|a| {
+                let detail = crate::i18n::join(
+                    &crate::i18n::account_kind(a.kind),
+                    &tr("entry.account.locked"),
+                );
+                (a.id.clone(), crate::entry::display_name(Some(a)).to_string(), detail)
+            })
+            .collect::<Vec<_>>();
+        let held = closed.iter().map(|(id, _, _)| id.clone()).collect();
+        (closed, held)
+    };
+    let rows: Vec<_> = rows.into_iter().filter(|(id, ..)| !held_sessions.contains(id)).collect();
     v_flex()
         .id("identity-menu")
         .test_support()
@@ -571,5 +595,62 @@ fn identity_popover(
                     )
                 })
         }))
+        .children(closed.into_iter().map(|(id, name, detail)| {
+            let store = store.clone();
+            let target = id.clone();
+            h_flex()
+                .id(gpui_kit::SharedString::from(format!("identity-{id}")))
+                .test_support()
+                .aria_label(crate::i18n::join(
+                    &ramflux_desktop_navigation::row::list_text(&name),
+                    &detail,
+                ))
+                .gap(space(3.))
+                .px(space(1.))
+                .py(space(2.))
+                .border_b_1()
+                .border_color(palette.line)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(rem(palette.size_body))
+                                .font_medium()
+                                .child(ramflux_desktop_navigation::row::list_text(&name)),
+                        )
+                        .child(
+                            div()
+                                .text_size(rem(palette.size_secondary))
+                                .text_color(palette.secondary)
+                                .child(detail),
+                        ),
+                )
+                .child(
+                    crate::style::secondary_button(
+                        gpui_kit::SharedString::from(format!("identity-unlock-{id}")),
+                        cx,
+                    )
+                    .label(tr("entry.account.unlock"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let request = crate::route::AccountsRequest::Unlock(target.clone());
+                        store.update(cx, |store, cx| store.request_accounts(request, cx)).ok();
+                        cx.emit(DismissEvent);
+                    })),
+                )
+        }))
+        .child({
+            let store = store.clone();
+            h_flex().pt(space(1.)).child(
+                crate::style::secondary_button("identity-add-account", cx)
+                    .label(tr("entry.accounts.add"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let request = crate::route::AccountsRequest::Add;
+                        store.update(cx, |store, cx| store.request_accounts(request, cx)).ok();
+                        cx.emit(DismissEvent);
+                    })),
+            )
+        })
         .into_any_element()
 }

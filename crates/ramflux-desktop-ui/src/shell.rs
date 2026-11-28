@@ -128,6 +128,9 @@ pub struct Shell {
     /// The conversation a notification asked for while the lock page or the
     /// cover was up: opened once the workspace shows again.
     pending_conversation: Option<ramflux_desktop_core::ContextId>,
+    /// The accounts held by their app lock at the last routing: one more
+    /// takes back the notifications on screen.
+    held_seen: std::collections::BTreeSet<ramflux_desktop_core::AccountId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -296,6 +299,7 @@ impl Shell {
             focus_handle,
             return_focus: None,
             pending_conversation: None,
+            held_seen: std::collections::BTreeSet::new(),
             _subscriptions: subscriptions,
         };
         shell.sync_page(window, cx);
@@ -384,22 +388,46 @@ impl Shell {
 
     fn sync_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.store.read(cx);
-        let mut page = page_for(handle.store(), handle.entry_store(), handle.is_live());
+        // Lead decision 10.17: one rule for which account the window shows,
+        // covers and binds to (`route::accounts`).
+        let rule = crate::route::accounts(
+            handle.entry_store(),
+            handle.presented_account(),
+            handle.is_live(),
+        );
+        let mut page = page_for(
+            handle.store(),
+            handle.entry_store(),
+            handle.presented_account(),
+            handle.is_live(),
+        );
         // The content of an account whose app lock is awaited after a resume
         // stays covered until the daemon answers.
         if page == Page::Workspace && handle.resume_held() {
             page = Page::Cover;
         }
-        // The lock and the cover come first: nothing else is routed over them.
-        // A locked account without an app lock shows the lock page too, but a
-        // restore result that is still in view takes the window back (below).
-        // Only an app lock engaged on an open account holds the page; a
-        // session-locked account (app lock on or off) is the account lock,
-        // with the picker and "Add another account" (D-6).
-        let app_held = {
+        // Only the cover (row 1) holds the page as it is: nothing else is
+        // routed over it. Every other lock page is an account's own (rows
+        // 6-7, or one asked for from an open account, rows 3-4), with the
+        // picker and "Add another account" where the rule offers them.
+        let app_held = matches!(rule, crate::route::Accounts::Cover(_));
+        // An account that becomes held by its app lock takes back what was
+        // shown of it, presented or not (10.17 invariants).
+        let held: std::collections::BTreeSet<ramflux_desktop_core::AccountId> = {
             let locks = handle.entry_store();
-            locks.accounts().any(|a| locks.app_lock_engaged(&a.id))
+            locks.accounts().filter(|a| locks.app_lock_holds(&a.id)).map(|a| a.id.clone()).collect()
         };
+        if held.iter().any(|id| !self.held_seen.contains(id)) {
+            crate::notify::withdraw(cx);
+        }
+        self.held_seen = held;
+        if matches!(rule, crate::route::Accounts::Open(_)) && page != Page::Cover {
+            let entry = self.entry.read(cx);
+            if entry.over_open() {
+                page =
+                    if entry.adds_account() { Page::Entry(EntryStep::Account) } else { Page::Lock };
+            }
+        }
         let account_lock = page == Page::Lock && !app_held;
         if !matches!(page, Page::Lock | Page::Cover) || account_lock {
             let entry = self.entry.read(cx);

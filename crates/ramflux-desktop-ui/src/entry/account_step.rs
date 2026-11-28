@@ -30,6 +30,7 @@ use super::remove::LockNotice;
 use super::{AccountPath, EntryPage};
 use crate::i18n::{tr, tr_args};
 use crate::ids::domain_id;
+use crate::route::{self, Accounts, AccountsRequest};
 
 /// Takes the value of a masked input as a one-shot secret and clears it.
 fn take_secret(input: &Entity<InputState>, window: &mut Window, cx: &mut App) -> SecretInput {
@@ -62,95 +63,139 @@ fn is_ceremony_id(label: &str) -> bool {
     })
 }
 
-/// The account a lock page binds to (lead decisions 10.5 and 10.12, D-6).
+/// The account a lock page binds to, from the rule of lead decision 10.17
+/// (`rule`, see [`crate::route::accounts`]):
 ///
-/// - While an app lock is engaged on an open account
-///   ([`Store::app_lock_engaged`]), the page binds to that account and to no
-///   other: a pick made earlier and every session-locked account are
-///   ignored, so a code typed for the app lock is never sent for another
-///   account. With several engaged accounts it binds to the one the window
-///   presented last (`presented`), else to the first engaged one by id. An
-///   engaged lock on an AI participant alone binds the page to nothing.
-/// - Otherwise the account the user picked, while it is held; else the one
-///   the window presented last, while it is held; else the first held one.
+/// - the cover (row 1) binds to the presented account and to no other: a
+///   pick made earlier and every other account are ignored, so a code typed
+///   on the cover is never sent for another account;
+/// - otherwise the closed person account the user picked, while it is
+///   closed; else the first closed person account by id (with one closed
+///   account, row 7, that is the one).
 ///
-/// AI participants are started by the agent host and never unlocked here.
+/// AI participants are started by the agent host and never bound here.
 pub(crate) fn bound_account(
     store: &Store,
+    rule: &Accounts,
     choice: Option<&AccountId>,
-    presented: Option<&AccountId>,
 ) -> Option<AccountId> {
-    let person =
-        |id: &AccountId| store.account(id).is_some_and(|a| a.kind != AccountKind::HeadlessAi);
-    if store.accounts().any(|a| store.app_lock_engaged(&a.id)) {
-        let engaged = |id: &&AccountId| person(id) && store.app_lock_engaged(id);
-        return presented
-            .filter(engaged)
-            .or_else(|| store.accounts().map(|a| &a.id).find(engaged))
-            .cloned();
+    if let Accounts::Cover(account) = rule {
+        return Some(account.clone());
     }
-    let held = |id: &&AccountId| {
-        person(id)
-            && store
-                .account(id)
-                .is_some_and(|a| a.lock_state == LockState::Locked || store.app_locked(id))
-    };
+    let closed = |id: &&AccountId| store.account(id).is_some_and(|a| route::closed(store, a));
     choice
-        .filter(held)
-        .or_else(|| presented.filter(held))
+        .filter(closed)
         .cloned()
-        .or_else(|| EntryPage::locked_account(store).map(|a| a.id.clone()))
+        .or_else(|| store.accounts().find(|a| route::closed(store, a)).map(|a| a.id.clone()))
+}
+
+/// The open person accounts (unlocked and not held by an app lock).
+pub(super) fn open_people(store: &Store) -> std::collections::BTreeSet<AccountId> {
+    store
+        .accounts()
+        .filter(|a| {
+            a.kind != AccountKind::HeadlessAi
+                && a.lock_state == LockState::Unlocked
+                && !store.app_locked(&a.id)
+        })
+        .map(|a| a.id.clone())
+        .collect()
 }
 
 impl EntryPage {
+    /// Where the window stands for the accounts (lead decision 10.17).
+    pub(super) fn rule(&self, cx: &App) -> Accounts {
+        let handle = self.store.read(cx);
+        route::accounts(handle.entry_store(), handle.presented_account(), handle.is_live())
+    }
+
     /// The account the lock or unlock form unlocks (see [`bound_account`]).
     pub(super) fn unlock_target(&self, cx: &App) -> Option<AccountId> {
-        let handle = self.store.read(cx);
-        bound_account(handle.entry_store(), self.lock_choice.as_ref(), handle.remembered_account())
+        let rule = self.rule(cx);
+        bound_account(self.store.read(cx).entry_store(), &rule, self.lock_choice.as_ref())
     }
 
-    /// The people's accounts held closed (locked, or behind their app lock).
-    fn held_people(&self, cx: &App) -> usize {
-        let store = self.store.read(cx).entry_store();
-        store
-            .accounts()
-            .filter(|a| {
-                (a.lock_state == LockState::Locked || store.app_locked(&a.id))
-                    && a.kind != AccountKind::HeadlessAi
-            })
-            .count()
-    }
-
-    /// Whether an app lock is engaged on an open account: its lock page
-    /// stays bound to that account (no picker, no other account's paths
-    /// behind it). A session-locked account with its app lock on does not
-    /// count: it is met from the picker like any locked account (D-6).
+    /// Whether the cover holds the window (row 1): the lock page stays bound
+    /// to the presented account, with no picker and no other account's paths.
     fn app_held(&self, cx: &App) -> bool {
-        let store = self.store.read(cx).entry_store();
-        store.accounts().any(|a| store.app_lock_engaged(&a.id))
+        matches!(self.rule(cx), Accounts::Cover(_))
     }
 
-    /// Whether the account picker is reachable from the lock page: more than
-    /// one held account, and no app lock holding one.
+    /// Whether the account picker is reachable from the lock page: two or
+    /// more closed person accounts, and not the cover.
     fn picker_reachable(&self, cx: &App) -> bool {
-        !self.app_held(cx) && self.held_people(cx) > 1
+        !self.app_held(cx) && route::closed_people(self.store.read(cx).entry_store()) > 1
     }
 
     /// Whether the lock page shows the account picker instead of one
-    /// account's lock form: several accounts are held and the user has not
+    /// account's lock form: several accounts are closed and the user has not
     /// picked one yet.
     pub fn shows_picker(&self, cx: &App) -> bool {
         self.picker_reachable(cx)
             && self.lock_choice.as_ref().is_none_or(|id| {
                 let store = self.store.read(cx).entry_store();
-                store.account(id).is_none_or(|a| a.lock_state == LockState::Unlocked)
+                store.account(id).is_none_or(|a| !route::closed(store, a))
             })
     }
 
     /// Whether the user asked to add another account (create or restore)
-    /// from the picker: the shell shows the account step's paths then.
+    /// from the picker, a lock page or the account switcher: the shell shows
+    /// the account step's paths then.
     pub fn adds_account(&self) -> bool {
         self.adding_account
+    }
+
+    /// Whether a request of the account switcher (or of the session-failed
+    /// page) is shown over an open account: the lock page or the add paths
+    /// take the window until the user goes back or an account opens.
+    pub fn over_open(&self) -> bool {
+        self.over_open
+    }
+
+    /// Remembers which accounts were open when the user asked for another
+    /// one: the request ends once an account opens that was not.
+    fn note_request(&mut self, cx: &App) {
+        self.open_at_request = open_people(self.store.read(cx).entry_store());
+        self.over_open = matches!(self.rule(cx), Accounts::Open(_));
+    }
+
+    /// Takes a request of the account switcher (rows 3 and 4 of lead
+    /// decision 10.17). Ignored under the cover.
+    pub fn request(
+        &mut self,
+        request: AccountsRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_held(cx) {
+            return;
+        }
+        self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+        self.lock_notice = None;
+        self.removed_notice = None;
+        match request {
+            AccountsRequest::Unlock(account) => {
+                self.adding_account = false;
+                self.lock_choice = Some(account);
+            }
+            AccountsRequest::Add => {
+                self.lock_choice = None;
+                self.adding_account = true;
+                // The add page opens at its choice, not a form left open.
+                self.path = AccountPath::Create;
+            }
+            AccountsRequest::Picker => {
+                self.lock_choice = None;
+                self.adding_account = false;
+            }
+        }
+        self.note_request(cx);
+        // Nothing to show: no closed account to unlock or pick.
+        if !self.adding_account && route::closed_people(self.store.read(cx).entry_store()) == 0 {
+            self.over_open = false;
+        }
+        self.sync_lock_mark(cx);
+        cx.notify();
     }
 
     /// The user picked `account` on the picker: its lock page opens.
@@ -160,38 +205,60 @@ impl EntryPage {
         self.removed_notice = None;
         self.adding_account = false;
         self.lock_choice = Some(account);
+        if !self.over_open {
+            self.note_request(cx);
+        }
         self.sync_lock_mark(cx);
         cx.notify();
     }
 
-    /// "Back to accounts" on the lock page: the picker shows again.
+    /// "Back to accounts" (or "Back") on a lock page or the add paths: over
+    /// an open account the request ends (the account's page shows again);
+    /// otherwise the picker shows again.
     fn back_to_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.close_remove(cx);
         self.lock_notice = None;
         self.adding_account = false;
         self.lock_choice = None;
+        self.over_open = false;
         cx.notify();
     }
 
-    /// "Add another account" on the picker: the create and restore paths.
+    /// "Add another account" on the picker or a lock page: the create and
+    /// restore paths.
     fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.lock_choice = None;
         self.adding_account = true;
+        self.path = AccountPath::Create;
+        if !self.over_open {
+            self.note_request(cx);
+        }
         cx.notify();
     }
 
-    /// Forgets the picker's choice and the add-account request once an
-    /// account is open: the next lock starts at the picker again.
+    /// Ends the picker's choice, the add-account request and a request over
+    /// an open account once an account opened that was not open when the
+    /// user asked (it is presented now), or once the cover holds the window.
+    /// A request over an open account also ends when no account is open any
+    /// more (the page then follows rows 6-7).
     pub(super) fn sync_picker(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx).entry_store();
-        if store.accounts().any(|a| a.lock_state == LockState::Unlocked && !store.app_locked(&a.id))
-            && (self.lock_choice.is_some() || self.adding_account)
-            && !self.holds_ceremony(cx)
-        {
+        let pending = self.lock_choice.is_some() || self.adding_account || self.over_open;
+        if !pending {
+            return;
+        }
+        let rule = self.rule(cx);
+        let opened = open_people(self.store.read(cx).entry_store())
+            .iter()
+            .any(|id| !self.open_at_request.contains(id));
+        if (matches!(rule, Accounts::Cover(_)) || opened) && !self.holds_ceremony(cx) {
             self.lock_choice = None;
             self.adding_account = false;
+            self.over_open = false;
+            cx.notify();
+        } else if self.over_open && !matches!(rule, Accounts::Open(_)) {
+            self.over_open = false;
             cx.notify();
         }
     }
@@ -201,13 +268,6 @@ impl EntryPage {
     pub(super) fn account_name(&self, id: &AccountId, cx: &App) -> SharedString {
         let handle = self.store.read(cx);
         display_name(handle.entry_store().account(id).or_else(|| handle.store().account(id)))
-    }
-
-    fn locked_account(store: &Store) -> Option<&Account> {
-        store.accounts().find(|a| {
-            (a.lock_state == LockState::Locked || store.app_locked(&a.id))
-                && a.kind != AccountKind::HeadlessAi
-        })
     }
 
     /// The node new accounts bind to: the chosen one, else the default,
@@ -243,6 +303,9 @@ impl EntryPage {
         self.lock_notice = None;
         self.removed_notice = None;
         self.submitted = Some(account_id.clone());
+        // Once open, the account is the one the window shows (10.17).
+        let preferred = account_id.clone();
+        self.store.update(cx, |handle, _| handle.prefer_account(preferred));
         self.submit_secret(IntentKind::Unlock { account_id, secret }, window, cx);
     }
 
@@ -308,27 +371,14 @@ impl EntryPage {
             // The ceremony takes the place of the forms; every way out
             // (cancel, done, close) comes back to them.
             self.ceremony.clone().into_any_element()
-        } else if self.awaits_session(cx) {
+        } else if self.awaits_session(cx) && !self.adding_account {
             self.render_session_wait(cx).into_any_element()
-        } else if accounts.is_empty() {
+        } else if accounts.is_empty() && !self.adding_account {
             self.render_paths(&store, cx).into_any_element()
         } else if self.adding_account {
-            // Another account next to the held ones: the same paths, with
-            // the way back to the picker.
-            v_flex()
-                .gap(space(3.))
-                .child(
-                    h_flex().child(
-                        Button::new("account-add-back")
-                            .design_text(cx)
-                            .design_label(tr("entry.lock.back"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.back_to_accounts(window, cx);
-                            })),
-                    ),
-                )
-                .child(self.render_paths(&store, cx))
-                .into_any_element()
+            // "Add another account" (P1-16): one choice, create or restore,
+            // with the way back aligned with the page's column.
+            self.render_add_choice(&store, cx).into_any_element()
         } else {
             // A full restore that just finished (the account it installed
             // is listed now) stays in view until closed: above the unlock
@@ -398,12 +448,82 @@ impl EntryPage {
                 .find_map(|store| store.account(id));
             display_name(listed).to_string()
         });
+        // Lead decision 10.17 row 4: a way to another account when several
+        // are listed, else "Add another account"; never only "Try again".
+        let (several, other_open) = {
+            let store = self.store.read(cx).entry_store();
+            let people = store.accounts().filter(|a| a.kind != AccountKind::HeadlessAi).count();
+            let other = open_people(store).into_iter().find(|id| Some(id) != account.as_ref());
+            (people > 1, other)
+        };
+        let key =
+            if several { "entry.account.load_failed" } else { "entry.account.load_failed_single" };
+        let text = tr_args(key, &[("name", &name)]);
+        let way_out = if several {
+            Button::new("entry-session-accounts")
+                .design_secondary(cx)
+                .design_label(tr("entry.lock.back"))
+                .on_click(cx.listener(move |this, _, window, cx| match other_open.clone() {
+                    // Another open account: its workspace.
+                    Some(other) => {
+                        this.store.update(cx, |handle, cx| handle.set_active_account(&other, cx));
+                    }
+                    // Else the picker of the closed accounts (or the one
+                    // closed account's lock page), with the way back here.
+                    None => this.request(AccountsRequest::Picker, window, cx),
+                }))
+        } else {
+            Button::new("entry-session-add")
+                .design_secondary(cx)
+                .design_label(tr("entry.accounts.add"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.request(AccountsRequest::Add, window, cx)
+                    }),
+                )
+        };
+        // The reason, for support, under collapsed technical details.
+        let reason = self.store.read(cx).store().failures().last().map_or_else(
+            || tr("entry.account.load_failed_timeout"),
+            |f| crate::i18n::join(&f.method, &format!("{:?}", f.code)),
+        );
+        let open = self.session_details;
+        let details = v_flex()
+            .id("entry-session-technical")
+            .test_support()
+            .gap(space(1.))
+            .child(
+                h_flex().child(
+                    Button::new("entry-session-details-toggle")
+                        .ghost()
+                        .small()
+                        .icon(if open {
+                            IconName::ChevronDown
+                        } else {
+                            ramflux_desktop_navigation::direction::forward_icon()
+                        })
+                        .label(tr("node.details"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.session_details = !this.session_details;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(open, |column| {
+                column.child(
+                    div()
+                        .id("entry-session-reason")
+                        .test_support()
+                        .text_size(text_caption())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(reason),
+                )
+            });
         v_flex()
             .id("entry-session-failed")
             .test_support()
             .gap(space(3.))
-            .child({
-                let text = tr_args("entry.account.load_failed", &[("name", &name)]);
+            .child(
                 div()
                     .id("entry-session-failed-text")
                     // A div with no role is not in the accessibility tree, and the
@@ -411,16 +531,18 @@ impl EntryPage {
                     .role(gpui_kit::Role::Status)
                     .aria_label(text.clone())
                     .test_support()
-                    .child(Alert::error("entry-session-failed-alert", text))
-            })
+                    .child(Alert::error("entry-session-failed-alert", text)),
+            )
+            // The way out, then "Try again" as the primary action, rightmost.
             .child(
-                h_flex().gap(space(2.)).child(
+                h_flex().gap(space(2.)).child(div().flex_1()).child(way_out).child(
                     Button::new("entry-session-retry")
                         .design_primary(cx)
                         .design_label(tr("entry.account.retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_session(cx))),
                 ),
             )
+            .child(details)
             .into_any_element()
     }
 
@@ -433,13 +555,22 @@ impl EntryPage {
         accounts: &[Account],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let app_closed: Vec<AccountId> = {
+        // Rows a lock page can unlock: closed, or held by an app lock
+        // (lead decision 10.17); an agent's row never is.
+        let (app_closed, closed): (Vec<AccountId>, Vec<AccountId>) = {
             let store = self.store.read(cx).entry_store();
-            store
-                .accounts()
-                .filter(|a| store.app_lock_engaged(&a.id))
-                .map(|a| a.id.clone())
-                .collect()
+            (
+                store
+                    .accounts()
+                    .filter(|a| a.lock_state == LockState::Unlocked && store.app_locked(&a.id))
+                    .map(|a| a.id.clone())
+                    .collect(),
+                store
+                    .accounts()
+                    .filter(|a| route::closed(store, a))
+                    .map(|a| a.id.clone())
+                    .collect(),
+            )
         };
         let muted = cx.theme().muted_foreground;
         let palette = ramflux_desktop_navigation::palette(cx);
@@ -447,9 +578,7 @@ impl EntryPage {
             .iter()
             .map(|account| {
                 let name = display_name(Some(account));
-                let held = account.kind != AccountKind::HeadlessAi
-                    && (account.lock_state == LockState::Locked
-                        || app_closed.contains(&account.id));
+                let held = closed.contains(&account.id);
                 let detail = SharedString::from(super::parts::short_id(account.id.as_str()));
                 let kind = if account.kind == AccountKind::HeadlessAi {
                     ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent
@@ -580,7 +709,9 @@ impl EntryPage {
             .into_any_element()
     }
 
-    fn render_paths(&self, store: &Store, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The node new accounts bind to, as a row of choices with "Add or
+    /// review nodes".
+    fn render_node_choice(&self, store: &Store, cx: &mut Context<Self>) -> AnyElement {
         let target = self.target_node(store);
         let nodes: Vec<(NodeId, SharedString)> = store
             .nodes()
@@ -602,6 +733,31 @@ impl EntryPage {
                     }))
             })
             .collect();
+        v_flex()
+            .gap(space(1.))
+            .child(
+                div()
+                    .text_size(text_caption())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("entry.node.label")),
+            )
+            .child(
+                h_flex().flex_wrap().gap(space(1.)).children(node_buttons).child(
+                    Button::new("entry-review-nodes")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr("entry.node.review"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.review_nodes = true;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_paths(&self, store: &Store, cx: &mut Context<Self>) -> impl IntoElement {
         let paths = [
             (AccountPath::Create, tr("entry.path.create")),
             (AccountPath::Restore, tr("entry.path.restore")),
@@ -614,31 +770,83 @@ impl EntryPage {
             .gap(space(3.))
             .child(self.segment("entry-path", &paths, self.path, |this, path| this.path = path, cx))
             .when(self.path != AccountPath::Restore, |col| {
-                col.child(
-                    v_flex()
-                        .gap(space(1.))
-                        .child(
-                            div()
-                                .text_size(text_caption())
-                                .text_color(cx.theme().muted_foreground)
-                                .child(tr("entry.node.label")),
-                        )
-                        .child(
-                            h_flex().flex_wrap().gap(space(1.)).children(node_buttons).child(
-                                Button::new("entry-review-nodes")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Plus)
-                                    .label(tr("entry.node.review"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.review_nodes = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                        ),
-                )
+                col.child(self.render_node_choice(store, cx))
             })
             .child(form)
+    }
+
+    /// "Add another account" next to existing accounts: the way back, then
+    /// one choice: "Restore from backup" (secondary) and "Create account"
+    /// (primary, rightmost); the restore form replaces the choice, and the
+    /// way back then returns to the choice.
+    fn render_add_choice(&self, store: &Store, cx: &mut Context<Self>) -> impl IntoElement {
+        let key =
+            if self.path == AccountPath::Restore || self.over_open || !self.picker_reachable(cx) {
+                "entry.lock.back_plain"
+            } else {
+                "entry.lock.back"
+            };
+        let back = h_flex().child(
+            Button::new("account-add-back").design_text(cx).design_label(tr(key)).on_click(
+                cx.listener(|this, _, window, cx| {
+                    if this.path == AccountPath::Restore {
+                        this.path = AccountPath::Create;
+                        cx.notify();
+                    } else {
+                        this.back_to_accounts(window, cx);
+                    }
+                }),
+            ),
+        );
+        let body = match self.path {
+            AccountPath::Restore => self.render_restore(cx),
+            AccountPath::Create => v_flex()
+                .id("account-add-choice")
+                .test_support()
+                .gap(space(3.))
+                .child(
+                    div()
+                        .text_size(text_secondary())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tr("ceremony.entry.help")),
+                )
+                .child(self.render_node_choice(store, cx))
+                .child(
+                    h_flex()
+                        .gap(space(2.))
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("entry-add-restore")
+                                .design_secondary(cx)
+                                .design_label(tr("entry.path.restore"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.path = AccountPath::Restore;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("account-create-phrase")
+                                .design_primary(cx)
+                                .design_label(tr("entry.path.create"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_ceremony(window, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        };
+        v_flex().id("entry-add-account").test_support().gap(space(3.)).child(back).child(body)
+    }
+
+    /// Opens the creation ceremony on the target node.
+    fn open_ceremony(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let node = self.target_node(self.store.read(cx).store());
+        self.ceremony.update(cx, |panel, cx| {
+            panel.set_node(node, cx);
+            panel.open(window, cx);
+        });
+        self.ceremony_open = true;
+        cx.notify();
     }
 
     /// "Create account with recovery phrase": the only creation path.
@@ -658,15 +866,9 @@ impl EntryPage {
                     Button::new("account-create-phrase")
                         .design_primary(cx)
                         .design_label(tr("ceremony.entry.button"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let node = this.target_node(this.store.read(cx).store());
-                            this.ceremony.update(cx, |panel, cx| {
-                                panel.set_node(node, cx);
-                                panel.open(window, cx);
-                            });
-                            this.ceremony_open = true;
-                            cx.notify();
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_ceremony(window, cx)),
+                        ),
                 ),
             )
             .into_any_element()
@@ -773,6 +975,20 @@ impl EntryPage {
                             .text_size(text_subheading())
                             .child(name),
                     )
+                    // Lead decision 13: the short id line of the picker row
+                    // (at most 8 characters, never the full id), so two
+                    // accounts without a known name can be told apart.
+                    .child({
+                        let short = SharedString::from(super::parts::short_id(id.as_str()));
+                        div()
+                            .id("lock-short-id")
+                            .aria_label(short.clone())
+                            .test_support()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(short)
+                    })
                     .into_any_element()
             }
             None => div()
@@ -854,6 +1070,7 @@ impl EntryPage {
             let status_line = status.map(|(id, text)| {
                 div()
                     .id(id)
+                    .test_support()
                     .role(gpui_kit::Role::Status)
                     .text_size(text_caption())
                     .text_color(cx.theme().danger)
@@ -910,6 +1127,7 @@ impl EntryPage {
                     .child(
                         div()
                             .id("lock-code-exhausted")
+                            .test_support()
                             .role(gpui_kit::Role::Status)
                             .text_size(text_caption())
                             .text_color(cx.theme().danger)
@@ -944,7 +1162,6 @@ impl EntryPage {
                     .child(
                         Button::new("unlock")
                             .design_primary(cx)
-                            .icon(IconName::Check)
                             .design_label(tr(if unlocking {
                                 "entry.account.unlocking"
                             } else {
@@ -983,13 +1200,25 @@ impl EntryPage {
                 }
             }
         }
-        // With several held accounts the way back to the picker, quietly.
-        if !cover && self.picker_reachable(cx) {
+        // The ways off an account's lock page (never the cover's, 10.17
+        // row 1): back to the picker with several closed accounts, back to
+        // the open account a request came from, and with one closed account
+        // "Add another account" (row 7).
+        if !cover && (self.over_open || self.picker_reachable(cx)) {
+            let key = if self.over_open { "entry.lock.back_plain" } else { "entry.lock.back" };
             column = column.child(
                 Button::new("lock-back")
                     .design_text(cx)
-                    .design_label(tr("entry.lock.back"))
+                    .design_label(tr(key))
                     .on_click(cx.listener(|this, _, window, cx| this.back_to_accounts(window, cx))),
+            );
+        }
+        if !cover && !self.over_open && self.rule(cx) == Accounts::Closed(1) {
+            column = column.child(
+                Button::new("lock-add")
+                    .design_text(cx)
+                    .design_label(tr("entry.accounts.add"))
+                    .on_click(cx.listener(|this, _, window, cx| this.add_account(window, cx))),
             );
         }
         let dialog = if cover { None } else { self.render_remove_dialog(&self.remove_focus, cx) };
@@ -1065,91 +1294,82 @@ mod tests {
                 networking: Networking::Live,
             }));
         }
-
-        fn app_lock(&mut self, id: &str, enabled: bool, state: AppLockState) {
-            self.apply(DomainEvent::AppLockChanged {
-                account_id: AccountId::new(id),
-                lock: AppLock { enabled, timeout_ms: 0, state, ..AppLock::default() },
-            });
-        }
     }
 
     fn id(id: &str) -> AccountId {
         AccountId::new(id)
     }
 
-    /// R2-M2: account A is open behind its engaged app lock, account B is
-    /// session-locked and sorts first. The page binds to A whatever was
-    /// picked or presented, so A's code is never sent for B.
+    fn lock(d: &mut Daemon, id: &str, state: AppLockState, reason: &str) {
+        d.apply(DomainEvent::AppLockChanged {
+            account_id: AccountId::new(id),
+            lock: AppLock {
+                enabled: true,
+                timeout_ms: 0,
+                state,
+                reason: Some(reason.to_owned()),
+                ..AppLock::default()
+            },
+        });
+    }
+
+    /// Which account a lock page binds to, for each state of the rule of
+    /// lead decision 10.17 (R2-M2, R3-M1, R3-F3): the cover binds to the
+    /// presented account only, whatever was picked; an account's own lock
+    /// page binds to the pick while it is closed, else the first closed
+    /// person account; an agent is never bound.
     #[test]
-    fn an_engaged_app_lock_binds_the_page_to_its_own_account_only() {
+    fn a_lock_page_binds_by_the_rule() {
+        use crate::route::{Accounts, accounts};
+        let person = AccountKind::HumanInteractive;
+        let agent = AccountKind::HeadlessAi;
+        // R2-M2: A presented and held by its engaged app lock; B session
+        // locked and first by id: the cover binds to A, a pick of B is ignored.
         let mut d = Daemon::new();
-        d.account("a-b-locked", LockState::Locked, AccountKind::HumanInteractive);
-        d.account("a-z-open", LockState::Unlocked, AccountKind::HumanInteractive);
-        d.app_lock("a-z-open", true, AppLockState::Locked);
+        d.account("a-b-locked", LockState::Locked, person);
+        d.account("a-z-open", LockState::Unlocked, person);
+        lock(&mut d, "a-z-open", AppLockState::Locked, "manual");
         let (a, b) = (id("a-z-open"), id("a-b-locked"));
-        assert!(d.store.app_lock_engaged(&a));
-        assert!(!d.store.app_lock_engaged(&b));
-        assert_eq!(bound_account(&d.store, None, None), Some(a.clone()), "not the first by id");
-        assert_eq!(
-            bound_account(&d.store, Some(&b), Some(&b)),
-            Some(a.clone()),
-            "an earlier pick or presentation of B is ignored"
-        );
-        // B's own app lock being on changes nothing: it is session-locked.
-        d.app_lock("a-b-locked", true, AppLockState::Locked);
-        assert!(!d.store.app_lock_engaged(&b));
-        assert_eq!(bound_account(&d.store, Some(&b), None), Some(a.clone()));
-        // Once A is open again, B is reached as an ordinary locked account.
-        d.app_lock("a-z-open", true, AppLockState::Unlocked);
-        assert_eq!(bound_account(&d.store, None, None), Some(b.clone()));
-    }
-
-    /// Several engaged app locks: the account the window presented last,
-    /// else the first engaged one by id; never a session-locked one.
-    #[test]
-    fn with_several_engaged_app_locks_the_presented_account_wins() {
+        let rule = accounts(&d.store, Some(&a), true);
+        assert_eq!(rule, Accounts::Cover(a.clone()));
+        assert_eq!(bound_account(&d.store, &rule, Some(&b)), Some(a.clone()));
+        // Core's hard app lock closed A's session: still A's cover.
+        d.account("a-z-open", LockState::Locked, person);
+        let rule = accounts(&d.store, Some(&a), true);
+        assert_eq!(bound_account(&d.store, &rule, Some(&b)), Some(a.clone()));
+        // R3-M1: two accounts with app lock on after a restart (cold start);
+        // B picked and unlocked: B is shown, A never covers it.
         let mut d = Daemon::new();
-        d.account("a-1-locked", LockState::Locked, AccountKind::HumanInteractive);
-        d.account("a-2-open", LockState::Unlocked, AccountKind::HumanInteractive);
-        d.account("a-3-open", LockState::Unlocked, AccountKind::HumanInteractive);
-        d.app_lock("a-2-open", true, AppLockState::Locked);
-        d.app_lock("a-3-open", true, AppLockState::Locked);
-        let presented = id("a-3-open");
-        assert_eq!(bound_account(&d.store, None, Some(&presented)), Some(presented.clone()));
-        assert_eq!(bound_account(&d.store, None, None), Some(id("a-2-open")));
-        assert_eq!(
-            bound_account(&d.store, Some(&id("a-1-locked")), Some(&id("a-1-locked"))),
-            Some(id("a-2-open"))
-        );
-    }
-
-    /// An engaged lock on an AI participant alone binds the page to nothing:
-    /// it never falls through to another account's session lock.
-    #[test]
-    fn an_engaged_lock_on_an_agent_never_falls_through_to_a_locked_person() {
+        d.account("a-1", LockState::Locked, person);
+        d.account("a-2", LockState::Locked, person);
+        lock(&mut d, "a-1", AppLockState::Locked, "cold_start");
+        lock(&mut d, "a-2", AppLockState::Locked, "cold_start");
+        let rule = accounts(&d.store, None, true);
+        assert_eq!(rule, Accounts::Closed(2), "the picker");
+        assert_eq!(bound_account(&d.store, &rule, Some(&id("a-2"))), Some(id("a-2")));
+        assert_eq!(bound_account(&d.store, &rule, None), Some(id("a-1")));
+        d.account("a-2", LockState::Unlocked, person);
+        lock(&mut d, "a-2", AppLockState::Unlocked, "authenticated");
+        let rule = accounts(&d.store, Some(&id("a-2")), true);
+        assert_eq!(rule, Accounts::Open(id("a-2")));
+        // From B's switcher, A's own lock page binds to A.
+        assert_eq!(bound_account(&d.store, &rule, Some(&id("a-1"))), Some(id("a-1")));
+        // R3-F3: an agent whose app lock reads as engaged binds nothing and
+        // hides nothing: the person account stays reachable.
         let mut d = Daemon::new();
-        d.account("a-1-person", LockState::Locked, AccountKind::HumanInteractive);
-        d.account("a-2-agent", LockState::Unlocked, AccountKind::HeadlessAi);
-        d.app_lock("a-2-agent", true, AppLockState::Locked);
-        assert_eq!(bound_account(&d.store, Some(&id("a-1-person")), None), None);
-    }
-
-    /// The second case of R2-M2: two session-locked accounts with their app
-    /// locks on are account locks (no app lock is engaged), so the user's
-    /// pick decides and the picker stays reachable.
-    #[test]
-    fn session_locked_accounts_with_their_app_lock_on_are_account_locks() {
+        d.account("a-1-person", LockState::Locked, person);
+        d.account("a-2-agent", LockState::Unlocked, agent);
+        lock(&mut d, "a-2-agent", AppLockState::Locked, "unreadable");
+        let rule = accounts(&d.store, Some(&id("a-2-agent")), true);
+        assert_eq!(rule, Accounts::Closed(1));
+        assert_eq!(bound_account(&d.store, &rule, Some(&id("a-2-agent"))), Some(id("a-1-person")));
+        assert_eq!(bound_account(&d.store, &rule, None), Some(id("a-1-person")));
         let mut d = Daemon::new();
-        d.account("a-1", LockState::Locked, AccountKind::HumanInteractive);
-        d.account("a-2", LockState::Locked, AccountKind::HumanInteractive);
-        d.app_lock("a-1", true, AppLockState::Locked);
-        d.app_lock("a-2", true, AppLockState::Locked);
-        assert!(!d.store.accounts().any(|a| d.store.app_lock_engaged(&a.id)));
-        assert!(d.store.app_locked(&id("a-1")), "content stays covered all the same");
-        assert_eq!(bound_account(&d.store, Some(&id("a-2")), None), Some(id("a-2")));
-        assert_eq!(bound_account(&d.store, None, Some(&id("a-2"))), Some(id("a-2")));
-        assert_eq!(bound_account(&d.store, None, None), Some(id("a-1")));
+        d.account("a-2-agent", LockState::Unlocked, agent);
+        lock(&mut d, "a-2-agent", AppLockState::Locked, "unreadable");
+        let rule = accounts(&d.store, None, true);
+        assert_eq!(rule, Accounts::NoPerson);
+        assert_eq!(bound_account(&d.store, &rule, None), None);
     }
 
     /// R2-F3: only the core id shape is hidden; a real name that starts with

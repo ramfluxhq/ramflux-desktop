@@ -802,7 +802,7 @@ fn never_loading(cx: &mut TestAppContext, world: &Restoring) -> Arc<sdk_fake::La
             window.try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
-    let failed = tr_args("entry.account.load_failed", &[("name", "Personal")]);
+    let failed = tr_args("entry.account.load_failed_single", &[("name", "Personal")]);
     assert_eq!(
         named(cx, "entry-session-failed-text"),
         Some(failed.to_string()),
@@ -839,6 +839,9 @@ fn never_loading_as(
     advance(cx, 10_500);
     assert!(exists(cx, world.handle, "entry-session-failed"));
     assert!(exists(cx, world.handle, "entry-session-retry"));
+    // One account: the way out is "Add another account" (10.17 row 4).
+    assert!(exists(cx, world.handle, "entry-session-add"));
+    assert!(!exists(cx, world.handle, "entry-session-accounts"));
     // One lock concept (D-6): the error offers no session lock.
     assert!(!exists(cx, world.handle, "entry-session-lock"));
     assert!(!exists(cx, world.handle, "entry-session-loading"));
@@ -881,7 +884,7 @@ fn an_account_without_a_label_is_never_named_by_its_id_in_the_error(cx: &mut Tes
         })
     };
     let fallback = tr("entry.account.fallback");
-    let failed = tr_args("entry.account.load_failed", &[("name", &fallback)]);
+    let failed = tr_args("entry.account.load_failed_single", &[("name", &fallback)]);
     assert_eq!(named(cx, "entry-session-failed-text"), Some(failed.to_string()));
     account_reads.open();
     world.finish();
@@ -896,7 +899,7 @@ fn error_names_the_whole_account(cx: &mut TestAppContext, name: &str, label: &st
             window.try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
-    let failed = tr_args("entry.account.load_failed", &[("name", label)]);
+    let failed = tr_args("entry.account.load_failed_single", &[("name", label)]);
     assert_eq!(
         named(cx, "entry-session-failed-text"),
         Some(failed.to_string()),

@@ -133,6 +133,8 @@ pub struct EntryPage {
     node_details: bool,
     /// The daemon step's "Technical details" disclosure is open.
     daemon_details: bool,
+    /// The session-failed page's "Technical details" disclosure is open.
+    session_details: bool,
     /// The operator key field under the node's technical details is open.
     node_operator: bool,
     /// A card of a node whose key changed was cancelled: it stays hidden
@@ -145,8 +147,15 @@ pub struct EntryPage {
     /// The held account the user picked on the account picker; its lock
     /// page is shown until the user goes back to the picker.
     lock_choice: Option<AccountId>,
-    /// The user asked to add another account from the picker.
+    /// The user asked to add another account from the picker, a lock page
+    /// or the account switcher.
     adding_account: bool,
+    /// The pick or the add request was made over an open account (from the
+    /// account switcher or the session-failed page): "Back" returns to it.
+    over_open: bool,
+    /// The person accounts that were open when the user asked for another
+    /// account: the request ends once one opens that was not.
+    open_at_request: std::collections::BTreeSet<AccountId>,
     node: Option<NodeId>,
     review_nodes: bool,
     submitted: Option<AccountId>,
@@ -234,14 +243,27 @@ impl EntryPage {
                 this.ceremony_open = false;
                 cx.notify();
             }),
-            cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
+            cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if let StoreEvent::Changed(changes) = event
                     && changes.touches_status()
                 {
                     this.submitted = None;
                     cx.notify();
                 }
+                // The lock page draws the daemon's refusals, waits and
+                // exhaustion, and the session-failed page the accounts it
+                // offers a way to: any change of the store redraws them.
+                if matches!(event, StoreEvent::Changed(_))
+                    && (this.lock_view.is_some() || this.session_failed(cx))
+                {
+                    cx.notify();
+                }
                 this.sync_session_wait(cx);
+                // A request of the account switcher (lead decision 10.17).
+                let request = this.store.update(cx, |handle, _| handle.take_accounts_request());
+                if let Some(request) = request {
+                    this.request(request, window, cx);
+                }
                 this.sync_picker(cx);
                 this.sync_lock_mark(cx);
                 this.sync_remove(cx);
@@ -293,8 +315,11 @@ impl EntryPage {
             removed_notice: None,
             lock_choice: None,
             adding_account: false,
+            over_open: false,
+            open_at_request: std::collections::BTreeSet::new(),
             node_details: false,
             daemon_details: false,
+            session_details: false,
             node_operator: false,
             changed_dismissed: false,
             node_looked_up: None,
@@ -385,7 +410,7 @@ impl EntryPage {
         handle.is_live()
             && !handle.daemon_unreachable()
             && matches!(
-                page_for(handle.store(), handle.entry_store(), true),
+                page_for(handle.store(), handle.entry_store(), handle.presented_account(), true),
                 Page::Entry(EntryStep::Daemon) | Page::Cover
             )
     }
@@ -463,7 +488,12 @@ impl EntryPage {
             return EntryStep::Account;
         }
         let handle = self.store.read(cx);
-        match page_for(handle.store(), handle.entry_store(), handle.is_live()) {
+        match page_for(
+            handle.store(),
+            handle.entry_store(),
+            handle.presented_account(),
+            handle.is_live(),
+        ) {
             Page::Entry(EntryStep::Account) if self.review_nodes && !self.has_account(cx) => {
                 EntryStep::Node
             }
@@ -521,6 +551,7 @@ impl EntryPage {
             EntryStep::Node => 1,
             EntryStep::Account => 2,
         };
+        let adding = self.adding_account && step == EntryStep::Account;
         let content = match step {
             EntryStep::Daemon => self.render_daemon(cx).into_any_element(),
             EntryStep::Node => self.render_node_step(cx).into_any_element(),
@@ -567,59 +598,66 @@ impl EntryPage {
                                 .font_semibold()
                                 .child(tr("entry.title")),
                         )
-                        .child(
-                            div()
-                                .text_size(rems(palette.size_secondary / 15.0))
-                                .text_color(palette.secondary)
-                                .child(tr("entry.subtitle")),
-                        )
+                        .when(!adding, |header| {
+                            header.child(
+                                div()
+                                    .text_size(rems(palette.size_secondary / 15.0))
+                                    .text_color(palette.secondary)
+                                    .child(tr("entry.subtitle")),
+                            )
+                        })
                 })
                 // Design A01: the three steps as chips, the current one filled.
-                .child({
-                    let palette = ramflux_desktop_navigation::palette(cx);
-                    h_flex()
-                        .id("entry-steps")
-                        .test_support()
-                        .role(gpui_kit::Role::List)
-                        .gap(space(2.))
-                        .children(
-                            ["entry.step.daemon", "entry.step.node", "entry.step.account"]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(ix, key)| {
-                                    let current = ix == selected;
-                                    let label = tr_args(
-                                        "entry.step.numbered",
-                                        &[
-                                            ("number", &(ix + 1).to_string()),
-                                            ("step", tr(key).as_ref()),
-                                        ],
-                                    );
-                                    div()
-                                        .id(gpui_kit::SharedString::from(format!(
-                                            "entry-step-{ix}"
-                                        )))
-                                        .role(gpui_kit::Role::ListItem)
-                                        .aria_label(label.clone())
-                                        .aria_selected(current)
-                                        .test_support()
-                                        .px(space(3.))
-                                        .py(rems(6.0 / 15.0))
-                                        .rounded(rems(palette.radius_button / 15.0))
-                                        .border_1()
-                                        .text_size(rems(palette.size_button / 15.0))
-                                        .font_medium()
-                                        .when(current, |chip| {
-                                            chip.bg(palette.primary)
-                                                .border_color(palette.primary)
-                                                .text_color(palette.on_primary)
-                                        })
-                                        .when(!current, |chip| {
-                                            chip.border_color(palette.text).text_color(palette.text)
-                                        })
-                                        .child(label)
-                                }),
-                        )
+                // Adding another account next to existing ones has done the
+                // first two already: no stepper then (P1-16).
+                .when(!adding, |column| {
+                    column.child({
+                        let palette = ramflux_desktop_navigation::palette(cx);
+                        h_flex()
+                            .id("entry-steps")
+                            .test_support()
+                            .role(gpui_kit::Role::List)
+                            .gap(space(2.))
+                            .children(
+                                ["entry.step.daemon", "entry.step.node", "entry.step.account"]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(ix, key)| {
+                                        let current = ix == selected;
+                                        let label = tr_args(
+                                            "entry.step.numbered",
+                                            &[
+                                                ("number", &(ix + 1).to_string()),
+                                                ("step", tr(key).as_ref()),
+                                            ],
+                                        );
+                                        div()
+                                            .id(gpui_kit::SharedString::from(format!(
+                                                "entry-step-{ix}"
+                                            )))
+                                            .role(gpui_kit::Role::ListItem)
+                                            .aria_label(label.clone())
+                                            .aria_selected(current)
+                                            .test_support()
+                                            .px(space(3.))
+                                            .py(rems(6.0 / 15.0))
+                                            .rounded(rems(palette.radius_button / 15.0))
+                                            .border_1()
+                                            .text_size(rems(palette.size_button / 15.0))
+                                            .font_medium()
+                                            .when(current, |chip| {
+                                                chip.bg(palette.primary)
+                                                    .border_color(palette.primary)
+                                                    .text_color(palette.on_primary)
+                                            })
+                                            .when(!current, |chip| {
+                                                chip.border_color(palette.text)
+                                                    .text_color(palette.text)
+                                            })
+                                            .child(label)
+                                    }),
+                            )
+                    })
                 })
                 .child(content),
         );

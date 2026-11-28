@@ -393,15 +393,30 @@ mod tests {
         ));
     }
 
-    /// No control of the UI leads to the session lock (`account.lock`): no
-    /// source file builds the intent except the inspector's name table and
-    /// the dispatcher's routing of an intent submitted by a test helper.
+    /// A tripwire, not a proof (R3-F2): no source file of the UI or of the
+    /// core model names the session lock (`account.lock`) by its intent
+    /// variant, in any form (a path, an import, a glob match or an alias all
+    /// carry the bare `LockAccount` token, and its serde name
+    /// `lock_account`), except the variant's own definition and policy, the
+    /// inspector's name table and the dispatcher's routing of an intent a
+    /// test helper submits. The structural guard is that no `UiEventKind`
+    /// maps to it (`LockPressed` is deleted) and that no source deserialises
+    /// an `IntentKind`; this scan only catches a new reference early.
     #[test]
     fn no_user_path_builds_the_session_lock() {
-        let needle = ["IntentKind", "::", "LockAccount"].concat();
-        let allowed = ["app/names.rs", "app/live.rs"];
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root.clone()];
+        let needles = [["Lock", "Account"].concat(), ["lock", "_account"].concat()];
+        let allowed = [
+            "ramflux-desktop-ui/src/app/names.rs",
+            "ramflux-desktop-ui/src/app/live.rs",
+            "ramflux-desktop-ui/src/root/intent_map.rs",
+            "ramflux-desktop-core/src/intent/kind.rs",
+            "ramflux-desktop-core/src/policy/accounts.rs",
+        ];
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut stack = vec![
+            crates.join("ramflux-desktop-ui").join("src"),
+            crates.join("ramflux-desktop-core").join("src"),
+        ];
         let mut offenders = Vec::new();
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("source dir") {
@@ -410,13 +425,26 @@ mod tests {
                     stack.push(path);
                     continue;
                 }
-                let relative = path.strip_prefix(&root).expect("under src");
+                let relative = path.strip_prefix(&crates).expect("under crates");
                 let relative = relative.to_string_lossy().replace('\\', "/");
                 if path.extension().is_some_and(|e| e == "rs")
                     && !allowed.contains(&relative.as_str())
-                    && std::fs::read_to_string(&path).expect("source").contains(&needle)
                 {
-                    offenders.push(relative);
+                    let text = std::fs::read_to_string(&path).expect("source");
+                    // A word match: `LockAccount` but not `AppLockAccount…`.
+                    let named = needles.iter().any(|needle| {
+                        text.match_indices(needle.as_str()).any(|(at, _)| {
+                            let before = text[..at].chars().next_back();
+                            let after = text[at + needle.len()..].chars().next();
+                            let word = |c: Option<char>| {
+                                c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            };
+                            !word(before) && !word(after)
+                        })
+                    });
+                    if named {
+                        offenders.push(relative);
+                    }
                 }
             }
         }

@@ -290,7 +290,8 @@ impl Store {
     /// stands in for it until the account code opens it. This is the broad
     /// reading used to cover content (it also counts a session-locked
     /// account whose app lock is on); which account a lock page binds to,
-    /// and whether the picker is offered, follow [`Store::app_lock_engaged`].
+    /// and whether the picker is offered, follow [`Store::app_lock_holds`]
+    /// and the window's rule (lead decision 10.17).
     pub fn app_locked(&self, id: &AccountId) -> bool {
         self.app_lock(id).is_some_and(|lock| {
             // A lock on an account the daemon reports locked holds it closed too.
@@ -302,15 +303,14 @@ impl Store {
         })
     }
 
-    /// Whether the app lock is engaged on the account: its lock is closed
-    /// (`AppLockState::Locked`) while the account itself is open. An account
-    /// the daemon reports session-locked is held by its account lock, not by
-    /// its app lock, whatever its app lock reports (D-6: a locked account is
-    /// met from the account picker). An account the store does not list
-    /// counts as open, so an engaged lock is never missed.
-    pub fn app_lock_engaged(&self, id: &AccountId) -> bool {
-        self.app_lock(id).is_some_and(|lock| lock.state == AppLockState::Locked)
-            && !self.is_locked(id)
+    /// Whether the account is held by its app lock (lead decision 10.17,
+    /// "H"): the broad reading of [`Store::app_locked`], except for an
+    /// account the daemon merely never opened since it started (its app lock
+    /// reason is `cold_start`). Every engagement (`timeout`, `manual`) and
+    /// every unknown, missing or unreadable reason counts (fail closed).
+    pub fn app_lock_holds(&self, id: &AccountId) -> bool {
+        self.app_locked(id)
+            && self.app_lock(id).is_none_or(|lock| lock.reason.as_deref() != Some("cold_start"))
     }
 
     /// Whether the daemon reports the account locked (an account the store
