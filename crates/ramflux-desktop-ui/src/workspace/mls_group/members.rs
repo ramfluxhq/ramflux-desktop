@@ -31,7 +31,7 @@ use gpui_kit::{
     Subscription, Window, div, px, size,
 };
 use ramflux_desktop_core::mls_group::{
-    self as mls, AdminKind, AdminTarget, MemberRow, MlsPanel, MlsRole, OpaqueId,
+    AdminKind, AdminTarget, MemberRow, MlsPanel, MlsRole, OpaqueId,
 };
 use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
@@ -241,20 +241,20 @@ impl MlsMembers {
     fn action_bar(&mut self, group: &str, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let anchor = self.menu.clone()?;
         let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
-        let (row, owner, busy, paced, failure) = {
+        let (row, owner, busy, mine, paced) = {
             let store = self.store.read(cx).store();
             let row = store.mls_members(group).and_then(|p| p.rows.get(&anchor)).cloned();
+            // The slot held by an action on this same member: its row reads
+            // "Updating…", so the bar does not also call it another change.
+            let mine = store.mls_admin_action(group).is_some_and(|a| {
+                matches!(&a.target, AdminTarget::Member { anchor: t, .. } if t.expose() == anchor)
+            });
             (
                 row,
                 store.mls_is_owner(group),
                 store.mls_admin_busy(group),
+                mine,
                 store.mls_paced_until(group, now),
-                store
-                    .mls_admin_failure(group)
-                    .filter(|f| {
-                        matches!(f.kind, AdminKind::Role | AdminKind::Remove | AdminKind::Ban)
-                    })
-                    .cloned(),
             )
         };
         let row = row?;
@@ -268,20 +268,27 @@ impl MlsMembers {
             return None;
         }
         let muted = cx.theme().muted_foreground;
-        let danger = crate::tone::text(cx.theme().danger, cx);
         let id = OpaqueId::new(anchor);
         let off = busy || paced.is_some();
         let group = group.to_owned();
-        let button =
-            |key: &'static str, label: &'static str, panel: MlsPanel, cx: &mut Context<Self>| {
-                Button::new(key)
-                    .design_secondary(cx)
-                    .design_label(tr(label))
-                    .design_disabled(off, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.panel(panel.clone(), window, cx);
-                    }))
+        // Remove and Ban read destructive (the red fill is the confirmation's).
+        let button = |key: &'static str,
+                      label: &'static str,
+                      panel: MlsPanel,
+                      destructive: bool,
+                      cx: &mut Context<Self>| {
+            let button = Button::new(key);
+            let button = if destructive {
+                button.design_danger_quiet(cx)
+            } else {
+                button.design_secondary(cx)
             };
+            button.design_label(tr(label)).design_disabled(off, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.panel(panel.clone(), window, cx);
+                },
+            ))
+        };
         let role_button = owner.then(|| {
             let (key, label) = if admin_row {
                 ("mls-member-make-member", "group.member.action.make_member")
@@ -296,6 +303,7 @@ impl MlsMembers {
                     anchor: id.clone(),
                     admin: !admin_row,
                 },
+                false,
                 cx,
             )
         });
@@ -303,12 +311,14 @@ impl MlsMembers {
             "mls-member-remove",
             "group.member.action.remove",
             MlsPanel::ConfirmRemove { group_id: group.clone(), anchor: id.clone() },
+            true,
             cx,
         );
         let ban = button(
             "mls-member-ban",
             "group.member.action.ban",
             MlsPanel::ConfirmBan { group_id: group.clone(), anchor: id },
+            true,
             cx,
         );
         let status = if let Some(until) = paced {
@@ -316,10 +326,10 @@ impl MlsMembers {
                 tr_args("group.error.paced", &[("time", &crate::i18n::time_of_day(until))]),
                 muted,
             ))
-        } else if busy {
+        } else if busy && !mine {
             Some((tr("group.member.action.busy"), muted))
         } else {
-            failure.filter(|f| f.code != "paced").map(|f| (tr(mls::error_key(&f.code)), danger))
+            None
         };
         Some(
             v_flex()
@@ -631,6 +641,29 @@ impl Render for MlsMembers {
         )
         .track_scroll(&self.scroll);
         let empty = self.lines.is_empty() && loaded;
+        // The typed refusal of a member action: at the top of the panel, kept
+        // when the re-read takes the action bar away (the role changed),
+        // until Close or the next action.
+        let notice = (!mentions)
+            .then(|| {
+                let store = self.store.read(cx).store();
+                store
+                    .mls_admin_failure_shown(&group)
+                    .filter(|f| {
+                        matches!(f.kind, AdminKind::Role | AdminKind::Remove | AdminKind::Ban)
+                    })
+                    .and_then(|f| {
+                        super::failure_text(f).map(|text| super::Notice {
+                            text,
+                            neutral: false,
+                            seq: f.seq,
+                        })
+                    })
+            })
+            .flatten()
+            .map(|notice| {
+                super::failure_notice("mls-members-notice", notice, self.store.clone(), &group, cx)
+            });
         let bar = self.action_bar(&group, cx);
         let details = (!mentions).then(|| self.details(&group, cx));
         let this = cx.weak_entity();
@@ -645,17 +678,22 @@ impl Render for MlsMembers {
                 None,
                 cx,
             ))
-            .child(div().h(gpui_kit::rems(360.0 / 15.0)).min_h_0().child(list))
-            .children(bar)
-            .children(details)
-            .children(empty.then(|| {
+            .children(notice)
+            .child(if empty {
+                // The empty state sits in the list area.
                 div()
                     .id("mls-members-empty")
                     .role(Role::Status)
+                    .h(gpui_kit::rems(360.0 / 15.0))
                     .text_size(text_secondary())
                     .text_color(muted)
                     .child(tr("group.members.no_results"))
-            }));
+                    .into_any_element()
+            } else {
+                div().h(gpui_kit::rems(360.0 / 15.0)).min_h_0().child(list).into_any_element()
+            })
+            .children(bar)
+            .children(details);
         let _ = Input::new;
         let title = tr(if mentions { "group.members.mention" } else { "group.members.title" });
         crate::modal::Modal::new("mls-members", title, &self.focus, move |_, cx| {

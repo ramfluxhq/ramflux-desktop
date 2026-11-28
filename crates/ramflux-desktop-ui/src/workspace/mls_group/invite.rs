@@ -187,13 +187,17 @@ impl Render for MlsInvites {
         let newest = invites.iter().find(|i| !i.revoked && i.expires_at > now).cloned();
         let this = cx.weak_entity();
 
-        let note = div().id("mls-invite-note").test_support().text_size(text_secondary()).child(
-            tr(if store.mls_group(&group).is_some_and(|g| !g.approval) {
-                "group.invite.secret_note_open"
-            } else {
-                "group.invite.secret_note"
-            }),
-        );
+        // The note follows the confirmed approval mode; while it is not known
+        // there is no note (neither the weaker nor the stronger claim).
+        let note = store.mls_group(&group).map(|g| {
+            div().id("mls-invite-note").test_support().text_size(text_secondary()).child(tr(
+                if g.approval {
+                    "group.invite.secret_note"
+                } else {
+                    "group.invite.secret_note_open"
+                },
+            ))
+        });
         let link_block = newest.map(|invite| {
             let copied = self.copied.as_ref() == Some(&invite.invite_id);
             let for_copy = invite.clone();
@@ -359,7 +363,7 @@ impl Render for MlsInvites {
             .id("mls-invite-body")
             .test_support()
             .gap(space(4.))
-            .child(note)
+            .children(note)
             .children(link_block)
             .child(create)
             .children(failure.map(|text| {

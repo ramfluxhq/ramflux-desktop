@@ -268,6 +268,45 @@ mod shots {
         fn confirm(&mut self) {
             self.tap("mls-confirm-ok");
         }
+
+        /// Escape: the dialog in front closes with no action.
+        fn escape(&mut self) {
+            self.window(|window, cx| window.press("escape", cx));
+            self.advance(100);
+        }
+
+        /// A click on the header outside the dialog in front: the scrim
+        /// takes it and the dialog closes with no action.
+        fn close_by_scrim(&mut self) {
+            self.click("mls-header-info");
+            self.advance(200);
+        }
+
+        /// The rendered account.
+        fn active(&mut self) -> AccountId {
+            let handle = self.cx.update(|cx| self.shell.read(cx).store().clone());
+            self.cx
+                .update(|cx| handle.read(cx).active_account().cloned())
+                .expect("an active account")
+        }
+
+        /// Adds a second (background) account from another scenario.
+        fn add_account(&mut self, id: &str, scenario: &str) {
+            let handle = self.cx.update(|cx| self.shell.read(cx).store().clone());
+            let scenario = ramflux_desktop_test::load_fixture(scenario).expect("a fixture");
+            let id = AccountId::new(id);
+            self.cx.update(|cx| {
+                handle.update(cx, |h, cx| h.add_background_account(id, &scenario, cx));
+            });
+            self.advance(300);
+        }
+
+        /// Switches the rendered account, as the account switcher does.
+        fn switch_to(&mut self, id: &AccountId) {
+            let handle = self.cx.update(|cx| self.shell.read(cx).store().clone());
+            self.cx.update(|cx| handle.update(cx, |h, cx| h.set_active_account(id, cx)));
+            self.advance(600);
+        }
     }
 
     /// W3-1: requests (F3-1), in Design.
@@ -317,6 +356,28 @@ mod shots {
         r.tap("mls-request-approve-3");
         r.shot("w3_01n_approve_confirm_unnamed");
         r.tap("mls-confirm-cancel");
+        // The end of the list (Fay's pending join, listed once).
+        r.scroll("mls-requests-body", 2_000.);
+        r.shot("w3_01o_list_end_fay_once");
+        // The entry count in the group info after the answers: a click
+        // outside the dialog closes it; Group info (behind it) is in front.
+        r.close_by_scrim();
+        r.shot("w3_01p_info_entry_count_after_answers");
+        // Approve, close at once, reopen: the row still reads in flight.
+        let mut r = Run::open(out, locale);
+        r.open_group("g-design");
+        r.info();
+        r.tap("mls-info-requests");
+        r.advance(500);
+        r.scroll("mls-requests-body", 120.);
+        r.tap("mls-request-approve-4");
+        r.confirm();
+        r.advance(100);
+        r.close_by_scrim();
+        r.tap("mls-info-requests");
+        r.advance(200);
+        r.scroll("mls-requests-body", 120.);
+        r.shot("w3_01q_reopened_while_approving");
     }
 
     /// W3-2: paging and page error (F3-2), in Queue.
@@ -538,10 +599,36 @@ mod shots {
         r.tap("mls-header-info");
         r.advance(300);
         r.shot("w3_08n_info_every_warning");
+        // Show on the undecryptable banner: the placeholder row comes into view.
+        r.escape();
+        r.advance(200);
+        if let Some(show) =
+            ["mls-banner-show-0", "mls-banner-show-1"].into_iter().find(|id| r.exists(id))
+        {
+            r.tap(show);
+            r.advance(1_500);
+            r.shot("w3_08q_undecryptable_placeholder_after_show");
+        }
+        // The unknown code in the group info reads the generic row (active
+        // 45.0 to 48.0 s after the first refresh).
+        let mut r = Run::open(out, locale);
+        r.open_group("g-design");
+        r.advance(45_500 - 600);
+        r.tap("mls-header-info");
+        r.advance(300);
+        r.shot("w3_08p_info_unknown_code_generic_row");
         let mut r = Run::open(out, locale);
         r.open_group("g-neighbours");
         r.advance(1_800);
         r.shot("w3_08o_member_no_head_commit_rejected");
+    }
+
+    /// The timeline of Design: an agent's post with the AI marker and a post
+    /// of a member with no name ("Member").
+    fn w3_19(out: &Path, locale: &str) {
+        let mut r = Run::open(out, locale);
+        r.open_group("g-design");
+        r.shot("w3_19a_timeline_agent_and_unnamed_sender");
     }
 
     /// W3-9: quota and privacy (F3-9).
@@ -574,6 +661,8 @@ mod shots {
         r.shot("w3_10c_undoing");
         r.advance(1_500);
         r.shot("w3_10d_undone_mark_and_void_line");
+        r.scroll_to("g-design", "mls-undone-mark");
+        r.shot("w3_10h_undone_mark_on_voided_row");
         let mut r = Run::open(out, locale);
         r.open_group("g-stale");
         r.scroll_to("g-stale", "mls-undo-change");
@@ -631,6 +720,16 @@ mod shots {
         r.open_group("g-design");
         r.info();
         r.shot("w3_12d_reopened_info_no_stale_state");
+        // Account switch with the requests screen open: a second account sees
+        // nothing of the first one's, and nothing reopens on the way back.
+        r.tap("mls-info-requests");
+        r.advance(500);
+        let first = r.active();
+        r.add_account("a-second", "s09_work_account");
+        r.switch_to(&AccountId::new("a-second"));
+        r.shot("w3_12e_second_account_sees_nothing");
+        r.switch_to(&first);
+        r.shot("w3_12f_back_nothing_reopens");
     }
 
     /// W3-13: admission hint and requester note (F3-13).
@@ -713,7 +812,7 @@ mod shots {
         );
         let locale = std::env::var("RAMFLUX_SHOTS_LOCALE").unwrap_or_else(|_| "en".to_owned());
         std::fs::create_dir_all(&out).expect("output directory");
-        let walks: [Walk; 15] = [
+        let walks: [Walk; 16] = [
             ("w3_01", w3_01),
             ("w3_02", w3_02),
             ("w3_03", w3_03),
@@ -729,6 +828,7 @@ mod shots {
             ("w3_13", w3_13),
             ("w3_15", w3_15),
             ("w3_18", w3_18),
+            ("w3_19", w3_19),
         ];
         let chosen = std::env::var("RAMFLUX_SHOTS_SET").unwrap_or_default();
         for (name, walk) in walks {

@@ -26,9 +26,7 @@ use gpui_kit::{
     Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription, Window,
     div,
 };
-use ramflux_desktop_core::mls_group::{
-    self as mls, AdminKind, AdminTarget, SettingsField, error_key,
-};
+use ramflux_desktop_core::mls_group::{self as mls, AdminKind, AdminTarget, SettingsField};
 use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
@@ -106,8 +104,9 @@ impl MlsSettings {
         cx.notify();
     }
 
-    /// Closes the form.
+    /// Closes the form (a local error goes with it).
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.local = None;
         if self.group.take().is_some() {
             cx.notify();
         }
@@ -124,9 +123,13 @@ impl MlsSettings {
         let Some(group_id) = self.group.clone() else { return };
         let typed = self.name.read(cx).value().to_string();
         let trimmed = typed.trim();
+        let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
         let store = self.store.read(cx).store();
-        let current = store.mls_group(&group_id).map(|g| g.name.clone()).unwrap_or_default();
-        if trimmed == current || store.mls_admin_busy(&group_id) {
+        let Some(current) = store.mls_group(&group_id).map(|g| g.name.clone()) else { return };
+        if trimmed == current
+            || store.mls_admin_busy(&group_id)
+            || store.mls_paced_until(&group_id, now).is_some()
+        {
             return;
         }
         if trimmed.is_empty() {
@@ -175,7 +178,8 @@ impl Render for MlsSettings {
         let Some(group) = self.group.clone() else {
             return div().id("mls-settings").into_any_element();
         };
-        let (current, approval, saving_name, saving_approval, busy, failure) = {
+        let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
+        let (known, current, approval, saving_name, saving_approval, busy, paced, failure) = {
             let store = self.store.read(cx).store();
             let summary = store.mls_group(&group);
             let action = store.mls_admin_action(&group);
@@ -183,16 +187,42 @@ impl Render for MlsSettings {
                 action.is_some_and(|a| a.kind == AdminKind::Settings && a.target == target)
             };
             (
+                summary.is_some(),
                 summary.map(|g| g.name.clone()).unwrap_or_default(),
                 summary.is_some_and(|g| g.approval),
                 is(AdminTarget::Name),
                 is(AdminTarget::Approval),
                 store.mls_admin_busy(&group),
+                store.mls_paced_until(&group, now),
                 store.mls_admin_failure(&group).filter(|f| f.kind == AdminKind::Settings).cloned(),
             )
         };
+        if !known {
+            // The group's details are not known (yet, or again after a lock):
+            // nothing to edit, and nothing claimed about the group.
+            let this = cx.weak_entity();
+            return crate::modal::Modal::new(
+                "mls-settings",
+                tr("group.settings.title"),
+                &self.focus,
+                move |_, cx| {
+                    this.update(cx, |form, cx| form.close(cx)).ok();
+                },
+            )
+            .child(
+                div()
+                    .id("mls-settings-loading")
+                    .role(Role::Status)
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("list.loading")),
+            )
+            .render(cx);
+        }
         let typed = self.name.read(cx).value().to_string();
         let changed = typed.trim() != current;
+        // A name over the limit is said at once and keeps Save off (no call).
+        let too_long = !typed.trim().is_empty() && !mls::check_name(typed.trim());
         let muted = cx.theme().muted_foreground;
         let danger = crate::tone::text(cx.theme().danger, cx);
         let this = cx.weak_entity();
@@ -203,12 +233,20 @@ impl Render for MlsSettings {
             } else {
                 tr("group.settings.save")
             })
-            .design_disabled(!changed || busy, cx)
+            .design_disabled(!changed || busy || too_long || paced.is_some(), cx)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
+        // Paced commits: the live line with the time while it holds; a paced
+        // refusal without a time reads the time-less text.
         let text = self
             .local
             .clone()
-            .or_else(|| failure.filter(|f| f.code != "paced").map(|f| tr(error_key(&f.code))));
+            .or_else(|| too_long.then(|| tr("group.create.name_too_long")))
+            .or_else(|| {
+                paced.map(|until| {
+                    i18n::tr_args("group.error.paced", &[("time", &i18n::time_of_day(until))])
+                })
+            })
+            .or_else(|| failure.as_ref().and_then(super::failure_text));
         let body = v_flex()
             .id("mls-settings-body")
             .test_support()

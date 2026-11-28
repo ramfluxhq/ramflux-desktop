@@ -291,6 +291,35 @@ pub fn banners(
                 .into_any_element(),
         );
     }
+    // The refusal of an undo (for example "Only the latest change can be
+    // undone."): a notice under the banners with Close, until it is closed or
+    // the next admin action starts. It does not count toward the limit.
+    if let Some(failure) = store
+        .mls_admin_failure_shown(group_id)
+        .filter(|f| f.kind == ramflux_desktop_core::mls_group::AdminKind::Void)
+        && let Some(text) = super::failure_text(failure)
+    {
+        let seq = failure.seq;
+        let group = group_id.to_owned();
+        let handle = handle.clone();
+        rows.push(
+            card("mls-banner-void-failure", Tone::Warning, cx)
+                .role(Role::Alert)
+                .aria_label(text.clone())
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    Button::new("mls-banner-void-failure-close")
+                        .design_quiet(cx)
+                        .design_label(tr("common.close"))
+                        .on_click(move |_, _, cx| {
+                            handle.read(cx).store().mls_dismiss_admin_failure(&group, seq);
+                            cx.refresh_windows();
+                        }),
+                )
+                .into_any_element(),
+        );
+    }
     (!rows.is_empty()).then(|| {
         v_flex().id("mls-banners").test_support().w_full().children(rows).into_any_element()
     })

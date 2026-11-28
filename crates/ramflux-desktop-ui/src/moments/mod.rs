@@ -198,6 +198,12 @@ impl MomentRow {
             || SharedString::from(moment.origin.short()),
             |p| p.display.clone().into(),
         );
+        // A member of an MLS group with no name reads "Member" (never blank).
+        let author = if author.is_empty() && is_mls(moment) {
+            crate::i18n::tr("group.member.unnamed")
+        } else {
+            author
+        };
         let author_warning = origin.and_then(|p| {
             let mixed_only = p.name_warnings.confusable_with.is_none();
             crate::identity::name_warning_of(p).map(|warning| (warning, mixed_only))
@@ -225,6 +231,11 @@ impl MomentRow {
     pub fn is_missing_body(&self) -> bool {
         matches!(&self.moment.kind, MomentKind::Message(p) if !p.tombstone) && self.body.is_none()
     }
+}
+
+/// Whether `moment` belongs to an MLS group.
+fn is_mls(moment: &Moment) -> bool {
+    moment.context_id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
 }
 
 fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
@@ -264,7 +275,13 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
                 refs.reply_available = true;
                 refs.reply_author = Some(store.participant(&target.origin).map_or_else(
                     || ramflux_desktop_navigation::row::list_text(target.origin.short().as_str()),
-                    |p| ramflux_desktop_navigation::row::list_text(&p.display),
+                    |p| {
+                        if p.display.is_empty() && is_mls(moment) {
+                            crate::i18n::tr("group.member.unnamed")
+                        } else {
+                            ramflux_desktop_navigation::row::list_text(&p.display)
+                        }
+                    },
                 ));
                 refs.reply_deleted = matches!(&target.kind, MomentKind::Message(p) if p.tombstone);
                 if refs.reply_deleted {

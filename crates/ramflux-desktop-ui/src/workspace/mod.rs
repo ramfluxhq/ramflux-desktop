@@ -80,6 +80,19 @@ use docks::objects::ObjectsDock;
 /// Dock engine panel name of the conversation field.
 const CONVERSATION_PANEL: &str = "Conversation";
 
+/// A sheet or panel of the MLS groups that stacks over the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MlsLayer {
+    Create,
+    Join,
+    Invites,
+    Members,
+    Info,
+    Requests,
+    Settings,
+    Notice,
+}
+
 /// The views of the MLS groups (MLS GUI batch M2): the list, which stands
 /// in for the group directory while the app runs on the mock source, and the
 /// sheets and dialogs it opens.
@@ -101,6 +114,47 @@ struct MlsViews {
     /// group: the same position is not sent again while the call runs or
     /// until the group moves on or is opened again.
     marked: std::collections::BTreeMap<(Option<ramflux_desktop_core::AccountId>, String), u64>,
+    /// The stacking order of the panels, back to front: the one opened last
+    /// is in front (a confirmation is always in front of them all).
+    order: Vec<MlsLayer>,
+    /// The rendered account and its MLS epoch the open panels belong to. A
+    /// lock, a removal or an account switch changes it, and every panel,
+    /// dialog and confirmation closes with its state.
+    scope: (Option<ramflux_desktop_core::AccountId>, u64),
+}
+
+impl MlsViews {
+    /// Brings `layer` to the front.
+    fn raise(&mut self, layer: MlsLayer) {
+        self.order.retain(|l| *l != layer);
+        self.order.push(layer);
+    }
+
+    fn view(&self, layer: MlsLayer) -> gpui_kit::AnyElement {
+        match layer {
+            MlsLayer::Create => self.create.clone().into_any_element(),
+            MlsLayer::Join => self.join.clone().into_any_element(),
+            MlsLayer::Invites => self.invites.clone().into_any_element(),
+            MlsLayer::Members => self.members.clone().into_any_element(),
+            MlsLayer::Info => self.info.clone().into_any_element(),
+            MlsLayer::Requests => self.requests.clone().into_any_element(),
+            MlsLayer::Settings => self.settings.clone().into_any_element(),
+            MlsLayer::Notice => self.notice.clone().into_any_element(),
+        }
+    }
+
+    /// Closes every panel, dialog and confirmation; each drops its state.
+    fn close_all(&self, window: &mut Window, cx: &mut App) {
+        self.create.update(cx, |d, cx| d.close(cx));
+        self.join.update(cx, |d, cx| d.close(window, cx));
+        self.invites.update(cx, |d, cx| d.close(cx));
+        self.members.update(cx, |d, cx| d.close(cx));
+        self.info.update(cx, |d, cx| d.close(cx));
+        self.requests.update(cx, |d, cx| d.close(cx));
+        self.settings.update(cx, |d, cx| d.close(cx));
+        self.notice.update(cx, |d, cx| d.close(cx));
+        self.confirm.update(cx, |d, cx| d.close(cx));
+    }
 }
 
 /// One dock tool: its frame entity and the handle the dock engine holds.
@@ -200,6 +254,20 @@ impl Workspace {
             notice: cx.new(|cx| mls_group::info::MlsHostNotice::new(store.clone(), cx)),
             noticed: std::collections::BTreeSet::new(),
             marked: std::collections::BTreeMap::new(),
+            order: vec![
+                MlsLayer::Create,
+                MlsLayer::Join,
+                MlsLayer::Invites,
+                MlsLayer::Members,
+                MlsLayer::Info,
+                MlsLayer::Requests,
+                MlsLayer::Settings,
+                MlsLayer::Notice,
+            ],
+            scope: {
+                let handle = store.read(cx);
+                (handle.active_account().cloned(), handle.store().mls_epoch())
+            },
         };
         let stack = cx.new(|cx| ContextStack::new(store.clone(), window, cx));
         let conversation =
@@ -284,6 +352,16 @@ impl Workspace {
             }),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if let StoreEvent::Changed(changes) = event {
+                    // A lock, a removal or an account switch: nothing of the
+                    // MLS panels survives, so nothing reopens stale.
+                    let scope = {
+                        let handle = this.store.read(cx);
+                        (handle.active_account().cloned(), handle.store().mls_epoch())
+                    };
+                    if scope != this.mls.scope {
+                        this.mls.scope = scope;
+                        this.mls.close_all(window, cx);
+                    }
                     if changes.touches_context_stack() {
                         this.ensure_current(window, cx);
                     }
@@ -698,6 +776,7 @@ impl Workspace {
     fn mls_created(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_mls_group(ramflux_desktop_core::mls_group::context_id(&group_id), window, cx);
         self.mls.invites.update(cx, |panel, cx| panel.open(group_id.clone(), window, cx));
+        self.mls.raise(MlsLayer::Invites);
         let account = self.store.read(cx).active_account().cloned();
         // What was kept for a removed account goes with it.
         {
@@ -707,6 +786,7 @@ impl Workspace {
         }
         if self.mls.noticed.insert((account, group_id.clone())) {
             self.mls.notice.update(cx, |notice, cx| notice.open(group_id, window, cx));
+            self.mls.raise(MlsLayer::Notice);
         }
     }
 
@@ -780,19 +860,29 @@ impl Workspace {
     ) {
         use ramflux_desktop_core::mls_group::MlsPanel;
         match panel {
-            MlsPanel::Create => self.mls.create.update(cx, |d, cx| d.open(window, cx)),
-            MlsPanel::Join => self.mls.join.update(cx, |d, cx| d.open(window, cx)),
+            MlsPanel::Create => {
+                self.mls.create.update(cx, |d, cx| d.open(window, cx));
+                self.mls.raise(MlsLayer::Create);
+            }
+            MlsPanel::Join => {
+                self.mls.join.update(cx, |d, cx| d.open(window, cx));
+                self.mls.raise(MlsLayer::Join);
+            }
             MlsPanel::Info { group_id } => {
-                self.mls.info.update(cx, |d, cx| d.open(group_id, window, cx))
+                self.mls.info.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Info);
             }
             MlsPanel::Members { group_id } => {
                 self.mls.members.update(cx, |d, cx| d.open(group_id, false, window, cx));
+                self.mls.raise(MlsLayer::Members);
             }
             MlsPanel::Mentions { group_id } => {
                 self.mls.members.update(cx, |d, cx| d.open(group_id, true, window, cx));
+                self.mls.raise(MlsLayer::Members);
             }
             MlsPanel::Invites { group_id } => {
                 self.mls.invites.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Invites);
             }
             confirm @ (MlsPanel::ConfirmDelete { .. }
             | MlsPanel::ConfirmLeave { .. }
@@ -809,9 +899,11 @@ impl Workspace {
             }
             MlsPanel::Requests { group_id } => {
                 self.mls.requests.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Requests);
             }
             MlsPanel::Settings { group_id } => {
                 self.mls.settings.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Settings);
             }
             // The admission hint's second action: the agents section. Nothing
             // is created there by opening it.
@@ -1395,14 +1487,8 @@ impl Render for Workspace {
             .children(contacts_dialog)
             .children(task_dialog)
             .child(identity_dialog)
-            .child(self.mls.create.clone())
-            .child(self.mls.join.clone())
-            .child(self.mls.invites.clone())
-            .child(self.mls.members.clone())
-            .child(self.mls.info.clone())
-            .child(self.mls.requests.clone())
-            .child(self.mls.settings.clone())
-            .child(self.mls.notice.clone())
+            // The panel opened last is in front; a confirmation above all.
+            .children(self.mls.order.iter().map(|layer| self.mls.view(*layer)))
             .child(self.mls.confirm.clone())
     }
 }

@@ -33,10 +33,20 @@ pub mod requests;
 pub mod section;
 pub mod settings;
 
-use gpui_kit::SharedString;
-use ramflux_desktop_core::mls_group::{Author, MemberRow, PrivacyDelay, Quota};
+use crate::style::DesignButton as _;
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, App, Entity, Role, SharedString, div};
+use ramflux_desktop_core::mls_group::{
+    self as mls, AdminFailure, Author, MemberRow, PrivacyDelay, Quota,
+};
 use ramflux_desktop_core::{Store, Timestamp};
+use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_caption};
 
+use crate::app::StoreHandle;
 use crate::i18n::{self, tr};
 
 pub use chrome::MentionPick;
@@ -141,5 +151,129 @@ pub fn wait_text(seconds: u64) -> String {
     } else {
         let hours = minutes.div_ceil(60);
         i18n::tr_args("format.duration.hours", &[("count", &hours.to_string())]).to_string()
+    }
+}
+
+/// The text of an admin refusal. A `paced` refusal with a time reads nothing
+/// here (the live line with the time shows it while it holds); one without a
+/// time reads the time-less text.
+pub fn failure_text(failure: &AdminFailure) -> Option<SharedString> {
+    if failure.code == "paced" {
+        return failure.retry_at.is_none().then(|| tr("group.error.paced_later"));
+    }
+    Some(tr(mls::error_key(&failure.code)))
+}
+
+/// What a refusal notice says.
+pub struct Notice {
+    /// The text.
+    pub text: SharedString,
+    /// An outcome that is news, not an error of the user's action.
+    pub neutral: bool,
+    /// The refusal's `seq` (Close closes this refusal's notice only).
+    pub seq: u64,
+}
+
+/// A refusal notice with Close, independent of the control that acted: it
+/// stays until it is closed or the next action starts. Closing calls
+/// nothing.
+pub fn failure_notice(
+    id: &'static str,
+    notice: Notice,
+    handle: Entity<StoreHandle>,
+    group: &str,
+    cx: &App,
+) -> AnyElement {
+    let Notice { text, neutral, seq } = notice;
+    let color = if neutral {
+        cx.theme().muted_foreground
+    } else {
+        crate::tone::text(cx.theme().danger, cx)
+    };
+    let group = group.to_owned();
+    h_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(space(2.))
+        .child(
+            v_flex().flex_1().min_w_0().child(
+                div()
+                    .id(SharedString::from(format!("{id}-text")))
+                    .role(if neutral { Role::Status } else { Role::Alert })
+                    .text_size(text_caption())
+                    .text_color(color)
+                    .child(text),
+            ),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{id}-close")))
+                .design_quiet(cx)
+                .design_label(tr("common.close"))
+                .on_click(move |_, _, cx| {
+                    handle.read(cx).store().mls_dismiss_admin_failure(&group, seq);
+                    cx.refresh_windows();
+                }),
+        )
+        .into_any_element()
+}
+
+/// Whether `c` is written without spaces between words (Han, kana and CJK
+/// punctuation; Hangul is not: Korean spaces its words).
+fn spaceless(c: char) -> bool {
+    matches!(c,
+        '\u{3000}'..='\u{303f}'
+        | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ffef}')
+}
+
+/// Drops the template space between two words of a script written without
+/// spaces, so an inserted Chinese or Japanese name (or the pronoun "you" in
+/// those languages) does not stand apart from the verb. Bidi isolation marks
+/// around a name are looked through. Text without such words is unchanged.
+pub fn tidy(text: SharedString) -> SharedString {
+    let marks = |c: char| matches!(c, '\u{2066}'..='\u{2069}');
+    let chars: Vec<char> = text.chars().collect();
+    if !chars.iter().copied().any(spaceless) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (ix, c) in chars.iter().copied().enumerate() {
+        if c == ' ' {
+            let before = chars[..ix].iter().rev().copied().find(|c| !marks(*c));
+            let after = chars[ix + 1..].iter().copied().find(|c| !marks(*c));
+            if before.is_some_and(spaceless) && after.is_some_and(spaceless) {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tidy;
+
+    #[test]
+    fn tidy_drops_spaces_only_between_spaceless_words() {
+        // "you undid", "allow this-member join Design", a CJK name in isolation
+        // marks, a Latin name, English, and Korean (which keeps its spaces).
+        assert_eq!(tidy("\u{4f60} \u{64a4}".into()).as_ref(), "\u{4f60}\u{64a4}");
+        assert_eq!(
+            tidy("\u{5141} \u{6b64} \u{52a0} Design\u{ff1f}".into()).as_ref(),
+            "\u{5141}\u{6b64}\u{52a0} Design\u{ff1f}"
+        );
+        assert_eq!(
+            tidy("\u{2068}\u{5f20}\u{2069} \u{52a0}".into()).as_ref(),
+            "\u{2068}\u{5f20}\u{2069}\u{52a0}"
+        );
+        assert_eq!(tidy("Ana \u{52a0}".into()).as_ref(), "Ana \u{52a0}");
+        assert_eq!(tidy("You were removed".into()).as_ref(), "You were removed");
+        assert_eq!(tidy("\u{c544} \u{b098}".into()).as_ref(), "\u{c544} \u{b098}");
     }
 }

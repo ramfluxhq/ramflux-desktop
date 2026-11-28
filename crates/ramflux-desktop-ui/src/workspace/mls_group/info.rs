@@ -22,9 +22,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, FocusHandle, IntoElement, Render, Role, Subscription, Window, div,
 };
-use ramflux_desktop_core::mls_group::{
-    self as mls, AdminKind, LeaveResult, PushSetting, WarningCode,
-};
+use ramflux_desktop_core::mls_group::{self as mls, LeaveResult, PushSetting, WarningCode};
 use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -128,15 +126,22 @@ impl Render for MlsInfo {
         let this = cx.weak_entity();
         let title = tr("group.info.title");
         let Some(summary) = summary else {
-            // A group that left the list has no info to show.
+            // A group that left the list has no info to show; a group whose
+            // details are not known (yet, or again after a lock) reads as
+            // loading, never as left.
             return crate::modal::Modal::new("mls-info", title, &self.focus, move |_, cx| {
                 this.update(cx, |panel, cx| panel.close(cx)).ok();
             })
-            .child(div().text_size(text_secondary()).text_color(muted).child(tr(match read_only {
-                Some(mls::ReadOnly::Removed) => "group.state.removed",
-                Some(mls::ReadOnly::Banned) => "group.state.banned",
-                _ => "group.leave.done",
-            })))
+            .child(
+                div().id("mls-info-unknown").text_size(text_secondary()).text_color(muted).child(
+                    tr(match read_only {
+                        Some(mls::ReadOnly::Removed) => "group.state.removed",
+                        Some(mls::ReadOnly::Banned) => "group.state.banned",
+                        Some(mls::ReadOnly::Left) => "group.leave.done",
+                        None => "list.loading",
+                    }),
+                ),
+            )
             .render(cx);
         };
         let fact = |text: gpui_kit::SharedString| div().text_size(text_secondary()).child(text);
@@ -146,13 +151,12 @@ impl Render for MlsInfo {
         let push_failed = store.mls_push_failed(&group);
         let host_ip = store.mls_host_ip_visible(&group);
         let warnings: Vec<WarningCode> = store.mls_warnings(&group).into_iter().cloned().collect();
-        let requests = store.mls_requests(&group).map(|p| (p.rows.len(), p.cursor.is_some()));
+        // The rows loaded, whether pages remain, and whether the first page
+        // failed (the entry then stays, so the screen's Try again is reachable).
+        let requests = store
+            .mls_requests(&group)
+            .map(|p| (p.rows.len(), p.cursor.is_some(), p.error.is_some() && !p.loaded));
         let commit_quota = summary.quota_commit.clone().filter(quota_due);
-        let admin_failure = store
-            .mls_admin_failure(&group)
-            .filter(|f| f.kind == AdminKind::Settings)
-            .map(|f| f.code.clone());
-        let _ = admin_failure;
         let push_current = match summary.push {
             PushSetting::MentionsReplies | PushSetting::Unknown(_) => PushSetting::MentionsReplies,
             ref other => other.clone(),
@@ -229,15 +233,27 @@ impl Render for MlsInfo {
                                 let button = Button::new(gpui_kit::SharedString::from(format!(
                                     "mls-info-push-{ix}"
                                 )));
+                                // The current mode reads selected (filled, with
+                                // a check), never disabled; pressing it calls
+                                // nothing. While a change saves, the other
+                                // choices are off.
                                 let button = if chosen {
-                                    button.design_primary(cx)
+                                    button
+                                        .design_primary(cx)
+                                        .icon(gpui_kit::assets::IconName::Check)
                                 } else {
                                     button.design_secondary(cx)
                                 };
+                                let busy = push_saving.is_some();
+                                let selected = i18n::clause(&label, &tr("group.push.selected"));
                                 button
                                     .design_label(label)
-                                    .design_disabled(push_saving.is_some() || chosen, cx)
+                                    .when(chosen, |b| b.accessibility_label(selected))
+                                    .design_disabled(busy && !chosen, cx)
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        if chosen || busy {
+                                            return;
+                                        }
                                         this.sink.emit(
                                             UiEventKind::MlsPushPressed {
                                                 group_id: group.clone(),
@@ -364,15 +380,16 @@ impl Render for MlsInfo {
                     // The admin entries: the join requests of an approval group
                     // (with the count of the rows loaded) and the settings.
                     .children((admin && summary.approval).then_some(requests).flatten().and_then(
-                        |(count, more)| {
+                        |(count, more, failed)| {
                             // Hidden while there is nothing to answer (no "0 join requests").
-                            let label = match (count, more) {
-                                (_, true) => tr_args(
+                            let label = match (count, more, failed) {
+                                (_, _, true) => tr("group.requests.title"),
+                                (_, true, _) => tr_args(
                                     "group.requests.entry_more",
                                     &[("count", &count.to_string())],
                                 ),
-                                (0, false) => return None,
-                                (count, false) => tr_count("group.requests.entry", count as u64),
+                                (0, false, _) => return None,
+                                (count, false, _) => tr_count("group.requests.entry", count as u64),
                             };
                             Some(
                                 Button::new("mls-info-requests")
@@ -506,7 +523,8 @@ impl MlsHostNotice {
         self.group.is_some()
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    /// Closes the notice.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.group.take().is_some() {
             cx.notify();
         }

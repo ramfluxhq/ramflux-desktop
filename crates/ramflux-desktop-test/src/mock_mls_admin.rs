@@ -75,6 +75,10 @@ pub struct AdminState {
     catch: BTreeMap<String, (i64, bool)>,
     /// The window in which `fork_alarm` is active: group, from, until.
     fork: Option<(String, i64, i64)>,
+    /// The timed warning events per group, in time order: when, the code, its
+    /// parameters, and whether the event clears it. A group read lists the
+    /// warnings these left active at the time it is issued.
+    warning_events: BTreeMap<String, Vec<(i64, String, JsonValue, bool)>>,
 }
 
 impl AdminState {
@@ -131,6 +135,28 @@ impl AdminState {
                 cleared: false,
             });
         }
+        // The warnings the timed events left active, as the host would list
+        // them (one per code, the latest parameters).
+        for (code, params) in self.active_warnings(&group, now) {
+            summary.warnings.retain(|w| w.code != code);
+            summary.warnings.push(Warning { code, params, cleared: false });
+        }
+    }
+
+    /// The warnings of `group` active at `now` after its timed events.
+    fn active_warnings(&self, group: &str, now: Timestamp) -> Vec<(String, JsonValue)> {
+        let mut active: Vec<(String, JsonValue)> = Vec::new();
+        for (at, code, params, cleared) in self.warning_events.get(group).into_iter().flatten() {
+            if *at > now.0 {
+                continue;
+            }
+            let key = WarningCode::parse(code, params).code().to_owned();
+            active.retain(|(c, p)| WarningCode::parse(c, p).code() != key);
+            if !cleared {
+                active.push((code.clone(), params.clone()));
+            }
+        }
+        active
     }
 
     /// How long a `group.info` answer takes: a read issued while `fork_alarm`
@@ -683,6 +709,10 @@ impl MockMls {
     /// The timed events of the first refresh of a group (F3-7 and F3-8).
     pub(crate) fn first_refresh(&mut self, group: &str, now: Timestamp) -> Vec<Answer> {
         let warning = |this: &mut Self, at: u64, code: &str, params: JsonValue, cleared: bool| {
+            let events = this.admin.warning_events.entry(group.to_owned()).or_default();
+            let when = now.0 + i64::try_from(at).unwrap_or(i64::MAX);
+            let ix = events.partition_point(|(t, ..)| *t <= when);
+            events.insert(ix, (when, code.to_owned(), params.clone(), cleared));
             let code = WarningCode::parse(code, &params);
             (at, this.group_event(group, None, GroupEventKind::Warning { code, cleared }))
         };

@@ -71,18 +71,32 @@ fn who(display: Option<&str>) -> SharedString {
     }
 }
 
-/// A person as a confirmation names them.
-fn person(store: &Store, group: &str, anchor: &OpaqueId) -> (SharedString, bool) {
+/// The person line under the title: the display name, or "Member" when
+/// there is none (the title says "this member").
+fn line(display: Option<&str>) -> SharedString {
+    name_text(display, false)
+}
+
+/// A person as a confirmation names them: in the title, in the person line,
+/// and whether the SDK said the account is an AI.
+fn person(store: &Store, group: &str, anchor: &OpaqueId) -> (SharedString, SharedString, bool) {
     match store.mls_members(group).and_then(|p| p.rows.get(anchor.expose())) {
-        Some(row) => {
-            (who(row.display.as_deref()), row.ai_flag || store.mls_is_ai(group, anchor.expose()))
-        }
-        None => (who(None), store.mls_is_ai(group, anchor.expose())),
+        Some(row) => (
+            who(row.display.as_deref()),
+            line(row.display.as_deref()),
+            row.ai_flag || store.mls_is_ai(group, anchor.expose()),
+        ),
+        None => (who(None), line(None), store.mls_is_ai(group, anchor.expose())),
     }
 }
 
-/// A requester as a confirmation names them.
-fn requester(store: &Store, group: &str, id: &OpaqueId) -> (SharedString, bool, Option<Timestamp>) {
+/// A requester as a confirmation names them (as [`person`]), with the time
+/// the request expires.
+fn requester(
+    store: &Store,
+    group: &str,
+    id: &OpaqueId,
+) -> (SharedString, SharedString, bool, Option<Timestamp>) {
     match store.mls_requests(group).and_then(|p| p.row(id)) {
         Some(row) => {
             let request = &row.request;
@@ -90,9 +104,9 @@ fn requester(store: &Store, group: &str, id: &OpaqueId) -> (SharedString, bool, 
             let expires = request
                 .expires_at
                 .or_else(|| request.requested_at.map(|at| Timestamp(at.0 + REQUEST_LIFETIME_MS)));
-            (who(request.display.as_deref()), ai, expires)
+            (who(request.display.as_deref()), line(request.display.as_deref()), ai, expires)
         }
-        None => (who(None), false, None),
+        None => (who(None), line(None), false, None),
     }
 }
 
@@ -231,7 +245,7 @@ impl MlsConfirm {
                 tr("group.invite.revoke"),
             ),
             MlsPanel::ConfirmApprove { group_id, request_id } => {
-                let (name, ai, _) = requester(store, group_id, request_id);
+                let (name, shown, ai, _) = requester(store, group_id, request_id);
                 Text {
                     title: tr_args(
                         "group.requests.approve_confirm.title",
@@ -241,12 +255,12 @@ impl MlsConfirm {
                     confirm: tr("group.requests.approve_confirm.confirm"),
                     cancel: tr("common.cancel"),
                     destructive: false,
-                    about: Some((name, ai)),
+                    about: Some((shown, ai)),
                     hint: false,
                 }
             }
             MlsPanel::ConfirmDecline { group_id, request_id } => {
-                let (name, ai, expires) = requester(store, group_id, request_id);
+                let (name, shown, ai, expires) = requester(store, group_id, request_id);
                 let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
                 let expires = expires.unwrap_or(Timestamp(now.0 + REQUEST_LIFETIME_MS));
                 Text {
@@ -258,12 +272,12 @@ impl MlsConfirm {
                     confirm: tr("group.requests.decline_confirm.confirm"),
                     cancel: tr("common.cancel"),
                     destructive: false,
-                    about: Some((name, ai)),
+                    about: Some((shown, ai)),
                     hint: false,
                 }
             }
             MlsPanel::ConfirmRole { group_id, anchor, admin } => {
-                let (name, ai) = person(store, group_id, anchor);
+                let (name, shown, ai) = person(store, group_id, anchor);
                 let (title_key, body_key, confirm_key) = if *admin {
                     (
                         "group.member.admin_confirm.title",
@@ -283,12 +297,12 @@ impl MlsConfirm {
                     confirm: tr(confirm_key),
                     cancel: tr("common.cancel"),
                     destructive: false,
-                    about: Some((name, ai)),
+                    about: Some((shown, ai)),
                     hint: false,
                 }
             }
             MlsPanel::ConfirmRemove { group_id, anchor } => {
-                let (name, ai) = person(store, group_id, anchor);
+                let (name, shown, ai) = person(store, group_id, anchor);
                 Text {
                     title: tr_args(
                         "group.member.remove_confirm.title",
@@ -298,12 +312,12 @@ impl MlsConfirm {
                     confirm: tr("group.member.remove_confirm.confirm"),
                     cancel: tr("common.cancel"),
                     destructive: true,
-                    about: Some((name, ai)),
+                    about: Some((shown, ai)),
                     hint: false,
                 }
             }
             MlsPanel::ConfirmBan { group_id, anchor } => {
-                let (name, ai) = person(store, group_id, anchor);
+                let (name, shown, ai) = person(store, group_id, anchor);
                 Text {
                     title: tr_args(
                         "group.member.ban_confirm.title",
@@ -313,7 +327,7 @@ impl MlsConfirm {
                     confirm: tr("group.member.ban_confirm.confirm"),
                     cancel: tr("common.cancel"),
                     destructive: true,
-                    about: Some((name, ai)),
+                    about: Some((shown, ai)),
                     hint: false,
                 }
             }
@@ -410,12 +424,16 @@ impl Render for MlsConfirm {
                         .child(tr("group.member.agent_note"))
                 }))
         });
-        let mut modal =
-            crate::modal::Modal::new("mls-confirm", text.title, &self.focus, move |_, cx| {
+        let mut modal = crate::modal::Modal::new(
+            "mls-confirm",
+            super::tidy(text.title),
+            &self.focus,
+            move |_, cx| {
                 this.update(cx, |dialog, cx| dialog.close(cx)).ok();
-            })
-            .width(crate::modal::width::NARROW)
-            .children_of(about);
+            },
+        )
+        .width(crate::modal::width::NARROW)
+        .children_of(about);
         for (ix, paragraph) in text.body.into_iter().enumerate() {
             modal = modal.child(
                 div()

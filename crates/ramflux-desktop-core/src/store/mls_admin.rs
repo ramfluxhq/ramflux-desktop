@@ -98,6 +98,17 @@ impl Clone for Hidden {
     }
 }
 
+/// The refusal notices closed for the session, per group (the `seq` of the
+/// refusal): view input, like the hidden banners.
+#[derive(Debug, Default)]
+pub(super) struct Dismissed(parking_lot::Mutex<BTreeMap<String, u64>>);
+
+impl Clone for Dismissed {
+    fn clone(&self) -> Self {
+        Self(parking_lot::Mutex::new(self.0.lock().clone()))
+    }
+}
+
 /// One warning of a group and when an event last touched it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WarningEntry {
@@ -124,6 +135,7 @@ pub(super) struct AdminOwner {
     warnings: BTreeMap<String, BTreeMap<String, WarningEntry>>,
     event_gen: BTreeMap<String, u64>,
     hidden: Hidden,
+    dismissed: Dismissed,
     /// Groups whose newest history page is asked after a rejoin.
     pub(super) newest_wanted: BTreeSet<String>,
     /// Groups whose first member page is asked again (after a void).
@@ -227,6 +239,22 @@ impl Store {
     /// The last typed refusal of an admin action of the group.
     pub fn mls_admin_failure(&self, group_id: &str) -> Option<&AdminFailure> {
         self.mls.admin.failure.get(group_id)
+    }
+
+    /// The last typed refusal of an admin action of the group, unless its
+    /// notice was closed (Close). A later refusal shows again.
+    pub fn mls_admin_failure_shown(&self, group_id: &str) -> Option<&AdminFailure> {
+        let failure = self.mls.admin.failure.get(group_id)?;
+        let closed = self.mls.admin.dismissed.0.lock().get(group_id) == Some(&failure.seq);
+        (!closed).then_some(failure)
+    }
+
+    /// Closes the notice of the refusal `seq` of a group (view input; it calls
+    /// nothing and changes no group state).
+    pub fn mls_dismiss_admin_failure(&self, group_id: &str, seq: u64) {
+        if self.mls.admin.failure.get(group_id).is_some_and(|f| f.seq == seq) {
+            self.mls.admin.dismissed.0.lock().insert(group_id.to_owned(), seq);
+        }
     }
 
     /// The join requests of a group as far as they are loaded.
@@ -445,6 +473,16 @@ impl Store {
                     return;
                 }
                 self.mls.admin.declining.insert((group_id.clone(), request_id.clone()));
+                // A new answer to a request clears the notice of the last one.
+                if self
+                    .mls
+                    .admin
+                    .failure
+                    .get(group_id)
+                    .is_some_and(|f| f.kind == AdminKind::Approve)
+                {
+                    self.mls.admin.failure.remove(group_id);
+                }
                 self.set_request_state(group_id, request_id, RequestRowState::Declining, None);
                 changes.mls.insert(group_id.clone());
             }
@@ -542,9 +580,15 @@ impl Store {
                 }
             }
             AdminResult::Refused { code, retry_at, head_log_seq } => {
+                let seq = self.mls_next_action_id();
                 self.mls.admin.failure.insert(
                     group.to_owned(),
-                    AdminFailure { kind: action.kind, code: code.clone() },
+                    AdminFailure {
+                        kind: action.kind,
+                        code: code.clone(),
+                        retry_at: *retry_at,
+                        seq,
+                    },
                 );
                 if let (AdminKind::Approve, AdminTarget::Request(id)) =
                     (action.kind, &action.target)
@@ -720,9 +764,15 @@ impl Store {
             DeclineResult::Declined => self.remove_request(group, request),
             DeclineResult::Refused { code } if code == "request_not_found" => {
                 self.remove_request(group, request);
+                let seq = self.mls_next_action_id();
                 self.mls.admin.failure.insert(
                     group.to_owned(),
-                    AdminFailure { kind: AdminKind::Approve, code: code.clone() },
+                    AdminFailure {
+                        kind: AdminKind::Approve,
+                        code: code.clone(),
+                        retry_at: None,
+                        seq,
+                    },
                 );
             }
             DeclineResult::Refused { code } => {

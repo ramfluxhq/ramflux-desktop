@@ -646,3 +646,117 @@ fn a_rejoin_needed_warning_refuses_skip_while_catch_up_runs() {
     ));
     assert_eq!(feed.store.mls_warnings(G).len(), 1, "the warning stays");
 }
+
+fn post_event(feed: &mut Feed, seq: u64, group: &str, post: Post) {
+    feed.ok(
+        70,
+        DomainEvent::MlsGroupEvent {
+            seq,
+            group_id: group.to_owned(),
+            log_seq: post.log_seq,
+            kind: GroupEventKind::Post(Box::new(post)),
+        },
+    );
+}
+
+#[test]
+fn a_commit_arriving_as_a_post_resolves_the_action_in_either_order_and_only_in_its_group() {
+    let mut feed = feed();
+    // A second group the account knows, to send a row at the same position.
+    let mut own = mls_samples::summary();
+    own.group_id = G.to_owned();
+    own.catch_up = None;
+    own.warnings.clear();
+    let mut other = own.clone();
+    other.group_id = "g-2".to_owned();
+    feed.ok(
+        4,
+        DomainEvent::MlsGroupsListed { rows: vec![own, other], cursor: None, first_page: true },
+    );
+    let removed = |who: &str, log_seq: u64| {
+        commit_post(
+            log_seq,
+            PostKind::Membership,
+            PostBody::Membership {
+                changes: vec![change(MembershipKind::Removed, who, None)],
+                by: None,
+            },
+        )
+    };
+
+    // Membership as a post, the reply first.
+    let (_, body) = remove(&mut feed, "anc-ben").expect("passes");
+    let target = AdminTarget::Member { anchor: anchor("anc-ben"), admin: None };
+    outcome(&mut feed, &body, AdminKind::Remove, target, AdminResult::Committed { log_seq: 311 });
+    assert!(matches!(feed.store.mls_admin_state(G), AdminState::Updating(_)));
+    post_event(&mut feed, 100, G, removed("anc-ben", 311));
+    assert!(matches!(feed.store.mls_admin_state(G), AdminState::Idle), "resolved by the post");
+    assert!(
+        feed.store
+            .mls_followups(Timestamp(10_000))
+            .iter()
+            .any(|k| matches!(k, IntentKind::MlsGroupInfo { group_id } if group_id == G)),
+        "the group is read again"
+    );
+
+    // Settings as a post, the event first.
+    let (_, body) = ask(
+        &mut feed,
+        IntentKind::MlsSettingsSet {
+            group_id: G.to_owned(),
+            field: SettingsField::Name("Renamed".to_owned()),
+        },
+    )
+    .expect("passes");
+    let settings = commit_post(
+        312,
+        PostKind::Settings,
+        PostBody::Settings {
+            change: SettingsChange { name: Some("Renamed".to_owned()), approval: None },
+            by: None,
+        },
+    );
+    post_event(&mut feed, 101, G, settings);
+    assert!(matches!(feed.store.mls_admin_state(G), AdminState::Running(_)), "still waiting");
+    outcome(
+        &mut feed,
+        &body,
+        AdminKind::Settings,
+        AdminTarget::Name,
+        AdminResult::Committed { log_seq: 312 },
+    );
+    assert!(matches!(feed.store.mls_admin_state(G), AdminState::Idle), "no stuck Updating");
+
+    // A row at the same position in another group resolves nothing here.
+    let (_, body) = remove(&mut feed, "anc-eve").expect("passes");
+    let target = AdminTarget::Member { anchor: anchor("anc-eve"), admin: None };
+    outcome(&mut feed, &body, AdminKind::Remove, target, AdminResult::Committed { log_seq: 313 });
+    post_event(&mut feed, 102, "g-2", removed("anc-eve", 313));
+    assert!(matches!(feed.store.mls_admin_state(G), AdminState::Updating(_)), "still pending");
+    assert!(feed.store.mls_members(G).is_some_and(|p| p.rows.contains_key("anc-eve")));
+    post_event(&mut feed, 103, G, removed("anc-eve", 313));
+    assert!(matches!(feed.store.mls_admin_state(G), AdminState::Idle));
+}
+
+#[test]
+fn a_closed_refusal_notice_stays_closed_for_that_refusal_only() {
+    let mut feed = feed();
+    let refuse = |feed: &mut Feed, body: &Value, who: &str| {
+        outcome(
+            feed,
+            body,
+            AdminKind::Remove,
+            AdminTarget::Member { anchor: anchor(who), admin: None },
+            AdminResult::Refused { code: "not_admin".into(), retry_at: None, head_log_seq: None },
+        );
+    };
+    let (_, body) = remove(&mut feed, "anc-ben").expect("passes");
+    refuse(&mut feed, &body, "anc-ben");
+    let seq = feed.store.mls_admin_failure_shown(G).map(|f| f.seq).expect("a notice");
+    feed.store.mls_dismiss_admin_failure(G, seq);
+    assert!(feed.store.mls_admin_failure_shown(G).is_none(), "closed");
+    assert!(feed.store.mls_admin_failure(G).is_some(), "the refusal itself is kept");
+    let (_, body) = remove(&mut feed, "anc-eve").expect("passes");
+    refuse(&mut feed, &body, "anc-eve");
+    assert!(feed.store.mls_admin_failure_shown(G).is_some(), "a later refusal shows again");
+}

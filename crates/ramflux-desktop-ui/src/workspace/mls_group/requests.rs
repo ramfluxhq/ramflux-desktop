@@ -241,10 +241,22 @@ impl Render for MlsRequests {
             return div().id("mls-requests").into_any_element();
         };
         let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
-        let (approval, admin, group_title, error, loaded, loading, cursor, page_error, count) = {
+        let (
+            known,
+            approval,
+            admin,
+            group_title,
+            error,
+            loaded,
+            loading,
+            cursor,
+            page_error,
+            count,
+        ) = {
             let store = self.store.read(cx).store();
             let pager = store.mls_requests(&group);
             (
+                store.mls_group(&group).is_some(),
                 store.mls_group(&group).is_some_and(|g| g.approval),
                 store.mls_is_admin(&group),
                 store.mls_group(&group).map(|g| super::group_name(&g.name)),
@@ -263,27 +275,33 @@ impl Render for MlsRequests {
         self.lines = Rc::new(lines);
         let muted = cx.theme().muted_foreground;
         let danger = crate::tone::text(cx.theme().danger, cx);
-        let (status, status_danger) = {
+        let (status, notice) = {
             let store = self.store.read(cx).store();
-            if let Some(until) = store.mls_paced_until(&group, now) {
-                (
-                    Some(tr_args(
-                        "group.error.paced",
-                        &[("time", &crate::i18n::time_of_day(until))],
-                    )),
-                    false,
-                )
+            let status = if let Some(until) = store.mls_paced_until(&group, now) {
+                Some(tr_args("group.error.paced", &[("time", &crate::i18n::time_of_day(until))]))
             } else if store.mls_admin_busy(&group) {
-                (Some(tr("group.member.action.busy")), false)
-            } else if let Some(failure) = store
-                .mls_admin_failure(&group)
-                .filter(|f| f.kind == mls::AdminKind::Approve && f.code != "paced")
-            {
-                (Some(tr(mls::error_key(&failure.code))), true)
+                Some(tr("group.member.action.busy"))
             } else {
-                (None, false)
-            }
+                None
+            };
+            // The refusal of the last answer to a request: once, with Close,
+            // and gone with the next answer. A request that is no longer
+            // pending is news, not an error of the user's action.
+            let notice = store
+                .mls_admin_failure_shown(&group)
+                .filter(|f| f.kind == mls::AdminKind::Approve)
+                .and_then(|f| {
+                    super::failure_text(f).map(|text| super::Notice {
+                        text,
+                        neutral: f.code == "request_not_found",
+                        seq: f.seq,
+                    })
+                });
+            (status, notice)
         };
+        let notice = notice.map(|notice| {
+            super::failure_notice("mls-requests-notice", notice, self.store.clone(), &group, cx)
+        });
         let this = cx.weak_entity();
         let list_group = group.clone();
         let list =
@@ -491,7 +509,18 @@ impl Render for MlsRequests {
             )
             .track_scroll(&self.scroll);
         let first_loading = loading || (!loaded && error.is_none());
-        let body = if !approval || !admin {
+        let body = if !known {
+            // The group's details are not known (yet, or again after a lock):
+            // a neutral loading line, never a claim about its approval mode.
+            v_flex().id("mls-requests-body").test_support().child(
+                div()
+                    .id("mls-requests-loading")
+                    .role(Role::Status)
+                    .text_size(text_secondary())
+                    .text_color(muted)
+                    .child(tr("list.loading")),
+            )
+        } else if !approval || !admin {
             // Approval is off (or the role changed): no list, no calls.
             v_flex().id("mls-requests-body").test_support().gap(space(3.)).child(
                 div()
@@ -548,7 +577,7 @@ impl Render for MlsRequests {
                         .id("mls-requests-status")
                         .role(Role::Status)
                         .text_size(text_caption())
-                        .text_color(if status_danger { danger } else { muted })
+                        .text_color(muted)
                         .child(text)
                 }))
                 .child(div().h(gpui_kit::rems(360.0 / 15.0)).min_h_0().child(list))
@@ -560,6 +589,7 @@ impl Render for MlsRequests {
         crate::modal::Modal::new("mls-requests", title, &self.focus, move |_, cx| {
             this.update(cx, |screen, cx| screen.close(cx)).ok();
         })
+        .children_of(notice)
         .child(body)
         .render(cx)
     }

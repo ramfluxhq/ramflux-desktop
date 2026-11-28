@@ -1386,6 +1386,11 @@ pub struct AdminFailure {
     pub kind: AdminKind,
     /// The code.
     pub code: String,
+    /// For `paced`: the time the SDK gave, when it gave one.
+    pub retry_at: Option<Timestamp>,
+    /// A number unique within the account's store: a closed notice stays
+    /// closed for this refusal only, never for a later one.
+    pub seq: u64,
 }
 
 /// Where an admin slot stands.

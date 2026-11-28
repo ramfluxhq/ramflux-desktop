@@ -168,6 +168,15 @@ pub(crate) fn render(
     } else {
         ramflux_desktop_navigation::row::list_text(&row.author)
     };
+    // A member of an MLS group the SDK flags as an AI carries the AI marker
+    // next to its name, as in the member list and the confirmations.
+    let ai_member = !agent
+        && row
+            .moment
+            .context_id
+            .as_str()
+            .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+        && row.refs.people.get(&row.moment.origin).is_some_and(|p| p.ai_flag);
     let (lifecycle, tone) = super::state_label(row);
     let show_author = !state.joined || row.author_warning.is_some();
     let content = v_flex()
@@ -175,12 +184,18 @@ pub(crate) fn render(
         .gap(space(1.))
         .when(show_author && !row.outbound, |col| {
             col.child(
-                div()
-                    .id("message-sender")
-                    .test_support()
-                    .aria_label(sender.clone())
-                    .design_text(style::secondary().weight(gpui_kit::FontWeight::SEMIBOLD))
-                    .child(sender),
+                h_flex()
+                    .min_w_0()
+                    .gap(space(2.))
+                    .child(
+                        div()
+                            .id("message-sender")
+                            .test_support()
+                            .aria_label(sender.clone())
+                            .design_text(style::secondary().weight(gpui_kit::FontWeight::SEMIBOLD))
+                            .child(sender),
+                    )
+                    .children(ai_member.then(|| crate::identity::ai_mark("message-sender-ai", cx))),
             )
         })
         .when_some(row.author_warning.as_ref(), |col, (warning, mixed_only)| {

@@ -62,10 +62,13 @@ pub fn sentence(line: &MlsServiceLine) -> SharedString {
             Some(by) => {
                 tr_args("group.timeline.removed", &[("by", &by), ("name", &object(target))])
             }
+            // The local account has its own sentence ("You were removed").
+            None if target.is_me => tr("group.timeline.removed_self"),
             None => tr_args("group.timeline.removed_passive", &[("name", &name(target))]),
         },
         MlsServiceLine::Banned { by, target } => match opt(by.as_ref()) {
             Some(by) => tr_args("group.timeline.banned", &[("by", &by), ("name", &object(target))]),
+            None if target.is_me => tr("group.timeline.banned_self"),
             None => tr_args("group.timeline.banned_passive", &[("name", &name(target))]),
         },
         MlsServiceLine::RoleChanged { by, target, admin } => {
@@ -131,7 +134,7 @@ pub fn render(
         MlsServiceLine::Commit { line, voided, undo } => (line.as_ref(), *voided, *undo),
         other => (other, false, UndoOffer::No),
     };
-    let text = sentence(inner);
+    let text = crate::workspace::mls_group::tidy(sentence(inner));
     let group = ramflux_desktop_core::mls_group::group_of(context).unwrap_or_default().to_owned();
     let muted = cx.theme().muted_foreground;
     let action = match undo {
