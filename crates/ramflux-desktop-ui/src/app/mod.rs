@@ -118,8 +118,12 @@ pub struct StoreHandle {
     /// moves on; the cover stays bound to P). Memory only.
     presented: Option<AccountId>,
     /// An account the user just unlocked or asked to open: it becomes the
-    /// rendered and presented account as soon as its session exists.
+    /// rendered and presented account as soon as its session exists (see
+    /// [`crate::route::next_presentation`]).
     prefer: Option<AccountId>,
+    /// The daemon store's failure count when `prefer` was set: an unlock
+    /// failure after it ends the preference.
+    prefer_failures: u64,
     /// A request of the account switcher for the entry page (lead decision
     /// 10.17, rows 3 and 4), taken by the entry page.
     accounts_request: Option<crate::route::AccountsRequest>,
@@ -165,6 +169,7 @@ impl StoreHandle {
             resume_hold: resume_hold::ResumeHold::default(),
             presented: None,
             prefer: None,
+            prefer_failures: 0,
             accounts_request: None,
             sessions: BTreeMap::new(),
             active: None,
@@ -247,7 +252,10 @@ impl StoreHandle {
     /// reloads. An account the daemon's app lock holds is never switched to:
     /// it is met on its own lock page (lead decision 10.17).
     pub fn set_active_account(&mut self, account: &AccountId, cx: &mut Context<Self>) {
-        if self.entry_store().app_locked(account) {
+        // Never to a held account, and never away from a held P (the cover
+        // offers nothing else; a request that reaches here anyway is refused).
+        let presented = if self.live.is_some() { self.presented.as_ref() } else { None };
+        if !crate::route::may_switch(self.entry_store(), presented, account) {
             return;
         }
         if self.sessions.contains_key(account) && self.active.as_ref() != Some(account) {
@@ -267,9 +275,19 @@ impl StoreHandle {
     }
 
     /// The account the user just unlocked: it is rendered and presented as
-    /// soon as the daemon opens it.
+    /// soon as the daemon opens it, unless the daemon refuses the unlock or
+    /// the lock page is left first ([`StoreHandle::forget_preference`]).
     pub fn prefer_account(&mut self, account: AccountId) {
+        self.prefer_failures =
+            self.live.as_ref().map_or(0, |link| link.daemon().store().failures_total());
         self.prefer = Some(account);
+    }
+
+    /// The lock page the preference was typed on is gone (Back, another
+    /// account picked or requested, the cover taking over): nothing the
+    /// daemon opens later moves the window for it (R4-M1).
+    pub fn forget_preference(&mut self) {
+        self.prefer = None;
     }
 
     /// Asks the entry page for a lock page, the picker or the add paths from

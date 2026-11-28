@@ -348,7 +348,9 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             }),
             Preview::Unavailable => tr("navigation.not_loaded"),
             Preview::Attachment => tr("moment.message.attachment"),
-            Preview::Activity => tr("navigation.activity"),
+            // No placeholder subtitle (D-8): a row whose latest message is
+            // not known shows its title and time only.
+            Preview::Activity => SharedString::default(),
             Preview::Empty => tr("navigation.empty_preview"),
         }
     };
@@ -373,7 +375,10 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
 }
 
 fn accessible_name(entry: &Entry) -> SharedString {
-    let mut text = vec![entry.title.to_string(), entry.preview.to_string()];
+    let mut text = vec![entry.title.to_string()];
+    if !entry.preview.is_empty() {
+        text.push(entry.preview.to_string());
+    }
     // The AI marker is the avatar's shape and color; said in words too.
     if entry.kind == AvatarKind::Agent {
         text.push(tr("message_ui.agent").to_string());

@@ -439,6 +439,32 @@ const RAIL_ICON_PX: f32 = 20.0;
 /// its kind and state (and what needs the user there), "Current" on the
 /// shown one and "Switch" on the others. There is no lock here: the one
 /// manual lock is "Lock now" in Settings › App lock (D-6, one lock concept).
+/// The short id line of an account row in the switcher (lead decision 13):
+/// the picker's and the lock page's format, so two accounts with the same
+/// name, or none, can be told apart. The scenario's implicit local account
+/// has no id to show.
+fn identity_short_id(
+    id: &ramflux_desktop_core::AccountId,
+    cx: &gpui_kit::App,
+) -> Option<AnyElement> {
+    if id.as_str() == crate::app::LOCAL_ACCOUNT {
+        return None;
+    }
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let short = gpui_kit::SharedString::from(crate::ids::short_id(id.as_str()));
+    Some(
+        div()
+            .id(gpui_kit::SharedString::from(format!("identity-short-{id}")))
+            .test_support()
+            .aria_label(short.clone())
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(rems(palette.size_meta / 15.0))
+            .text_color(palette.secondary)
+            .child(short)
+            .into_any_element(),
+    )
+}
+
 fn identity_popover(
     store: &gpui_kit::WeakEntity<crate::app::StoreHandle>,
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
@@ -551,6 +577,7 @@ fn identity_popover(
                                 .font_medium()
                                 .child(ramflux_desktop_navigation::row::list_text(&name)),
                         )
+                        .children(identity_short_id(&id, cx))
                         .child(
                             div()
                                 .text_size(rem(palette.size_secondary))
@@ -620,6 +647,7 @@ fn identity_popover(
                                 .font_medium()
                                 .child(ramflux_desktop_navigation::row::list_text(&name)),
                         )
+                        .children(identity_short_id(&id, cx))
                         .child(
                             div()
                                 .text_size(rem(palette.size_secondary))

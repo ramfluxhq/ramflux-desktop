@@ -173,6 +173,8 @@ impl EntryPage {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.lock_notice = None;
         self.removed_notice = None;
+        // A code typed on an earlier lock page no longer moves the window.
+        self.store.update(cx, |handle, _| handle.forget_preference());
         match request {
             AccountsRequest::Unlock(account) => {
                 self.adding_account = false;
@@ -194,7 +196,7 @@ impl EntryPage {
         if !self.adding_account && route::closed_people(self.store.read(cx).entry_store()) == 0 {
             self.over_open = false;
         }
-        self.sync_lock_mark(cx);
+        self.sync_lock_mark(window, cx);
         cx.notify();
     }
 
@@ -203,12 +205,13 @@ impl EntryPage {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.lock_notice = None;
         self.removed_notice = None;
+        self.store.update(cx, |handle, _| handle.forget_preference());
         self.adding_account = false;
         self.lock_choice = Some(account);
         if !self.over_open {
             self.note_request(cx);
         }
-        self.sync_lock_mark(cx);
+        self.sync_lock_mark(window, cx);
         cx.notify();
     }
 
@@ -219,6 +222,7 @@ impl EntryPage {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.close_remove(cx);
         self.lock_notice = None;
+        self.store.update(cx, |handle, _| handle.forget_preference());
         self.adding_account = false;
         self.lock_choice = None;
         self.over_open = false;
@@ -229,6 +233,7 @@ impl EntryPage {
     /// restore paths.
     fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+        self.store.update(cx, |handle, _| handle.forget_preference());
         self.lock_choice = None;
         self.adding_account = true;
         self.path = AccountPath::Create;
@@ -253,6 +258,11 @@ impl EntryPage {
             .iter()
             .any(|id| !self.open_at_request.contains(id));
         if (matches!(rule, Accounts::Cover(_)) || opened) && !self.holds_ceremony(cx) {
+            // The cover took over (a pick made before it is stale), or the
+            // account asked for opened (its preference is spent).
+            if matches!(rule, Accounts::Cover(_)) && self.lock_choice.is_some() {
+                self.store.update(cx, |handle, _| handle.forget_preference());
+            }
             self.lock_choice = None;
             self.adding_account = false;
             self.over_open = false;

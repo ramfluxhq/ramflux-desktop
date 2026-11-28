@@ -367,6 +367,22 @@ fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         assert!(!s.has("account-picker") && !s.has("lock-back") && !s.has("lock-add"));
         s.shot(out, "lock-12_cover_over_open_account", locale)?;
 
+        // 12b. The same cover with the recovery capability on: "Recover
+        // with recovery phrase" is offered before the attempts run out.
+        let mut s = Scene::open(locale, 860.)?;
+        s.inject(vec![
+            DomainEvent::CapabilitiesUpdated(ramflux_desktop_core::Capabilities {
+                born_v3_creation: true,
+                ..ramflux_desktop_core::Capabilities::default()
+            }),
+            person(archive, "Archive", LockState::Unlocked),
+            app_lock(personal, true, AppLockState::Locked, false),
+        ]);
+        assert_eq!(s.lock_title().as_deref(), Some("Personal"));
+        assert!(s.has(&format!("account-recover-{personal}")), "the early Recover");
+        assert!(!s.has("account-picker") && !s.has("lock-back") && !s.has("lock-add"));
+        s.shot(out, "lock-12b_cover_recover_early", locale)?;
+
         // 13-14. Row 3 with R3-M1: the presented account is open, another
         // is merely closed (cold start, app lock on): the workspace, and the
         // switcher lists it as locked with its own lock page.
@@ -378,6 +394,9 @@ fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         assert_eq!(s.page(), ramflux_desktop_ui::route::Page::Workspace, "R3-M1: no cover");
         s.click("nav-account");
         assert!(s.has("identity-menu") && s.has("identity-add-account"));
+        // Round 5: open and locked rows carry their short id lines.
+        assert!(s.has(&format!("identity-short-{archive}")), "the locked row's short id");
+        assert!(s.has(&format!("identity-short-{personal}")), "the open row's short id");
         s.shot(out, "lock-13_switcher_locked_row", locale)?;
         s.click(&format!("identity-unlock-{archive}"));
         assert_eq!(s.lock_title().as_deref(), Some("Archive"));
@@ -411,6 +430,33 @@ fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         // 17. The recover screen opened from it (button order).
         s.click(&format!("account-recover-{personal}"));
         s.shot(out, "lock-17_recover_start", locale)?;
+
+        // 18. "Add another account" with no usable node listed, before and
+        // after "Create account" is pressed (G3-4).
+        let mut s = Scene::open(locale, 860.)?;
+        s.inject(vec![
+            person(archive, "Archive", LockState::Locked),
+            person(personal, "Personal", LockState::Locked),
+        ]);
+        let store = s.cx.update(|cx| s.shell.read(cx).store().clone());
+        let nodes: Vec<ramflux_desktop_core::NodeId> = s.cx.update(|cx| {
+            store.read(cx).entry_store().nodes().map(|node| node.id.clone()).collect()
+        });
+        s.inject(
+            nodes
+                .into_iter()
+                .map(|node_id| DomainEvent::NodeSettingsChanged {
+                    node_id,
+                    enabled: Some(false),
+                    is_default: None,
+                })
+                .collect(),
+        );
+        s.click("account-add");
+        assert!(s.has("account-add-choice"));
+        s.shot(out, "lock-18_add_no_node", locale)?;
+        s.click("account-create-phrase");
+        s.shot(out, "lock-18b_add_no_node_create_pressed", locale)?;
 
         // 10-11. Settings › App lock: "Lock now" with the lock on, and
         // disabled with its reason with the lock off.

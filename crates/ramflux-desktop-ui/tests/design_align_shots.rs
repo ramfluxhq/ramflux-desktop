@@ -8,7 +8,10 @@
 //! "· Agent" sender line) and the confirmation of an agent's tool request;
 //! round 4 adds the agents roster while it loads and once loaded, two
 //! contacts with look-alike names told apart by their short id lines, and
-//! a contact row's "…" menu.
+//! a contact row's "…" menu; round 5 adds the confirmation of a tool
+//! request without a preview (the tool named in the sentence), the tool line
+//! under a quoted preview, and the Contacts column's group invitation and
+//! blocked sections.
 //!
 //! Not part of `cargo test`; run explicitly:
 //!
@@ -419,11 +422,42 @@ mod shots {
         let focused = run.window(|window, _| window.find("confirm-cancel").focused());
         assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
         run.window(|window, cx| window.press("escape", cx));
+        // Round 5 (R4-M2): the agent's words are quoted apart, the tool the
+        // approval grants is our own line under them.
         run.shot_with(
             "r3_agent_tool_approval_confirm",
-            &["agent-approval-allow-ap-1", "confirm-strip", "confirm-cancel"],
+            &[
+                "agent-approval-allow-ap-1",
+                "confirm-strip",
+                "confirm-cancel",
+                "confirm-quote",
+                "confirm-detail",
+            ],
             Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
                 window.click("agent-approval-allow-ap-1", cx);
+            }),
+        );
+        // Round 5: a request with no preview names its tool in the sentence.
+        run.inject(vec![DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+            approval_id: "ap-2".into(),
+            conversation_id: "c-orbit".into(),
+            agent: "orbit".into(),
+            tool: "calendar.write".into(),
+            preview: String::new(),
+            status: "pending".into(),
+            expires_at: None,
+        }])]);
+        run.window(|window, cx| window.click("agent-approval-allow-ap-2", cx));
+        let quoted = run.window(|window, _| window.try_find("confirm-quote").is_some());
+        assert!(!quoted, "no quote without a preview");
+        let focused = run.window(|window, _| window.find("confirm-cancel").focused());
+        assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
+        run.window(|window, cx| window.press("escape", cx));
+        run.shot_with(
+            "r5_agent_tool_approval_confirm_no_preview",
+            &["agent-approval-allow-ap-2", "confirm-strip", "confirm-cancel"],
+            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
+                window.click("agent-approval-allow-ap-2", cx);
             }),
         );
         run.window(|window, cx| window.click("rail-approvals", cx));
@@ -455,6 +489,37 @@ mod shots {
             Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
                 window.within("contacts-principal-7Hq2mK9xVbE1").click("contact-actions", cx);
             }),
+        );
+        // Round 5 (G3-2): the Contacts column's group invitation and blocked
+        // sections, with one of each.
+        run.inject(vec![
+            DomainEvent::ParticipantUpserted(ramflux_desktop_core::Participant {
+                id: ParticipantId::new("principal-Qz8vTn3wBlk1"),
+                kind: ramflux_desktop_core::ParticipantKind::Human,
+                display: "Ren Halvorsen".to_owned(),
+                safety: ramflux_desktop_core::SafetyState::Unverified,
+                contact: false,
+                safety_number: None,
+                link: ramflux_desktop_core::ContactLink::Blocked,
+                reachable: None,
+                kind_claim: ramflux_desktop_core::KindClaim::None,
+                name_warnings: ramflux_desktop_core::NameWarnings::default(),
+                root_source: None,
+            }),
+            DomainEvent::GroupInvitationsListed(vec![ramflux_desktop_core::GroupInvitation {
+                group_id: "g-garden".into(),
+                name: Some("Garden club".into()),
+                inviter: None,
+                expires_at: None,
+            }]),
+        ]);
+        run.shot(
+            "r5_contacts_invitation_and_blocked",
+            &[
+                "dock-contacts",
+                "group-invitation-g-garden",
+                "contacts-blocked-principal-Qz8vTn3wBlk1",
+            ],
         );
         // Board F17 / I26: strangers, one request chosen.
         run.route(WorkspaceRoute::Strangers);
@@ -495,9 +560,10 @@ mod shots {
         nodes.shot("r4_agents_roster_loading_empty", &["agent-roster", "agents-roster-loading"]);
         nodes.route(WorkspaceRoute::Messages);
         // Board B01: the identity popover, two accounts (Current / Switch).
+        // Round 5: every row carries its short id line, as the picker does.
         nodes.shot_with(
             "b01_account_menu",
-            &["identity-menu", "identity-switch-a-work"],
+            &["identity-menu", "identity-switch-a-work", "identity-short-a-work"],
             Some(&|window: &mut Window, cx: &mut gpui_kit::App| window.click("nav-account", cx)),
         );
 

@@ -3,6 +3,8 @@
 
 //! Which full-screen page the store calls for. Derived, never stored.
 
+use std::collections::BTreeSet;
+
 use ramflux_desktop_core::{Account, AccountId, AccountKind, LockState, SourceStatus, Store};
 
 /// A step of the entry page (P0).
@@ -126,6 +128,81 @@ pub fn accounts(locks: &Store, presented: Option<&AccountId>, app_lock_reads: bo
         0 => Accounts::NoPerson,
         n => Accounts::Closed(n),
     }
+}
+
+/// What a live window renders and presents (lead decision 10.17), kept by
+/// the store handle across the daemon's account changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Presentation {
+    /// The presented account ("P").
+    pub presented: Option<AccountId>,
+    /// The rendered account: the one whose session the workspace shows.
+    pub active: Option<AccountId>,
+    /// An account whose code the user just sent from a lock page of this
+    /// window: it becomes rendered and presented once the daemon opens it.
+    pub prefer: Option<AccountId>,
+}
+
+/// The presentation after the daemon's accounts changed: the "P" sentence of
+/// lead decision 10.17. `locks` is the daemon's store, `sessions` the person
+/// accounts that have an open session now, `was` the presentation before,
+/// and `refused` whether the daemon refused the unlock that set
+/// `was.prefer`.
+///
+/// - P never changes because P became H: while P is held, the only account
+///   that may take its place is P itself (its own unlock on the cover); a
+///   preference for any other account is stale (typed earlier, on a lock
+///   page that is gone) and is dropped, whoever opens that account.
+/// - A refused unlock drops the preference.
+/// - A preferred account becomes rendered and presented once its session
+///   exists (the user's unlock).
+/// - P stays while it is open or held. When it is neither (none yet,
+///   merely closed, removed) the rendered account becomes P if it is open,
+///   else there is no P.
+/// - The rendered account is P while P is open; otherwise it stays while
+///   its session exists, else it is the first open session (or the first
+///   session at all, which the cover or the lock page then covers).
+pub fn next_presentation(
+    locks: &Store,
+    sessions: &BTreeSet<AccountId>,
+    was: &Presentation,
+    refused: bool,
+) -> Presentation {
+    let open = |id: &AccountId| sessions.contains(id) && !locks.app_locked(id);
+    let mut presented = was.presented.clone().filter(|p| locks.account(p).is_some_and(person));
+    let held = presented.as_ref().is_some_and(|p| locks.app_lock_holds(p));
+    let mut prefer = was
+        .prefer
+        .clone()
+        .filter(|_| !refused)
+        .filter(|id| !held || presented.as_ref() == Some(id));
+    let mut active = was.active.clone().filter(|id| sessions.contains(id));
+    if let Some(id) = prefer.clone().filter(|id| sessions.contains(id)) {
+        prefer = None;
+        active = Some(id.clone());
+        presented = Some(id);
+        return Presentation { presented, active, prefer };
+    }
+    let presented_open = presented.as_ref().is_some_and(open);
+    if presented_open {
+        active.clone_from(&presented);
+    }
+    if active.is_none() {
+        active = sessions.iter().find(|id| open(id)).or_else(|| sessions.iter().next()).cloned();
+    }
+    if !held && !presented_open {
+        presented = active.clone().filter(open);
+    }
+    Presentation { presented, active, prefer }
+}
+
+/// Whether the window may switch its rendered and presented account to
+/// `target` (the account switcher, the palette, "needs me", the schema gate,
+/// the session-failed page): never to an account the app lock holds closed,
+/// and never away from a held P (the cover offers nothing but P's own
+/// unlock; a request that reaches the store anyway is refused).
+pub fn may_switch(locks: &Store, presented: Option<&AccountId>, target: &AccountId) -> bool {
+    !locks.app_locked(target) && presented.is_none_or(|p| p == target || !locks.app_lock_holds(p))
 }
 
 /// Derives the page from the store and the rule ([`accounts`]).
@@ -430,5 +507,264 @@ mod tests {
         let agents = table_store(&[("x", Open, true)]);
         assert_eq!(accounts(&agents, None, true), Accounts::NoPerson);
         assert_eq!(accounts(&Store::new(), None, true), Accounts::NoPerson);
+    }
+
+    /// How a live window keeps P (lead decision 10.17, "P never changes
+    /// because P became H") through every daemon change: another account
+    /// opening (with and without a stale unlock preference), the rendered
+    /// session dropping, P becoming C, P removed, a daemon restart, and the
+    /// user's own unlocks (allowed, refused, not answered yet).
+    #[test]
+    fn the_presented_account_moves_only_as_the_rule_says() {
+        use Class::*;
+        let id = |s: &str| AccountId::new(s);
+        let some = |s: &'static str| Some(id(s));
+        let p =
+            |presented: Option<AccountId>, active: Option<AccountId>, prefer: Option<AccountId>| {
+                Presentation { presented, active, prefer }
+            };
+        // (A, B, B is an agent, open sessions, before, refused, expected)
+        type Row = (Class, Class, bool, &'static [&'static str], Presentation, bool, Presentation);
+        let rows: Vec<Row> = vec![
+            // R4-M1: P held, a stale preference for B, and B opened by
+            // another process: the cover stays on A.
+            (
+                ClosedHeld,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("a"), some("b")),
+                false,
+                p(some("a"), some("b"), None),
+            ),
+            // The same without a preference.
+            (
+                ClosedHeld,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("a"), some("b"), None),
+            ),
+            // Unknown reason: held too (fail closed).
+            (
+                ClosedUnknown,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("a"), some("b")),
+                false,
+                p(some("a"), some("b"), None),
+            ),
+            // P engaged while core has not closed its session yet.
+            (
+                Engaged,
+                Open,
+                false,
+                &["a", "b"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+            // P held and the rendered session drops: the rendered account
+            // moves on, P does not.
+            (
+                ClosedHeld,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("a"), some("b"), None),
+            ),
+            (
+                ClosedHeld,
+                ClosedHeld,
+                false,
+                &[],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("a"), None, None),
+            ),
+            // The user's own unlock on the cover: P's session exists (its
+            // lock read may still say locked).
+            (
+                Engaged,
+                Open,
+                false,
+                &["a", "b"],
+                p(some("a"), some("b"), some("a")),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+            // Refused on the cover: the preference ends, nothing moves.
+            (
+                ClosedHeld,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("b"), some("a")),
+                true,
+                p(some("a"), some("b"), None),
+            ),
+            // P opened again without this window's code (recovery, another
+            // client): P is rendered again.
+            (
+                OpenLockOn,
+                Open,
+                false,
+                &["a", "b"],
+                p(some("a"), some("b"), None),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+            // P becomes C: another open account becomes P, else none.
+            (
+                Closed,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("b"), some("b"), None),
+            ),
+            (Closed, Closed, false, &[], p(some("a"), some("a"), None), false, p(None, None, None)),
+            // A daemon restart: every app lock reads cold start (R4-F1).
+            (
+                ClosedCold,
+                Open,
+                false,
+                &["b"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("b"), some("b"), None),
+            ),
+            (
+                ClosedCold,
+                ClosedCold,
+                false,
+                &[],
+                p(some("a"), some("a"), None),
+                false,
+                p(None, None, None),
+            ),
+            // A preference over an open P (the switcher's lock page of B):
+            // the user's unlock of B makes it P once it opens.
+            (
+                Open,
+                Open,
+                false,
+                &["a", "b"],
+                p(some("a"), some("a"), some("b")),
+                false,
+                p(some("b"), some("b"), None),
+            ),
+            (
+                Open,
+                ClosedCold,
+                false,
+                &["a"],
+                p(some("a"), some("a"), some("b")),
+                false,
+                p(some("a"), some("a"), some("b")),
+            ),
+            (
+                Open,
+                ClosedCold,
+                false,
+                &["a"],
+                p(some("a"), some("a"), some("b")),
+                true,
+                p(some("a"), some("a"), None),
+            ),
+            // Another account held, not P: P stays usable.
+            (
+                Open,
+                ClosedHeld,
+                false,
+                &["a"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+            // An open P stays P while another account opens.
+            (
+                Open,
+                Open,
+                false,
+                &["a", "b"],
+                p(some("a"), some("a"), None),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+            // At start: the first open account.
+            (
+                Open,
+                Open,
+                false,
+                &["a", "b"],
+                p(None, None, None),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+            (
+                ClosedCold,
+                Open,
+                false,
+                &["b"],
+                p(None, None, None),
+                false,
+                p(some("b"), some("b"), None),
+            ),
+            // An agent is never P.
+            (
+                Open,
+                Open,
+                true,
+                &["a"],
+                p(some("b"), some("a"), None),
+                false,
+                p(some("a"), some("a"), None),
+            ),
+        ];
+        for (ca, cb, agent, open, was, refused, expected) in rows {
+            let store = table_store(&[("a", ca, false), ("b", cb, agent)]);
+            let sessions: BTreeSet<AccountId> = open.iter().map(|s| id(s)).collect();
+            let got = next_presentation(&store, &sessions, &was, refused);
+            assert_eq!(
+                got, expected,
+                "A {ca:?}, B {cb:?} (agent {agent}), sessions {open:?}, before {was:?}, refused {refused}"
+            );
+        }
+        // P removed: the daemon lists only B.
+        let store = table_store(&[("b", Open, false)]);
+        let sessions: BTreeSet<AccountId> = [id("b")].into_iter().collect();
+        let got = next_presentation(&store, &sessions, &p(some("a"), some("a"), None), false);
+        assert_eq!(got, p(some("b"), some("b"), None), "P removed");
+    }
+
+    /// The window never switches to a held account, nor away from a held P.
+    #[test]
+    fn a_switch_never_leaves_a_held_presented_account() {
+        use Class::*;
+        // (A, B, presented, target B allowed)
+        let rows: [(Class, Class, Option<&str>, bool); 9] = [
+            (ClosedHeld, Open, Some("a"), false),
+            (Engaged, Open, Some("a"), false),
+            (ClosedUnknown, Open, Some("a"), false),
+            (Open, Open, Some("a"), true),
+            (Open, Open, None, true),
+            (ClosedCold, Open, Some("a"), true),
+            (Open, Engaged, Some("a"), false),
+            (Open, ClosedHeld, Some("a"), false),
+            (Open, ClosedCold, Some("a"), false),
+        ];
+        for (ca, cb, presented, allowed) in rows {
+            let store = table_store(&[("a", ca, false), ("b", cb, false)]);
+            let presented = presented.map(AccountId::new);
+            let got = may_switch(&store, presented.as_ref(), &AccountId::new("b"));
+            assert_eq!(got, allowed, "A {ca:?}, B {cb:?}, presented {presented:?}");
+        }
     }
 }

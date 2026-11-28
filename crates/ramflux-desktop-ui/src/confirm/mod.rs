@@ -27,7 +27,7 @@ use gpui_kit::{
     App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     Render, Role, Window, div,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 mod request;
@@ -156,7 +156,7 @@ impl Render for ConfirmStrip {
             (palette.primary, palette.on_primary)
         };
         let confirm_label = request.accept_label();
-        let announce = tr_args("confirm.announce", &[("summary", request.summary())]);
+        let announce = tr_args("confirm.announce", &[("summary", &request.spoken())]);
         let confirmable = request.is_confirmable();
         let focused = self.focus_handle.is_focused(window);
         let cancel_focused = self.cancel_focus.is_focused(window);
@@ -195,9 +195,49 @@ impl Render for ConfirmStrip {
                             .text_color(cx.theme().foreground)
                             .child(request.summary().clone()),
                     )
+                    // The agent's words: one quoted line in a block of its
+                    // own (a rule on its leading edge, the agent's text in
+                    // italics), never in a sentence or a label of ours.
+                    .when_some(request.quote().cloned(), |col, quote| {
+                        col.child(
+                            h_flex()
+                                .id("confirm-quote")
+                                .test_support()
+                                .aria_label(tr_args(
+                                    "confirm.agent_words_spoken",
+                                    &[("words", &quote)],
+                                ))
+                                .gap(space(2.))
+                                .pad_start(space(2.))
+                                .border_start_1()
+                                .border_color(cx.theme().border)
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(text_caption())
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(tr("confirm.agent_words")),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .italic()
+                                        .text_size(text_secondary())
+                                        .text_color(cx.theme().foreground)
+                                        .child(tr_args(
+                                            "confirm.agent_quote",
+                                            &[("words", &quote)],
+                                        )),
+                                ),
+                        )
+                    })
                     .when_some(request.detail().cloned(), |col, detail| {
                         col.child(
                             div()
+                                .id("confirm-detail")
+                                .test_support()
                                 .text_size(text_caption())
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_color(cx.theme().muted_foreground)
@@ -247,7 +287,7 @@ impl Render for ConfirmStrip {
                 div()
                     .id("confirm-accept")
                     .role(Role::Button)
-                    .aria_label(tr_args("confirm.accept_named", &[("summary", request.summary())]))
+                    .aria_label(tr_args("confirm.accept_named", &[("summary", &request.spoken())]))
                     .aria_description(tr("confirm.keys"))
                     .aria_keyshortcuts("Enter")
                     .test_support()

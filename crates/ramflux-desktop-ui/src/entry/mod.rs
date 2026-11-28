@@ -265,7 +265,7 @@ impl EntryPage {
                     this.request(request, window, cx);
                 }
                 this.sync_picker(cx);
-                this.sync_lock_mark(cx);
+                this.sync_lock_mark(window, cx);
                 this.sync_remove(cx);
             }),
             cx.observe(&root, |_, _, cx| cx.notify()),
@@ -424,18 +424,32 @@ impl EntryPage {
     }
 
     /// Starts counting refusals afresh when the lock page unlocks another
-    /// account, or the account's app lock closed again.
-    fn sync_lock_mark(&mut self, cx: &mut Context<Self>) {
+    /// account, or the account's app lock closed again. When the page
+    /// changes to another account while it stays a lock page (the cover
+    /// taking over an over-open lock page, R4-F3), the code typed for the
+    /// previous account and an open recovery of it are cleared, so nothing
+    /// typed for one account is sent for another.
+    fn sync_lock_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.unlock_target(cx) else {
             self.lock_mark = None;
             return;
         };
+        let rebound = self.lock_mark.as_ref().is_some_and(|(id, _, _)| *id != target);
         let handle = self.store.read(cx);
         let store = handle.entry_store();
         let generation = store.app_lock(&target).map_or(0, |lock| lock.generation);
         if self.lock_mark.as_ref().is_none_or(|(id, seen, _)| *id != target || *seen != generation)
         {
             self.lock_mark = Some((target, generation, store.failures_total()));
+        }
+        if rebound {
+            self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+            self.lock_notice = None;
+            if self.recovery_open && !self.recovery.read(cx).shows_result(cx) {
+                self.recovery.update(cx, |panel, cx| panel.cancel_for_close(window, cx));
+                self.recovery_open = false;
+            }
+            cx.notify();
         }
     }
 

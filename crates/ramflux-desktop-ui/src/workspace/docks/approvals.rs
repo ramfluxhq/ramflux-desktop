@@ -15,8 +15,8 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
 };
 use ramflux_desktop_core::{
-    AccountId, Actor, AgentApproval, AuditEntry, Grant, GrantFilter, GrantState, Listing,
-    MomentKind, Scope, StandingApproval, Store, UiEventKind, selectors,
+    AccountId, Actor, AgentApproval, AuditEntry, Grant, GrantFilter, GrantState, ListState,
+    Listing, MomentKind, Scope, StandingApproval, Store, UiEventKind, selectors,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -391,6 +391,8 @@ impl Render for ApprovalsDock {
         let now = now_ms();
         let audit: Vec<AuditEntry> =
             store.audit().iter().rev().take(AUDIT_SHOWN).cloned().collect();
+        let agent_waiting = agents.iter().any(|a| a.status == "pending" && !a.is_expired(now));
+        let grants_state = crate::list_state::of(store, Listing::Approvals, pending.is_empty());
         v_flex()
             .id("dock-approvals")
             .size_full()
@@ -400,14 +402,19 @@ impl Render for ApprovalsDock {
             .children(
                 agents.iter().map(|a| agent_approval_row(store, owner.as_ref(), a, now, &sink, cx)),
             )
-            .child(section("dock.approvals.pending", cx))
-            .children(crate::list_state::placeholder(
-                "approvals-list-state",
-                crate::list_state::of(store, Listing::Approvals, pending.is_empty()),
-                "dock.approvals.none_pending",
-                cx,
-            ))
-            .children(pending.iter().map(|g| pending_row(store, g, &sink, cx)))
+            // "Nothing is waiting" never sits under an agent's request that
+            // waits for the user: with no grant pending, the section is left
+            // out while an agent request is pending.
+            .when(!(agent_waiting && grants_state == ListState::Empty), |col| {
+                col.child(section("dock.approvals.pending", cx))
+                    .children(crate::list_state::placeholder(
+                        "approvals-list-state",
+                        grants_state,
+                        "dock.approvals.none_pending",
+                        cx,
+                    ))
+                    .children(pending.iter().map(|g| pending_row(store, g, &sink, cx)))
+            })
             .child(section("dock.approvals.grants", cx))
             .when(decided.is_empty(), |col| col.child(empty_line("dock.approvals.none", cx)))
             .children(decided.iter().map(|g| grant_row(g, &sink, cx)))

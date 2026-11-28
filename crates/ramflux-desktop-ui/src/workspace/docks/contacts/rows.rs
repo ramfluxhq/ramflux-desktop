@@ -362,11 +362,26 @@ pub fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement
         .accessibility_label(tr_args("dock.contacts.actions_for", &[("name", &contact.display)]))
         .dropdown_menu(move |menu, _, _| {
             let item = |action: ContactAction| {
-                let label = match action {
-                    ContactAction::Remove => tr("dock.contacts.remove_contact"),
-                    other => action_label(other),
-                };
-                PopupMenuItem::new(label).on_click(action_handler(&menu_sink, &id, action))
+                let handler = action_handler(&menu_sink, &id, action);
+                match action {
+                    // The entry point of a destructive action reads as one
+                    // (D-7): Remove in the danger colour, under the separator.
+                    ContactAction::Remove => {
+                        let label = tr("dock.contacts.remove_contact");
+                        PopupMenuItem::element(move |_, cx| {
+                            div()
+                                .id("contact-remove-item")
+                                // The kit gives a custom item no name of its
+                                // own: the label is carried here.
+                                .test_support()
+                                .aria_label(label.clone())
+                                .text_color(cx.theme().danger)
+                                .child(label.clone())
+                        })
+                        .on_click(handler)
+                    }
+                    other => PopupMenuItem::new(action_label(other)).on_click(handler),
+                }
             };
             menu.item(item(ContactAction::Block)).separator().item(item(ContactAction::Remove))
         })
