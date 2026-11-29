@@ -45,6 +45,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::TaskRemoved { .. } => "TaskRemoved",
         DomainEvent::SourceStatusChanged(_) => "SourceStatusChanged",
         DomainEvent::JournalSnapshot { .. } => "JournalSnapshot",
+        DomainEvent::MessageAnnounced { .. } => "MessageAnnounced",
         DomainEvent::ContextSettingsChanged { .. } => "ContextSettingsChanged",
         DomainEvent::AccountLockChanged { .. } => "AccountLockChanged",
         DomainEvent::AppLockChanged { .. } => "AppLockChanged",
@@ -90,7 +91,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 67;
+const DOMAIN_EVENT_VARIANTS: usize = 68;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -548,6 +549,7 @@ fn all_domain_events() -> Vec<DomainEvent> {
         DomainEvent::Surface(SurfaceEvent::Removed { surface_id: SurfaceId::new("s-1") }),
         DomainEvent::SourceStatusChanged(SourceStatus::Locked),
         DomainEvent::JournalSnapshot { sequence: 4417 },
+        DomainEvent::MessageAnnounced { moment_id: MomentId::new("m-1"), sequence: 4418 },
         DomainEvent::ContextSettingsChanged {
             context_id: ContextId::new("c-1"),
             pinned: None,

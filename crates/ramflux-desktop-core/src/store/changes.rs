@@ -285,9 +285,10 @@ pub struct Changes {
     pub contexts: BTreeSet<ContextId>,
     /// Changed or removed moments.
     pub moments: BTreeSet<MomentId>,
-    /// Moments that entered the store in this batch (a subset of
-    /// [`Self::moments`]; an update or a removal is not one).
-    pub added_moments: BTreeSet<MomentId>,
+    /// Messages the daemon announced as received in this batch, with the
+    /// journal sequence of the announcement (see
+    /// [`crate::DomainEvent::MessageAnnounced`]).
+    pub announced: std::collections::BTreeMap<MomentId, u64>,
     /// Surface moments on which the authority refused an action because the
     /// surface had changed: the user reviews them again.
     pub surface_refusals: BTreeSet<MomentId>,
@@ -341,7 +342,7 @@ impl Changes {
             && self.participants.is_empty()
             && self.contexts.is_empty()
             && self.moments.is_empty()
-            && self.added_moments.is_empty()
+            && self.announced.is_empty()
             && self.surface_refusals.is_empty()
             && self.cards.is_empty()
             && self.objects.is_empty()
@@ -374,7 +375,7 @@ impl Changes {
             participants,
             contexts,
             moments,
-            added_moments,
+            announced,
             surface_refusals,
             cards,
             objects,
@@ -405,7 +406,9 @@ impl Changes {
         self.participants.extend(participants);
         self.contexts.extend(contexts);
         self.moments.extend(moments);
-        self.added_moments.extend(added_moments);
+        for (moment, sequence) in announced {
+            self.announced.entry(moment).or_insert(sequence);
+        }
         self.surface_refusals.extend(surface_refusals);
         self.cards.extend(cards);
         self.objects.extend(objects);

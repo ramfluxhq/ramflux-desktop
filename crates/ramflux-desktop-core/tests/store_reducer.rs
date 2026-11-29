@@ -334,3 +334,23 @@ fn only_a_foreground_lifecycle_answer_counts_for_the_resume_hold() {
     assert_eq!(foreground.lifecycle_phases.get(&account), Some(&AppLockPhase::Foreground));
     assert!(!foreground.is_empty());
 }
+
+#[test]
+fn the_first_journal_snapshot_is_kept_and_announcements_stay_in_the_batch() {
+    let mut feed = Feed::new();
+    assert_eq!(feed.store.journal_snapshot(), None);
+    feed.ok(1, DomainEvent::JournalSnapshot { sequence: 3 });
+    feed.ok(2, DomainEvent::JournalSnapshot { sequence: 9 });
+    assert_eq!(feed.store.journal_snapshot(), Some(3), "the first answer is the baseline");
+    let id = MomentId::new("msg:c-1:m-9");
+    let changes = feed.ok(3, DomainEvent::MessageAnnounced { moment_id: id.clone(), sequence: 12 });
+    assert_eq!(changes.announced.get(&id), Some(&12));
+    assert!(!changes.is_empty());
+    assert!(feed.store.moment(&id).is_none(), "an announcement stores nothing");
+    // A batch keeps the first sequence an id was announced with.
+    let mut merged = changes.clone();
+    let mut again = Changes::default();
+    again.announced.insert(id.clone(), 40);
+    merged.merge(again);
+    assert_eq!(merged.announced.get(&id), Some(&12));
+}

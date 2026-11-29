@@ -178,6 +178,18 @@ pub enum DomainEvent {
         /// The journal head.
         sequence: u64,
     },
+    /// The daemon announced a message it received from the network (its
+    /// `message.received` or `group.message.received` event): the only
+    /// thing that may raise a system notification. A row that reaches the
+    /// store by any other route (a page, a change read after an edit, a
+    /// reaction or a receipt) is never announced. Not stored.
+    MessageAnnounced {
+        /// The message moment the announcement names (the row may not be
+        /// in the store yet).
+        moment_id: MomentId,
+        /// The journal sequence of the announcement.
+        sequence: u64,
+    },
     /// Local settings of a context changed. `None` fields are unchanged.
     ContextSettingsChanged {
         /// Context.

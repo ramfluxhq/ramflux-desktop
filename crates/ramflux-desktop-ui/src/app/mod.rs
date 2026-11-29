@@ -557,9 +557,10 @@ impl StoreHandle {
         let mut arrivals = Vec::new();
         for (account, session) in &mut self.sessions {
             let applied = session.advance(ms);
-            let added = &applied.changes.domain().added_moments;
-            if !added.is_empty() {
-                arrivals.push((account.clone(), added.clone()));
+            let announced = &applied.changes.domain().announced;
+            if !announced.is_empty() {
+                let arrived = crate::notify::incoming::Arrivals { announced: announced.clone() };
+                arrivals.push((account.clone(), arrived));
             }
             if Some(account) == active.as_ref() {
                 foreground = Some(applied);

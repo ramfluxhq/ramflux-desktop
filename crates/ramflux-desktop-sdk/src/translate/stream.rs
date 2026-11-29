@@ -14,10 +14,19 @@
 //! The daemon's own state topics are read directly: `account.state` (this
 //! account locked) and `sync.status` (its background sync, shown in
 //! diagnostics).
+//!
+//! `message.received` and `group.message.received` are also announcements:
+//! the daemon publishes them only when it commits a message it received
+//! from the network, never for an edit, a reaction, a receipt or a page
+//! read. Each becomes a [`DomainEvent::MessageAnnounced`] with the stream
+//! entry's journal sequence, the only thing a system notification is raised
+//! for. A row's own `journal_sequence` is its *last change* and so cannot
+//! tell an arrival from an old message that someone reacted to.
 
-use ramflux_desktop_core::{ContextId, DaemonSyncState, Timestamp};
+use ramflux_desktop_core::{ContextId, DaemonSyncState, DomainEvent, Timestamp};
 use serde_json::Value;
 
+use super::conversation::message_moment_id;
 use super::{Translator, seconds, text};
 use crate::plan::fetch::{Fetch, Paged};
 
@@ -140,7 +149,7 @@ impl Translator {
         now: Timestamp,
     ) -> super::Translated {
         let follow = self.stream_reads(topic, body);
-        let mut events = Vec::new();
+        let mut events: Vec<DomainEvent> = self.announced(topic, body, frame).into_iter().collect();
         if topic == "task.changed" {
             events.extend(self.task_decision_rejected(body));
             events.extend(self.task_removed(body));
@@ -149,6 +158,29 @@ impl Translator {
             events.extend(self.contact_changed(body, frame, now));
         }
         super::Translated { events, follow }
+    }
+
+    /// The announcement a received-message event carries: the message it
+    /// names (its moment id, as the read model's row will have it) and the
+    /// stream entry's journal sequence. None for other topics, without a
+    /// sequence, or for a message deleted before the event was read.
+    fn announced(&self, topic: &str, body: &Value, frame: Frame) -> Option<DomainEvent> {
+        if !matches!(topic, "message.received" | "group.message.received") {
+            return None;
+        }
+        let sequence = frame.seq.filter(|seq| *seq > 0)?;
+        let message = &body["message"];
+        if message["deleted"].as_bool() == Some(true) {
+            return None;
+        }
+        let id = [text(message, "id"), text(message, "message_id")]
+            .into_iter()
+            .find(|id| !id.is_empty())?;
+        let context = conversation_of(topic, body)?;
+        Some(DomainEvent::MessageAnnounced {
+            moment_id: message_moment_id(&context, self.local_id(id)),
+            sequence,
+        })
     }
 
     /// The reads a stream event calls for (none for other topics).
@@ -298,6 +330,175 @@ mod tests {
         assert_eq!(conversation_of("group.message.received", &joined), id);
         assert_eq!(conversation_of("conversation.changed", &json!({ "id": "c-1" })), id);
         assert_eq!(conversation_of("object.changed", &json!({ "id": "o-1" })), None);
+    }
+
+    const DM: &str = "dm-ana";
+
+    /// A translator that knows the direct conversation [`DM`].
+    fn knowing_dm() -> Translator {
+        let mut translator = translator();
+        translator.fetched(
+            &Fetch::first(Paged::Conversations),
+            &json!({"conversations": [{"id": DM, "kind": "direct", "participants": []}]}),
+            Timestamp(0),
+        );
+        translator
+    }
+
+    /// A read-model row Ana wrote, last changed at `journal`.
+    fn row(id: &str, journal: u64, hlc: u64) -> Value {
+        json!({
+            "id": id, "conversation_id": DM,
+            "author": {"account_anchor": "", "device_id": "device-ana", "device_epoch": 0},
+            "hlc_ms": hlc, "journal_sequence": journal, "is_own": false,
+            "state": "content", "kind": "message", "text": "hello",
+            "revision": 0, "edited": false, "reactions": [], "receipts": [],
+        })
+    }
+
+    fn page(rows: &[Value], snapshot: u64) -> Value {
+        json!({
+            "schema": "ramflux.message.read_model.v1", "conversation_id": DM,
+            "messages": rows, "next_before": null, "snapshot_sequence": snapshot,
+        })
+    }
+
+    fn changes(rows: &[Value], snapshot: u64) -> Value {
+        json!({
+            "schema": "ramflux.message.read_model.v1", "conversation_id": DM,
+            "changes": rows, "next_after": snapshot, "more": false,
+            "snapshot_sequence": snapshot,
+        })
+    }
+
+    /// The journal position of each moment added, by id.
+    fn positions(events: &[DomainEvent]) -> Vec<(String, Option<u64>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::MomentAdded(moment) => {
+                    Some((moment.id.as_str().to_owned(), moment.journal))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn snapshots(events: &[DomainEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::JournalSnapshot { sequence } => Some(*sequence),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn announcements(events: &[DomainEvent]) -> Vec<(String, u64)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::MessageAnnounced { moment_id, sequence } => {
+                    Some((moment_id.as_str().to_owned(), *sequence))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn moment(id: &str) -> String {
+        format!("msg:{DM}:{id}")
+    }
+
+    #[test]
+    fn rows_carry_their_journal_position_except_on_an_older_page() {
+        let mut translator = knowing_dm();
+        // The newest page: its snapshot first, then each row at its position.
+        let newest = translator.fetched(
+            &Fetch::Messages(ContextId::new(DM)),
+            &page(&[row("m2", 3, 2_000), row("m1", 2, 1_000)], 3),
+            Timestamp(0),
+        );
+        assert_eq!(snapshots(&newest.events), [3]);
+        assert!(matches!(newest.events.first(), Some(DomainEvent::JournalSnapshot { .. })));
+        assert_eq!(positions(&newest.events), [(moment("m1"), Some(2)), (moment("m2"), Some(3))]);
+        // An older page is history: its rows carry no position, whatever
+        // their last change.
+        let older = translator.fetched(
+            &Fetch::MessagesBefore(ContextId::new(DM), "{}".into()),
+            &page(&[row("m0", 40, 500)], 41),
+            Timestamp(0),
+        );
+        assert_eq!(positions(&older.events), [(moment("m0"), None)]);
+        // A change read: the row's position and the read's snapshot.
+        let changed = translator.fetched(
+            &Fetch::MessageChanges(ContextId::new(DM), 3),
+            &changes(&[row("m3", 5, 3_000)], 5),
+            Timestamp(0),
+        );
+        assert_eq!(snapshots(&changed.events), [5]);
+        assert_eq!(positions(&changed.events), [(moment("m3"), Some(5))]);
+        // None of these is an announcement.
+        for events in [&newest.events, &older.events, &changed.events] {
+            assert!(announcements(events).is_empty(), "{events:?}");
+        }
+    }
+
+    #[test]
+    fn a_reaction_or_an_edit_on_an_old_message_is_never_announced() {
+        let mut translator = knowing_dm();
+        translator.fetched(
+            &Fetch::Messages(ContextId::new(DM)),
+            &page(&[row("m1", 3, 2_000)], 3),
+            Timestamp(0),
+        );
+        // Someone reacts to Ana's old message, never loaded here: the daemon
+        // says the row changed, the change read brings it at a position far
+        // above the snapshot.
+        let updated = json!({"message_id": "old-x", "conversation_id": DM});
+        let frame = Frame { seq: Some(10), at: None };
+        let event = translator.streamed("message.updated", &updated, frame, Timestamp(0));
+        assert!(announcements(&event.events).is_empty());
+        let mut reacted = row("old-x", 10, 2_023);
+        reacted["reactions"] = json!([{"emoji": "+1", "count": 1}]);
+        let read = translator.fetched(
+            &Fetch::MessageChanges(ContextId::new(DM), 3),
+            &changes(&[reacted], 10),
+            Timestamp(0),
+        );
+        assert_eq!(positions(&read.events), [(moment("old-x"), Some(10))]);
+        assert!(announcements(&read.events).is_empty(), "a changed row is not an arrival");
+    }
+
+    #[test]
+    fn a_received_message_is_announced_with_its_stream_sequence() {
+        let translator_events = |topic: &str, body: &Value, seq: Option<u64>| {
+            let mut translator = knowing_dm();
+            let frame = Frame { seq, at: None };
+            announcements(&translator.streamed(topic, body, frame, Timestamp(0)).events)
+        };
+        let received = json!({
+            "message": {"id": "m-new", "message_id": "m-new", "conversation_id": DM},
+            "conversation": {"id": DM},
+        });
+        assert_eq!(
+            translator_events("message.received", &received, Some(11)),
+            [(moment("m-new"), 11)]
+        );
+        assert_eq!(
+            translator_events("group.message.received", &received, Some(12)),
+            [(moment("m-new"), 12)]
+        );
+        // No sequence, a deleted message, another topic: no announcement.
+        assert!(translator_events("message.received", &received, None).is_empty());
+        assert!(translator_events("message.received", &received, Some(0)).is_empty());
+        let deleted = json!({
+            "message": {"message_id": "m-new", "conversation_id": DM, "deleted": true},
+            "conversation": {"id": DM},
+        });
+        assert!(translator_events("message.received", &deleted, Some(13)).is_empty());
+        assert!(translator_events("message.updated", &received, Some(14)).is_empty());
+        assert!(translator_events("conversation.changed", &received, Some(15)).is_empty());
     }
 
     #[test]

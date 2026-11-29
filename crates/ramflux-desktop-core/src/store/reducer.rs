@@ -479,6 +479,10 @@ impl Store {
                 // The first answer is the snapshot the session started from.
                 self.journal_snapshot.get_or_insert(*sequence);
             }
+            DomainEvent::MessageAnnounced { moment_id, sequence } => {
+                // Nothing is stored: the notifier reads it from the batch.
+                changes.announced.entry(moment_id.clone()).or_insert(*sequence);
+            }
             DomainEvent::SourceStatusChanged(status) => {
                 if self.source_status != *status {
                     self.source_status = *status;
@@ -736,7 +740,6 @@ impl Store {
         self.track_surface(&moment.id, &stored.kind);
         self.index.add_moment(&stored, since);
         changes.moments.insert(moment.id.clone());
-        changes.added_moments.insert(moment.id.clone());
         self.moments.insert(moment.id.clone(), stored);
         Ok(())
     }
