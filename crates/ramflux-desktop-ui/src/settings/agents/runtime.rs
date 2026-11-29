@@ -404,6 +404,27 @@ impl AgentsPanel {
         Some(nonce)
     }
 
+    /// Runs the runtime action handler directly, as a button press would,
+    /// past the view's disabled state (tests of the handler's own guard).
+    #[cfg(feature = "demo")]
+    #[doc(hidden)]
+    pub fn press_runtime_for_test(
+        &mut self,
+        action: AgentRuntimeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        self.runtime_action(action, window, cx)
+    }
+
+    /// Runs the install handler directly, as the Install button would, past
+    /// the view's disabled state (tests of the handler's own guard).
+    #[cfg(feature = "demo")]
+    #[doc(hidden)]
+    pub fn install_runtime_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.install_runtime(window, cx);
+    }
+
     /// Submits a runtime action through the root and records what that did:
     /// one held for the owner's confirmation waits for it; one that was not
     /// submitted (refused, no account) is not followed, as no answer will

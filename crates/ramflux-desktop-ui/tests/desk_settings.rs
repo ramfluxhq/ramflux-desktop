@@ -877,6 +877,9 @@ fn a_runtime_confirmation_is_declined_when_its_account_is_left_or_locked(cx: &mu
     let _locale = locale_guard();
     let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
     advance(cx, 1000);
+    // The workspace keeps its conversation across the switch below, so
+    // nothing but the switch itself can decline the confirmation.
+    open_new_group_sheet(cx, handle, &shell);
     show(cx, &shell, SettingsSection::Agents);
     let store = store_handle(cx, &shell);
     let root = cx.update(|cx| shell.read(cx).root().clone());
@@ -893,8 +896,10 @@ fn a_runtime_confirmation_is_declined_when_its_account_is_left_or_locked(cx: &mu
     assert!(pending(cx), "the uninstall waits for its confirmation");
     // Another account is rendered: the uninstall reviewed for the first one
     // is declined, and nothing can confirm it on the other.
+    let context = current_context(cx, &shell);
     cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(&other, cx)));
     advance(cx, 1000);
+    assert_eq!(current_context(cx, &shell), context, "the switch kept the conversation");
     assert!(!pending(cx), "the switch declined the uninstall");
     assert!(!strip_open(cx, &shell));
     // On the other account, a lock declines it as well.
@@ -978,4 +983,595 @@ fn restart_answered_in_the_background_after_a_switch_is_adopted(cx: &mut TestApp
         None,
         "nothing was sent on the other account"
     );
+}
+
+// A confirmation is bound to the session it was raised on.
+
+/// The scenario's account that is not rendered.
+fn other_account(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+) -> ramflux_desktop_core::AccountId {
+    let store = store_handle(cx, shell);
+    let other = cx.update(|cx| {
+        let handle = store.read(cx);
+        let active = handle.active_account().cloned();
+        handle.accounts().find(|id| Some(*id) != active.as_ref()).cloned()
+    });
+    other.expect("test: the scenario has a second account")
+}
+
+/// The rendered account.
+fn active_account(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+) -> ramflux_desktop_core::AccountId {
+    let store = store_handle(cx, shell);
+    cx.update(|cx| store.read(cx).active_account().cloned()).expect("test: an account is rendered")
+}
+
+/// Switches the rendered account the way the rail's identity popover does.
+fn switch_to(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+    account: &ramflux_desktop_core::AccountId,
+) {
+    let store = store_handle(cx, shell);
+    cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(account, cx)));
+    cx.run_until_parked();
+}
+
+/// The result the inspector recorded for the last intent.
+fn last_intent_result(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Option<String> {
+    use ramflux_desktop_ui::app::InspectorEntry;
+    let store = store_handle(cx, shell);
+    cx.update(|cx| {
+        store.read(cx).inspector().entries().rev().find_map(|entry| match entry {
+            InspectorEntry::Intent { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+    })
+}
+
+/// The number of the runtime action the root holds for a confirmation.
+fn pending_runtime(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Option<u64> {
+    use ramflux_desktop_core::IntentKind;
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    cx.update(|cx| match root.read(cx).pending_intent().map(|intent| &intent.kind) {
+        Some(IntentKind::AgentRuntime { nonce, .. }) => Some(*nonce),
+        _ => None,
+    })
+}
+
+/// Whether the root holds any confirmation.
+fn pending_any(cx: &mut TestAppContext, shell: &Entity<Shell>) -> bool {
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    cx.update(|cx| root.read(cx).pending_intent().is_some())
+}
+
+/// The conversation the workspace shows.
+fn current_context(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+) -> Option<ramflux_desktop_core::ContextId> {
+    let workspace = workspace(cx, shell);
+    cx.update(|cx| workspace.read(cx).current_context().cloned())
+}
+
+/// The newest runtime answer in one account's own store.
+fn newest_answer_of(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+    account: &ramflux_desktop_core::AccountId,
+) -> Option<u64> {
+    let store = store_handle(cx, shell);
+    cx.update(|cx| {
+        store.read(cx).account_store(account).and_then(|s| s.host_newest()).map(|h| h.nonce)
+    })
+}
+
+/// A press of the strip's Confirm (it hides the strip and reports the
+/// press), delivered even when the strip is already closed.
+fn press_confirm(cx: &mut TestAppContext, shell: &Entity<Shell>) {
+    let strip = cx.update(|cx| shell.read(cx).root().read(cx).confirm_strip().clone());
+    cx.update(|cx| strip.update(cx, confirm_pressed));
+    cx.run_until_parked();
+}
+
+/// What the strip does on a press of Confirm.
+fn confirm_pressed(
+    strip: &mut ramflux_desktop_ui::confirm::ConfirmStrip,
+    cx: &mut gpui_kit::Context<ramflux_desktop_ui::confirm::ConfirmStrip>,
+) {
+    strip.close(cx);
+    cx.emit(ramflux_desktop_ui::confirm::ConfirmEvent::Confirmed);
+}
+
+/// Opens the New group sheet: while it is open the workspace keeps its
+/// conversation whatever the rendered account holds.
+fn open_new_group_sheet(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
+    shell: &Entity<Shell>,
+) {
+    let workspace = workspace(cx, shell);
+    in_window(cx, handle, move |window, cx| {
+        workspace.update(cx, |w, cx| w.open_new_group(window, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn a_pending_uninstall_is_declined_by_a_switch_that_keeps_the_conversation(
+    cx: &mut TestAppContext,
+) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    open_new_group_sheet(cx, handle, &shell);
+    show(cx, &shell, SettingsSection::Agents);
+    let first = active_account(cx, &shell);
+    let other = other_account(cx, &shell);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    click(cx, handle, "agent-runtime-uninstall");
+    assert!(strip_open(cx, &shell), "the uninstall asks for a confirmation");
+    assert_eq!(pending_runtime(cx, &shell), Some(3), "restart 1, status read 2, uninstall 3");
+    // The first account's late restart answer is on its way.
+    let late = take_host_event(cx, &shell, |agents| agents.answer_held_restart());
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| {
+        store.update(cx, |h, _| h.mock_mut().expect("a mock source").inject(3000, late))
+    });
+    let context = current_context(cx, &shell);
+    switch_to(cx, &shell, &other);
+    assert_eq!(current_context(cx, &shell), context, "the switch kept the conversation");
+    assert_eq!(pending_runtime(cx, &shell), None, "the switch declined the uninstall");
+    assert!(!strip_open(cx, &shell));
+    assert_eq!(
+        last_intent_result(cx, &shell).as_deref(),
+        Some("confirmation cancelled: account changed")
+    );
+    // A stray Confirm sends nothing on either account.
+    press_confirm(cx, &shell);
+    advance(cx, 1000);
+    assert_eq!(newest_answer_of(cx, &shell, &first), Some(2), "no uninstall on the first account");
+    assert_eq!(newest_answer_of(cx, &shell, &other), None, "nothing on the other account");
+    // The owner had asked for the runtime to go: the late restart does not
+    // restart the shared daemon.
+    advance(cx, 3000);
+    assert_eq!(newest_answer_of(cx, &shell, &first), Some(2), "the restart answered (1 < 2)");
+    assert_eq!(adoptions(cx, &shell), 0, "an uninstall dropped by the switch cancels the restart");
+    assert_eq!(adopted(cx, &shell), None);
+}
+
+#[gpui_kit::test]
+fn a_cancelled_uninstall_keeps_the_late_restart(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    click(cx, handle, "agent-runtime-uninstall");
+    assert!(strip_open(cx, &shell));
+    // The owner changes their mind on the strip: the restart they asked for
+    // still adopts when it answers.
+    click(cx, handle, "confirm-cancel");
+    advance(cx, 1000);
+    assert!(!strip_open(cx, &shell));
+    assert_eq!(last_intent_result(cx, &shell).as_deref(), Some("confirmation cancelled"));
+    answer_held_restart(cx, &shell);
+    assert_eq!(adoptions(cx, &shell), 1, "a cancelled uninstall keeps the restart's adoption");
+}
+
+/// Both accounts are members of the family group (its conversation id is
+/// the group's, so both stores hold it), the first account shows it, and
+/// leaving it waits for the owner's confirmation. Returns the first and the
+/// other account.
+fn pending_shared_leave(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
+    shell: &Entity<Shell>,
+) -> (ramflux_desktop_core::AccountId, ramflux_desktop_core::AccountId) {
+    use ramflux_desktop_core::{ContextId, ContextKind, Intent, IntentKind};
+    let first = active_account(cx, shell);
+    let other = other_account(cx, shell);
+    let family = ContextId::new("c-family");
+    switch_to(cx, shell, &other);
+    let store = store_handle(cx, shell);
+    let shared = cx.update(|cx| {
+        store
+            .read(cx)
+            .account_store(&first)
+            .and_then(|s| s.context(&family).cloned())
+            .expect("test: the first account holds the family group")
+    });
+    assert_eq!(shared.kind, ContextKind::Group);
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut()
+                .expect("a mock source")
+                .inject(0, ramflux_desktop_core::DomainEvent::ContextUpserted(shared))
+        })
+    });
+    advance(cx, 100);
+    switch_to(cx, shell, &first);
+    advance(cx, 100);
+    show_context(cx, handle, shell, "c-family");
+    assert_eq!(current_context(cx, shell), Some(family.clone()));
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    in_window(cx, handle, move |window, cx| {
+        let kind = IntentKind::LeaveGroup { context_id: family };
+        root.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
+    });
+    assert!(strip_open(cx, shell), "leaving a group asks for a confirmation");
+    (first, other)
+}
+
+/// After a switch away from the account a "Leave group" was reviewed on:
+/// the group is still the conversation, the confirmation was declined for
+/// the account change, and a stray Confirm sends nothing on any account.
+fn assert_leave_declined_by_switch(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+    other: &ramflux_desktop_core::AccountId,
+) {
+    assert_eq!(&active_account(cx, shell), other, "the other account is rendered");
+    assert_eq!(
+        current_context(cx, shell),
+        Some(ramflux_desktop_core::ContextId::new("c-family")),
+        "the group stays the conversation"
+    );
+    assert!(!pending_any(cx, shell), "the switch declined leaving the group");
+    assert!(!strip_open(cx, shell));
+    assert_eq!(
+        last_intent_result(cx, shell).as_deref(),
+        Some("confirmation cancelled: account changed")
+    );
+    press_confirm(cx, shell);
+    advance(cx, 1000);
+    assert!(
+        !effects(cx, shell).iter().any(|label| label == ramflux_desktop_core::methods::GROUP_LEAVE),
+        "no account leaves the group"
+    );
+}
+
+#[gpui_kit::test]
+fn leave_group_reviewed_on_one_account_is_never_sent_on_another(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    let (_first, other) = pending_shared_leave(cx, handle, &shell);
+    // Switch from the rail's identity popover.
+    click(cx, handle, "nav-account");
+    assert_eq!(other.as_str(), "a-work");
+    click(cx, handle, "identity-switch-a-work");
+    assert_leave_declined_by_switch(cx, &shell, &other);
+}
+
+#[gpui_kit::test]
+fn a_palette_switch_declines_the_confirmation(cx: &mut TestAppContext) {
+    use ramflux_desktop_ui::i18n::tr_args;
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    let (_first, other) = pending_shared_leave(cx, handle, &shell);
+    in_window(cx, handle, |window, cx| {
+        window.dispatch_action(Box::new(ramflux_desktop_ui::actions::OpenPalette), cx)
+    });
+    assert!(cx.update(|cx| shell.read(cx).is_palette_open()));
+    assert!(pending_any(cx, &shell), "opening the palette keeps the confirmation");
+    let template = tr_args("palette.switch_account", &[("account", "\u{0}")]).to_string();
+    let (prefix, suffix) = template.split_once('\u{0}').expect("test: the account placeholder");
+    let palette = cx.update(|cx| shell.read(cx).palette().clone());
+    let label = cx
+        .update(|cx| palette.read(cx).labels())
+        .into_iter()
+        .find(|label| label.starts_with(prefix) && label.ends_with(suffix))
+        .expect("test: the palette offers the other account");
+    in_window(cx, handle, move |window, cx| window.input(&label, cx));
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    assert_leave_declined_by_switch(cx, &shell, &other);
+}
+
+#[gpui_kit::test]
+fn the_schema_gate_switch_declines_the_confirmation(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{DomainEvent, SchemaGate};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    let (first, other) = pending_shared_leave(cx, handle, &shell);
+    // The first account turns out to need a reset: the gate's screen
+    // replaces the conversation and offers the other account.
+    let gate = DomainEvent::SchemaGateChanged {
+        account_id: first,
+        gate: SchemaGate::ResetRequired,
+        generation: Some(0),
+    };
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| store.update(cx, |h, _| h.mock_mut().expect("a mock source").inject(0, gate)));
+    advance(cx, 100);
+    assert!(exists(cx, handle, "schema-switch-account"), "the gate offers the other account");
+    assert!(pending_any(cx, &shell), "the gate itself keeps the confirmation");
+    click(cx, handle, "schema-switch-account");
+    assert_leave_declined_by_switch(cx, &shell, &other);
+}
+
+#[gpui_kit::test]
+fn a_needs_me_switch_declines_the_confirmation(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{AgentRuntimeAction, DomainEvent, IntentKind, MomentId};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    // The rendered account's item has arrived, the other account's not yet.
+    advance(cx, 1000);
+    let other = other_account(cx, &shell);
+    let go = |cx: &mut TestAppContext| {
+        in_window(cx, handle, |window, cx| {
+            window.dispatch_action(Box::new(ramflux_desktop_ui::actions::GoToNeedsMe), cx)
+        })
+    };
+    go(cx);
+    let here = current_context(cx, &shell).expect("test: needs me shows a conversation");
+    // The other account gets a request in a conversation of the same id (a
+    // group both are in) before its own: needs me moves there next and
+    // keeps the conversation.
+    let store = store_handle(cx, &shell);
+    let (context, moment) = cx.update(|cx| {
+        let handle = store.read(cx);
+        let mine = handle.store();
+        let item = ramflux_desktop_core::selectors::attention(mine)
+            .into_iter()
+            .next()
+            .expect("test: the rendered account needs me");
+        let mut moment = mine.moment(&item.moment_id).cloned().expect("test: its moment");
+        moment.id = MomentId::new("m-needs-me-here");
+        (mine.context(&here).cloned().expect("test: the shown context"), moment)
+    });
+    switch_to(cx, &shell, &other);
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("a mock source");
+            mock.inject(0, DomainEvent::ContextUpserted(context));
+            mock.inject(0, DomainEvent::MomentAdded(Box::new(moment)));
+        })
+    });
+    advance(cx, 100);
+    let first = cx.update(|cx| store.read(cx).accounts().find(|id| **id != other).cloned());
+    switch_to(cx, &shell, &first.expect("test: the first account"));
+    show_context(cx, handle, &shell, here.as_str());
+    go(cx);
+    assert_eq!(current_context(cx, &shell), Some(here.clone()), "still the first item");
+    // A confirmation on the first account, then needs me moves on.
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    in_window(cx, handle, move |window, cx| {
+        let kind = IntentKind::AgentRuntime {
+            action: AgentRuntimeAction::Uninstall,
+            provider: String::new(),
+            model: String::new(),
+            key: None,
+            nonce: 1,
+            confirmed_path: None,
+        };
+        root.update(cx, |root, cx| root.submit_secret(kind, window, cx));
+    });
+    assert!(pending_any(cx, &shell), "the uninstall waits for its confirmation");
+    go(cx);
+    assert_eq!(active_account(cx, &shell), other, "needs me switched the account");
+    assert_eq!(current_context(cx, &shell), Some(here), "and kept the conversation");
+    assert!(!pending_any(cx, &shell), "the switch declined the uninstall");
+    assert!(!strip_open(cx, &shell));
+    assert_eq!(
+        last_intent_result(cx, &shell).as_deref(),
+        Some("confirmation cancelled: account changed")
+    );
+    press_confirm(cx, &shell);
+    advance(cx, 1000);
+    assert_eq!(newest_answer(cx, &shell), None, "no uninstall on the other account");
+}
+
+#[gpui_kit::test]
+fn confirm_racing_a_switch_is_declined_at_confirm(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let first = active_account(cx, &shell);
+    let other = other_account(cx, &shell);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert_eq!(pending_runtime(cx, &shell), Some(1));
+    // Confirm is pressed and the account switches in the same turn: the
+    // confirmation is handled while the other account is already rendered
+    // and before the store's change reaches the root.
+    let store = store_handle(cx, &shell);
+    let strip = cx.update(|cx| shell.read(cx).root().read(cx).confirm_strip().clone());
+    cx.update(|cx| {
+        strip.update(cx, confirm_pressed);
+        store.update(cx, |s, cx| s.set_active_account(&other, cx));
+    });
+    advance(cx, 1000);
+    assert_eq!(
+        last_intent_result(cx, &shell).as_deref(),
+        Some("confirmation cancelled: account changed")
+    );
+    assert_eq!(pending_runtime(cx, &shell), None);
+    assert!(!strip_open(cx, &shell));
+    assert_eq!(newest_answer_of(cx, &shell, &first), None, "no uninstall on the first account");
+    assert_eq!(newest_answer_of(cx, &shell, &other), None, "no uninstall on the other account");
+    show(cx, &shell, SettingsSection::Agents);
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    assert_eq!(
+        offered(cx, handle, "agent-runtime-status-check"),
+        Some(true),
+        "the panel waits for no confirmation"
+    );
+}
+
+#[gpui_kit::test]
+fn dispatch_bound_refuses_a_stale_binding(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{ConfirmationIssuer, Intent, IntentKind};
+    use ramflux_desktop_ui::app::DispatchOutcome;
+    let _locale = locale_guard();
+    let (_handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    let other = other_account(cx, &shell);
+    let store = store_handle(cx, &shell);
+    let binding = cx.update(|cx| store.read(cx).binding()).expect("test: a session");
+    assert_eq!(cx.update(|cx| store.read(cx).binding_lost(&binding)), None, "it holds");
+    switch_to(cx, &shell, &other);
+    let issuer = ConfirmationIssuer::new();
+    let intent = Intent::human(IntentKind::RevokeDevice { device_id: "dev-phone-01".into() })
+        .confirmed_by_human(issuer.issue_tap());
+    let outcome = cx.update(|cx| store.update(cx, |s, cx| s.dispatch_bound(intent, &binding, cx)));
+    assert!(matches!(outcome, DispatchOutcome::SessionChanged), "{outcome:?}");
+    assert!(
+        !effects(cx, &shell)
+            .iter()
+            .any(|label| label == ramflux_desktop_core::methods::DEVICE_REVOKE),
+        "nothing was sent on the other account"
+    );
+}
+
+#[gpui_kit::test]
+fn a_pending_confirmation_is_declined_when_its_account_locks_in_place(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{AccountId, AppLock, AppLockState, DomainEvent};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let first = active_account(cx, &shell);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert_eq!(pending_runtime(cx, &shell), Some(1));
+    // The app lock engages while the window keeps rendering the account.
+    let lock = DomainEvent::AppLockChanged {
+        account_id: AccountId::new(first.as_str()),
+        lock: AppLock { enabled: true, state: AppLockState::Locked, ..AppLock::default() },
+    };
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| store.update(cx, |h, _| h.mock_mut().expect("a mock source").inject(0, lock)));
+    advance(cx, 100);
+    assert_eq!(active_account(cx, &shell), first, "the account is still rendered");
+    assert_eq!(pending_runtime(cx, &shell), None, "the lock declined the uninstall");
+    assert!(!strip_open(cx, &shell));
+    assert_eq!(
+        last_intent_result(cx, &shell).as_deref(),
+        Some("confirmation cancelled: account locked")
+    );
+    press_confirm(cx, &shell);
+    advance(cx, 1000);
+    assert_eq!(newest_answer_of(cx, &shell, &first), None, "no uninstall ran");
+}
+
+#[gpui_kit::test]
+fn an_unrelated_store_change_keeps_the_confirmation(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{DomainEvent, MomentId};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert_eq!(pending_runtime(cx, &shell), Some(1));
+    // A message arrives in a conversation of the same account.
+    let mut moment =
+        with_store(cx, &shell, |store| store.moment(&MomentId::new("m-fam-1")).cloned())
+            .expect("test: the family conversation has a message");
+    moment.id = MomentId::new("m-unrelated");
+    let message = DomainEvent::MomentAdded(Box::new(moment));
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| {
+        store.update(cx, |h, _| h.mock_mut().expect("a mock source").inject(0, message))
+    });
+    advance(cx, 1000);
+    assert_eq!(pending_runtime(cx, &shell), Some(1), "the uninstall still waits");
+    assert!(strip_open(cx, &shell));
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    assert_eq!(
+        with_store(cx, &shell, |store| store.agent_host().map(|host| host.state)),
+        Some(AgentHostState::Absent),
+        "the confirmed uninstall ran on its own account"
+    );
+}
+
+#[gpui_kit::test]
+fn runtime_handlers_do_nothing_while_a_confirmation_is_pending(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::AgentRuntimeAction;
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert_eq!(pending_runtime(cx, &shell), Some(1));
+    let panel = cx.update(|cx| shell.read(cx).settings().read(cx).agents_panel().clone());
+    for action in
+        [AgentRuntimeAction::Restart, AgentRuntimeAction::Status, AgentRuntimeAction::Stop]
+    {
+        let panel = panel.clone();
+        let sent = in_window(cx, handle, move |window, cx| {
+            panel.update(cx, |p, cx| p.press_runtime_for_test(action, window, cx))
+        });
+        assert_eq!(sent, None, "{action:?} is not sent while the uninstall waits");
+    }
+    let install = panel.clone();
+    in_window(cx, handle, move |window, cx| {
+        install.update(cx, |p, cx| p.install_runtime_for_test(window, cx));
+    });
+    advance(cx, 1000);
+    assert_eq!(pending_runtime(cx, &shell), Some(1), "the uninstall still waits, unreplaced");
+    assert_eq!(newest_answer(cx, &shell), None, "no runtime action went out");
+    assert_eq!(adoptions(cx, &shell), 0);
+}
+
+#[gpui_kit::test]
+fn the_panel_never_keeps_waiting_for_a_confirmation_that_ended(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{Intent, IntentKind};
+    const BUTTONS: [&str; 3] =
+        ["agent-runtime-status-check", "agent-runtime-restart", "agent-runtime-stop"];
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    let revoke_then_stop = |cx: &mut TestAppContext| {
+        let other = root.clone();
+        in_window(cx, handle, move |window, cx| {
+            let kind = IntentKind::RevokeDevice { device_id: "dev-phone-01".into() };
+            other.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
+        });
+        // Stop replaces the other confirmation; the decline reported for
+        // that one is not the stop's, and the panel keeps waiting.
+        click(cx, handle, "agent-runtime-stop");
+        assert!(pending_runtime(cx, &shell).is_some(), "the stop waits for its confirmation");
+        runtime_buttons_disabled(cx, handle, &BUTTONS);
+    };
+    // The owner cancels the stop.
+    revoke_then_stop(cx);
+    click(cx, handle, "confirm-cancel");
+    advance(cx, 100);
+    assert!(!strip_open(cx, &shell));
+    for id in BUTTONS {
+        assert_eq!(offered(cx, handle, id), Some(true), "{id}: the cancel reached the panel");
+    }
+    // The stop is dropped without an answer (the page changes) while the
+    // account and its session stay.
+    revoke_then_stop(cx);
+    show(cx, &shell, SettingsSection::Account);
+    show(cx, &shell, SettingsSection::Agents);
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    assert!(!pending_any(cx, &shell));
+    for id in BUTTONS {
+        assert_eq!(offered(cx, handle, id), Some(true), "{id}: the drop reached the panel");
+    }
+    assert_eq!(newest_answer(cx, &shell), None, "no stop was sent");
 }

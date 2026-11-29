@@ -34,7 +34,7 @@ use ramflux_desktop_core::{AgentAccessMode, Intent, IntentKind, RuntimeActions, 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::tr;
 use crate::launch::DaemonLauncher;
-use crate::root::{IntentRoot, RootEvent};
+use crate::root::{Decline, IntentRoot, RootEvent};
 
 /// A part of the section, rendered by its setting item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,8 +135,8 @@ impl AgentsPanel {
                 StoreEvent::Inspected | StoreEvent::CallAudio => {}
             }),
             cx.subscribe(&root, |this, _, event: &RootEvent, cx| match event {
-                RootEvent::ConfirmDeclined => this.confirmation_closed(true, cx),
-                RootEvent::ConfirmClosed => this.confirmation_closed(false, cx),
+                RootEvent::ConfirmDeclined(decline) => this.confirmation_closed(Some(*decline), cx),
+                RootEvent::ConfirmClosed => this.confirmation_closed(None, cx),
                 RootEvent::SurfaceChanged(_) => {}
             }),
             cx.subscribe(&wizard_inputs.name, |_, _, event: &InputEvent, cx| {
@@ -240,14 +240,18 @@ impl AgentsPanel {
         self.runtime.awaiting_confirmation().is_some() || self.root_pending_runtime(cx).is_some()
     }
 
-    /// The confirmation strip closed: a decline ends the action that waited
-    /// for it, a confirmation lets it run. A decline of another intent the
-    /// root replaced with this panel's action is not this action's answer:
-    /// the root still holds it.
-    fn confirmation_closed(&mut self, declined: bool, cx: &mut Context<Self>) {
+    /// The confirmation strip closed: a decline (`Some`) ends the action
+    /// that waited for it, a confirmation (`None`) lets it run. A decline of
+    /// another intent the root replaced with this panel's action is not this
+    /// action's answer: the root still holds it.
+    fn confirmation_closed(&mut self, decline: Option<Decline>, cx: &mut Context<Self>) {
         let waiting = self.runtime.awaiting_confirmation();
         if waiting.is_none() || waiting != self.root_pending_runtime(cx) {
-            self.runtime.confirmation_closed(declined);
+            match decline {
+                None => self.runtime.confirmation_closed(false),
+                Some(Decline::Cancelled) => self.runtime.confirmation_closed(true),
+                Some(Decline::Dropped) => self.runtime.confirmation_dropped(),
+            }
         }
         cx.notify();
     }

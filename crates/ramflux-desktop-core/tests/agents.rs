@@ -900,6 +900,57 @@ fn declined_install_keeps_the_late_restart() {
 }
 
 #[test]
+fn uninstall_left_unanswered_by_a_switch_cancels_the_late_adoption() {
+    let origin = world();
+    let mut feed = world();
+    let mut actions = late_restart();
+    actions.sent(3, AgentRuntimeAction::Uninstall, Submitted::AwaitingConfirmation);
+    actions.account_changed(Some(AccountId::new("other")));
+    assert_eq!(actions.awaiting_confirmation(), None, "the switch ended the confirmation");
+    // The strip's decline that follows the switch changes nothing more.
+    actions.confirmation_dropped();
+    actions.confirmation_closed(false);
+    feed.ok(10, applied(1));
+    assert_eq!(actions.observe(&origin.store, Some(&feed.store)), None, "no late adoption");
+    assert_eq!(actions.owed_origin(), None);
+}
+
+#[test]
+fn stop_dropped_without_an_answer_cancels_the_late_adoption() {
+    let mut feed = world();
+    let mut actions = late_restart();
+    actions.sent(3, AgentRuntimeAction::Stop, Submitted::AwaitingConfirmation);
+    // Locked, replaced or its session changed: dropped, then closed.
+    actions.confirmation_dropped();
+    actions.confirmation_closed(false);
+    assert_eq!(actions.awaiting_confirmation(), None);
+    feed.ok(10, applied(1));
+    assert_eq!(observe(&mut actions, &feed), None, "the dropped stop cancelled the adoption");
+}
+
+#[test]
+fn install_dropped_without_an_answer_keeps_the_late_restart() {
+    let mut feed = world();
+    let mut actions = late_restart();
+    actions.sent(3, AgentRuntimeAction::Install, Submitted::AwaitingConfirmation);
+    actions.confirmation_dropped();
+    actions.confirmation_closed(false);
+    assert!(!actions.installing(), "a dropped install never runs");
+    feed.ok(10, applied(1));
+    assert_eq!(observe(&mut actions, &feed), dir(DIR));
+}
+
+#[test]
+fn a_switch_with_no_confirmation_waiting_keeps_the_late_adoption() {
+    let origin = world();
+    let mut feed = world();
+    let mut actions = late_restart();
+    actions.account_changed(Some(AccountId::new("other")));
+    feed.ok(10, applied(1));
+    assert_eq!(actions.observe(&origin.store, Some(&feed.store)), dir(DIR));
+}
+
+#[test]
 fn late_refused_restart_is_not_adopted() {
     let mut feed = world();
     let mut actions = late_restart();

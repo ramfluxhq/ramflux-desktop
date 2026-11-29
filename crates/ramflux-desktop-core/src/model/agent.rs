@@ -575,8 +575,9 @@ impl RuntimeActions {
         }
     }
 
-    /// The confirmation strip closed. A decline ends the action that waited
-    /// for it; a confirmation lets it run.
+    /// The confirmation strip closed on the owner's answer. A decline (the
+    /// owner pressed Cancel) ends the action that waited for it and leaves
+    /// the owed adoption alone; a confirmation lets it run.
     pub fn confirmation_closed(&mut self, declined: bool) {
         let Some(followed) = self.followed.as_mut().filter(|followed| followed.confirming) else {
             return;
@@ -588,6 +589,20 @@ impl RuntimeActions {
         followed.confirming = false;
         let (nonce, action) = (followed.nonce, followed.action);
         self.runs(nonce, action);
+    }
+
+    /// The confirmation went away without the owner pressing Cancel (the
+    /// account or the session changed, the account locked, the page
+    /// changed, another confirmation took its place, or it was confirmed
+    /// and then not sent). The action that waited for it ends. See
+    /// [`RuntimeActions::account_changed`] for why a stop or an uninstall
+    /// dropped this way also cancels the owed adoption.
+    pub fn confirmation_dropped(&mut self) {
+        let Some(followed) = self.followed.filter(|followed| followed.confirming) else {
+            return;
+        };
+        self.followed = None;
+        self.drop_owed_for_unanswered_stop(followed.action);
     }
 
     /// The wait of restart `nonce` ran out. True when the panel still
@@ -621,14 +636,31 @@ impl RuntimeActions {
 
     /// The rendered account is `account`. On a change, the followed action
     /// and the stall belong to the account they were sent on and are
-    /// dropped; the owed adoption keeps its origin.
+    /// dropped; the owed adoption keeps its origin, unless a stop or an
+    /// uninstall was waiting for its confirmation (see below).
     pub fn account_changed(&mut self, account: Option<AccountId>) {
         if account == self.account {
             return;
         }
         self.account = account;
-        self.followed = None;
+        if let Some(followed) = self.followed.take().filter(|followed| followed.confirming) {
+            self.drop_owed_for_unanswered_stop(followed.action);
+        }
         self.stalled = None;
+    }
+
+    /// The owner pressed Stop or Uninstall, and that confirmation then went
+    /// away without the owner pressing Cancel: the account was switched or
+    /// locked, its session was replaced, or another confirmation took its
+    /// place. The owner had asked for the runtime to stop, so a restart
+    /// that answers late must not restart the shared daemon afterwards: the
+    /// owed adoption is cancelled, as a confirmed stop would cancel it. A
+    /// Cancel pressed on the strip is the owner changing their mind and
+    /// leaves the owed adoption alone.
+    fn drop_owed_for_unanswered_stop(&mut self, action: AgentRuntimeAction) {
+        if matches!(action, AgentRuntimeAction::Stop | AgentRuntimeAction::Uninstall) {
+            self.owed = None;
+        }
     }
 
     /// Looks at the stores after answers were applied. `active` is the

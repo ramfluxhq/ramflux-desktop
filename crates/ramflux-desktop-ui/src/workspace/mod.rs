@@ -414,7 +414,7 @@ impl Workspace {
                         }
                     }
                     RootEvent::SurfaceChanged(_) => {}
-                    RootEvent::ConfirmDeclined => {}
+                    RootEvent::ConfirmDeclined(_) => {}
                 },
             ),
             cx.subscribe(&dock_area, |this, _, event: &DockToggleEvent, cx| {
