@@ -236,6 +236,8 @@ pub const RECOVER_CONFIRM: &str = "account.recover.confirm";
 pub const RECOVER_CANCEL: &str = "account.recover.cancel";
 /// Revoke a device.
 pub const DEVICE_REVOKE: &str = "device.revoke";
+/// Give a device a private name.
+pub const DEVICE_RENAME: &str = "device.rename";
 /// Export own-device sync data.
 pub const DEVICE_SYNC_EXPORT: &str = "device.sync.export";
 /// Discover a node from a URL (returns a summary awaiting confirmation).

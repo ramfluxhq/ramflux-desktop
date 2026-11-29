@@ -298,15 +298,23 @@ pub struct Device {
     pub id: DeviceId,
     /// Owning account.
     pub account_id: AccountId,
-    /// Display label.
+    /// The private name the account gave the device; empty when it has none.
     pub label: String,
+    /// The platform the device declared when it was linked (`macos`, `ios`,
+    /// ...), when it declared one.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// When the device was linked to the account.
+    #[serde(default)]
+    pub linked_at: Option<Timestamp>,
     /// The device running this client.
     #[serde(default)]
     pub this_device: bool,
     /// Revoked; kept for the record.
     #[serde(default)]
     pub revoked: bool,
-    /// Last time the device was seen by the node.
+    /// The day this device last saw the device active (the start of that
+    /// UTC day): a day, not a time.
     #[serde(default)]
     pub last_seen: Option<Timestamp>,
 }

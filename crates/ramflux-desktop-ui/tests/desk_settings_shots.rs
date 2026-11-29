@@ -307,6 +307,19 @@ fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let personal = "a-personal";
     let archive = "a-0-archive";
     for locale in ["en", "zh-CN"] {
+        // 00. Settings › Devices: the devices by their names and platform,
+        // and the name field Rename opens.
+        let mut s = Scene::open(locale, 860.)?;
+        let shell = s.shell.clone();
+        s.cx.update(|cx| {
+            shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Devices, cx))
+        });
+        s.advance(100);
+        s.shot(out, "devices-01_labels", locale)?;
+        s.click("device-rename-dev-phone-01");
+        assert!(s.has("device-rename-input"));
+        s.shot(out, "devices-02_rename", locale)?;
+
         // 01. The app lock holds "Personal": its lock page names it.
         let mut s = Scene::open(locale, 860.)?;
         s.inject(vec![app_lock(personal, true, AppLockState::Locked, false)]);

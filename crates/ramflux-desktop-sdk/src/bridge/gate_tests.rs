@@ -475,6 +475,7 @@ const INVENTORY: &[(&str, bool)] = &[
     ("conversation.start", true),
     ("daemon.status", false),
     ("device.list", false),
+    ("device.rename", false),
     ("device.revoke", false),
     ("grant.approve", false),
     ("grant.deny", false),
