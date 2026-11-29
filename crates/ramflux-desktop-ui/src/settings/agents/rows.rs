@@ -19,8 +19,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Role, SharedString, Window, div};
 use ramflux_desktop_core::projection::agents::UNAVAILABLE;
 use ramflux_desktop_core::{
-    AgentAccess, AgentAccessMode, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle,
-    AgentPersona, AgentRecord, AgentRosterState, AgentUnavailable, IntentKind,
+    AgentAccess, AgentAccessMode, AgentHostState, AgentJob, AgentJobAction, AgentJobKind,
+    AgentLifecycle, AgentPersona, AgentRecord, AgentRosterState, AgentUnavailable, IntentKind,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -29,7 +29,7 @@ use ramflux_desktop_sdk::translate::agents::refusal_key;
 use super::wizard::{self, GLYPHS, TONES};
 use super::{AgentsPanel, Form, muted};
 use crate::i18n::{tr, tr_args};
-use crate::style::{DesignButton as _, RETIRED_OPACITY};
+use crate::style::{ButtonKind, DesignButton as _, RETIRED_OPACITY};
 
 /// A muted note a reader hears and the tests read.
 fn note(id: &'static str, key: &str, cx: &App) -> AnyElement {
@@ -115,6 +115,13 @@ impl AgentsPanel {
             return self.render_wizard(cx);
         }
         let reason = self.create_reason(cx);
+        // Creating an agent needs a running runtime: until it runs, the next
+        // step is on the runtime panel, so this is not the strongest button.
+        let runtime_first = matches!(
+            self.host_view(cx).0,
+            Some(AgentHostState::Starting | AgentHostState::Stopped | AgentHostState::Unreachable)
+        );
+        let kind = if runtime_first { ButtonKind::Secondary } else { ButtonKind::Primary };
         v_flex()
             .gap(space(2.))
             .child(note("agent-intro", "agent.settings.intro", cx))
@@ -126,11 +133,15 @@ impl AgentsPanel {
                     .test_support()
                     .child(muted(reason, cx))
             }))
+            .children(
+                runtime_first
+                    .then(|| note("agent-create-runtime-first", "agents.create.runtime_first", cx)),
+            )
             .child(
                 h_flex().child(crate::gate::gated(
                     Button::new("agent-create")
                         .small()
-                        .design_primary(cx)
+                        .design(kind, cx)
                         .design_label(tr("agent.settings.create"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.begin_wizard(window, cx);
@@ -153,9 +164,12 @@ impl AgentsPanel {
             AgentRosterState::Failed(refusal) => Some(tr(refusal_key(&refusal))),
             AgentRosterState::Ready => None,
         };
+        // A failure the runtime panel already shows is not shown twice.
+        let shown_above = self.host_view(cx).1.map(|refusal| refusal_key(&refusal));
         let failure = self
             .last_failure(cx)
             .filter(|message| message.starts_with("backend.agent."))
+            .filter(|message| shown_above != Some(message.as_str()))
             .map(|message| tr(&message));
         v_flex()
             .id("agent-list")

@@ -152,6 +152,10 @@ impl MockCeremony {
         now_ms: u64,
         epoch: Timestamp,
     ) -> Option<Vec<DomainEvent>> {
+        // The runtime answers in process: its effects carry no bus method.
+        if matches!(effect, Effect::AgentRuntime { .. }) {
+            return self.agents.answer(effect);
+        }
         let method = effect.method()?;
         if let Some(events) = self.unlock(effect) {
             return Some(events);

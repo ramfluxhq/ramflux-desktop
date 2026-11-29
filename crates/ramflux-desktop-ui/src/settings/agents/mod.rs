@@ -19,6 +19,7 @@
 mod config;
 mod rows;
 mod runtime;
+pub use runtime::RESTART_WAIT;
 pub mod wizard;
 
 use std::path::PathBuf;
@@ -27,7 +28,7 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window, div};
+use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Task, Window, div};
 use ramflux_desktop_core::{AgentAccessMode, HostAction, HostStep, Intent, IntentKind, Store};
 
 use crate::app::{StoreEvent, StoreHandle};
@@ -78,6 +79,12 @@ pub struct AgentsPanel {
     host_nonce: u64,
     /// The runtime action submitted and not answered yet.
     host_action: Option<HostAction>,
+    /// The wait that ends a restart nobody answered (see
+    /// [`runtime::RESTART_WAIT`]); dropped when the restart ends.
+    restart_wait: Option<Task<()>>,
+    /// A restart went unanswered: the status read sent for it carries this
+    /// number, and until it answers the runtime shows as unreachable.
+    stalled: Option<u64>,
     /// The new-agent wizard.
     wizard: Option<wizard::Wizard>,
     /// The wizard's typed fields.
@@ -141,6 +148,8 @@ impl AgentsPanel {
             launcher,
             host_nonce: 0,
             host_action: None,
+            restart_wait: None,
+            stalled: None,
             wizard: None,
             wizard_inputs,
             runtime_inputs,
@@ -177,6 +186,7 @@ impl AgentsPanel {
             sent.observe(store);
         }
         self.follow_host(cx);
+        self.settle_stall(cx);
         self.follow_settings(cx);
     }
 
@@ -198,6 +208,21 @@ impl AgentsPanel {
         self.end_host_step(step, cx);
     }
 
+    /// The status read sent after an unanswered restart has answered: a
+    /// runtime that is not refused and not still starting is healthy, and
+    /// the panel shows what it found. Anything else stays unreachable.
+    fn settle_stall(&mut self, cx: &mut Context<Self>) {
+        let Some(nonce) = self.stalled else { return };
+        let healthy = self.state(cx).agent_host().is_some_and(|host| {
+            host.nonce == nonce
+                && host.refusal.is_none()
+                && host.state != ramflux_desktop_core::AgentHostState::Starting
+        });
+        if healthy {
+            self.stalled = None;
+        }
+    }
+
     /// The confirmation strip closed: a decline ends the action that waited
     /// for it, a confirmation lets it run.
     fn confirmation_closed(&mut self, declined: bool, cx: &mut Context<Self>) {
@@ -209,6 +234,7 @@ impl AgentsPanel {
     fn end_host_step(&mut self, step: HostStep, cx: &mut Context<Self>) {
         if let HostStep::Ended { adopt } = step {
             self.host_action = None;
+            self.restart_wait = None;
             if let Some(state_dir) = adopt {
                 self.adopt_with(state_dir, cx);
             }

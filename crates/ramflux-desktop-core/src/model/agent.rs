@@ -464,10 +464,6 @@ impl AgentHostStatus {
         }
     }
 
-    /// The state directory the owned daemon restarts with, when this is the
-    /// answer to the runtime action submitted as `nonce`, it installed or
-    /// restarted a running runtime, and it was not refused. Any other
-    /// answer (an earlier one, or one for another action) adopts nothing.
     /// Whether the runtime is installed on this computer, in any state:
     /// the states a restart or an uninstall applies to.
     pub fn installed(&self) -> bool {
@@ -481,6 +477,10 @@ impl AgentHostStatus {
         )
     }
 
+    /// The state directory the owned daemon restarts with, when this is the
+    /// answer to the runtime action submitted as `nonce`, it installed or
+    /// restarted a running runtime, and it was not refused. Any other
+    /// answer (an earlier one, or one for another action) adopts nothing.
     pub fn adoption_for(&self, nonce: u64) -> Option<&std::path::Path> {
         let fresh = self.nonce == nonce && self.applied && self.refusal.is_none();
         if !fresh || self.state != AgentHostState::Running {

@@ -364,6 +364,52 @@ fn a_restart_adopts_the_runtime_once_and_never_early() {
     assert_eq!(feed.store.agent_host().map(|h| h.state), Some(AgentHostState::Running));
 }
 
+/// What the stored runtime state becomes when `refusal` answers a runtime
+/// action while the runtime was last seen in `held`.
+fn state_after_refusal(held: AgentHostState, refusal: AgentRefusal) -> (AgentHostState, bool) {
+    let mut feed = world();
+    let status = |state, refusal, nonce| {
+        DomainEvent::AgentHostUpdated(AgentHostStatus {
+            state,
+            prx_version: Some("0.1.0".into()),
+            refusal,
+            state_dir: None,
+            applied: false,
+            nonce,
+        })
+    };
+    feed.ok(100, status(held, None, 1));
+    feed.ok(101, status(AgentHostState::Absent, Some(refusal), 2));
+    let stored = feed.store.agent_host().expect("a status");
+    (stored.state, stored.refusal.is_some())
+}
+
+#[test]
+fn a_prx_refusal_makes_only_a_running_or_starting_runtime_unreachable() {
+    for refusal in [AgentRefusal::PrxUnavailable, AgentRefusal::PrxSpawn] {
+        for held in [AgentHostState::Running, AgentHostState::Starting] {
+            assert_eq!(
+                state_after_refusal(held, refusal.clone()),
+                (AgentHostState::Unreachable, true),
+                "{held:?} after {refusal:?}"
+            );
+        }
+        // A stopped or stale runtime keeps its state; the refusal is still held.
+        for held in [AgentHostState::Stopped, AgentHostState::Stale] {
+            assert_eq!(state_after_refusal(held, refusal.clone()), (held, true), "{held:?}");
+        }
+        // Not installed, or not known: unchanged.
+        for held in [AgentHostState::Absent, AgentHostState::Unknown] {
+            assert_eq!(state_after_refusal(held, refusal.clone()), (held, true), "{held:?}");
+        }
+    }
+    // A refusal that says nothing about reaching the runtime changes no state.
+    assert_eq!(
+        state_after_refusal(AgentHostState::Running, AgentRefusal::PrxMissing),
+        (AgentHostState::Running, true)
+    );
+}
+
 fn listed(cursor: &str) -> DomainEvent {
     DomainEvent::AgentsListed { records: Vec::new(), journal_cursor: cursor.into() }
 }

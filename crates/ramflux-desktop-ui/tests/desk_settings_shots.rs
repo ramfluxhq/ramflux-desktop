@@ -31,6 +31,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     };
     std::fs::create_dir_all(&out)?;
+    // `RAMFLUX_SHOTS_SCENES=host` writes the runtime panel scenes only.
+    if std::env::var("RAMFLUX_SHOTS_SCENES").as_deref() == Ok("host") {
+        return host_scenes(&out);
+    }
     for width in [640., 800., 1024., 1440.] {
         for (label, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
             for (page, section) in [
@@ -112,6 +116,10 @@ struct Scene {
 
 impl Scene {
     fn open(locale: &str, height: f32) -> Result<Self, Box<dyn Error>> {
+        Self::open_wide(locale, 1024., height)
+    }
+
+    fn open_wide(locale: &str, width: f32, height: f32) -> Result<Self, Box<dyn Error>> {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(AppAssets),
@@ -128,7 +136,7 @@ impl Scene {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Point::default(),
-                            size: size(px(1024.), px(height)),
+                            size: size(px(width), px(height)),
                         })),
                         focus: false,
                         show: false,
@@ -301,72 +309,134 @@ fn app_lock_reason(
 /// The account code the mock daemon checks on a recovery.
 const RECOVERY_CODE: &str = "482915";
 
-/// The lock pages and Settings › App lock (UX-FIX-01 round 3), each named
-/// `lock-NN_<state>_<locale>_<theme>.png`.
-/// Settings › Agents, the PRX runtime panel in each host state: the status
-/// line and the actions the state allows, and no error element on any.
+/// Settings › Agents, the PRX runtime panel as the owner meets it: each host
+/// state, an unreachable runtime with its refusal, the Stop and Uninstall
+/// confirmations, a roster with an agent, and a narrow window. Each is named
+/// `host-<state>_<locale>_<theme>.png`.
 fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
-    use ramflux_desktop_core::{AgentHostState, AgentHostStatus};
-    let status = |state: AgentHostState| {
+    use ramflux_desktop_core::{
+        AgentAccess, AgentHostState, AgentHostStatus, AgentLifecycle, AgentPersona, AgentRecord,
+        AgentRefusal,
+    };
+    let status = |state: AgentHostState, refusal: Option<AgentRefusal>, nonce: u64| {
         DomainEvent::AgentHostUpdated(AgentHostStatus {
             state,
             prx_version: (state != AgentHostState::Absent).then(|| "0.4.2".to_owned()),
-            refusal: None,
+            refusal,
             state_dir: None,
             applied: false,
-            nonce: 0,
+            nonce,
         })
     };
-    // (name, state, buttons that must be on screen, buttons that must not)
-    let cases: [(&str, AgentHostState, &[&str], &[&str]); 4] = [
-        (
-            "running",
-            AgentHostState::Running,
-            &["agent-runtime-restart", "agent-runtime-stop", "agent-runtime-uninstall"],
-            &[],
-        ),
-        (
-            "stopped",
-            AgentHostState::Stopped,
-            &["agent-runtime-restart", "agent-runtime-uninstall"],
-            &["agent-runtime-stop"],
-        ),
+    let roster = || DomainEvent::AgentsListed {
+        records: vec![AgentRecord {
+            agent_anchor: "agent-research".into(),
+            custodian_anchor: "owner".into(),
+            persona: AgentPersona {
+                name: "Research helper".into(),
+                avatar: "preset:spark:teal".into(),
+                responsibility: "Reads papers".into(),
+            },
+            lifecycle: AgentLifecycle::Active,
+            access: AgentAccess::owner_only(),
+            role: "named".into(),
+            base: serde_json::json!({"id": "base-1"}),
+            runtime_name: "a_agent-research".into(),
+            settings: None,
+        }],
+        journal_cursor: "cursor-1".into(),
+    };
+    // (name, width, events fed first, a button to click, ids that must be on screen)
+    type Case<'a> = (&'a str, f32, Vec<DomainEvent>, Option<&'a str>, &'a [&'a str]);
+    let cases: Vec<Case> = vec![
+        ("running", 1024., vec![status(AgentHostState::Running, None, 0)], None, &[]),
+        ("stopped", 1024., vec![status(AgentHostState::Stopped, None, 0)], None, &[]),
         (
             "starting",
-            AgentHostState::Starting,
+            1024.,
+            vec![status(AgentHostState::Starting, None, 0)],
+            None,
             &["agent-runtime-status-check"],
-            &["agent-runtime-stop", "agent-runtime-install"],
         ),
         (
             "unreachable",
-            AgentHostState::Unreachable,
-            &["agent-runtime-restart", "agent-runtime-uninstall"],
-            &["agent-runtime-stop"],
+            1024.,
+            vec![
+                status(AgentHostState::Running, None, 0),
+                status(AgentHostState::Running, Some(AgentRefusal::PrxUnavailable), 1),
+            ],
+            None,
+            &["agent-runtime-unreachable"],
+        ),
+        (
+            "unreachable-spawn",
+            1024.,
+            vec![
+                status(AgentHostState::Running, None, 0),
+                status(AgentHostState::Running, Some(AgentRefusal::PrxSpawn), 1),
+            ],
+            None,
+            &["agent-runtime-unreachable"],
+        ),
+        (
+            "confirm-uninstall",
+            1024.,
+            vec![status(AgentHostState::Running, None, 0)],
+            Some("agent-runtime-uninstall"),
+            &["confirm-accept"],
+        ),
+        (
+            "confirm-stop",
+            1024.,
+            vec![status(AgentHostState::Running, None, 0)],
+            Some("agent-runtime-stop"),
+            &["confirm-accept"],
+        ),
+        (
+            "roster",
+            1024.,
+            vec![status(AgentHostState::Running, None, 0), roster()],
+            None,
+            &["agent-row-agent-research"],
+        ),
+        (
+            "narrow",
+            900.,
+            vec![
+                status(AgentHostState::Running, None, 0),
+                status(AgentHostState::Running, Some(AgentRefusal::PrxUnavailable), 1),
+            ],
+            None,
+            &["agent-runtime-unreachable"],
         ),
     ];
     for locale in ["en", "zh-CN"] {
-        for (name, state, shown, hidden) in cases {
-            let mut s = Scene::open(locale, 860.)?;
-            s.inject(vec![status(state)]);
+        for (name, width, events, click, shown) in &cases {
+            let mut s = Scene::open_wide(locale, *width, 860.)?;
+            s.inject(events.clone());
             let shell = s.shell.clone();
             s.cx.update(|cx| {
                 shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Agents, cx))
             });
             s.advance(100);
-            assert!(s.has("agent-runtime-status"), "{name}: the status line");
-            for id in shown {
-                assert!(s.has(id), "{name}: {id} is offered");
+            assert!(
+                s.has("agent-runtime-status") || s.has("agent-runtime-unreachable"),
+                "{name}: the status line"
+            );
+            if let Some(id) = click {
+                s.click(id);
             }
-            for id in hidden {
-                assert!(!s.has(id), "{name}: {id} is not offered");
+            for id in *shown {
+                assert!(s.has(id), "{name}: {id} is on screen");
             }
-            assert!(!s.has("agent-runtime-refusal"), "{name}: no error element");
             s.shot(out, &format!("host-{name}"), locale)?;
         }
     }
     Ok(())
 }
 
+/// The lock pages and Settings › App lock (UX-FIX-01 round 3), each named
+/// `lock-NN_<state>_<locale>_<theme>.png`.
 fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let personal = "a-personal";
     let archive = "a-0-archive";

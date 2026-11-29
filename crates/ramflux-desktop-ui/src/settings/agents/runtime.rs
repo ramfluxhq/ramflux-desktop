@@ -8,6 +8,8 @@
 //! install, and cleared from the field at once. It is never shown again,
 //! never logged and never kept by this panel.
 
+use std::time::Duration;
+
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -17,9 +19,10 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, Role, SharedString, Window, div};
+use gpui_kit::{AnyElement, App, Context, Entity, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
-    AgentHostState, AgentRuntimeAction, AgentUnavailable, IntentKind, SecretInput, Store,
+    AgentHostState, AgentRefusal, AgentRuntimeAction, AgentUnavailable, IntentKind, SecretInput,
+    Store,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -29,7 +32,12 @@ use super::AgentsPanel;
 use super::rows::unavailable_line;
 use crate::i18n::{tr, tr_args};
 use crate::root::{CONFIRMATION_REQUIRED, SUBMITTED};
-use crate::style::DesignButton as _;
+use crate::style::{ButtonKind, DesignButton as _};
+
+/// How long a restart the panel submitted may go unanswered. Past it the
+/// panel leaves "starting", reads the status once and shows the runtime as
+/// unreachable unless that read finds it healthy.
+pub const RESTART_WAIT: Duration = Duration::from_secs(30);
 
 /// The install form's fields.
 pub struct Inputs {
@@ -80,31 +88,129 @@ pub fn status_line(store: &Store) -> SharedString {
     }
 }
 
+/// Whether the runtime is installed on this computer in the state shown.
+fn is_installed(state: Option<AgentHostState>) -> bool {
+    matches!(
+        state,
+        Some(
+            AgentHostState::Running
+                | AgentHostState::Stopped
+                | AgentHostState::Stale
+                | AgentHostState::Starting
+                | AgentHostState::Unreachable
+        )
+    )
+}
+
+/// The status of the runtime. An unreachable runtime is one warning that
+/// says the failure once (the refusal's own words when there is one); any
+/// other state is its line, with the refusal under it when one is present.
+fn runtime_status(
+    state: Option<AgentHostState>,
+    line: SharedString,
+    refusal: Option<AgentRefusal>,
+) -> AnyElement {
+    if state == Some(AgentHostState::Unreachable) {
+        let text = refusal.as_ref().map_or_else(|| line.clone(), |r| tr(refusal_key(r)));
+        return div()
+            .id("agent-runtime-unreachable")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .test_support()
+            .child(Alert::warning("agent-runtime-unreachable-alert", text).small())
+            .into_any_element();
+    }
+    let busy = matches!(state, Some(AgentHostState::Installing | AgentHostState::Starting));
+    v_flex()
+        .gap(space(2.))
+        .child(
+            h_flex()
+                .gap(space(2.))
+                .items_center()
+                .text_size(text_secondary())
+                .id("agent-runtime-status")
+                .role(Role::Status)
+                .aria_label(line.clone())
+                .test_support()
+                .children(busy.then(|| Spinner::new().small()))
+                .child(line),
+        )
+        .children(refusal.map(|refusal| {
+            let text = tr(refusal_key(&refusal));
+            div()
+                .id("agent-runtime-refusal")
+                .role(Role::Alert)
+                .aria_label(text.clone())
+                .test_support()
+                .child(Alert::error("agent-runtime-refusal-alert", text).small())
+        }))
+        .into_any_element()
+}
+
 impl AgentsPanel {
+    /// The state the panel shows for the runtime: what the owner has just
+    /// asked for (an install or a restart under way) over the stored status,
+    /// and a restart nobody answered as unreachable. The refusal shown is the
+    /// stored one, except while a new action is under way (it is stale then).
+    pub(super) fn host_view(&self, cx: &App) -> (Option<AgentHostState>, Option<AgentRefusal>) {
+        let stored =
+            self.store.read(cx).store().agent_host().map(|host| (host.state, host.refusal.clone()));
+        if self.installing() {
+            return (Some(AgentHostState::Installing), None);
+        }
+        if self.starting() {
+            return (Some(AgentHostState::Starting), None);
+        }
+        let (state, refusal) = match stored {
+            Some((state, refusal)) => (Some(state), refusal),
+            None => (None, None),
+        };
+        if self.stalled.is_some() {
+            return (Some(AgentHostState::Unreachable), refusal);
+        }
+        (state, refusal)
+    }
+
+    /// A restart the panel submitted got no answer within [`RESTART_WAIT`]:
+    /// the wait ends, the status is read once, and the runtime shows as
+    /// unreachable until that read answers healthy.
+    fn restart_timed_out(&mut self, nonce: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host_action.is_some_and(|action| action.starting() && action.nonce() == nonce) {
+            return;
+        }
+        self.host_action = None;
+        if let Some(wait) = self.restart_wait.take() {
+            wait.detach();
+        }
+        self.runtime_action(AgentRuntimeAction::Status, window, cx);
+        self.stalled = Some(self.host_nonce);
+        cx.notify();
+    }
+
+    /// Starts the wait of the restart just submitted.
+    fn start_restart_wait(&mut self, nonce: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.restart_wait = Some(cx.spawn_in(window, async move |panel, cx| {
+            cx.background_executor().timer(RESTART_WAIT).await;
+            let _ =
+                panel.update_in(cx, |panel, window, cx| panel.restart_timed_out(nonce, window, cx));
+        }));
+    }
+
     /// The runtime panel: its state, the install form when it is absent,
     /// and the actions the state allows.
     pub(super) fn render_runtime(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let state =
-            self.store.read(cx).store().agent_host().map(|host| (host.state, host.refusal.clone()));
-        // An install the panel submitted shows as installing until its answer.
-        let installing = self.installing();
-        let line = if installing {
-            tr("agents.runtime.installing")
-        } else {
-            status_line(self.store.read(cx).store())
+        let (host_state, refusal) = self.host_view(cx);
+        let line = match host_state {
+            Some(AgentHostState::Installing) => tr("agents.runtime.installing"),
+            Some(AgentHostState::Starting) => tr("agents.runtime.starting"),
+            Some(AgentHostState::Unreachable) => tr("agents.runtime.unreachable"),
+            _ => status_line(self.store.read(cx).store()),
         };
-        let refusal = state.as_ref().and_then(|(_, refusal)| refusal.clone());
-        let starting = self.starting();
-        let line = if starting && !installing { tr("agents.runtime.starting") } else { line };
-        let host_state = if installing {
-            Some(AgentHostState::Installing)
-        } else if starting {
-            Some(AgentHostState::Starting)
-        } else {
-            state.map(|(state, _)| state)
-        };
-        let restart_hint =
-            self.last_failure(cx).is_some_and(|key| RESTART_HINT_KEYS.contains(&key.as_str()));
+        // The hint carries its own Restart button only where the action row
+        // has none: an installed runtime already offers it there.
+        let installed = is_installed(host_state);
+        let restart_hint = !installed
+            && self.last_failure(cx).is_some_and(|key| RESTART_HINT_KEYS.contains(&key.as_str()));
         let can_install = !self.runtime_inputs.provider.read(cx).value().trim().is_empty()
             && !self.runtime_inputs.model.read(cx).value().trim().is_empty()
             && !self.runtime_inputs.key.read(cx).value().trim().is_empty();
@@ -114,33 +220,7 @@ impl AgentsPanel {
             .role(Role::Group)
             .aria_label(tr("agents.runtime.title"))
             .gap(space(2.))
-            .child(
-                h_flex()
-                    .gap(space(2.))
-                    .items_center()
-                    .text_size(text_secondary())
-                    .id("agent-runtime-status")
-                    .role(Role::Status)
-                    .aria_label(line.clone())
-                    .test_support()
-                    .children(
-                        matches!(
-                            host_state,
-                            Some(AgentHostState::Installing | AgentHostState::Starting)
-                        )
-                        .then(|| Spinner::new().small()),
-                    )
-                    .child(line),
-            )
-            .children(refusal.map(|refusal| {
-                let text = tr(refusal_key(&refusal));
-                div()
-                    .id("agent-runtime-refusal")
-                    .role(Role::Alert)
-                    .aria_label(text.clone())
-                    .test_support()
-                    .child(Alert::error("agent-runtime-refusal-alert", text).small())
-            }))
+            .child(runtime_status(host_state, line, refusal))
             .children(restart_hint.then(|| {
                 v_flex()
                     .gap(space(1.))
@@ -153,10 +233,10 @@ impl AgentsPanel {
                             .child(tr("agents.runtime.restart_hint")),
                     )
                     .child(self.runtime_button(
-                        "agent-runtime-restart-now",
-                        "agents.runtime.restart",
+                        ("agent-runtime-restart-now", "agents.runtime.restart"),
                         AgentRuntimeAction::Restart,
                         true,
+                        ButtonKind::Secondary,
                         cx,
                     ))
             }))
@@ -209,52 +289,48 @@ impl AgentsPanel {
         state: Option<AgentHostState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let installed = matches!(
-            state,
-            Some(
-                AgentHostState::Running
-                    | AgentHostState::Stopped
-                    | AgentHostState::Stale
-                    | AgentHostState::Unreachable
-            )
-        );
+        let installed = is_installed(state);
         // Stop needs a runtime that answers; an unreachable one is restarted.
         let running = state == Some(AgentHostState::Running);
-        let busy = matches!(state, Some(AgentHostState::Installing | AgentHostState::Starting));
+        let installing = state == Some(AgentHostState::Installing);
+        // A restart under way offers only the status read: it is the way out
+        // of a wait that does not end.
+        let starting = state == Some(AgentHostState::Starting);
+        let others = !installing && !starting;
         h_flex()
             .gap(space(2.))
             .flex_wrap()
             .child(self.runtime_button(
-                "agent-runtime-status-check",
-                "agents.runtime.check",
+                ("agent-runtime-status-check", "agents.runtime.check"),
                 AgentRuntimeAction::Status,
-                !busy,
+                !installing,
+                ButtonKind::Secondary,
                 cx,
             ))
-            .children(installed.then(|| {
+            .children((installed && others).then(|| {
                 self.runtime_button(
-                    "agent-runtime-restart",
-                    "agents.runtime.restart",
+                    ("agent-runtime-restart", "agents.runtime.restart"),
                     AgentRuntimeAction::Restart,
-                    !busy,
+                    true,
+                    ButtonKind::Secondary,
                     cx,
                 )
             }))
-            .children(running.then(|| {
+            .children((running && others).then(|| {
                 self.runtime_button(
-                    "agent-runtime-stop",
-                    "agents.runtime.stop",
+                    ("agent-runtime-stop", "agents.runtime.stop"),
                     AgentRuntimeAction::Stop,
-                    !busy,
+                    true,
+                    ButtonKind::Secondary,
                     cx,
                 )
             }))
-            .children(installed.then(|| {
+            .children((installed && others).then(|| {
                 self.runtime_button(
-                    "agent-runtime-uninstall",
-                    "agents.runtime.uninstall",
+                    ("agent-runtime-uninstall", "agents.runtime.uninstall"),
                     AgentRuntimeAction::Uninstall,
-                    !busy,
+                    true,
+                    ButtonKind::DangerQuiet,
                     cx,
                 )
             }))
@@ -263,15 +339,15 @@ impl AgentsPanel {
 
     fn runtime_button(
         &mut self,
-        id: &'static str,
-        key: &'static str,
+        (id, key): (&'static str, &'static str),
         action: AgentRuntimeAction,
         enabled: bool,
+        kind: ButtonKind,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         Button::new(id)
             .small()
-            .design_secondary(cx)
+            .design(kind, cx)
             .design_label(tr(key))
             .design_disabled(!enabled, cx)
             .on_click(
@@ -315,8 +391,13 @@ impl AgentsPanel {
             nonce,
             confirmed_path: None,
         };
+        self.stalled = None;
+        self.restart_wait = None;
         self.arm_host_action(nonce, false, action == AgentRuntimeAction::Restart);
         self.submit_host(kind, window, cx);
+        if self.starting() {
+            self.start_restart_wait(nonce, window, cx);
+        }
     }
 
     /// Submits a runtime action through the root. One held for the owner's

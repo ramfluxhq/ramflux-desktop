@@ -421,13 +421,17 @@ impl Store {
                 // stays as it was last seen, with the refusal and the number.
                 let next = match (&self.agent_host, &status.refusal) {
                     (Some(held), Some(refusal)) => AgentHostStatus {
-                        // An installed runtime that did not answer is
-                        // unreachable until a request reaches it again.
-                        state: if held.installed()
-                            && matches!(
-                                refusal,
-                                AgentRefusal::PrxUnavailable | AgentRefusal::PrxSpawn
-                            ) {
+                        // A runtime that was running (or starting) and did not
+                        // answer is unreachable until a request reaches it
+                        // again. A stopped or stale one keeps its state: the
+                        // refusal is shown beside it.
+                        state: if matches!(
+                            held.state,
+                            AgentHostState::Running | AgentHostState::Starting
+                        ) && matches!(
+                            refusal,
+                            AgentRefusal::PrxUnavailable | AgentRefusal::PrxSpawn
+                        ) {
                             AgentHostState::Unreachable
                         } else {
                             held.state

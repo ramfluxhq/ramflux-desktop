@@ -23,6 +23,8 @@ pub struct MockAgents {
     custody_state: String,
     next_request: u64,
     host: AgentHostStatus,
+    /// A restart gets no answer (a runtime that hangs).
+    restart_unanswered: bool,
 }
 
 impl Default for MockAgents {
@@ -31,6 +33,7 @@ impl Default for MockAgents {
             records: BTreeMap::new(),
             custody_state: "authorization_pending".to_owned(),
             next_request: 1,
+            restart_unanswered: false,
             host: AgentHostStatus {
                 state: AgentHostState::Absent,
                 prx_version: None,
@@ -59,6 +62,12 @@ impl MockAgents {
         }
     }
 
+    /// Whether a restart goes unanswered, as for a runtime that hangs. A
+    /// status read still answers the scripted state.
+    pub fn script_restart_unanswered(&mut self, unanswered: bool) {
+        self.restart_unanswered = unanswered;
+    }
+
     /// Adds a record, as the daemon would list it.
     pub fn insert_record(&mut self, record: AgentRecord) {
         self.records.insert(record.agent_anchor.clone(), record);
@@ -67,6 +76,9 @@ impl MockAgents {
     /// Answers one effect; `None` for effects this mock does not own.
     pub fn answer(&mut self, effect: &Effect) -> Option<Vec<DomainEvent>> {
         if let Effect::AgentRuntime { action, nonce, .. } = effect {
+            if self.restart_unanswered && *action == AgentRuntimeAction::Restart {
+                return Some(Vec::new());
+            }
             return Some(vec![self.runtime(*action, *nonce)]);
         }
         let method = effect.method()?;
@@ -270,6 +282,26 @@ mod tests {
                     && status.refusal.is_none()
             ));
         }
+    }
+
+    #[test]
+    fn an_unanswered_restart_gets_no_answer_but_a_status_read_does() {
+        let mut mock = MockAgents::default();
+        mock.script_host_state(AgentHostState::Running);
+        mock.script_restart_unanswered(true);
+        let effect = |action| Effect::AgentRuntime {
+            action,
+            provider: String::new(),
+            model: String::new(),
+            key: None,
+            nonce: 3,
+            confirmed_path: None,
+        };
+        assert_eq!(mock.answer(&effect(AgentRuntimeAction::Restart)), Some(Vec::new()));
+        assert!(matches!(
+            mock.answer(&effect(AgentRuntimeAction::Status)).expect("ours").as_slice(),
+            [DomainEvent::AgentHostUpdated(status)] if status.nonce == 3
+        ));
     }
 
     #[test]
