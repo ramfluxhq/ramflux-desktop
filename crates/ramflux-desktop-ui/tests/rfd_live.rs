@@ -372,7 +372,9 @@ fn prepared_pair(tag: &str) -> Option<Pair> {
             .unwrap_or_else(|e| panic!("{e}"));
         let mut open: Vec<String> = listed["accounts"]
             .as_array()
-            .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect())
+            .map(|rows| {
+                rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+            })
             .unwrap_or_default();
         let listed_people = listed["account_details"]
             .as_array()
@@ -451,9 +453,10 @@ fn click_id(
 /// Whether the daemon lists `account` open.
 fn daemon_open(daemon: &LiveDaemon, account: &ramflux_desktop_core::AccountId) -> bool {
     daemon.call(None, "account", "account.list", &serde_json::json!({})).is_ok_and(|listed| {
-        listed["accounts"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(account.as_str())))
+        listed["accounts"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["id"].as_str() == Some(account.as_str()) && row["locked"] == false)
+        })
     })
 }
 
