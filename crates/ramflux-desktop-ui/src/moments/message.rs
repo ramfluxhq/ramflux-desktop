@@ -762,7 +762,9 @@ fn transfer_actions(
                 .child(
                     Button::new(id("resume"))
                         .xsmall()
-                        .design_primary(cx)
+                        // An outgoing bubble's own fill hides the primary role.
+                        .when(outbound, |button| button.design_secondary(cx))
+                        .when(!outbound, |button| button.design_primary(cx))
                         .icon(IconName::Play)
                         .design_label(tr("moment.message.media.resume"))
                         .on_click(emit(ObjectAction::Resume)),
@@ -780,7 +782,8 @@ fn transfer_actions(
                 actions = actions.child(
                     Button::new(id("cards"))
                         .xsmall()
-                        .design_primary(cx)
+                        .when(outbound, |button| button.design_secondary(cx))
+                        .when(!outbound, |button| button.design_primary(cx))
                         .design_label(tr("moment.message.media.exchange_cards"))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(
