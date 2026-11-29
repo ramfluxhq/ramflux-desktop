@@ -217,6 +217,16 @@ jobs:
           CARGO_HTTP_TIMEOUT: "30"
         run: cargo fetch --locked
 
+      # The checker gives each cargo command 300 s, a budget for running a
+      # test, not for building one: on a cold cache the UI library test
+      # build alone takes longer. Build it first, as the macOS job does.
+      - name: Build UI library tests
+        if: matrix.repeat == 1
+        timeout-minutes: 30
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo test --locked -p ramflux-desktop-ui --lib --no-run
+
       - name: Required bus alignment tests (positive counts)
         if: matrix.repeat == 1
         timeout-minutes: 15

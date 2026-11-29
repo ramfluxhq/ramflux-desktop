@@ -522,6 +522,18 @@ pub(crate) async fn run(
             () = tokio::time::sleep_until(wake) => task.tick(),
         }
     }
+    // A delivery that failed (the source is gone) ends the loop above before
+    // the commands the source sent last may have been read, or even
+    // forwarded: the bridge forwards them in order, before the detach that
+    // closes this channel. The card disposes among them are still sent;
+    // everything else is dropped with the scope.
+    while let Some(command) = commands.recv().await {
+        if let ScopeCommand::Effect(effect) = command
+            && effect.method() == Some(ramflux_desktop_core::methods::CARD_SESSION_DISPOSE)
+        {
+            task.effect(*effect);
+        }
+    }
     // The account's card sessions released just before the source went
     // away are still disposed.
     task.flush_card_disposes();
