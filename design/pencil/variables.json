@@ -81,8 +81,8 @@
    "name": "rf-input-border",
    "type": "color",
    "themed": true,
-   "light": "#E0E0E0",
-   "dark": "#2C2C2C"
+   "light": "#858585",
+   "dark": "#707070"
   },
   {
    "name": "rf-text",
