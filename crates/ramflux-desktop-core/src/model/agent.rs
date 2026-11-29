@@ -13,6 +13,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ids::AccountId;
+use crate::store::Store;
+
 /// The persona of an agent: the name, the avatar preset token and the
 /// responsibility the owner gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +452,12 @@ pub struct AgentHostStatus {
     /// from the one before it, even when the runtime did not change.
     #[serde(default)]
     pub nonce: u64,
+    /// Whether this status answers an action that changes the runtime (an
+    /// install, a restart, a stop or an uninstall, answered or refused),
+    /// not a status read. An older answer never overrides a newer one of
+    /// these.
+    #[serde(default)]
+    pub changes_runtime: bool,
 }
 
 impl AgentHostStatus {
@@ -461,6 +470,7 @@ impl AgentHostStatus {
             state_dir: None,
             applied: false,
             nonce: 0,
+            changes_runtime: false,
         }
     }
 
@@ -477,95 +487,235 @@ impl AgentHostStatus {
         )
     }
 
-    /// The state directory the owned daemon restarts with, when this is the
-    /// answer to the runtime action submitted as `nonce`, it installed or
-    /// restarted a running runtime, and it was not refused. Any other
-    /// answer (an earlier one, or one for another action) adopts nothing.
-    pub fn adoption_for(&self, nonce: u64) -> Option<&std::path::Path> {
-        let fresh = self.nonce == nonce && self.applied && self.refusal.is_none();
-        if !fresh || self.state != AgentHostState::Running {
+    /// The state directory the owned daemon restarts with, when this is an
+    /// answer that installed or restarted a running runtime and was not
+    /// refused. A status read, a refusal or an unhealthy answer adopts
+    /// nothing.
+    pub fn adoptable(&self) -> Option<&std::path::Path> {
+        if !self.applied || self.refusal.is_some() || self.state != AgentHostState::Running {
             return None;
         }
         self.state_dir.as_deref()
     }
 }
 
-/// What the panel's follow step does after looking at a runtime action.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostStep {
-    /// The action is not over: its answer has not arrived, or its
-    /// confirmation is still open.
-    Waiting,
-    /// The action is over. When `adopt` names a state directory, the owned
-    /// daemon restarts with it so it adopts the runtime.
-    Ended {
-        /// The state directory the owned daemon restarts with, if any.
-        adopt: Option<PathBuf>,
-    },
+/// What submitting a runtime action did, as the panel's root reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submitted {
+    /// The action was sent and runs now.
+    Running,
+    /// The action waits for the owner's confirmation: it has not run yet.
+    AwaitingConfirmation,
+    /// The action was not sent (refused, no account): no answer will come.
+    NotSubmitted,
 }
 
-/// A runtime action the panel submitted and has not seen end. This is the
-/// whole rule of the follow step: the action ends only with a status that
-/// carries its own number (an answer, or the refusal the bridge reports for
-/// a failed action), or when the owner declines its confirmation. Failures
-/// of other requests running at the same time never end it.
+/// The runtime action the panel follows: the last one it sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HostAction {
+struct Followed {
     nonce: u64,
-    install: bool,
-    restart: bool,
+    action: AgentRuntimeAction,
     confirming: bool,
 }
 
-impl HostAction {
-    /// An action submitted with `nonce`; `install` when it installs.
-    pub fn new(nonce: u64, install: bool) -> Self {
-        Self { nonce, install, restart: false, confirming: false }
+/// The one install or restart that ran and whose answer still restarts the
+/// owned daemon so it adopts the runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owed {
+    /// The number the install or restart was sent with.
+    pub nonce: u64,
+    /// The account rendered when it was sent: its session receives the
+    /// answer.
+    pub origin: Option<AccountId>,
+}
+
+/// The runtime actions of the agents panel: the action it follows (shown as
+/// installing or starting), the install or restart owed an adoption, and
+/// the status read sent when a restart went unanswered. Every question the
+/// panel asks about a runtime action is answered here, from the numbers the
+/// store keeps per answer, never from the order the answers arrived in.
+///
+/// Rules:
+/// - an action is followed from the moment it is sent until an answer with
+///   its number or a higher one has been applied, or until the owner
+///   declines its confirmation, or the rendered account changes;
+/// - an install or a restart that runs is owed an adoption; a later install
+///   or restart that runs replaces it, and a confirmed stop or uninstall
+///   cancels it; a declined or pending confirmation keeps it;
+/// - the owed answer adopts once: when its session holds it as the highest
+///   adoptable answer and no runtime change answered after it;
+/// - an owed adoption ends with its session (closed or locked) or when
+///   [`RuntimeActions::expired`] is called for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeActions {
+    account: Option<AccountId>,
+    followed: Option<Followed>,
+    owed: Option<Owed>,
+    stalled: Option<u64>,
+}
+
+impl RuntimeActions {
+    /// No action yet, for the rendered `account`.
+    pub fn new(account: Option<AccountId>) -> Self {
+        Self { account, followed: None, owed: None, stalled: None }
     }
 
-    /// Marks the action as a restart: the runtime shows as starting until
-    /// its answer arrives.
-    pub fn restarting(mut self) -> Self {
-        self.restart = true;
-        self
+    /// The panel sent `action` as `nonce`, with the result `submitted`.
+    pub fn sent(&mut self, nonce: u64, action: AgentRuntimeAction, submitted: Submitted) {
+        self.stalled = None;
+        self.followed = match submitted {
+            Submitted::Running => Some(Followed { nonce, action, confirming: false }),
+            Submitted::AwaitingConfirmation => Some(Followed { nonce, action, confirming: true }),
+            Submitted::NotSubmitted => None,
+        };
+        if submitted == Submitted::Running {
+            self.runs(nonce, action);
+        }
     }
 
-    /// The number the action was submitted with.
-    pub fn nonce(&self) -> u64 {
-        self.nonce
+    /// The confirmation strip closed. A decline ends the action that waited
+    /// for it; a confirmation lets it run.
+    pub fn confirmation_closed(&mut self, declined: bool) {
+        let Some(followed) = self.followed.as_mut().filter(|followed| followed.confirming) else {
+            return;
+        };
+        if declined {
+            self.followed = None;
+            return;
+        }
+        followed.confirming = false;
+        let (nonce, action) = (followed.nonce, followed.action);
+        self.runs(nonce, action);
     }
 
-    /// The action waits for the owner's confirmation: it is not running yet.
-    pub fn await_confirmation(&mut self) {
-        self.confirming = true;
+    /// The wait of restart `nonce` ran out. True when the panel still
+    /// follows that restart: it stops following it (its answer still adopts)
+    /// and reads the status once.
+    pub fn timed_out(&mut self, nonce: u64) -> bool {
+        let running = self.followed.is_some_and(|followed| {
+            followed.nonce == nonce
+                && followed.action == AgentRuntimeAction::Restart
+                && !followed.confirming
+        });
+        if running {
+            self.followed = None;
+        }
+        running
     }
 
-    /// Whether an install is running: submitted, confirmed, not ended.
-    pub fn installing(&self) -> bool {
-        self.install && !self.confirming
+    /// The status read sent for an unanswered restart is `read`: until it
+    /// answers healthy, the runtime shows as unreachable.
+    pub fn stall_on(&mut self, read: u64) {
+        self.stalled = Some(read);
     }
 
-    /// Whether a restart is running: submitted, confirmed, not ended.
+    /// Restart `nonce` reached the adoption limit: its answer no longer
+    /// adopts. A newer owed action is kept.
+    pub fn expired(&mut self, nonce: u64) {
+        if self.owed.as_ref().is_some_and(|owed| owed.nonce == nonce) {
+            self.owed = None;
+        }
+    }
+
+    /// The rendered account is `account`. On a change, the followed action
+    /// and the stall belong to the account they were sent on and are
+    /// dropped; the owed adoption keeps its origin.
+    pub fn account_changed(&mut self, account: Option<AccountId>) {
+        if account == self.account {
+            return;
+        }
+        self.account = account;
+        self.followed = None;
+        self.stalled = None;
+    }
+
+    /// Looks at the stores after answers were applied. `active` is the
+    /// rendered account's store; `origin` the store of the session the owed
+    /// action was sent on (`None` when it is closed or locked). Returns the
+    /// state directory the owned daemon restarts with, at most once per
+    /// owed action.
+    pub fn observe(&mut self, active: &Store, origin: Option<&Store>) -> Option<PathBuf> {
+        if self.owed.is_some() && origin.is_none() {
+            self.owed = None;
+        }
+        let newest = active.host_newest();
+        if let Some(followed) = self.followed
+            && !followed.confirming
+            && newest.is_some_and(|newest| newest.nonce >= followed.nonce)
+        {
+            self.followed = None;
+        }
+        if let (Some(owed), Some(origin)) = (self.owed.as_ref(), origin)
+            && let Some((nonce, dir)) = origin.host_adoptable()
+            && *nonce == owed.nonce
+            && owed.nonce >= origin.host_floor()
+        {
+            let dir = dir.clone();
+            self.owed = None;
+            self.stalled = None;
+            return Some(dir);
+        }
+        if let Some(read) = self.stalled
+            && newest.is_some_and(|newest| {
+                newest.nonce >= read
+                    && newest.refusal.is_none()
+                    && newest.state != AgentHostState::Starting
+            })
+        {
+            self.stalled = None;
+        }
+        None
+    }
+
+    /// The state and refusal the panel shows over the stored status: an
+    /// install or a restart under way, a stalled restart as unreachable
+    /// (with the stored refusal), else the stored status.
+    pub fn view(
+        &self,
+        stored: Option<&AgentHostStatus>,
+    ) -> (Option<AgentHostState>, Option<AgentRefusal>) {
+        if self.installing() {
+            return (Some(AgentHostState::Installing), None);
+        }
+        if self.starting() {
+            return (Some(AgentHostState::Starting), None);
+        }
+        let refusal = stored.and_then(|host| host.refusal.clone());
+        if self.stalled.is_some() {
+            return (Some(AgentHostState::Unreachable), refusal);
+        }
+        (stored.map(|host| host.state), refusal)
+    }
+
+    /// Whether a restart runs: sent, not awaiting a confirmation, not ended.
     pub fn starting(&self) -> bool {
-        self.restart && !self.confirming
+        self.follows(AgentRuntimeAction::Restart)
     }
 
-    /// The confirmation strip closed. A decline ends the action when it was
-    /// the one waiting for it; a confirmation lets it run (its answer ends
-    /// it).
-    pub fn confirmation_closed(&mut self, declined: bool) -> HostStep {
-        let was_confirming = std::mem::take(&mut self.confirming);
-        if declined && was_confirming { HostStep::Ended { adopt: None } } else { HostStep::Waiting }
+    /// Whether an install runs: confirmed, not ended.
+    pub fn installing(&self) -> bool {
+        self.follows(AgentRuntimeAction::Install)
     }
 
-    /// Looks at the stored status: only the status carrying this action's
-    /// number ends it, and only an applied, unrefused, running one adopts.
-    pub fn follow(&self, host: Option<&AgentHostStatus>) -> HostStep {
-        match host.filter(|host| host.nonce == self.nonce) {
-            Some(host) => HostStep::Ended {
-                adopt: host.adoption_for(self.nonce).map(std::path::Path::to_path_buf),
-            },
-            None => HostStep::Waiting,
+    /// The origin of the owed adoption: `None` when nothing is owed,
+    /// `Some(None)` when no account was rendered as it was sent.
+    pub fn owed_origin(&self) -> Option<Option<&AccountId>> {
+        self.owed.as_ref().map(|owed| owed.origin.as_ref())
+    }
+
+    fn follows(&self, action: AgentRuntimeAction) -> bool {
+        self.followed.is_some_and(|followed| followed.action == action && !followed.confirming)
+    }
+
+    /// Action `nonce` runs: an install or a restart is now the one owed an
+    /// adoption, a stop or an uninstall cancels the one owed.
+    fn runs(&mut self, nonce: u64, action: AgentRuntimeAction) {
+        match action {
+            AgentRuntimeAction::Install | AgentRuntimeAction::Restart => {
+                self.owed = Some(Owed { nonce, origin: self.account.clone() });
+            }
+            AgentRuntimeAction::Stop | AgentRuntimeAction::Uninstall => self.owed = None,
+            AgentRuntimeAction::Status => {}
         }
     }
 }

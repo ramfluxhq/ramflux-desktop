@@ -6,7 +6,7 @@
 //! edit or an access change replaces the record, a delete retires it, and
 //! the PRX runtime answers in process. Nothing is written anywhere.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ramflux_desktop_core::{
     AgentAccess, AgentCreation, AgentCreationState, AgentHostState, AgentHostStatus,
@@ -25,9 +25,9 @@ pub struct MockAgents {
     host: AgentHostStatus,
     /// A restart gets no answer (a runtime that hangs).
     restart_unanswered: bool,
-    /// The number of the last restart left unanswered, until a test lets
-    /// its answer arrive late.
-    held_restart: Option<u64>,
+    /// The numbers of the restarts left unanswered, until a test lets
+    /// their answers arrive late.
+    held_restarts: BTreeSet<u64>,
     /// A status read is refused with this code (a runtime that does not
     /// answer the read either).
     status_refusal: Option<AgentRefusal>,
@@ -40,7 +40,7 @@ impl Default for MockAgents {
             custody_state: "authorization_pending".to_owned(),
             next_request: 1,
             restart_unanswered: false,
-            held_restart: None,
+            held_restarts: BTreeSet::new(),
             status_refusal: None,
             host: AgentHostStatus {
                 state: AgentHostState::Absent,
@@ -49,6 +49,7 @@ impl Default for MockAgents {
                 state_dir: None,
                 applied: false,
                 nonce: 0,
+                changes_runtime: false,
             },
         }
     }
@@ -82,11 +83,38 @@ impl MockAgents {
         self.status_refusal = refusal;
     }
 
-    /// The answer of the last restart left unanswered, as it would arrive
+    /// The answer of the oldest restart left unanswered, as it would arrive
     /// late: the runtime restarted and runs. `None` when no restart is held.
     pub fn answer_held_restart(&mut self) -> Option<DomainEvent> {
-        let nonce = self.held_restart.take()?;
+        let nonce = self.held_restarts.pop_first()?;
         Some(self.runtime(AgentRuntimeAction::Restart, nonce))
+    }
+
+    /// The late answer of the held restart `nonce`: the runtime restarted
+    /// and runs. `None` when that restart is not held.
+    pub fn answer_held_restart_of(&mut self, nonce: u64) -> Option<DomainEvent> {
+        self.held_restarts.remove(&nonce).then(|| self.runtime(AgentRuntimeAction::Restart, nonce))
+    }
+
+    /// The late refusal of the held restart `nonce`, shaped as the bridge
+    /// reports a failed runtime change: no state of its own, the refusal,
+    /// its number. `None` when that restart is not held.
+    pub fn refuse_held_restart(
+        &mut self,
+        nonce: u64,
+        refusal: AgentRefusal,
+    ) -> Option<DomainEvent> {
+        self.held_restarts.remove(&nonce).then(|| {
+            DomainEvent::AgentHostUpdated(AgentHostStatus {
+                state: AgentHostState::Unknown,
+                prx_version: None,
+                refusal: Some(refusal),
+                state_dir: None,
+                applied: false,
+                nonce,
+                changes_runtime: true,
+            })
+        })
     }
 
     /// Adds a record, as the daemon would list it.
@@ -98,7 +126,7 @@ impl MockAgents {
     pub fn answer(&mut self, effect: &Effect) -> Option<Vec<DomainEvent>> {
         if let Effect::AgentRuntime { action, nonce, .. } = effect {
             if self.restart_unanswered && *action == AgentRuntimeAction::Restart {
-                self.held_restart = Some(*nonce);
+                self.held_restarts.insert(*nonce);
                 return Some(Vec::new());
             }
             if let (AgentRuntimeAction::Status, Some(refusal)) = (action, &self.status_refusal) {
@@ -106,6 +134,7 @@ impl MockAgents {
                     refusal: Some(refusal.clone()),
                     applied: false,
                     nonce: *nonce,
+                    changes_runtime: false,
                     ..self.host.clone()
                 })]);
             }
@@ -204,6 +233,7 @@ impl MockAgents {
         self.host.nonce = nonce;
         self.host.applied =
             matches!(action, AgentRuntimeAction::Install | AgentRuntimeAction::Restart);
+        self.host.changes_runtime = action != AgentRuntimeAction::Status;
         self.host.state = match action {
             AgentRuntimeAction::Install | AgentRuntimeAction::Restart => AgentHostState::Running,
             AgentRuntimeAction::Stop => AgentHostState::Stopped,
@@ -339,6 +369,43 @@ mod tests {
                 && status.applied
                 && status.state == AgentHostState::Running
                 && status.state_dir.is_some()
+        ));
+        assert_eq!(mock.answer_held_restart(), None);
+    }
+
+    #[test]
+    fn held_restarts_answer_or_refuse_by_number() {
+        let mut mock = MockAgents::default();
+        mock.script_restart_unanswered(true);
+        let restart = |nonce| Effect::AgentRuntime {
+            action: AgentRuntimeAction::Restart,
+            provider: String::new(),
+            model: String::new(),
+            key: None,
+            nonce,
+            confirmed_path: None,
+        };
+        for nonce in [1, 3, 5] {
+            assert_eq!(mock.answer(&restart(nonce)), Some(Vec::new()));
+        }
+        assert!(matches!(
+            mock.answer_held_restart_of(3),
+            Some(DomainEvent::AgentHostUpdated(status)) if status.nonce == 3
+                && status.changes_runtime
+                && status.adoptable().is_some()
+        ));
+        assert_eq!(mock.answer_held_restart_of(3), None, "answered once");
+        assert!(matches!(
+            mock.refuse_held_restart(5, AgentRefusal::PrxSpawn),
+            Some(DomainEvent::AgentHostUpdated(status)) if status.nonce == 5
+                && status.changes_runtime
+                && status.refusal == Some(AgentRefusal::PrxSpawn)
+                && status.adoptable().is_none()
+        ));
+        // The oldest held restart is the one answered without a number.
+        assert!(matches!(
+            mock.answer_held_restart(),
+            Some(DomainEvent::AgentHostUpdated(status)) if status.nonce == 1
         ));
         assert_eq!(mock.answer_held_restart(), None);
     }

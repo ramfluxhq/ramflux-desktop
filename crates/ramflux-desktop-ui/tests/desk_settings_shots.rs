@@ -361,6 +361,7 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
             state_dir: None,
             applied: false,
             nonce,
+            changes_runtime: false,
         })
     };
     let roster = || DomainEvent::AgentsListed {

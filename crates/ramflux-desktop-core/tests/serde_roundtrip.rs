@@ -701,6 +701,7 @@ fn all_domain_events() -> Vec<DomainEvent> {
             state_dir: Some("/state/prx".into()),
             applied: true,
             nonce: 1,
+            changes_runtime: false,
         }),
         DomainEvent::AgentJobsUpdated {
             agent: "agent-anchor".into(),

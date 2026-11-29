@@ -252,6 +252,7 @@ fn host_status(state: AgentHostState, refusal: Option<AgentRefusal>, nonce: u64)
         state_dir: None,
         applied: false,
         nonce,
+        changes_runtime: false,
     })
 }
 
@@ -446,6 +447,24 @@ fn adopted(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Option<std::path::
     })
 }
 
+/// How many times the owned daemon was restarted to adopt the runtime.
+fn adoptions(cx: &mut TestAppContext, shell: &Entity<Shell>) -> u32 {
+    cx.update(|cx| shell.read(cx).launcher().read(cx).runtime_adoptions())
+}
+
+/// Takes an event from the active account's mock runtime.
+fn take_host_event(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+    f: impl FnOnce(&mut ramflux_desktop_test::mock_agents::MockAgents) -> Option<DomainEvent>,
+) -> DomainEvent {
+    let store = store_handle(cx, shell);
+    let event = cx.update(|cx| {
+        store.update(cx, |h, _| f(h.mock_mut().expect("a mock source").ceremony_mut().agents_mut()))
+    });
+    event.expect("test: the mock runtime holds that restart")
+}
+
 /// A running runtime whose restart hangs; a status read answers running.
 fn hanging_restart(cx: &mut TestAppContext, shell: &Entity<Shell>) {
     feed_host(cx, shell, host_status(AgentHostState::Running, None, 0));
@@ -483,6 +502,7 @@ fn a_restart_that_answers_after_its_wait_still_adopts_the_runtime(cx: &mut TestA
         Some(std::path::Path::new("/mock/prx")),
         "the late restart answer adopts the runtime"
     );
+    assert_eq!(adoptions(cx, &shell), 1, "adopted once");
     assert_eq!(offered(cx, handle, "agent-runtime-restart"), Some(true));
 }
 
@@ -506,6 +526,7 @@ fn a_status_read_during_a_restart_keeps_the_restart_adoptable(cx: &mut TestAppCo
     // The restart's own answer arrives and adopts the runtime.
     answer_held_restart(cx, &shell);
     assert_eq!(adopted(cx, &shell).as_deref(), Some(std::path::Path::new("/mock/prx")));
+    assert_eq!(adoptions(cx, &shell), 1, "adopted once");
 }
 
 #[gpui_kit::test]
@@ -585,6 +606,133 @@ fn an_account_switch_drops_the_restart_the_panel_follows(cx: &mut TestAppContext
     // account, and it shows no unreachable runtime it never had.
     outwait_restart(cx);
     assert!(!exists(cx, handle, "agent-runtime-unreachable"));
+    assert_eq!(
+        with_store(cx, &shell, |store| store.agent_host().cloned()),
+        None,
+        "nothing was sent on the other account"
+    );
+}
+
+#[gpui_kit::test]
+fn confirmed_uninstall_after_the_wait_cancels_the_late_restart(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    // The owner uninstalls the runtime and confirms it.
+    click(cx, handle, "agent-runtime-uninstall");
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    assert_eq!(
+        with_store(cx, &shell, |store| store.agent_host().map(|host| host.state)),
+        Some(AgentHostState::Absent),
+        "the confirmed uninstall ran"
+    );
+    // The restart then answers late, running: nothing is adopted and the
+    // runtime still shows as absent.
+    answer_held_restart(cx, &shell);
+    assert_eq!(adoptions(cx, &shell), 0);
+    assert_eq!(adopted(cx, &shell), None);
+    assert!(has_label(cx, handle, &ramflux_desktop_ui::i18n::tr("agents.runtime.absent")));
+}
+
+#[gpui_kit::test]
+fn late_restart_and_newer_status_in_one_batch_adopt_once(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    // The restart's late answer and a newer healthy status reach the store
+    // in one batch: the panel looks once, after both.
+    let late = take_host_event(cx, &shell, |agents| agents.answer_held_restart());
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("a mock source");
+            mock.inject(0, late);
+            mock.inject(0, host_status(AgentHostState::Running, None, 3));
+        })
+    });
+    advance(cx, 100);
+    assert_eq!(adoptions(cx, &shell), 1, "the batch adopts");
+    assert_eq!(adopted(cx, &shell).as_deref(), Some(std::path::Path::new("/mock/prx")));
+    // Later statuses and a status read adopt nothing more.
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 4));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 5));
+    click(cx, handle, "agent-runtime-status-check");
+    advance(cx, 1000);
+    assert_eq!(adoptions(cx, &shell), 1, "adopted exactly once");
+}
+
+#[gpui_kit::test]
+fn newer_restart_supersedes_a_late_one(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    // Restart 1 hangs past its wait (the read is 2); restart 3 hangs too.
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    click(cx, handle, "agent-runtime-restart");
+    let older = take_host_event(cx, &shell, |agents| agents.answer_held_restart_of(1));
+    feed_host(cx, &shell, older);
+    assert_eq!(adoptions(cx, &shell), 0, "the older restart was superseded");
+    let newer = take_host_event(cx, &shell, |agents| agents.answer_held_restart_of(3));
+    feed_host(cx, &shell, newer);
+    assert_eq!(adoptions(cx, &shell), 1, "the newer restart adopts");
+}
+
+#[gpui_kit::test]
+fn late_refused_restart_is_not_adopted(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    let refused =
+        take_host_event(cx, &shell, |agents| agents.refuse_held_restart(1, AgentRefusal::PrxSpawn));
+    feed_host(cx, &shell, refused);
+    assert_eq!(adoptions(cx, &shell), 0);
+    assert_eq!(adopted(cx, &shell), None);
+    assert!(exists(cx, handle, "agent-runtime-unreachable"), "the failed restart is shown");
+}
+
+#[gpui_kit::test]
+fn restart_before_an_account_switch_is_adopted_after_it(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let store = store_handle(cx, &shell);
+    let other = cx.update(|cx| {
+        let handle = store.read(cx);
+        let active = handle.active_account().cloned();
+        handle.accounts().find(|id| Some(*id) != active.as_ref()).cloned()
+    });
+    let other = other.expect("test: the scenario has a second account");
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    // The restart's answer will reach the first account's session after the
+    // switch, while that session runs in the background.
+    let late = take_host_event(cx, &shell, |agents| agents.answer_held_restart());
+    cx.update(|cx| {
+        store.update(cx, |h, _| h.mock_mut().expect("a mock source").inject(5000, late))
+    });
+    cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(&other, cx)));
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    assert_eq!(adoptions(cx, &shell), 0, "not answered yet");
+    advance(cx, 5000);
+    assert_eq!(adoptions(cx, &shell), 1, "the answer of the first account's restart adopts");
     assert_eq!(
         with_store(cx, &shell, |store| store.agent_host().cloned()),
         None,

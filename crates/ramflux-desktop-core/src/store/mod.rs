@@ -116,6 +116,15 @@ pub struct Store {
     agent_catalog: Option<crate::model::AgentCatalog>,
     /// The PRX runtime status; `None` until it is read.
     agent_host: Option<AgentHostStatus>,
+    /// The numbered runtime answer with the highest number, as it arrived
+    /// (before a refusal is merged into the shown status).
+    host_newest: Option<AgentHostStatus>,
+    /// The adoptable runtime answer with the highest number, and the state
+    /// directory it names.
+    host_adoptable: Option<(u64, std::path::PathBuf)>,
+    /// The highest number of an answered runtime change (install, restart,
+    /// stop, uninstall; answered or refused): an older answer is stale.
+    host_floor: u64,
     /// PRX jobs by agent anchor.
     agent_jobs: BTreeMap<String, Vec<AgentJob>>,
     /// Approvals of agents waiting for an answer.
@@ -702,6 +711,23 @@ impl Store {
     /// The PRX runtime status, when it was read.
     pub fn agent_host(&self) -> Option<&AgentHostStatus> {
         self.agent_host.as_ref()
+    }
+
+    /// The numbered runtime answer with the highest number, whatever was
+    /// applied after it.
+    pub fn host_newest(&self) -> Option<&AgentHostStatus> {
+        self.host_newest.as_ref()
+    }
+
+    /// The number and state directory of the adoptable runtime answer with
+    /// the highest number (see [`AgentHostStatus::adoptable`]).
+    pub fn host_adoptable(&self) -> Option<&(u64, std::path::PathBuf)> {
+        self.host_adoptable.as_ref()
+    }
+
+    /// The highest number of an answered runtime change.
+    pub fn host_floor(&self) -> u64 {
+        self.host_floor
     }
 
     /// The PRX jobs of the agent `anchor`, as the runtime last listed them.

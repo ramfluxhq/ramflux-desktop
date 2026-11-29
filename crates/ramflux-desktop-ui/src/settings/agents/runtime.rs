@@ -22,7 +22,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
     AgentHostState, AgentRefusal, AgentRuntimeAction, AgentUnavailable, IntentKind, SecretInput,
-    Store,
+    Store, Submitted,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -38,6 +38,11 @@ use crate::style::{ButtonKind, DesignButton as _};
 /// panel leaves "starting", reads the status once and shows the runtime as
 /// unreachable unless that read finds it healthy.
 pub const RESTART_WAIT: Duration = Duration::from_secs(30);
+
+/// How long after it was sent the answer of a restart may still adopt the
+/// runtime. Past it a late answer no longer restarts the owned daemon; the
+/// owner restarts the runtime again.
+pub const ADOPT_LIMIT: Duration = Duration::from_secs(300);
 
 /// The install form's fields.
 pub struct Inputs {
@@ -148,51 +153,40 @@ fn runtime_status(
 }
 
 impl AgentsPanel {
-    /// The state the panel shows for the runtime: what the owner has just
-    /// asked for (an install or a restart under way) over the stored status,
-    /// and a restart nobody answered as unreachable. The refusal shown is the
-    /// stored one, except while a new action is under way (it is stale then).
+    /// The state the panel shows for the runtime (the rule is
+    /// [`ramflux_desktop_core::RuntimeActions::view`]): an install or a
+    /// restart under way over the stored status, and a restart nobody
+    /// answered as unreachable.
     pub(super) fn host_view(&self, cx: &App) -> (Option<AgentHostState>, Option<AgentRefusal>) {
-        let stored =
-            self.store.read(cx).store().agent_host().map(|host| (host.state, host.refusal.clone()));
-        if self.installing() {
-            return (Some(AgentHostState::Installing), None);
-        }
-        if self.starting() {
-            return (Some(AgentHostState::Starting), None);
-        }
-        let (state, refusal) = match stored {
-            Some((state, refusal)) => (Some(state), refusal),
-            None => (None, None),
-        };
-        if self.stalled.is_some() {
-            return (Some(AgentHostState::Unreachable), refusal);
-        }
-        (state, refusal)
+        self.runtime.view(self.store.read(cx).store().agent_host())
     }
 
     /// A restart the panel submitted got no answer within [`RESTART_WAIT`]:
-    /// the wait ends, the status is read once, and the runtime shows as
-    /// unreachable until that read answers healthy. The restart's own answer
-    /// still adopts the runtime when it comes (see `late_restart`).
+    /// the panel stops following it, reads the status once, and shows the
+    /// runtime as unreachable until that read answers healthy. The
+    /// restart's own answer still adopts the runtime when it comes.
     fn restart_timed_out(&mut self, nonce: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.host_action.is_some_and(|action| action.starting() && action.nonce() == nonce) {
+        if !self.runtime.timed_out(nonce) {
             return;
         }
-        if let Some(wait) = self.restart_wait.take() {
-            wait.detach();
-        }
-        self.runtime_action(AgentRuntimeAction::Status, window, cx);
-        self.stalled = Some(self.host_nonce);
+        let read = self.runtime_action(AgentRuntimeAction::Status, window, cx);
+        self.runtime.stall_on(read);
         cx.notify();
     }
 
-    /// Starts the wait of the restart just submitted.
-    fn start_restart_wait(&mut self, nonce: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.restart_wait = Some(cx.spawn_in(window, async move |panel, cx| {
+    /// Starts the deadlines of the restart just submitted: its wait, then
+    /// its adoption limit. Replacing the previous restart's deadlines is
+    /// safe: a newer restart has superseded that one's adoption.
+    fn start_restart_deadline(&mut self, nonce: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.restart_deadline = Some(cx.spawn_in(window, async move |panel, cx| {
             cx.background_executor().timer(RESTART_WAIT).await;
-            let _ =
+            let timed_out =
                 panel.update_in(cx, |panel, window, cx| panel.restart_timed_out(nonce, window, cx));
+            if timed_out.is_err() {
+                return;
+            }
+            cx.background_executor().timer(ADOPT_LIMIT.saturating_sub(RESTART_WAIT)).await;
+            let _ = panel.update(cx, |panel, _| panel.runtime.expired(nonce));
         }));
     }
 
@@ -350,9 +344,9 @@ impl AgentsPanel {
             .design(kind, cx)
             .design_label(tr(key))
             .design_disabled(!enabled, cx)
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.runtime_action(action, window, cx)),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.runtime_action(action, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -363,8 +357,6 @@ impl AgentsPanel {
         let key = SecretInput::new(self.runtime_inputs.key.read(cx).value().trim().to_owned());
         self.runtime_inputs.key.update(cx, |input, cx| input.set_value("", window, cx));
         let nonce = self.next_host_nonce();
-        // A new install supersedes a restart still owed an answer.
-        self.late_restart = None;
         let kind = IntentKind::AgentRuntime {
             action: AgentRuntimeAction::Install,
             provider,
@@ -373,17 +365,17 @@ impl AgentsPanel {
             nonce,
             confirmed_path: None,
         };
-        self.arm_host_action(nonce, true, false);
-        self.submit_host(kind, window, cx);
+        self.submit_host(nonce, AgentRuntimeAction::Install, kind, window, cx);
     }
 
     /// A runtime action without a key (status, restart, stop, uninstall).
+    /// Returns the number it was sent with.
     fn runtime_action(
         &mut self,
         action: AgentRuntimeAction,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> u64 {
         let nonce = self.next_host_nonce();
         let kind = IntentKind::AgentRuntime {
             action,
@@ -393,36 +385,35 @@ impl AgentsPanel {
             nonce,
             confirmed_path: None,
         };
-        let restart = action == AgentRuntimeAction::Restart;
-        if restart {
-            // A new restart supersedes one still owed an answer.
-            self.late_restart = None;
-        } else if let Some(running) = self.host_action.filter(|action| action.starting()) {
-            // A status read sent while a restart runs stops following the
-            // restart, but its answer still adopts the runtime.
-            self.late_restart = Some(running.nonce());
+        let submitted = self.submit_host(nonce, action, kind, window, cx);
+        if action == AgentRuntimeAction::Restart && submitted == Submitted::Running {
+            self.start_restart_deadline(nonce, window, cx);
         }
-        self.stalled = None;
-        self.restart_wait = None;
-        self.arm_host_action(nonce, false, restart);
-        self.submit_host(kind, window, cx);
-        if self.starting() {
-            self.start_restart_wait(nonce, window, cx);
-        }
+        nonce
     }
 
-    /// Submits a runtime action through the root. One held for the owner's
-    /// confirmation waits for it; one that was not submitted (refused, no
-    /// account) is not followed: no answer will come for it.
-    fn submit_host(&mut self, kind: IntentKind, window: &mut Window, cx: &mut Context<Self>) {
+    /// Submits a runtime action through the root and records what that did:
+    /// one held for the owner's confirmation waits for it; one that was not
+    /// submitted (refused, no account) is not followed, as no answer will
+    /// come for it.
+    fn submit_host(
+        &mut self,
+        nonce: u64,
+        action: AgentRuntimeAction,
+        kind: IntentKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Submitted {
         let result = self.root.update(cx, |root, cx| root.submit_secret(kind, window, cx));
-        if result == CONFIRMATION_REQUIRED {
-            if let Some(action) = self.host_action.as_mut() {
-                action.await_confirmation();
-            }
-        } else if !result.starts_with(SUBMITTED) {
-            self.host_action = None;
-        }
+        let submitted = if result == CONFIRMATION_REQUIRED {
+            Submitted::AwaitingConfirmation
+        } else if result.starts_with(SUBMITTED) {
+            Submitted::Running
+        } else {
+            Submitted::NotSubmitted
+        };
+        self.runtime.sent(nonce, action, submitted);
         cx.notify();
+        submitted
     }
 }

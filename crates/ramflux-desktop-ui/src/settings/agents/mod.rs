@@ -19,7 +19,7 @@
 mod config;
 mod rows;
 mod runtime;
-pub use runtime::RESTART_WAIT;
+pub use runtime::{ADOPT_LIMIT, RESTART_WAIT};
 pub mod wizard;
 
 use std::path::PathBuf;
@@ -29,9 +29,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Task, Window, div};
-use ramflux_desktop_core::{
-    AccountId, AgentAccessMode, AgentHostState, HostAction, HostStep, Intent, IntentKind, Store,
-};
+use ramflux_desktop_core::{AgentAccessMode, Intent, IntentKind, RuntimeActions, Store};
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::tr;
@@ -79,21 +77,13 @@ pub struct AgentsPanel {
     launcher: Entity<DaemonLauncher>,
     /// The last number given to a runtime action.
     host_nonce: u64,
-    /// The runtime action submitted and not answered yet.
-    host_action: Option<HostAction>,
-    /// The wait that ends a restart nobody answered (see
-    /// [`runtime::RESTART_WAIT`]); dropped when the restart ends.
-    restart_wait: Option<Task<()>>,
-    /// A restart went unanswered: the status read sent for it carries this
-    /// number, and until it answers the runtime shows as unreachable.
-    stalled: Option<u64>,
-    /// A restart the panel stopped following before it answered (its wait
-    /// ran out, or a status read was sent while it ran): its answer still
-    /// adopts the runtime when it arrives, whatever is followed then.
-    late_restart: Option<u64>,
-    /// The account whose store the follow state above belongs to. The panel
-    /// lives on the window and the store on the account: a switch drops it.
-    account: Option<AccountId>,
+    /// The runtime actions: the one followed, the install or restart owed
+    /// an adoption, and the stall of an unanswered restart.
+    runtime: RuntimeActions,
+    /// The deadlines of the last restart sent: its wait (see
+    /// [`runtime::RESTART_WAIT`]), then its adoption limit (see
+    /// [`runtime::ADOPT_LIMIT`]). A new restart replaces it.
+    restart_deadline: Option<Task<()>>,
     /// The new-agent wizard.
     wizard: Option<wizard::Wizard>,
     /// The wizard's typed fields.
@@ -134,11 +124,15 @@ impl AgentsPanel {
             ),
         };
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
-                if matches!(event, StoreEvent::Changed(_)) {
+            cx.subscribe(&store, |this, _, event: &StoreEvent, cx| match event {
+                StoreEvent::Changed(_) => {
                     this.follow(cx);
                     cx.notify();
                 }
+                // The session a restart was sent on answers in the background
+                // after an account switch: its answer still adopts.
+                StoreEvent::BackgroundChanged(_) => this.follow_runtime(cx),
+                StoreEvent::Inspected | StoreEvent::CallAudio => {}
             }),
             cx.subscribe(&root, |this, _, event: &RootEvent, cx| match event {
                 RootEvent::ConfirmDeclined => this.confirmation_closed(true, cx),
@@ -157,11 +151,8 @@ impl AgentsPanel {
             root,
             launcher,
             host_nonce: 0,
-            host_action: None,
-            restart_wait: None,
-            stalled: None,
-            late_restart: None,
-            account,
+            runtime: RuntimeActions::new(account),
+            restart_deadline: None,
             wizard: None,
             wizard_inputs,
             runtime_inputs,
@@ -191,53 +182,40 @@ impl AgentsPanel {
     }
 
     /// Ends the wait of the wizard's creation once the store holds its
-    /// answer, and follows the runtime action the panel submitted.
+    /// answer, and follows the runtime actions the panel submitted.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        self.drop_follow_on_account_change(cx);
         let store = self.store.read(cx).store();
         if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
             sent.observe(store);
         }
-        self.follow_host(cx);
-        self.follow_late_restart(cx);
-        self.settle_stall(cx);
+        self.follow_runtime(cx);
         self.follow_settings(cx);
     }
 
-    /// The rendered account changed: the runtime action followed, its wait,
-    /// the stall and a late restart all belong to the account they were
-    /// sent on, so they are dropped. Nothing is then sent on the new
-    /// account for them, and its panel shows its own store.
-    fn drop_follow_on_account_change(&mut self, cx: &mut Context<Self>) {
-        let account = self.store.read(cx).active_account().cloned();
-        if account == self.account {
-            return;
-        }
-        self.account = account;
-        self.host_action = None;
-        self.restart_wait = None;
-        self.stalled = None;
-        self.late_restart = None;
-    }
-
-    /// The answer of a restart no longer followed has arrived: it adopts the
-    /// runtime as the followed answer would have, and a healthy one ends
-    /// the stall its wait left behind. Its number ends the watch either way.
-    fn follow_late_restart(&mut self, cx: &mut Context<Self>) {
-        let Some(nonce) = self.late_restart else { return };
-        let Some(host) = self.state(cx).agent_host().filter(|host| host.nonce == nonce) else {
-            return;
+    /// Follows the runtime actions (the rules are [`RuntimeActions`]): the
+    /// rendered account first, then the answers in the rendered store and in
+    /// the store of the session the owed install or restart was sent on.
+    /// When that answer adopts, the owned daemon restarts with the runtime's
+    /// state directory.
+    fn follow_runtime(&mut self, cx: &mut Context<Self>) {
+        let handle = self.store.read(cx);
+        let account = handle.active_account().cloned();
+        self.runtime.account_changed(account.clone());
+        let active = handle.store();
+        let origin = match self.runtime.owed_origin() {
+            // A closed session has no store, and a locked one counts as
+            // closed: the answer it holds no longer adopts.
+            Some(Some(origin)) => handle
+                .account_store(origin)
+                .filter(|_| !handle.entry_store().app_lock_holds(origin)),
+            Some(None) => account.is_none().then_some(active),
+            None => None,
         };
-        let healthy = healthy(host, nonce);
-        let adopt = host.adoption_for(nonce).map(std::path::Path::to_path_buf);
-        self.late_restart = None;
-        if healthy {
-            self.stalled = None;
-        }
+        let adopt = self.runtime.observe(active, origin);
         if let Some(state_dir) = adopt {
             self.adopt_with(state_dir, cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Gives the next runtime action its number.
@@ -246,67 +224,16 @@ impl AgentsPanel {
         self.host_nonce
     }
 
-    /// Follows the runtime action submitted last (the rule is
-    /// [`HostAction::follow`]): only its own status ends the wait, and only
-    /// that status can adopt the runtime. After an install or a restart
-    /// answered running, the owned daemon restarts with the runtime's state
-    /// directory so it adopts the runtime. A failed action ends its wait
-    /// with its refusal, which the bridge reports under its number.
-    fn follow_host(&mut self, cx: &mut Context<Self>) {
-        let Some(action) = self.host_action else { return };
-        let step = action.follow(self.state(cx).agent_host());
-        self.end_host_step(step, cx);
-    }
-
-    /// The status read sent after an unanswered restart has answered: a
-    /// runtime that is not refused and not still starting is healthy, and
-    /// the panel shows what it found. Anything else stays unreachable.
-    fn settle_stall(&mut self, cx: &mut Context<Self>) {
-        let Some(nonce) = self.stalled else { return };
-        if self.state(cx).agent_host().is_some_and(|host| healthy(host, nonce)) {
-            self.stalled = None;
-        }
-    }
-
     /// The confirmation strip closed: a decline ends the action that waited
     /// for it, a confirmation lets it run.
     fn confirmation_closed(&mut self, declined: bool, cx: &mut Context<Self>) {
-        let Some(action) = self.host_action.as_mut() else { return };
-        let step = action.confirmation_closed(declined);
-        self.end_host_step(step, cx);
-    }
-
-    fn end_host_step(&mut self, step: HostStep, cx: &mut Context<Self>) {
-        if let HostStep::Ended { adopt } = step {
-            self.host_action = None;
-            self.restart_wait = None;
-            if let Some(state_dir) = adopt {
-                self.adopt_with(state_dir, cx);
-            }
-            cx.notify();
-        }
+        self.runtime.confirmation_closed(declined);
+        cx.notify();
     }
 
     /// Restarts the owned daemon with the runtime's state directory.
     fn adopt_with(&mut self, state_dir: PathBuf, cx: &mut Context<Self>) {
         self.launcher.update(cx, |launcher, cx| launcher.restart_for_runtime(Some(state_dir), cx));
-    }
-
-    /// Records a runtime action just submitted as the one being followed.
-    fn arm_host_action(&mut self, nonce: u64, install: bool, restart: bool) {
-        let action = HostAction::new(nonce, install);
-        self.host_action = Some(if restart { action.restarting() } else { action });
-    }
-
-    /// Whether a restart is running: submitted, not ended.
-    fn starting(&self) -> bool {
-        self.host_action.is_some_and(|action| action.starting())
-    }
-
-    /// Whether an install is running: submitted, not ended. While the owner
-    /// still has to confirm it, it is not running yet.
-    fn installing(&self) -> bool {
-        self.host_action.is_some_and(|action| action.installing())
     }
 
     /// The last failed agent request, as its translated message.
@@ -346,12 +273,6 @@ impl AgentsPanel {
             Part::Unavailable => self.render_unavailable(cx),
         }
     }
-}
-
-/// Whether `host` is the answer to `nonce` and the runtime answered it: not
-/// refused, not still starting.
-fn healthy(host: &ramflux_desktop_core::AgentHostStatus, nonce: u64) -> bool {
-    host.nonce == nonce && host.refusal.is_none() && host.state != AgentHostState::Starting
 }
 
 fn item(panel: &Entity<AgentsPanel>, part: Part) -> SettingItem {

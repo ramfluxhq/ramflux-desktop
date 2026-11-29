@@ -32,6 +32,26 @@ impl Store {
         }
     }
 
+    /// Keeps a numbered runtime answer by its number: as the newest answer,
+    /// as the newest adoptable answer, and as the newest runtime change, each
+    /// only when it is higher than the one held.
+    fn record_host_answer(&mut self, status: &AgentHostStatus, changes: &mut Changes) {
+        if self.host_newest.as_ref().is_none_or(|held| status.nonce > held.nonce) {
+            self.host_newest = Some(status.clone());
+            changes.agents = true;
+        }
+        if let Some(dir) = status.adoptable()
+            && self.host_adoptable.as_ref().is_none_or(|(held, _)| status.nonce > *held)
+        {
+            self.host_adoptable = Some((status.nonce, dir.to_path_buf()));
+            changes.agents = true;
+        }
+        if status.changes_runtime && status.nonce > self.host_floor {
+            self.host_floor = status.nonce;
+            changes.agents = true;
+        }
+    }
+
     pub(super) fn reduce(
         &mut self,
         at: Timestamp,
@@ -417,6 +437,18 @@ impl Store {
                 }
             }
             DomainEvent::AgentHostUpdated(status) => {
+                // A numbered answer is also kept by its number: the newest
+                // answer, the newest adoptable one and the newest runtime
+                // change, whatever arrives after them in the same batch. An
+                // answer older than the newest runtime change is stale and
+                // does not touch the shown status.
+                let stale = status.nonce != 0 && status.nonce < self.host_floor;
+                if status.nonce != 0 {
+                    self.record_host_answer(status, changes);
+                }
+                if stale {
+                    return Ok(());
+                }
                 // A refused action reports no state of its own: the runtime
                 // stays as it was last seen, with the refusal and the number.
                 let next = match (&self.agent_host, &status.refusal) {
@@ -439,6 +471,7 @@ impl Store {
                         refusal: status.refusal.clone(),
                         applied: false,
                         nonce: status.nonce,
+                        changes_runtime: status.changes_runtime,
                         ..held.clone()
                     },
                     _ => status.clone(),

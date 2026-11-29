@@ -479,7 +479,11 @@ impl Task {
                 if method == crate::plan::agents::RUNTIME_METHOD {
                     let nonce = body["nonce"].as_u64().unwrap_or_default();
                     events.push(DomainEvent::AgentHostUpdated(
-                        crate::translate::agents::host_refusal(&error, nonce),
+                        crate::translate::agents::host_refusal(
+                            &error,
+                            crate::translate::text(body, "action"),
+                            nonce,
+                        ),
                     ));
                 }
                 if self.scope.account().is_none()
