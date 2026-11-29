@@ -1031,6 +1031,8 @@ mod clean {
                         field.focus_moment(&MomentId::new("media-video_d6"), cx)
                     });
                     window.render_frame(cx);
+                    field.update(cx, |field, cx| field.focus_highlighted(window, cx));
+                    window.render_frame(cx);
                     window.press("enter", cx);
                 })
                 .map_err(|e| e.to_string())?;
