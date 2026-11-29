@@ -219,13 +219,19 @@ jobs:
 
       # The checker gives each cargo command 300 s, a budget for running a
       # test, not for building one: on a cold cache the UI library test
-      # build alone takes longer. Build it first, as the macOS job does.
-      - name: Build UI library tests
+      # build alone takes longer. Build every binary the checker runs first,
+      # as the macOS job does.
+      - name: Build bus alignment test binaries
         if: matrix.repeat == 1
         timeout-minutes: 30
         env:
           CARGO_NET_OFFLINE: "true"
-        run: cargo test --locked -p ramflux-desktop-ui --lib --no-run
+        # One invocation per distinct package and feature selection, with the
+        # same flags the checker uses, so the checker finds every binary built.
+        run: |
+          cargo test --locked -p ramflux-desktop-sdk --lib --test directories --test tasks --test custody --test requests --no-run
+          cargo test --locked -p ramflux-desktop-sdk --lib --features bus-trace --no-run
+          cargo test --locked -p ramflux-desktop-ui --lib --test demo_rehearsal_fake --test backup_ui --test ceremony_ui --test s5_bus_align --no-run
 
       - name: Required bus alignment tests (positive counts)
         if: matrix.repeat == 1
@@ -247,7 +253,9 @@ jobs:
     name: fmt, clippy, test (macos)
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/')
     runs-on: macos-15
-    timeout-minutes: 60
+    # Warm cache: 44-50 min. Cold cache (run 46364138733): 17 min clippy, then
+    # the test build ran past 30 min. 150 min covers a cold run end to end.
+    timeout-minutes: 150
     env:
       # The hosted macOS disk filled up while linking test binaries (errno 28).
       # Skip incremental artefacts and keep only line tables in debuginfo.
@@ -272,6 +280,9 @@ jobs:
         continue-on-error: true
         with:
           key: ${{ runner.os }}
+          # A cold run that fails late still saves what it compiled, so the
+          # next run starts warm instead of cold again.
+          cache-on-failure: true
 
       - name: Fetch dependencies
         timeout-minutes: 5
@@ -296,13 +307,21 @@ jobs:
           CARGO_NET_OFFLINE: "true"
         run: scripts/check-shot-programs.sh
 
-      # Clippy checks metadata but does not link the UI test executable.
-      # Keep cold compilation outside the checker's per-command test budget.
-      - name: Build UI library tests
-        timeout-minutes: 30
+      # Clippy checks metadata but does not link test executables. Keep cold
+      # compilation of every binary the checker runs outside its per-command
+      # test budget.
+      # A cold build (no cache) exceeded 30 min on a hosted macOS runner; a
+      # warm one takes 5-7 min. 75 min is 2.5x the point where the cold run was cut off.
+      - name: Build bus alignment test binaries
+        timeout-minutes: 75
         env:
           CARGO_NET_OFFLINE: "true"
-        run: cargo test --locked -p ramflux-desktop-ui --lib --no-run
+        # One invocation per distinct package and feature selection, with the
+        # same flags the checker uses, so the checker finds every binary built.
+        run: |
+          cargo test --locked -p ramflux-desktop-sdk --lib --test directories --test tasks --test custody --test requests --no-run
+          cargo test --locked -p ramflux-desktop-sdk --lib --features bus-trace --no-run
+          cargo test --locked -p ramflux-desktop-ui --lib --test demo_rehearsal_fake --test backup_ui --test ceremony_ui --test s5_bus_align --no-run
 
       - name: Required bus alignment tests (positive counts)
         timeout-minutes: 30
@@ -324,8 +343,9 @@ jobs:
           path: ${{ runner.temp }}/s5-shots
           if-no-files-found: error
 
+      # Warm: 20-24 min. Cold: the rest of the workspace compiles here too.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 45
         # Hosted macOS runners give no real-time scheduling guarantees, so the
         # real-time media loopback test (two_engines_talk_through_a_relay)
         # misses its jitter deadlines there. It stays blocking in the Linux
