@@ -182,6 +182,7 @@ impl Translator {
                 size: size.unwrap_or(0),
                 state: MediaState::Available,
                 thumbnail: None,
+                facts: ramflux_desktop_core::MediaFacts::default(),
             });
         }
         (views, events)
@@ -235,6 +236,7 @@ impl Translator {
                     size: job.size,
                     state: MediaState::Available,
                     thumbnail: None,
+                    facts: ramflux_desktop_core::MediaFacts::default(),
                 }],
                 ..Default::default()
             }),

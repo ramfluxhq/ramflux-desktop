@@ -99,8 +99,8 @@ pub use grant::{AuditEntry, Grant, GrantFailure, GrantState, Risk, StandingAppro
 pub use integrations::{A2iItem, Integrations, McpServer};
 pub use listing::{ListState, Listing};
 pub use message_v1::{
-    DeleteScope, ForwardRef, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind, TextSpan,
-    Thumbnail, UnsupportedInfo,
+    DeleteScope, ForwardRef, MediaFacts, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind,
+    TextSpan, Thumbnail, UnsupportedInfo,
 };
 pub use moment::{
     AgentSurfacePayload, CallPayload, ConflictPayload, ConflictResolution, ConflictSide,
@@ -110,7 +110,7 @@ pub use moment::{
     RevealRecord, SafetyChangeKind, SafetyChangePayload, SystemLevel, SystemPayload, TaskEventKind,
     TaskEventPayload, TaskProgressPayload,
 };
-pub use object::{Direction, Object, TransferState};
+pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
 pub use order::OrderKey;
 pub use protected::Protected;
 pub use recovery_ceremony::{RecoveryCeremony, RecoveryPhase};

@@ -128,6 +128,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::UsernameStatusRefresh { .. } => "UsernameStatusRefresh",
         IntentKind::StartConversation { .. } => "StartConversation",
         IntentKind::AttachObject { .. } => "AttachObject",
+        IntentKind::AttachMedia { .. } => "AttachMedia",
         IntentKind::SurfaceAction { .. } => "SurfaceAction",
         IntentKind::RequestSurfaceUpdate { .. } => "RequestSurfaceUpdate",
         IntentKind::CardOpen { .. } => "CardOpen",
@@ -171,6 +172,9 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SaveObject { .. } => "SaveObject",
         IntentKind::RetryTransfer { .. } => "RetryTransfer",
         IntentKind::CancelTransfer { .. } => "CancelTransfer",
+        IntentKind::PauseTransfer { .. } => "PauseTransfer",
+        IntentKind::ResumeTransfer { .. } => "ResumeTransfer",
+        IntentKind::OpenObject { .. } => "OpenObject",
         IntentKind::RevokeGrant { .. } => "RevokeGrant",
         IntentKind::RevokeStandingApproval { .. } => "RevokeStandingApproval",
         IntentKind::AddNode { .. } => "AddNode",
@@ -227,7 +231,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 99;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 103;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -247,6 +251,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::UsernameStatusRefreshRequested { .. } => "UsernameStatusRefreshRequested",
         UiEventKind::StartConversationRequested { .. } => "StartConversationRequested",
         UiEventKind::AttachFile { .. } => "AttachFile",
+        UiEventKind::AttachMedia { .. } => "AttachMedia",
         UiEventKind::ActionInvoked { .. } => "ActionInvoked",
         UiEventKind::SurfaceUpdateRequested => "SurfaceUpdateRequested",
         UiEventKind::CardInteracted { .. } => "CardInteracted",
@@ -296,7 +301,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::CallHangUpPressed { .. } => "CallHangUpPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 63;
+const UI_EVENT_KIND_VARIANTS: usize = 64;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     vec![
@@ -1050,6 +1055,14 @@ fn all_intent_kinds() -> Vec<IntentKind> {
         IntentKind::PullObject { object_id: ObjectId::new("o-1") },
         IntentKind::SaveObject { object_id: ObjectId::new("o-1"), path: "/tmp/o".into() },
         IntentKind::RetryTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::PauseTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::ResumeTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::OpenObject { object_id: ObjectId::new("o-1") },
+        IntentKind::AttachMedia {
+            context_id: ContextId::new("c-1"),
+            paths: vec!["/tmp/a.jpg".into(), "/tmp/b.gif".into()],
+            caption: "two".into(),
+        },
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
@@ -1169,6 +1182,7 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             text: "hi".into(),
         },
         UiEventKind::AttachFile { path: "/tmp/a.txt".into() },
+        UiEventKind::AttachMedia { paths: vec!["/tmp/a.jpg".into()], caption: String::new() },
         UiEventKind::ActionInvoked {
             action_id: "run".into(),
             values: json!(null),
@@ -1225,6 +1239,12 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             object_id: ObjectId::new("o-1"),
             action: ObjectAction::Save { path: "/tmp/o".into() },
         },
+        UiEventKind::ObjectActionPressed { object_id: ObjectId::new("o-1"), action: ObjectAction::Pause },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Resume,
+        },
+        UiEventKind::ObjectActionPressed { object_id: ObjectId::new("o-1"), action: ObjectAction::Open },
         UiEventKind::GovernanceRequested {
             op: GovernanceOp::Kick { participant_id: ParticipantId::new("p-2") },
         },

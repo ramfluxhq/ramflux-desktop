@@ -58,6 +58,12 @@ pub(super) fn views(translator: &mut Translator, media: &[MediaRef]) -> Vec<Medi
                         .as_ref()
                         .and_then(|thumbnail| accepted(translator, thumbnail))
                 },
+                facts: ramflux_desktop_core::MediaFacts {
+                    width: reference.width,
+                    height: reference.height,
+                    duration_ms: reference.duration_ms,
+                    animated: reference.animated,
+                },
                 object_id,
             }
         })

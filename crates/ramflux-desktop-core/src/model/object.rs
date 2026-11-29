@@ -16,15 +16,78 @@ pub enum Direction {
     Outbound,
 }
 
-/// Object transfer state.
+/// A share of a transfer in basis points (0 to 10,000). It is shown as a
+/// whole percent, rounded down, so 99.99 % never reads as done.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct Fraction(u16);
+
+impl Fraction {
+    /// Nothing moved yet.
+    pub const ZERO: Self = Self(0);
+    /// All of it.
+    pub const WHOLE: Self = Self(10_000);
+
+    /// A fraction from basis points, capped at the whole.
+    pub const fn from_basis_points(points: u16) -> Self {
+        if points > 10_000 { Self::WHOLE } else { Self(points) }
+    }
+
+    /// `done` of `total`, rounded down; zero when `total` is zero.
+    pub fn of(done: u64, total: u64) -> Self {
+        if total == 0 {
+            return Self::ZERO;
+        }
+        let points = u128::from(done.min(total)) * 10_000 / u128::from(total);
+        Self(u16::try_from(points).unwrap_or(10_000))
+    }
+
+    /// Its basis points.
+    pub const fn basis_points(self) -> u16 {
+        self.0
+    }
+
+    /// The whole percent shown, rounded down.
+    pub const fn percent(self) -> u8 {
+        // At most 100, so the cast cannot truncate.
+        #[allow(clippy::cast_possible_truncation)]
+        let percent = (self.0 / 100) as u8;
+        percent
+    }
+
+    /// The same share of `total` bytes, rounded down.
+    pub fn of_bytes(self, total: u64) -> u64 {
+        u64::try_from(u128::from(total) * u128::from(self.0) / 10_000).unwrap_or(total)
+    }
+
+    /// As a ratio from 0 to 1 (display only).
+    pub fn ratio(self) -> f32 {
+        f32::from(self.0) / 10_000.0
+    }
+}
+
+/// Object transfer state (the media transfer states of the clients: S1-S6
+/// for a send, D1-D10 for a download).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransferState {
     /// Waiting to start (inbound objects wait for a pull).
     Queued,
+    /// A send is being staged into the daemon (S1): the share accepted so far.
+    Preparing {
+        /// The share of the file the daemon accepted.
+        fraction: Fraction,
+    },
     /// Bytes moving.
     Transferring {
-        /// Bytes transferred so far.
+        /// Bytes transferred so far (for a send: the share uploaded, as bytes
+        /// of the file).
         transferred: u64,
+    },
+    /// Paused by the user (S3, D5): held at the share it had.
+    Paused {
+        /// The share moved before the pause.
+        fraction: Fraction,
     },
     /// Finished.
     Complete,
@@ -33,6 +96,39 @@ pub enum TransferState {
         /// Failure reason.
         reason: String,
     },
+    /// The attachment's own availability window has passed (D8).
+    Expired,
+    /// The sender removed it for everyone (D9).
+    Removed,
+    /// It was not shared with this device (D10).
+    NotOnThisDevice,
+}
+
+impl TransferState {
+    /// Whether the state is final: nothing can be done with the object any
+    /// more.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Expired | Self::Removed | Self::NotOnThisDevice)
+    }
+
+    /// Whether a transfer is under way (staging, moving or paused): the
+    /// states a cancel applies to.
+    pub fn is_under_way(&self) -> bool {
+        matches!(self, Self::Preparing { .. } | Self::Transferring { .. } | Self::Paused { .. })
+    }
+}
+
+/// What kind of media a file is, for how it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    /// A still image.
+    Image,
+    /// An animated image (GIF, animated WebP, APNG).
+    Animated,
+    /// A video.
+    Video,
+    /// Any other file.
+    File,
 }
 
 /// A transferable object.
@@ -80,24 +176,81 @@ impl Object {
             )
         })
     }
+
+    /// Whether the declared type is a video.
+    pub fn is_video(&self) -> bool {
+        self.mime.as_deref().is_some_and(|mime| mime.to_ascii_lowercase().starts_with("video/"))
+    }
 }
 
 impl Object {
     /// Transfer progress from 0 to 1.
     pub fn progress(&self) -> f32 {
         match &self.transfer {
-            TransferState::Queued | TransferState::Failed { .. } => 0.0,
+            TransferState::Queued
+            | TransferState::Failed { .. }
+            | TransferState::Expired
+            | TransferState::Removed
+            | TransferState::NotOnThisDevice => 0.0,
             TransferState::Complete => 1.0,
-            TransferState::Transferring { transferred } if self.size.is_some_and(|s| s > 0) => {
-                let size = self.size.unwrap_or(1);
-                // Lossy by design: progress is only displayed.
-                #[allow(clippy::cast_precision_loss)]
-                let ratio = *transferred as f64 / size as f64;
-                #[allow(clippy::cast_possible_truncation)]
-                let ratio = ratio.clamp(0.0, 1.0) as f32;
-                ratio
+            TransferState::Preparing { fraction } | TransferState::Paused { fraction } => {
+                fraction.ratio()
             }
-            TransferState::Transferring { .. } => 0.0,
+            TransferState::Transferring { transferred } => match self.size {
+                Some(size) if size > 0 => Fraction::of(*transferred, size).ratio(),
+                _ => 0.0,
+            },
         }
+    }
+
+    /// The share moved, when it is known: staging, moving with a known size,
+    /// or paused.
+    pub fn fraction(&self) -> Option<Fraction> {
+        match &self.transfer {
+            TransferState::Preparing { fraction } | TransferState::Paused { fraction } => {
+                Some(*fraction)
+            }
+            TransferState::Transferring { transferred } => {
+                self.size.filter(|size| *size > 0).map(|size| Fraction::of(*transferred, size))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fraction_rounds_down_and_never_passes_the_whole() {
+        assert_eq!(Fraction::of(9_999, 10_000).percent(), 99);
+        assert_eq!(Fraction::of(1, 3).basis_points(), 3_333);
+        assert_eq!(Fraction::of(5, 0), Fraction::ZERO);
+        assert_eq!(Fraction::of(12, 10), Fraction::WHOLE);
+        assert_eq!(Fraction::from_basis_points(20_000), Fraction::WHOLE);
+        assert_eq!(Fraction::from_basis_points(6_000).of_bytes(1_000), 600);
+        assert_eq!(Fraction::WHOLE.of_bytes(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn paused_and_preparing_report_their_share() {
+        let mut object = Object {
+            id: ObjectId::new("o"),
+            name: None,
+            size: Some(1_000),
+            direction: Direction::Outbound,
+            transfer: TransferState::Paused { fraction: Fraction::from_basis_points(6_000) },
+            saved_to: None,
+            preview: None,
+            mime: Some("video/mp4".to_owned()),
+            local_path: None,
+        };
+        assert_eq!(object.fraction().map(Fraction::percent), Some(60));
+        assert!(object.transfer.is_under_way() && object.is_video());
+        object.transfer = TransferState::Transferring { transferred: 400 };
+        assert_eq!(object.fraction().map(Fraction::percent), Some(40));
+        object.transfer = TransferState::Removed;
+        assert!(object.transfer.is_final() && object.fraction().is_none());
     }
 }

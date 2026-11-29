@@ -122,9 +122,47 @@ pub struct MediaView {
     /// Availability.
     #[serde(default)]
     pub state: MediaState,
-    /// Inline thumbnail, only when the local opt-in allowed it.
+    /// Inline thumbnail, only when the thumbnail policy allowed it.
     #[serde(default)]
     pub thumbnail: Option<Thumbnail>,
+    /// What the sender declared about the media (size in pixels, duration,
+    /// animation).
+    #[serde(default)]
+    pub facts: MediaFacts,
+}
+
+/// What a sender declared about a media file: its pixels, its duration and
+/// whether it is animated. Every field is optional (a plain file has none).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaFacts {
+    /// Width in pixels.
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Height in pixels.
+    #[serde(default)]
+    pub height: Option<u32>,
+    /// Duration of a video, in milliseconds.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    /// Whether an image is animated (`false` for a still image, absent for a
+    /// video or a file).
+    #[serde(default)]
+    pub animated: Option<bool>,
+}
+
+impl MediaFacts {
+    /// The box ratio (width over height) the row is drawn with, from the
+    /// declared pixels, clamped to 0.5-2.0; `None` without both sides.
+    pub fn ratio(&self) -> Option<f32> {
+        let (width, height) = (self.width?, self.height?);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        // Display only.
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = width as f32 / height as f32;
+        Some(ratio.clamp(0.5, 2.0))
+    }
 }
 
 /// Who a delete applies to.

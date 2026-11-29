@@ -128,7 +128,7 @@ pub fn render(
             &i18n::percent(f64::from(object.progress())),
         )
         .to_string(),
-        TransferState::Failed { reason } if reason != "paused" => {
+        TransferState::Failed { reason } => {
             i18n::join(&i18n::transfer(&object.transfer), &i18n::backend_text(reason)).to_string()
         }
         other => i18n::transfer(other).to_string(),

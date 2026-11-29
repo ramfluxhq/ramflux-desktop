@@ -101,6 +101,24 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
+        IntentKind::AttachMedia { context_id, paths, caption } => {
+            p.context(context_id).and_then(|context| {
+                if paths.is_empty() || paths.iter().any(|path| path.trim().is_empty()) {
+                    return Err(IntentError::Empty("path"));
+                }
+                let scoped = methods::in_context(methods::ATTACH_OBJECT, context.kind);
+                if let Some(reason) = p.store.unsupported_reason(&scoped) {
+                    return Err(IntentError::UnsupportedByBackend {
+                        method: methods::ATTACH_OBJECT,
+                        reason: reason.to_owned(),
+                    });
+                }
+                Ok(Decision::Call(
+                    methods::ATTACH_OBJECT,
+                    json!({ "context_id": context_id, "paths": paths, "text": caption }),
+                ))
+            })
+        }
         IntentKind::PinContext { context_id } | IntentKind::UnpinContext { context_id } => {
             let pin = matches!(kind, IntentKind::PinContext { .. });
             p.context(context_id).and_then(|context| {
@@ -146,8 +164,49 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             transfer(failed, object_id, "be retried", methods::OBJECT_RETRY)
         }),
         IntentKind::CancelTransfer { object_id } => object(p, object_id).and_then(|object| {
-            let moving = matches!(object.transfer, TransferState::Transferring { .. });
-            transfer(moving, object_id, "be cancelled", methods::OBJECT_CANCEL)
+            if !object.transfer.is_under_way() {
+                return Err(IntentError::TransferState {
+                    object: object_id.clone(),
+                    action: "be cancelled",
+                });
+            }
+            // A send that is uploading (or paused while uploading) is in the
+            // daemon already: cancelling it deletes it for everyone, so it is
+            // confirmed first. Staging and downloads cancel at once.
+            let sending = object.direction == Direction::Outbound
+                && matches!(
+                    object.transfer,
+                    TransferState::Transferring { .. } | TransferState::Paused { .. }
+                );
+            let body = json!({ "object_id": object_id });
+            Ok(if sending {
+                p.gated(crate::model::Risk::High, methods::OBJECT_CANCEL, body)
+            } else {
+                Decision::Call(methods::OBJECT_CANCEL, body)
+            })
+        }),
+        IntentKind::PauseTransfer { object_id } => object(p, object_id).and_then(|object| {
+            // Only a send pauses at this daemon revision (the upload gate).
+            let pausable = object.direction == Direction::Outbound
+                && matches!(object.transfer, TransferState::Transferring { .. });
+            transfer(pausable, object_id, "be paused", methods::OBJECT_PAUSE)
+        }),
+        IntentKind::ResumeTransfer { object_id } => object(p, object_id).and_then(|object| {
+            let paused = matches!(object.transfer, TransferState::Paused { .. });
+            transfer(paused, object_id, "be resumed", methods::OBJECT_RETRY)
+        }),
+        IntentKind::OpenObject { object_id } => object(p, object_id).and_then(|object| {
+            if !matches!(object.transfer, TransferState::Complete) || object.local_path.is_none() {
+                return Err(IntentError::TransferState {
+                    object: object_id.clone(),
+                    action: "be opened",
+                });
+            }
+            Ok(p.gated(
+                crate::model::Risk::High,
+                methods::OBJECT_OPEN,
+                json!({ "object_id": object_id }),
+            ))
         }),
         _ => return None,
     })

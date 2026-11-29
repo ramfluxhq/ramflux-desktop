@@ -32,6 +32,9 @@ fn context_intent(event: &UiEvent) -> Option<IntentKind> {
         UiEventKind::AttachFile { path } => {
             IntentKind::AttachObject { context_id, path: path.clone() }
         }
+        UiEventKind::AttachMedia { paths, caption } => {
+            IntentKind::AttachMedia { context_id, paths: paths.clone(), caption: caption.clone() }
+        }
         UiEventKind::TaskRequested { assignee, text } => {
             IntentKind::StartTask { context_id, assignee: assignee.clone(), text: text.clone() }
         }
@@ -253,6 +256,9 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 }
                 ObjectAction::Retry => IntentKind::RetryTransfer { object_id },
                 ObjectAction::Cancel => IntentKind::CancelTransfer { object_id },
+                ObjectAction::Pause => IntentKind::PauseTransfer { object_id },
+                ObjectAction::Resume => IntentKind::ResumeTransfer { object_id },
+                ObjectAction::Open => IntentKind::OpenObject { object_id },
             }
         }
         UiEventKind::RevokeGrantPressed { grant_id } => {

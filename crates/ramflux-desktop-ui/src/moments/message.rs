@@ -80,7 +80,7 @@ pub fn render(
             object.is_some_and(|o| matches!(o.transfer, TransferState::Transferring { .. }));
         let failed = object.is_some_and(|o| matches!(o.transfer, TransferState::Failed { .. }));
         let detail = object.map(|o| match &o.transfer {
-            TransferState::Failed { reason } if reason != "paused" => i18n::join(
+            TransferState::Failed { reason } => i18n::join(
                 &i18n::join(&i18n::size(o.size), &i18n::transfer(&o.transfer)),
                 &i18n::backend_text(reason),
             )
@@ -648,6 +648,7 @@ mod tests {
                 height: 1,
                 bytes: REAL_PNG.to_vec(),
             }),
+            facts: ramflux_desktop_core::MediaFacts::default(),
         };
         let (_, image) = thumbnail_image(&row).expect("a thumbnail image");
         let renderer = gpui_kit::SvgRenderer::new(Arc::new(crate::AppAssets));

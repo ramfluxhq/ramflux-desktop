@@ -133,6 +133,33 @@ fn store() -> Store {
             TransferState::Failed { reason: "reset".to_owned() },
         )),
     );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-sending",
+            Direction::Outbound,
+            TransferState::Transferring { transferred: 4 },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-preparing",
+            Direction::Outbound,
+            TransferState::Preparing { fraction: ramflux_desktop_core::Fraction::ZERO },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-paused",
+            Direction::Outbound,
+            TransferState::Paused { fraction: ramflux_desktop_core::Fraction::of(6, 10) },
+        )),
+    );
+    let mut downloaded = object("o-local", Direction::Inbound, TransferState::Complete);
+    downloaded.local_path = Some("/private/media/o-local".to_owned());
+    feed.ok(9, DomainEvent::ObjectUpserted(downloaded));
     feed.store
 }
 
@@ -186,6 +213,25 @@ fn object_actions_follow_the_transfer_state() {
     let retry = |id: &str| IntentKind::RetryTransfer { object_id: ObjectId::new(id) };
     assert_eq!(method(retry("o-failed")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
     assert!(matches!(method(retry("o-queued")), Err(IntentError::TransferState { .. })));
+    // A send pauses while it uploads, and resumes once paused.
+    let pause = |id: &str| IntentKind::PauseTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(pause("o-sending")), Ok(Some(methods::OBJECT_PAUSE.to_owned())));
+    assert!(matches!(method(pause("o-paused")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(pause("o-queued")), Err(IntentError::TransferState { .. })));
+    let resume = |id: &str| IntentKind::ResumeTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(resume("o-paused")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
+    assert!(matches!(method(resume("o-sending")), Err(IntentError::TransferState { .. })));
+    // Cancelling while staging is immediate; once uploading it deletes the
+    // message for everyone, so it is confirmed first.
+    let cancel = |id: &str| IntentKind::CancelTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(cancel("o-preparing")), Ok(Some(methods::OBJECT_CANCEL.to_owned())));
+    assert!(needs_confirmation(&store, cancel("o-sending")));
+    assert!(needs_confirmation(&store, cancel("o-paused")));
+    assert!(matches!(method(cancel("o-done")), Err(IntentError::TransferState { .. })));
+    // Opening a downloaded file in the system's application is confirmed.
+    let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
+    assert!(needs_confirmation(&store, open("o-local")));
+    assert!(matches!(method(open("o-done")), Err(IntentError::TransferState { .. })));
 }
 
 #[test]

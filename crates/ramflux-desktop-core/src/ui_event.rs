@@ -53,6 +53,13 @@ pub enum ObjectAction {
     Retry,
     /// Cancel a transfer on its way.
     Cancel,
+    /// Pause a transfer on its way.
+    Pause,
+    /// Resume a paused transfer.
+    Resume,
+    /// Hand a downloaded file to the system's own application (a video to
+    /// the system player).
+    Open,
 }
 
 /// A settings action on a node.
@@ -142,6 +149,14 @@ pub enum UiEventKind {
     AttachFile {
         /// Local path.
         path: String,
+    },
+    /// Pictures and videos were picked to go as one message (an album of
+    /// up to 16), with the composer text as its caption.
+    AttachMedia {
+        /// Local paths, in the order chosen.
+        paths: Vec<String>,
+        /// The caption (may be empty).
+        caption: String,
     },
     /// A surface action was invoked. The moment level fills `values` from
     /// the surface's view-local form state (rule B3).
