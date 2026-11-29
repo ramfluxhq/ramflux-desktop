@@ -38,6 +38,7 @@ fn object(id: &str, direction: Direction, transfer: TransferState) -> Object {
     Object {
         mime: None,
         local_path: None,
+        playable: false,
         id: ObjectId::new(id),
         name: Some(format!("{id}.bin")),
         size: Some(10),
@@ -159,7 +160,19 @@ fn store() -> Store {
     );
     let mut downloaded = object("o-local", Direction::Inbound, TransferState::Complete);
     downloaded.local_path = Some("/private/media/o-local".to_owned());
-    feed.ok(9, DomainEvent::ObjectUpserted(downloaded));
+    downloaded.playable = true;
+    feed.ok(9, DomainEvent::ObjectUpserted(downloaded.clone()));
+    // Declared a video, but its content did not check out.
+    let mut labelled = downloaded.clone();
+    labelled.id = ObjectId::new("o-labelled");
+    labelled.mime = Some("video/mp4".to_owned());
+    labelled.playable = false;
+    feed.ok(9, DomainEvent::ObjectUpserted(labelled));
+    // This device's own file.
+    let mut own = downloaded;
+    own.id = ObjectId::new("o-own");
+    own.direction = Direction::Outbound;
+    feed.ok(9, DomainEvent::ObjectUpserted(own));
     feed.store
 }
 
@@ -228,10 +241,17 @@ fn object_actions_follow_the_transfer_state() {
     assert!(needs_confirmation(&store, cancel("o-sending")));
     assert!(needs_confirmation(&store, cancel("o-paused")));
     assert!(matches!(method(cancel("o-done")), Err(IntentError::TransferState { .. })));
-    // Opening a downloaded file in the system's application is confirmed.
+    // Opening a downloaded video in another app is confirmed; nothing else
+    // opens: not a file whose content is not a video whatever it was
+    // declared, not this device's own file, not an incomplete download.
     let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
     assert!(needs_confirmation(&store, open("o-local")));
-    assert!(matches!(method(open("o-done")), Err(IntentError::TransferState { .. })));
+    for refused in ["o-done", "o-labelled", "o-own", "o-sending"] {
+        assert!(
+            matches!(method(open(refused)), Err(IntentError::TransferState { .. })),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

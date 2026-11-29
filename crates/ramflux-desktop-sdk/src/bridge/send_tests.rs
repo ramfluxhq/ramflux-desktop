@@ -396,14 +396,15 @@ fn media_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// A send of a PNG (re-encoded, with facts and a thumbnail) and a file, as
-/// one album message under operation `op`.
+/// A send of two PNGs (re-encoded, with facts and a thumbnail), as one
+/// album message under operation `op`. (A picture that cannot be cleaned is
+/// never sent in an album, so both are real pictures.)
 fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
     use crate::plan::media::{SendItem, SendJob, object_id};
     let picture = dir.join("photo.png");
     std::fs::write(&picture, ramflux_desktop_test::v1_fixtures::REAL_PNG).expect("png");
-    let clip = dir.join("clip.gif");
-    std::fs::write(&clip, b"GIF89a not a real gif").expect("gif");
+    let clip = dir.join("second.png");
+    std::fs::write(&clip, ramflux_desktop_test::v1_fixtures::REAL_PNG).expect("png");
     let item = |index: u64, source: std::path::PathBuf, mime: &str| SendItem {
         object: object_id("desk-msg-album", index),
         name: source.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned(),
@@ -416,7 +417,7 @@ fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
         message: "desk-msg-album".to_owned(),
         context: ramflux_desktop_core::ContextId::new("c"),
         group: None,
-        items: vec![item(0, picture, "image/png"), item(1, clip, "image/gif")],
+        items: vec![item(0, picture, "image/png"), item(1, clip, "image/png")],
         caption: "two".to_owned(),
         as_media: true,
         operation: "op".to_owned(),

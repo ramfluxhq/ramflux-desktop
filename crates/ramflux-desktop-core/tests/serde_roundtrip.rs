@@ -431,6 +431,7 @@ fn all_domain_events() -> Vec<DomainEvent> {
         DomainEvent::ObjectUpserted(Object {
             mime: None,
             local_path: None,
+            playable: false,
             id: ObjectId::new("o-1"),
             name: Some("report.pdf".to_owned()),
             size: Some(2048),

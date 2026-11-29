@@ -30,8 +30,15 @@
 //! - `object.transfer.cancel` `{object_id}`: the running job stops and the
 //!   daemon's prepares or import handle are cancelled (after the upload
 //!   began, that retires the grants: the message is deleted for everyone).
-//! - `object.open` `{object_id}`: the downloaded copy is handed to the
-//!   system's own application (a video to the system player).
+//! - `object.open` `{object_id}`: a received, downloaded file whose content
+//!   checks out as an MP4 or QuickTime video is handed to the system's
+//!   player, as a link under a hashed name with the extension its content
+//!   calls for (see `importer::received`); nothing else is opened.
+//!
+//! An album carries only pictures and videos that are cleaned on the way
+//! out (`importer::assess`): an item that cannot be cleaned, or an animated
+//! picture over its cap, is refused here, so it is never sent silently or
+//! inside an album. The composer sends those apart, as the person chose.
 //!
 //! Both ends need the account's attachment authority pinned once
 //! (`attachment.enable {from_node: true}`); a repeated pin answers
@@ -166,11 +173,11 @@ pub enum Job {
         /// The object.
         object: ObjectId,
     },
-    /// Hand the private copy to the system's application.
+    /// Hand a received video to the system's player.
     Open {
         /// The object.
         object: ObjectId,
-        /// The private copy.
+        /// The hand-over link of its private copy (never the copy itself).
         path: PathBuf,
     },
 }
@@ -213,12 +220,16 @@ pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
         Ok(id) => id,
         Err(error) => return refuse_invalid(&error),
     };
+    let album = as_media && paths.len() > 1;
     let mut items = Vec::with_capacity(paths.len());
     for (index, path) in paths.into_iter().enumerate() {
         let index = u64::try_from(index).unwrap_or(u64::MAX);
         match item(&path, object_id(&message, index), as_media) {
             Ok(item) => items.push(item),
             Err(reason) => return refuse(&reason),
+        }
+        if as_media && let Err(reason) = cleanable(&path, album) {
+            return refuse(reason);
         }
     }
     let caption = if as_media { text(body, "text").to_owned() } else { String::new() };
@@ -268,6 +279,35 @@ fn item(path: &Path, object: ObjectId, as_media: bool) -> Result<SendItem, Strin
     })
 }
 
+/// Whether the picture or video at `path` goes out cleaned: in an album only
+/// as a cleaned picture or video; alone, also as an animated picture over
+/// its cap (cleaned, sent as a file). The error is the reason shown.
+fn cleanable(path: &Path, album: bool) -> Result<(), &'static str> {
+    match importer::assess(path) {
+        Ok(importer::Assessment::Media(_)) => Ok(()),
+        Ok(importer::Assessment::AnimatedAsFile) if !album => Ok(()),
+        _ => Err(importer::NOT_CLEANED_REASON),
+    }
+}
+
+/// Plans `object.open`: only a received file whose private copy checks out
+/// as a video is handed over, as its hashed link.
+fn open(object: ObjectId, known: &impl Known) -> Plan {
+    if !matches!(known.media(&object), Some(MediaRef::Listed { .. }))
+        || !matches!(known.transfer_state(&object), Some(TransferState::Complete))
+    {
+        return refuse(key::NO_DIRECTION);
+    }
+    let Some(private) = known.media_file(&object) else { return refuse(key::NO_DIRECTION) };
+    match importer::received::hand_over(private, object.as_str()) {
+        Ok(path) => Plan::Media(Job::Open { object, path }),
+        Err(_) => refuse(OPEN_REFUSED),
+    }
+}
+
+/// The refusal of an Open whose file is not a video this device hands over.
+pub const OPEN_REFUSED: &str = "backend.media.open_refused";
+
 /// Plans `object.get`, `object.save`, `object.transfer.pause`,
 /// `object.transfer.resume`, `object.transfer.cancel` and `object.open`.
 pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Plan {
@@ -278,12 +318,7 @@ pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Pla
     match method {
         methods::OBJECT_CANCEL => return Plan::Media(Job::Cancel { object }),
         methods::OBJECT_PAUSE => return Plan::Media(Job::Pause { object }),
-        methods::OBJECT_OPEN => {
-            return match known.media_file(&object) {
-                Some(path) => Plan::Media(Job::Open { object, path: path.to_path_buf() }),
-                None => refuse(key::NO_DIRECTION),
-            };
-        }
+        methods::OBJECT_OPEN => return open(object, known),
         _ => {}
     }
     if method == methods::OBJECT_RETRY
@@ -312,5 +347,114 @@ pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Pla
             }))
         }
         Some(MediaRef::Outgoing(_)) | None => refuse(key::NO_DIRECTION),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        media: HashMap<ObjectId, MediaRef>,
+        files: HashMap<ObjectId, PathBuf>,
+        states: HashMap<ObjectId, TransferState>,
+    }
+
+    impl Known for Fake {
+        fn context_kind(&self, _: &ContextId) -> Option<ContextKind> {
+            None
+        }
+        fn self_device(&self) -> Option<&str> {
+            None
+        }
+        fn daemon_grant_id(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn media(&self, object: &ObjectId) -> Option<&MediaRef> {
+            self.media.get(object)
+        }
+        fn media_file(&self, object: &ObjectId) -> Option<&Path> {
+            self.files.get(object).map(PathBuf::as_path)
+        }
+        fn transfer_state(&self, object: &ObjectId) -> Option<&TransferState> {
+            self.states.get(object)
+        }
+    }
+
+    fn folder(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("rf-plan-media-{tag}-{}", std::process::id()))
+            .join("acct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn known(object: &ObjectId, path: &Path, state: TransferState, listed: bool) -> Fake {
+        let mut fake = Fake::default();
+        let reference = if listed {
+            MediaRef::Listed { message_id: "d-1".to_owned(), index: 0, expires_at: None }
+        } else {
+            MediaRef::Outgoing(Box::new(SendJob {
+                message: "m".to_owned(),
+                context: ContextId::new("c"),
+                group: None,
+                items: Vec::new(),
+                caption: String::new(),
+                as_media: false,
+                operation: "op".to_owned(),
+            }))
+        };
+        fake.media.insert(object.clone(), reference);
+        fake.files.insert(object.clone(), path.to_path_buf());
+        fake.states.insert(object.clone(), state);
+        fake
+    }
+
+    fn open_plan(fake: &Fake, object: &ObjectId) -> Plan {
+        object_call(methods::OBJECT_OPEN, &serde_json::json!({ "object_id": object }), fake)
+    }
+
+    #[test]
+    fn open_hands_over_only_a_received_downloaded_video_by_its_content() {
+        let dir = folder("open");
+        let object = object_id("m-1", 0);
+        let copy = dir.join("m-1_0");
+        std::fs::write(&copy, importer::sample_video()).expect("write");
+        let fake = known(&object, &copy, TransferState::Complete, true);
+        match open_plan(&fake, &object) {
+            Plan::Media(Job::Open { path, .. }) => {
+                assert_ne!(path, copy, "never the private copy itself");
+                assert!(path.starts_with(dir.join("open")));
+                assert!(path.extension().is_some_and(|e| e == "mp4"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Whatever the sender called it, content that is not a video stays.
+        std::fs::write(&copy, b"#!/bin/sh\necho hi\n").expect("write");
+        assert!(matches!(open_plan(&fake, &object), Plan::Refuse { .. }));
+        // Not downloaded yet, or this device's own file.
+        std::fs::write(&copy, importer::sample_video()).expect("write");
+        let partial = known(&object, &copy, TransferState::Transferring { transferred: 1 }, true);
+        assert!(matches!(open_plan(&partial, &object), Plan::Refuse { .. }));
+        let own = known(&object, &copy, TransferState::Complete, false);
+        assert!(matches!(open_plan(&own, &object), Plan::Refuse { .. }));
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn an_album_takes_only_what_is_cleaned_on_the_way() {
+        let dir = folder("album");
+        let video = dir.join("a.mp4");
+        std::fs::write(&video, importer::camera_video()).expect("write");
+        let webm = dir.join("b.webm");
+        std::fs::write(&webm, [0x1A, 0x45, 0xDF, 0xA3, 0x9F]).expect("write");
+        assert_eq!(cleanable(&video, true), Ok(()));
+        assert_eq!(cleanable(&webm, true), Err(importer::NOT_CLEANED_REASON));
+        assert_eq!(cleanable(&webm, false), Err(importer::NOT_CLEANED_REASON));
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 }

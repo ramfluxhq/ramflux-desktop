@@ -33,6 +33,8 @@ pub struct Mp4Header {
     pub width: Option<u32>,
     /// The video track's height in pixels.
     pub height: Option<u32>,
+    /// Whether the movie has a video track.
+    pub video: bool,
 }
 
 /// Reads the header of the file at `path`.
@@ -137,11 +139,14 @@ fn parse_moov(moov: &[u8]) -> Mp4Header {
         match &child.kind {
             b"mvhd" => header.duration_ms = mvhd_duration(child.body),
             b"trak" if header.width.is_none() => {
-                if let Some((width, height)) = video_track(child.body, &mut budget, 1) {
+                let (video, size) = video_track(child.body, &mut budget, 1);
+                header.video |= video;
+                if let Some((width, height)) = size {
                     header.width = Some(width);
                     header.height = Some(height);
                 }
             }
+            b"trak" => header.video |= video_track(child.body, &mut budget, 1).0,
             _ => {}
         }
     }
@@ -175,10 +180,10 @@ fn mvhd_duration(body: &[u8]) -> Option<u64> {
     u64::try_from(millis).ok()
 }
 
-/// The size of a `trak` whose media handler is `vide`.
-fn video_track(trak: &[u8], budget: &mut usize, depth: usize) -> Option<(u32, u32)> {
+/// Whether a `trak`'s media handler is `vide`, and its size then.
+fn video_track(trak: &[u8], budget: &mut usize, depth: usize) -> (bool, Option<(u32, u32)>) {
     if depth > MAX_DEPTH {
-        return None;
+        return (false, None);
     }
     let mut size = None;
     let mut video = false;
@@ -189,20 +194,102 @@ fn video_track(trak: &[u8], budget: &mut usize, depth: usize) -> Option<(u32, u3
             _ => {}
         }
     }
-    size.filter(|(w, h)| video && *w > 0 && *h > 0)
+    (video, size.filter(|(w, h)| video && *w > 0 && *h > 0))
 }
 
-/// `tkhd`: width and height are 16.16 fixed point at the end of the box.
+/// The largest side declared (core refuses larger ones).
+pub const MAX_SIDE: u32 = 32_768;
+
+/// `tkhd`: width and height are 16.16 fixed point at the end of the box,
+/// after the display matrix; a matrix that turns the picture a quarter
+/// (a portrait phone video) swaps them. A side over [`MAX_SIDE`] is no size.
 fn tkhd_size(body: &[u8]) -> Option<(u32, u32)> {
     let version = *body.first()?;
-    let at = if version == 1 { 88 } else { 76 };
-    Some((be32(body, at)? >> 16, be32(body, at + 4)? >> 16))
+    let (matrix, at) = if version == 1 { (52, 88) } else { (40, 76) };
+    let (width, height) = (be32(body, at)? >> 16, be32(body, at + 4)? >> 16);
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return None;
+    }
+    let (a, b) = (be32(body, matrix)?, be32(body, matrix + 4)?);
+    let (c, d) = (be32(body, matrix + 12)?, be32(body, matrix + 16)?);
+    let quarter = a == 0 && d == 0 && b != 0 && c != 0;
+    Some(if quarter { (height, width) } else { (width, height) })
+}
+
+/// What a downloaded file's content is, when it is a playable video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Playable {
+    /// ISO base media (MP4, M4V, 3GP).
+    Mp4,
+    /// QuickTime.
+    QuickTime,
+}
+
+impl Playable {
+    /// The file name extension the content calls for.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::QuickTime => "mov",
+        }
+    }
+}
+
+/// Brands of a playable video (major or compatible).
+const VIDEO_BRANDS: [&[u8; 4]; 15] = [
+    b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V ",
+    b"qt  ", b"3gp4", b"3gp5", b"3gp6", b"M4VH",
+];
+/// Brands of a still picture or an audio file in the same box layout.
+const NOT_VIDEO_BRANDS: [&[u8; 4]; 8] =
+    [b"heic", b"heix", b"mif1", b"msf1", b"avif", b"avis", b"M4A ", b"M4B "];
+
+/// Whether the file at `path` is, by its content alone, a video a player
+/// can take: an `ftyp` first with a video brand and no still-picture or
+/// audio-book brand, then a movie box (within the reader's bounds) with at
+/// least one video track. The name and the declared type play no part.
+pub fn playable(path: &Path) -> Option<Playable> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let mut head = [0_u8; 8];
+    file.read_exact(&mut head).ok()?;
+    if &head[4..8] != b"ftyp" {
+        return None;
+    }
+    let size = u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]]));
+    if !(16..=4_096).contains(&size) || size > length {
+        return None;
+    }
+    let mut brands = vec![0_u8; usize::try_from(size - 8).ok()?];
+    file.read_exact(&mut brands).ok()?;
+    // Major brand, minor version, then compatible brands.
+    let listed: Vec<&[u8]> = std::iter::once(&brands[..4])
+        .chain(brands[8..].as_chunks::<4>().0.iter().map(<[u8; 4]>::as_slice))
+        .collect();
+    if listed.iter().any(|brand| NOT_VIDEO_BRANDS.iter().any(|b| b.as_slice() == *brand)) {
+        return None;
+    }
+    if !listed.iter().any(|brand| VIDEO_BRANDS.iter().any(|b| b.as_slice() == *brand)) {
+        return None;
+    }
+    let header = read_from(&mut file, length).ok()?;
+    header.video.then_some(if &brands[..4] == b"qt  " {
+        Playable::QuickTime
+    } else {
+        Playable::Mp4
+    })
 }
 
 fn handler_is_video(mdia: &[u8], budget: &mut usize) -> bool {
     children(mdia, budget)
         .iter()
         .any(|child| &child.kind == b"hdlr" && child.body.get(8..12) == Some(b"vide".as_slice()))
+}
+
+/// Reads the header of a file held in memory (tests).
+#[cfg(test)]
+pub(crate) fn read_from_bytes(bytes: &[u8]) -> std::io::Result<Mp4Header> {
+    read_from(&mut std::io::Cursor::new(bytes), bytes.len() as u64)
 }
 
 #[cfg(test)]
@@ -258,7 +345,12 @@ pub(crate) mod tests {
         let header = read(&sample_mp4(30, 1_280, 720)).expect("header");
         assert_eq!(
             header,
-            Mp4Header { duration_ms: Some(30_000), width: Some(1_280), height: Some(720) }
+            Mp4Header {
+                duration_ms: Some(30_000),
+                width: Some(1_280),
+                height: Some(720),
+                video: true
+            }
         );
     }
 

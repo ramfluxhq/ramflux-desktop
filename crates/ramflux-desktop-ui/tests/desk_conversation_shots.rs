@@ -352,6 +352,9 @@ mod media {
                         saved_to: None,
                         preview: None,
                         mime: Some(item.mime.to_owned()),
+                        playable: item.direction == Direction::Inbound
+                            && item.mime.starts_with("video/")
+                            && item.local.is_some(),
                         local_path: item.local.map(|p| p.display().to_string()),
                     }),
                 ));
@@ -440,8 +443,8 @@ mod media {
                 })
                 .map_err(|e| e.to_string())?;
                 cx.run_until_parked();
-                let mut capture = |cx: &mut HeadlessAppContext,
-                                   name: &str|
+                let capture = |cx: &mut HeadlessAppContext,
+                               name: &str|
                  -> Result<(), Box<dyn Error>> {
                     cx.run_until_parked();
                     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
