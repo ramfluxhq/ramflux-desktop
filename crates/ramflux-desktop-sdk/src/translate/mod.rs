@@ -85,6 +85,8 @@ use crate::plan::Known;
 use crate::plan::fetch::{Fetch, Paged};
 use pages::{Pages, Paging};
 
+pub use app_lock::{app_lock_of, lock_report_of};
+
 /// The source's scope.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {

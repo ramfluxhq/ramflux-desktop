@@ -170,6 +170,26 @@ pub enum DomainEvent {
     },
     /// Source connectivity changed.
     SourceStatusChanged(SourceStatus),
+    /// The daemon's journal position a read-model page or change read was
+    /// answered at (its `snapshot_sequence`). The store keeps the first one
+    /// it sees: messages whose journal sequence is above it arrived after
+    /// this session's first snapshot.
+    JournalSnapshot {
+        /// The journal head.
+        sequence: u64,
+    },
+    /// The daemon announced a message it received from the network (its
+    /// `message.received` or `group.message.received` event): the only
+    /// thing that may raise a system notification. A row that reaches the
+    /// store by any other route (a page, a change read after an edit, a
+    /// reaction or a receipt) is never announced. Not stored.
+    MessageAnnounced {
+        /// The message moment the announcement names (the row may not be
+        /// in the store yet).
+        moment_id: MomentId,
+        /// The journal sequence of the announcement.
+        sequence: u64,
+    },
     /// Local settings of a context changed. `None` fields are unchanged.
     ContextSettingsChanged {
         /// Context.
@@ -224,6 +244,16 @@ pub enum DomainEvent {
         account_id: AccountId,
         /// The phase the answered report named.
         phase: crate::intent::AppLockPhase,
+    },
+    /// The bridge received a daemon report of an account's app lock (with
+    /// its [`DomainEvent::AppLockChanged`]): what it said and when. Kept
+    /// only while the source is connected; the show gate for notifications
+    /// reads it, the lock screen does not.
+    AppLockReported {
+        /// Account.
+        account_id: AccountId,
+        /// The report.
+        report: crate::model::LockReport,
     },
     /// Local node settings changed. Setting a default clears the previous one.
     NodeSettingsChanged {

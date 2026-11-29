@@ -15,6 +15,7 @@ pub fn scenario() -> Scenario {
         scenario.timeline.push((
             at,
             DomainEvent::MomentAdded(Box::new(Moment {
+                journal: None,
                 id: MomentId::new(id),
                 context_id: ContextId::new("c-lena"),
                 origin: ParticipantId::new(origin),

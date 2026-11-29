@@ -44,6 +44,7 @@ fn rows(events: Vec<DomainEvent>) -> Vec<MediaView> {
     let mut moments = events.into_iter().filter_map(|event| match event {
         DomainEvent::MomentAdded(moment) => Some(*moment),
         DomainEvent::MomentUpdated { kind: Some(kind), moment_id, .. } => Some(Moment {
+            journal: None,
             id: moment_id,
             context_id: ContextId::new("c-media"),
             origin: ramflux_desktop_core::ParticipantId::new("x"),

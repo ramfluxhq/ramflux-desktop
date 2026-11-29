@@ -434,6 +434,7 @@ fn selection_cache_is_viewport_bounded_and_append_touches_one_row(cx: &mut TestA
         scenario.timeline.push((
             if ix == HISTORY_SIZE { 2000 } else { 0 },
             DomainEvent::MomentAdded(Box::new(Moment {
+                journal: None,
                 id: MomentId::new(format!("bulk-{ix:05}")),
                 context_id: ContextId::new("bulk"),
                 origin: ParticipantId::new("p-lena"),

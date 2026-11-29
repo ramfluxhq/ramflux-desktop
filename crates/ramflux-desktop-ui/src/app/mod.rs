@@ -464,10 +464,14 @@ impl StoreHandle {
         self.live.is_some()
     }
 
-    /// Tells the rendered account's source which context the user looks at.
-    pub fn focus(&mut self, context: Option<&ContextId>) {
+    /// Tells the rendered account's source which context the user looks at;
+    /// what that conversation shows as a system notification is taken back.
+    pub fn focus(&mut self, context: Option<&ContextId>, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session_mut() {
             session.focus(context);
+        }
+        if let (Some(account), Some(context)) = (self.active.clone(), context) {
+            crate::notify::withdraw_conversation(&account, context, cx);
         }
     }
 
@@ -640,8 +644,14 @@ impl StoreHandle {
         let active = self.active.clone();
         let mut background = Vec::new();
         let mut foreground = None;
+        let mut arrivals = Vec::new();
         for (account, session) in &mut self.sessions {
             let applied = session.advance(ms);
+            let announced = &applied.changes.domain().announced;
+            if !announced.is_empty() {
+                let arrived = crate::notify::incoming::Arrivals { announced: announced.clone() };
+                arrivals.push((account.clone(), arrived));
+            }
             if Some(account) == active.as_ref() {
                 foreground = Some(applied);
             } else if !applied.changes.is_domain_empty() {
@@ -655,6 +665,12 @@ impl StoreHandle {
             cx.emit(StoreEvent::BackgroundChanged(account));
         }
         self.advance_live(ms, cx);
+        // Notifications are decided only now, once the daemon session's
+        // changes of this wake (app locks, accounts, the resume hold) are
+        // applied: a lock and a message arriving together never notify, and
+        // what a locked or closed account shows is taken back before the
+        // window renders the lock.
+        crate::notify::incoming::wake(self, &arrivals, cx);
         self.coordinate_cards(ms);
         self.drive_calls(cx);
         self.refresh_clocks(cx);
@@ -882,6 +898,9 @@ impl StoreHandle {
         for account in accounts {
             self.resume_hold.hold(account);
         }
+        // What a held account (with its lock on) shows goes at once, not at
+        // the next wake.
+        crate::notify::sweep_now(self, cx);
         self.emit_reset(cx);
     }
 
@@ -900,6 +919,11 @@ impl StoreHandle {
     /// Whether an account's app lock is still awaited after a resume.
     pub fn resume_held(&self) -> bool {
         !self.resume_hold.is_empty()
+    }
+
+    /// Whether `account`'s app lock is still awaited after a resume.
+    pub fn resume_holds(&self, account: &AccountId) -> bool {
+        self.resume_hold.holds(account)
     }
 
     /// Releases the resume hold of an account when the daemon answered its

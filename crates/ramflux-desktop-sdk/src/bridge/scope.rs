@@ -815,7 +815,7 @@ impl Task {
         let far =
             self.next_send_due().unwrap_or_else(|| Instant::now() + Duration::from_secs(3_600));
         let far = self.gate_retry_at.map_or(far, |at| far.min(at));
-        let far = self.app_lock_watch.next_due().map_or(far, |at| far.min(at));
+        let far = self.app_lock_watch.next_due(Instant::now()).map_or(far, |at| far.min(at));
         match self.link {
             Link::Lost => self.reconnect_at.min(far),
             Link::Live => {
@@ -842,7 +842,7 @@ impl Task {
         if !matches!(self.link, Link::Lost | Link::Locked) {
             self.retry_gate(now);
         }
-        let app_lock_due = self.app_lock_watch.take_due(now);
+        let app_lock_due = self.app_lock_watch.take_due(now, crate::clock::since_boot());
         match self.link {
             Link::Lost if now >= self.reconnect_at => self.snapshot(),
             Link::Live => {
@@ -1499,7 +1499,11 @@ impl Task {
             return self.emit(events);
         }
         if let (Fetch::AppLock(id), Ok(body)) = (fetch, &result) {
-            self.app_lock_watch.observe(id, body, Instant::now());
+            // What the read says, and when it came: the show gate for
+            // notifications trusts an open lock only while this vouches.
+            let report =
+                self.app_lock_watch.observe(id, body, Instant::now(), crate::clock::since_boot());
+            self.emit(vec![DomainEvent::AppLockReported { account_id: id.clone(), report }]);
         }
         // An account made by an older development build cannot be opened:
         // nothing is retried and nothing is written to it.

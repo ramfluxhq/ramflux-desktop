@@ -21,6 +21,8 @@
 //!   (local preference).
 //! - [`local_setup`]: source, socket, daemon program and data folder, the
 //!   local daemon, version and log locations (local preference).
+//! - [`notifications`]: how much a system notification shows (local
+//!   preference).
 //! - [`appearance`]: theme and language (local preference).
 
 pub(crate) mod account;
@@ -35,6 +37,7 @@ mod errors;
 pub mod integrations;
 pub mod local_setup;
 pub mod nodes;
+pub mod notifications;
 pub(crate) mod presentation;
 pub mod sync;
 
@@ -79,13 +82,15 @@ pub enum SettingsSection {
     Integrations,
     /// Diagnostics.
     Diagnostics,
+    /// Notifications.
+    Notifications,
     /// Appearance.
     Appearance,
 }
 
 impl SettingsSection {
     /// Every section in sidebar order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Account,
         Self::Backup,
         Self::Agents,
@@ -93,6 +98,7 @@ impl SettingsSection {
         Self::Nodes,
         Self::Integrations,
         Self::Diagnostics,
+        Self::Notifications,
         Self::Appearance,
     ];
 
@@ -106,6 +112,7 @@ impl SettingsSection {
             Self::Nodes => "nodes",
             Self::Integrations => "integrations",
             Self::Diagnostics => "diagnostics",
+            Self::Notifications => "notifications",
             Self::Appearance => "appearance",
         }
     }
@@ -407,6 +414,7 @@ impl Render for SettingsPage {
             SettingsSection::Nodes => nodes::page(context, cx),
             SettingsSection::Integrations => integrations::page(context, cx),
             SettingsSection::Diagnostics => diagnostics::page(context, &self.launch_inputs, cx),
+            SettingsSection::Notifications => notifications::page(cx),
             SettingsSection::Appearance => appearance::page(cx),
         };
         let root = context.root.read(cx);

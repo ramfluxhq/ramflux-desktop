@@ -277,3 +277,52 @@ fn settings_open_trap_focus_step_sections_and_close_back(cx: &mut TestAppContext
     assert!(!cx.update(|cx| shell.read(cx).is_settings_open()));
     assert!(composer_focused(cx, handle), "focus returns to where it was");
 }
+
+#[gpui_kit::test]
+fn notification_levels_are_one_radio_group_moved_by_arrow_keys(cx: &mut TestAppContext) {
+    use ramflux_desktop_sdk::local::{NotificationStore, PreviewLevel};
+    use ramflux_desktop_ui::notify::{self, NoopNotifier, Notifications};
+
+    let (handle, shell) = open(cx, "s02_daily");
+    advance(cx, 3_000);
+    cx.update(|cx| {
+        cx.set_global(Notifications::new(Box::new(NoopNotifier), NotificationStore::in_memory()));
+    });
+    press(cx, handle, "secondary-,");
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Notifications, cx));
+    });
+    cx.run_until_parked();
+    let level = |cx: &mut TestAppContext| cx.update(|cx| notify::preview_level(cx));
+    assert_eq!(level(cx), PreviewLevel::Generic, "the generic level is the default");
+    let (role, checked, label, others) = in_window(cx, handle, |window, _| {
+        let row = window.find("notifications-level-generic");
+        let others = window.find("notifications-level-sender_only");
+        (row.role(), row.checked(), row.label().map(str::to_owned), others.checked())
+    });
+    assert_eq!(role, Some(gpui_kit::Role::RadioButton));
+    assert_eq!(checked, Some(true));
+    assert_eq!(others, Some(false));
+    let name = ramflux_desktop_ui::i18n::tr("settings.notifications.level.generic");
+    let expected = ramflux_desktop_ui::i18n::tr_args(
+        "settings.notifications.default_named",
+        &[("name", &name)],
+    );
+    assert_eq!(label.as_deref(), Some(expected.as_ref()), "the name says it is the default");
+    // One tab stop: the chosen row.
+    tab_to(cx, handle, None, "notifications-level-generic", 20);
+    press(cx, handle, "up");
+    assert_eq!(level(cx), PreviewLevel::SenderOnly);
+    assert!(focused(cx, handle, None, "notifications-level-sender_only"), "focus follows");
+    press(cx, handle, "left");
+    assert_eq!(level(cx), PreviewLevel::SenderAndText);
+    press(cx, handle, "up");
+    assert_eq!(level(cx), PreviewLevel::Generic, "wraps around");
+    press(cx, handle, "down");
+    assert_eq!(level(cx), PreviewLevel::SenderAndText);
+    assert!(focused(cx, handle, None, "notifications-level-sender_and_text"));
+    let checked = in_window(cx, handle, |window, _| {
+        window.find("notifications-level-sender_and_text").checked()
+    });
+    assert_eq!(checked, Some(true));
+}
