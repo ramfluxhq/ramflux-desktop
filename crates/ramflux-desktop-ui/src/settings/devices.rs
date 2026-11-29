@@ -134,7 +134,7 @@ pub(crate) fn page(
                     let renaming = renaming.clone();
                     let input = rename_input.clone();
                     let key = device.id.to_string();
-                    let label = device.label.clone();
+                    let label = plain_label(&device.label);
                     Button::new(domain_id("device-rename", &device.id))
                         .design_secondary(cx)
                         .design_label(tr("settings.devices.rename"))
@@ -322,15 +322,27 @@ pub(crate) fn page(
 /// A device's title: the name the account gave it, else "This device" or
 /// "Other device".
 fn device_title(device: &Device) -> SharedString {
-    if device.label.is_empty() {
+    let label = plain_label(&device.label);
+    if label.is_empty() {
         tr(if device.this_device {
             "settings.devices.this_device"
         } else {
             "settings.devices.other_device"
         })
     } else {
-        SharedString::from(device.label.clone())
+        // A name another device of the account set: it never reorders the
+        // text around it.
+        SharedString::from(crate::i18n::bidi::isolate(&label))
     }
+}
+
+/// A device name as it is shown and edited: without directional controls
+/// and without line or paragraph separators (a name is one line).
+fn plain_label(label: &str) -> String {
+    crate::i18n::bidi::strip_controls(label)
+        .chars()
+        .filter(|c| !matches!(c, '\u{2028}' | '\u{2029}'))
+        .collect()
 }
 
 /// The platform's name for a platform the device declared (`None` for one
