@@ -373,7 +373,10 @@ fn prepared_pair(tag: &str) -> Option<Pair> {
         let mut open: Vec<String> = listed["accounts"]
             .as_array()
             .map(|rows| {
-                rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+                rows.iter()
+                    .filter(|row| row["locked"] == false)
+                    .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                    .collect()
             })
             .unwrap_or_default();
         let listed_people = listed["account_details"]
@@ -494,6 +497,14 @@ fn type_code(
 /// session-locked (as `rf account lock` does) and first by id. "Lock now"
 /// on A: the cover is bound to A before and after the account list is
 /// refreshed, and the code typed on it opens A.
+///
+/// Known failure at "B locked" on core 089f1165: B's app lock is off, and the
+/// daemon tells no other connection when `account.lock` closes such an
+/// account (no `account.app_lock.changed`, no other event; only B's own
+/// journal gets an `account.state` entry, and the window streams the
+/// presented account's journal only). The window has no signal to list the
+/// accounts again. Requested from core (UX-FIX-01-CLOSE desktop round 2);
+/// the desktop adds no polling for it.
 #[gpui_kit::test]
 #[ignore = "needs a real rf daemon and a prepared two-account root: RAMFLUX_LIVE_DAEMON=1 RAMFLUX_RF_BIN=... RAMFLUX_LIVE_APP_LOCK_TEMPLATE=... RAMFLUX_LIVE_APP_LOCK_CODE=..."]
 fn the_cover_stays_bound_to_the_presented_account_beside_a_session_locked_one(
@@ -641,6 +652,12 @@ fn a_background_timeout_of_another_account_leaves_the_presented_one_usable(
 /// Check 4 (R4-M1): a wrong code on B's lock page opened from the switcher,
 /// Back, then A (presented) times out and B is opened from a terminal
 /// (`rf account unlock`). The window stays on A's cover.
+///
+/// Known failure at "B locked" on core 089f1165, for the reason given on
+/// the first check: the daemon tells no other connection when `account.lock`
+/// closes an account whose app lock is off. The later wait for "B open in
+/// the window's store" after `rf account unlock` depends on the same missing
+/// notice (an unlock of such an account is not announced either).
 #[gpui_kit::test]
 #[ignore = "needs a real rf daemon and a prepared two-account root: RAMFLUX_LIVE_DAEMON=1 RAMFLUX_RF_BIN=... RAMFLUX_LIVE_APP_LOCK_TEMPLATE=... RAMFLUX_LIVE_APP_LOCK_CODE=..."]
 fn a_stale_unlock_preference_never_moves_the_window_off_a_held_presented_account(
