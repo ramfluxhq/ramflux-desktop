@@ -275,7 +275,7 @@ mod shots {
     fn set_account(state: &sdk_fake::Shared, lock_state: &str) {
         let open = lock_state == "unlocked";
         state.lock().expect("state").accounts = Some(serde_json::json!({
-            "accounts": if open { vec!["acct-main"] } else { vec![] },
+            "accounts": [{ "id": "acct-main", "display_name": "Personal", "locked": !open }],
             "account_details": [{ "id": "acct-main", "label": "Personal", "kind": "human",
                                   "state": lock_state }],
         }));
@@ -378,7 +378,10 @@ mod shots {
         assert!(run.window(|w, _| w.try_find("entry-session-failed").is_some()), "back");
         // Two accounts listed: "Back to accounts" next to "Try again".
         state.lock().expect("state").accounts = Some(serde_json::json!({
-            "accounts": ["acct-main"],
+            "accounts": [
+                { "id": "acct-main", "display_name": "Personal", "locked": false },
+                { "id": "acct-work", "display_name": "Work", "locked": true },
+            ],
             "account_details": [
                 { "id": "acct-main", "label": "Personal", "kind": "human", "state": "unlocked" },
                 { "id": "acct-work", "label": "Work", "kind": "human", "state": "locked" },

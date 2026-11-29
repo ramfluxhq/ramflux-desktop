@@ -211,12 +211,18 @@ impl Translator {
         self.nodes.values().find(|n| n.is_default).map(|n| n.id.as_str())
     }
 
-    /// `account.list`: open accounts in `accounts`, and every indexed
-    /// account (locked ones too) in `account_details` with its declared
-    /// label and kind.
+    /// `account.list`: one picker row `{id, display_name, locked}` per
+    /// account in `accounts` (locked ones too; a row the app lock holds is
+    /// redacted to `{id, locked: true}`), and every account in
+    /// `account_details` with its state, declared label and kind. An account
+    /// is open only when its row says `locked: false`.
     pub(super) fn account_list(&mut self, value: &Value) -> Translated {
-        let open: Vec<AccountId> =
-            list(value, "accounts").iter().filter_map(Value::as_str).map(AccountId::new).collect();
+        let open: Vec<AccountId> = list(value, "accounts")
+            .iter()
+            .filter(|row| row["locked"].as_bool() == Some(false))
+            .filter_map(|row| field(row, "id"))
+            .map(AccountId::new)
+            .collect();
         let mut out = Translated::default();
         let locked_elsewhere: Vec<AccountId> = self
             .accounts
@@ -316,5 +322,71 @@ impl Translator {
                 detail: relay_status.to_owned(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::translate::Scope;
+    use serde_json::json;
+
+    /// `account.list` as core answers it: a picker row per account (the app
+    /// lock's redacted row too) and the detail rows.
+    fn listing(main_open: bool) -> Value {
+        let main = if main_open { "unlocked" } else { "locked" };
+        json!({
+            "active_account_id": if main_open { json!("acct-main") } else { Value::Null },
+            "accounts": [
+                {"id": "acct-held", "locked": true},
+                {"id": "acct-main", "display_name": "Main", "locked": !main_open},
+                {"id": "acct-work", "display_name": "Work", "locked": true},
+            ],
+            "account_details": [
+                {"id": "acct-held", "state": "locked", "locked": true},
+                {"id": "acct-main", "label": "Main", "display_name": "Main", "kind": "human",
+                 "state": main, "locked": !main_open},
+                {"id": "acct-work", "label": "Work", "display_name": "Work", "kind": "human",
+                 "state": "locked", "locked": true},
+            ],
+        })
+    }
+
+    fn updates(out: &Translated) -> Vec<(String, LockState)> {
+        out.events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::AccountUpdated(a) => Some((a.id.to_string(), a.lock_state)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_account_list_reads_open_accounts_from_the_picker_rows() {
+        let mut t = Translator::new(Scope::Daemon, "test.sock");
+        let first = t.fetched(&Fetch::AccountList, &listing(true), Timestamp(1));
+        assert_eq!(
+            updates(&first),
+            vec![
+                ("acct-held".to_owned(), LockState::Locked),
+                ("acct-main".to_owned(), LockState::Unlocked),
+                ("acct-work".to_owned(), LockState::Locked),
+            ]
+        );
+        // Only the open account's status is read; the locked ones answer
+        // "account not open".
+        let status: Vec<&Fetch> =
+            first.follow.iter().filter(|f| matches!(f, Fetch::AccountStatus(_))).collect();
+        assert_eq!(status, vec![&Fetch::AccountStatus(AccountId::new("acct-main"))]);
+
+        // The same listing again changes nothing: an open account is never
+        // reported locked and then unlocked on a refresh.
+        let again = t.fetched(&Fetch::AccountList, &listing(true), Timestamp(2));
+        assert_eq!(updates(&again), Vec::new());
+
+        // Locked by another client: the next listing locks it.
+        let locked = t.fetched(&Fetch::AccountList, &listing(false), Timestamp(3));
+        assert_eq!(updates(&locked), vec![("acct-main".to_owned(), LockState::Locked)]);
     }
 }

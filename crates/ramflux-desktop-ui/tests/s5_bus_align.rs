@@ -83,12 +83,12 @@ fn fixture_with_media(
                 Reply::Error("ValidationFailed", "media-latch".into())
             }
             "account.list" if background => Reply::Ok(
-                json!({"accounts":["acct-main","background"],"account_details":[{"id":"acct-main","state":"unlocked","networking":"live"},{"id":"background","state":"unlocked","networking":"live"}]}),
+                json!({"accounts":[{"id":"acct-main","display_name":"","locked":false},{"id":"background","display_name":"","locked":false}],"account_details":[{"id":"acct-main","state":"unlocked","networking":"live"},{"id":"background","state":"unlocked","networking":"live"}]}),
             ),
-            "account.list" => {
-                Reply::Ok(json!({"accounts":if unlocked {vec!["acct-main"]} else {vec![]},
-                "account_details":[{"id":"acct-main","label":"Work","state":if unlocked {"unlocked"} else {"locked"},"networking":"networking_pending","authority_blocked":authority_blocked}]}))
-            }
+            "account.list" => Reply::Ok(
+                json!({"accounts":[{"id":"acct-main","display_name":"Work","locked":!unlocked}],
+                "account_details":[{"id":"acct-main","label":"Work","state":if unlocked {"unlocked"} else {"locked"},"networking":"networking_pending","authority_blocked":authority_blocked}]}),
+            ),
             "account.unlock" => {
                 opened.store(true, Ordering::SeqCst);
                 Reply::Ok(

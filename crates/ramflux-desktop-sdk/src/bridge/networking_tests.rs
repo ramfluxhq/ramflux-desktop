@@ -129,7 +129,7 @@ async fn delayed_status_cannot_overwrite_newer_networking_event() {
     // Both account-list custody and lifecycle answers preserve the resident half.
     let translated = task.translator.fetched(
         &Fetch::AccountList,
-        &json!({"accounts":["acct-main"],
+        &json!({"accounts":[{"id":"acct-main","display_name":"","locked":false}],
         "account_details":[{"id":"acct-main", "state":"unlocked", "networking":"live"}]}),
         now(),
     );
@@ -274,7 +274,7 @@ async fn daemon_list_and_lifecycle_merge_preserves_account_session() {
         drain_store(&delivered, &mut store, &mut seq);
         let mut daemon = crate::translate::Translator::new(Scope::Daemon, "test.sock");
         let updates = daemon.fetched(&Fetch::AccountList,
-            &json!({"accounts":["acct-main"], "account_details":[{"id":"acct-main", "state":"unlocked", "networking":"live"}]}), now());
+            &json!({"accounts":[{"id":"acct-main","display_name":"","locked":false}], "account_details":[{"id":"acct-main", "state":"unlocked", "networking":"live"}]}), now());
         task.emit(updates.events);
         drain_store(&delivered, &mut store, &mut seq);
         let expected = if state == "live" { Networking::Live } else { Networking::Pending };

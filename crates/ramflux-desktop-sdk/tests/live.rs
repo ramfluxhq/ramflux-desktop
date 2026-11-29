@@ -90,7 +90,7 @@ fn the_daemon_scope_lists_accounts_and_probes_nodes() {
     let path = socket_path("entry");
     let fake = FakeBus::start(&path, |method, _, _| match method {
         "account.list" => Reply::Ok(json!({
-            "accounts": ["acct-new"], "active_account_id": "acct-new",
+            "accounts": [{ "id": "acct-new", "display_name": "Personal", "locked": false }], "active_account_id": "acct-new",
             "account_details": [{ "id": "acct-new", "label": "Personal", "kind": "human",
                 "principal_id": "principal-new", "state": "unlocked" }],
         })),

@@ -581,7 +581,7 @@ impl Restoring {
                 rows.iter().any(|row| row["id"] == ACCOUNT && row["state"] == "locked")
             });
         self.state.lock().expect("state").accounts = Some(serde_json::json!({
-            "accounts": if open { vec![ACCOUNT] } else { vec![] },
+            "accounts": [{ "id": ACCOUNT, "display_name": label, "locked": !open }],
             "account_details": [{ "id": ACCOUNT, "label": label, "kind": "human",
                                   "state": state }],
         }));
