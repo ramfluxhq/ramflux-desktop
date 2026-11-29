@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! What raises a notification: a message the daemon announced as received
-//! from the network, in a direct or group conversation, while the window is
-//! not the active one; and what takes notifications back.
+//! What offers a notification: a message the daemon announced as received
+//! from the network, in a direct or group conversation; and the store wake
+//! that takes notifications back.
 //!
 //! [`notices`] is the decision, pure and unit-tested; [`wake`] runs it once
 //! per wake of the store handle, after every session of that wake (the
@@ -28,31 +28,36 @@
 //!   when its row is in the store, so the banner can carry what the preview
 //!   level allows. The set is dropped when the account locks, signs out or
 //!   is removed, and when the window switches accounts.
-//! - Only a message written by someone else, not deleted, in a direct or
-//!   group conversation that is not muted.
-//! - Nothing at all for an account whose app lock is engaged, whose lock
-//!   state is not known yet, or whose content waits for the daemon after
-//!   the window came back ([`may_show`]); and nothing while the window is
-//!   the active one, or without a live daemon. A message decided while
-//!   nothing may be shown is never shown later.
+//! - Only a message written by someone else (never guessed while the
+//!   account's own participant is unknown), not deleted, not from a blocked
+//!   contact, in a direct or group conversation that is not muted
+//!   ([`describe`]). The [`super::gate`] asks [`describe`] again at the
+//!   moment of showing, so a deletion, mute or block that comes while a
+//!   notification is held back is honoured.
+//! - Whether anything appears at all is the [`super::gate`]'s decision at
+//!   the moment of showing ([`super::gate::allows`]). This module also asks
+//!   it when deciding, so a message decided while nothing may be shown is
+//!   never shown later.
 //! - One notice per conversation per wake (the newest), at most
 //!   [`MAX_PER_BATCH`] conversations; the [`super::Ledger`] adds the
 //!   cool-down and the caps.
 //!
-//! A notice carries the message text (from the store's body cache) only so
-//! [`super::compose`] can show it when the device's preview level allows;
-//! nothing here logs it.
+//! The offer is a [`Candidate`]: which message, never its text. The text
+//! (from the store's body cache) is read by [`describe`] when the gate
+//! composes the notification, so [`super::compose`] can show it when the
+//! device's preview level allows; nothing here logs it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, BorrowAppContext as _};
 use ramflux_desktop_core::{
-    AccountId, AppLockState, ContextKind, MessagePayload, MomentId, MomentKind, ParticipantKind,
+    AccountId, ContactLink, ContextKind, MessagePayload, MomentId, MomentKind, ParticipantKind,
     Store, selectors,
 };
 
-use super::{Notice, NoticeKind, Notifications};
+use super::gate::{self, HandleView, ShowView};
+use super::{Candidate, Notice, NoticeKind, Notifications};
 use crate::app::StoreHandle;
 
 /// The most conversations that raise a notice for one wake.
@@ -143,6 +148,12 @@ impl Seen {
     pub fn baseline(&self) -> Option<u64> {
         self.baseline
     }
+
+    /// Holds an announcement as [`notices`] would (tests).
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self, id: &MomentId, sequence: u64, now: Instant) {
+        self.hold(id, sequence, now);
+    }
 }
 
 /// What this process has seen, per account, for its whole lifetime (a
@@ -186,26 +197,38 @@ impl Freshness {
     }
 }
 
-/// Whether `account` may show anything now: its app lock is known and open
-/// in the daemon's store (`entry`) and not engaged in its own store (`own`),
-/// and its content does not wait for the daemon after the window came back.
-pub fn may_show(entry: &Store, own: &Store, account: &AccountId, resume_held: bool) -> bool {
-    !resume_held
-        && entry.app_lock(account).is_some_and(|lock| lock.state == AppLockState::Unlocked)
-        && !entry.app_locked(account)
-        && !own.app_locked(account)
-}
-
-/// Whether what `account` shows must be taken back: its app lock engaged,
-/// or it has no open session any more (locked, signed out or removed).
-pub fn closed(entry: &Store, own: Option<&Store>, account: &AccountId) -> bool {
-    match own {
-        None => true,
-        Some(own) => entry.app_locked(account) || own.app_locked(account),
+/// What message `moment` of `store` is about, read now, when it may notify
+/// at all: it is a message, not deleted, written by someone else (an
+/// unknown own participant refuses), not by a blocked contact, in a direct
+/// or group conversation that is not muted.
+pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
+    let row = store.moment(moment)?;
+    let MomentKind::Message(MessagePayload { tombstone: false, .. }) = &row.kind else {
+        return None;
+    };
+    let me = selectors::self_participant(store)?;
+    if row.origin == me {
+        return None;
     }
+    let context = store.context(&row.context_id)?;
+    if context.muted || !matches!(context.kind, ContextKind::Direct | ContextKind::Group) {
+        return None;
+    }
+    let participant = store.participant(&row.origin);
+    if participant.is_some_and(|p| p.link_state() == ContactLink::Blocked) {
+        return None;
+    }
+    Some(Notice {
+        kind: NoticeKind::Message,
+        conversation: Some(row.context_id.clone()),
+        sender: participant.map(|p| p.display.clone()),
+        agent: participant.is_some_and(|p| p.kind == ParticipantKind::Agent),
+        group: (context.kind == ContextKind::Group).then(|| context.title.clone()),
+        text: store.body(moment).map(str::to_owned),
+    })
 }
 
-/// The notices the announcements in `arrived` call for, at most one per
+/// The candidates the announcements in `arrived` call for, at most one per
 /// conversation (the newest by announced sequence), oldest first.
 ///
 /// An announcement above the baseline whose row is not in `store` yet waits
@@ -215,15 +238,16 @@ pub fn closed(entry: &Store, own: Option<&Store>, account: &AccountId) -> bool {
 /// or below it, are history.
 ///
 /// `store` is the account's own store; `show` is whether the account may
-/// show anything now ([`may_show`], and the window not the active one);
-/// `now` ages the waiting announcements.
+/// show anything now ([`gate::allows`], and the window not the active one);
+/// `now` ages the waiting announcements. Only messages [`describe`] accepts
+/// are offered; the gate asks again when one is due.
 pub fn notices(
     store: &Store,
     seen: &mut Seen,
     show: bool,
     arrived: &Arrivals,
     now: Instant,
-) -> Vec<Notice> {
+) -> Vec<Candidate> {
     if seen.baseline.is_none() {
         seen.baseline = store.journal_snapshot();
     }
@@ -245,25 +269,14 @@ pub fn notices(
         seen.pending.remove(id);
         seen.decide(id);
     }
-    // Without the account's own participant a message cannot be told from
-    // one this account wrote: it is never guessed.
-    let (true, Some(me)) = (show, selectors::self_participant(store)) else {
+    if !show {
         return Vec::new();
-    };
+    }
     let mut newest: BTreeMap<_, (u64, MomentId)> = BTreeMap::new();
     for (id, sequence) in ready {
-        let Some(moment) = store.moment(&id) else { continue };
-        let MomentKind::Message(MessagePayload { tombstone: false, .. }) = &moment.kind else {
-            continue;
-        };
-        if moment.origin == me {
-            continue;
-        }
-        let Some(context) = store.context(&moment.context_id) else { continue };
-        if context.muted || !matches!(context.kind, ContextKind::Direct | ContextKind::Group) {
-            continue;
-        }
-        let entry = newest.entry(moment.context_id.clone()).or_insert((sequence, id.clone()));
+        let Some(notice) = describe(store, &id) else { continue };
+        let Some(context_id) = notice.conversation else { continue };
+        let entry = newest.entry(context_id).or_insert((sequence, id.clone()));
         if (sequence, &id) > (entry.0, &entry.1) {
             *entry = (sequence, id);
         }
@@ -273,73 +286,67 @@ pub fn notices(
     picked
         .into_iter()
         .take(MAX_PER_BATCH)
-        .filter_map(|(context_id, (_, id))| {
-            let moment = store.moment(&id)?;
-            let context = store.context(&context_id)?;
-            let participant = store.participant(&moment.origin);
-            Some(Notice {
-                kind: NoticeKind::Message,
-                conversation: Some(context_id),
-                sender: participant.map(|p| p.display.clone()),
-                agent: participant.is_some_and(|p| p.kind == ParticipantKind::Agent),
-                group: (context.kind == ContextKind::Group).then(|| context.title.clone()),
-                text: store.body(&id).map(str::to_owned),
-            })
+        .map(|(conversation, (_, moment))| Candidate {
+            kind: NoticeKind::Message,
+            conversation,
+            moment,
         })
         .collect()
 }
 
 /// Runs after every session of one wake applied its changes: takes back
-/// what closed accounts and read conversations show, drops what closed
-/// accounts (or an account switch) left waiting, and offers the notices the
-/// announcements call for. `arrivals` are what each account's session
-/// brought in this wake. Does nothing before [`super::install`].
+/// everything of every account the gate does not allow any more and what
+/// read conversations show, and offers the candidates the announcements
+/// call for. `arrivals` are what each account's session brought in this
+/// wake. Does nothing before [`super::install`].
 pub fn wake(handle: &StoreHandle, arrivals: &[(AccountId, Arrivals)], cx: &mut App) {
     if !cx.has_global::<Notifications>() {
         return;
     }
-    let entry = handle.entry_store();
-    let quiet = !handle.is_live() || cx.active_window().is_some();
+    let view = HandleView::new(handle, cx.active_window().is_some());
     let now = cx.background_executor().now();
-    let mut offers = Vec::new();
-    cx.update_global::<Notifications, _>(|service, _| {
-        service.fresh.rendered(handle.active_account());
-        for account in service.ledger.accounts() {
-            let own = handle.account_store(&account);
-            let commands = if closed(entry, own, &account) {
-                service.ledger.withdraw_account(&account)
-            } else {
-                own.map(|own| service.ledger.reconcile_reads(&account, own)).unwrap_or_default()
-            };
-            service.run(commands);
-        }
-        for account in service.fresh.waiting() {
-            if closed(entry, handle.account_store(&account), &account) {
-                service.fresh.of(&account).drop_pending();
-            }
-        }
-        // Accounts with something announced now or still waiting.
-        let mut due: BTreeMap<AccountId, Arrivals> = service
-            .fresh
-            .waiting()
-            .into_iter()
-            .map(|account| (account, Arrivals::default()))
-            .collect();
-        for (account, arrived) in arrivals {
-            due.entry(account.clone()).or_default().announced.extend(arrived.announced.clone());
-        }
-        for (account, arrived) in &due {
-            let Some(own) = handle.account_store(account) else { continue };
-            let show = !quiet && may_show(entry, own, account, handle.resume_holds(account));
-            let found = notices(own, service.fresh.of(account), show, arrived, now);
-            if !found.is_empty() {
-                offers.push((account.clone(), found));
-            }
-        }
+    let offers = cx.update_global::<Notifications, _>(|service, _| {
+        decide(service, &view, handle.active_account(), arrivals, now)
     });
     for (account, found) in offers {
-        super::offer(&account, found, cx);
+        super::offer(&account, found, &view, cx);
     }
+}
+
+/// [`wake`] against `view`, with `rendered` the account the window renders:
+/// what to offer, per account.
+pub(crate) fn decide(
+    service: &mut Notifications,
+    view: &dyn ShowView,
+    rendered: Option<&AccountId>,
+    arrivals: &[(AccountId, Arrivals)],
+    now: Instant,
+) -> Vec<(AccountId, Vec<Candidate>)> {
+    service.fresh.rendered(rendered);
+    super::sweep(service, view);
+    // What is left belongs to accounts the gate allows.
+    for account in service.ledger.accounts() {
+        if let Some(own) = view.own(&account) {
+            let commands = service.ledger.reconcile_reads(&account, own);
+            service.run(commands);
+        }
+    }
+    // Accounts with something announced now or still waiting.
+    let mut due: BTreeMap<AccountId, Arrivals> =
+        service.fresh.waiting().into_iter().map(|account| (account, Arrivals::default())).collect();
+    for (account, arrived) in arrivals {
+        due.entry(account.clone()).or_default().announced.extend(arrived.announced.clone());
+    }
+    let mut offers = Vec::new();
+    for (account, arrived) in &due {
+        let Some(own) = view.own(account) else { continue };
+        let show = !view.window_active() && gate::allows(view, account);
+        let found = notices(own, service.fresh.of(account), show, arrived, now);
+        if !found.is_empty() {
+            offers.push((account.clone(), found));
+        }
+    }
+    offers
 }
 
 #[cfg(test)]
@@ -526,10 +533,13 @@ mod tests {
         let got = notices(&f.store, &mut seen, true, &announced(&[(&id, SNAPSHOT + 1)]), now);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].kind, NoticeKind::Message);
-        assert_eq!(got[0].conversation, Some(ContextId::new("direct")));
-        assert_eq!(got[0].sender.as_deref(), Some("Mira Okafor"));
-        assert_eq!(got[0].group, None);
-        assert!(!got[0].agent);
+        assert_eq!(got[0].conversation, ContextId::new("direct"));
+        assert_eq!(got[0].moment, id);
+        let notice = describe(&f.store, &got[0].moment).expect("described");
+        assert_eq!(notice.conversation, Some(ContextId::new("direct")));
+        assert_eq!(notice.sender.as_deref(), Some("Mira Okafor"));
+        assert_eq!(notice.group, None);
+        assert!(!notice.agent);
         // Decided once: the same announcement again (a replay) stays silent.
         assert!(
             notices(&f.store, &mut seen, true, &announced(&[(&id, SNAPSHOT + 1)]), now).is_empty()
@@ -537,8 +547,9 @@ mod tests {
         let group = f.message("m2", "group", "aide", Some(SNAPSHOT + 2));
         let got = notices(&f.store, &mut seen, true, &announced(&[(&group, SNAPSHOT + 2)]), now);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].group.as_deref(), Some("group title"));
-        assert!(got[0].agent, "an agent sender is marked");
+        let notice = describe(&f.store, &got[0].moment).expect("described");
+        assert_eq!(notice.group.as_deref(), Some("group title"));
+        assert!(notice.agent, "an agent sender is marked");
     }
 
     #[test]
@@ -645,8 +656,9 @@ mod tests {
         ]);
         let got = notices(&f.store, &mut seen, true, &arrived, now);
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].conversation, Some(ContextId::new("group")), "oldest first");
-        assert_eq!(got[1].conversation, Some(ContextId::new("direct")));
+        assert_eq!(got[0].conversation, ContextId::new("group"), "oldest first");
+        assert_eq!(got[1].conversation, ContextId::new("direct"));
+        assert_eq!(got[1].moment, b, "the newest announced");
     }
 
     #[test]
@@ -666,8 +678,9 @@ mod tests {
     fn the_default_level_hides_what_was_written_and_the_text_level_shows_it() {
         let (mut f, mut seen, now) = started();
         let id = f.message("m1", "direct", "mira", Some(SNAPSHOT + 1));
-        let notice =
+        let candidate =
             notices(&f.store, &mut seen, true, &announced(&[(&id, SNAPSHOT + 1)]), now).remove(0);
+        let notice = describe(&f.store, &candidate.moment).expect("described");
         assert_eq!(notice.text.as_deref(), Some(SECRET), "the body comes from the body cache");
         let generic = compose(&notice, PreviewLevel::default());
         assert!(!generic.summary.contains("4417") && !generic.body.contains("4417"));
@@ -691,7 +704,8 @@ mod tests {
         f.message("m1", "direct", "mira", Some(SNAPSHOT + 1));
         let got = notices(&f.store, &mut seen, true, &quiet(), now + Duration::from_secs(1));
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].text.as_deref(), Some(SECRET));
+        let notice = describe(&f.store, &got[0].moment).expect("described");
+        assert_eq!(notice.text.as_deref(), Some(SECRET));
         assert_eq!(seen.pending_len(), 0);
         // A row that comes too late is dropped, never shown.
         let slow = MomentId::new("slow");
@@ -742,28 +756,39 @@ mod tests {
 
     #[test]
     fn a_lock_and_a_message_in_the_same_wake_never_notify() {
+        use crate::notify::gate::testing::FixedView;
+
         let (mut f, mut seen, now) = started();
         let account = account();
+        let view = |entry: Store, own: &Store, held: bool| FixedView {
+            entry,
+            own: [(account.clone(), own.clone())].into(),
+            live: true,
+            active: false,
+            held: if held { [account.clone()].into() } else { Default::default() },
+        };
         // The daemon's store after this wake applied the lock: engaged.
-        let entry = Fixture::entry(Some("locked"));
+        let locked = view(Fixture::entry(Some("locked")), &f.store, false);
         let id = f.message("m1", "direct", "mira", Some(SNAPSHOT + 1));
-        let show = may_show(&entry, &f.store, &account, false);
-        assert!(!show);
+        let show = gate::allows(&locked, &account);
+        assert!(!show, "and what was shown is taken back");
         assert!(
             notices(&f.store, &mut seen, show, &announced(&[(&id, SNAPSHOT + 1)]), now).is_empty()
         );
-        assert!(closed(&entry, Some(&f.store), &account), "and what was shown is taken back");
-        // Unknown lock state, a resume hold, an engaged lock in the
-        // account's own store: silent too.
-        assert!(!may_show(&Fixture::entry(None), &f.store, &account, false));
-        let open = Fixture::entry(Some("unlocked"));
-        assert!(may_show(&open, &f.store, &account, false));
-        assert!(!may_show(&open, &f.store, &account, true));
-        assert!(!closed(&open, Some(&f.store), &account));
+        // Unknown lock state, a resume hold (the lock is on), an engaged
+        // lock in the account's own store, no daemon, no session: silent
+        // and taken back too.
+        assert!(!gate::allows(&view(Fixture::entry(None), &f.store, false), &account));
+        assert!(gate::allows(&view(Fixture::entry(Some("unlocked")), &f.store, false), &account));
+        assert!(!gate::allows(&view(Fixture::entry(Some("unlocked")), &f.store, true), &account));
+        let mut gone = view(Fixture::entry(Some("unlocked")), &f.store, false);
+        gone.live = false;
+        assert!(!gate::allows(&gone, &account));
+        gone.live = true;
+        gone.own.clear();
+        assert!(!gate::allows(&gone, &account), "a signed-out or removed account");
         f.apply(lock_event("locked"));
-        assert!(!may_show(&open, &f.store, &account, false));
-        // A signed-out or removed account has no store any more.
-        assert!(closed(&open, None, &account));
+        assert!(!gate::allows(&view(Fixture::entry(Some("unlocked")), &f.store, false), &account));
     }
 
     /// The daemon's real path, from its events and reads through the
@@ -860,7 +885,7 @@ mod tests {
                 )
             }
 
-            fn wake(&mut self, arrived: Arrivals) -> Vec<Notice> {
+            fn wake(&mut self, arrived: Arrivals) -> Vec<Candidate> {
                 notices(&self.f.store, &mut self.seen, true, &arrived, self.now)
             }
         }
@@ -909,7 +934,8 @@ mod tests {
             let read = s.changes(&[row("m-new", 12, 3_000, SECRET)], 12);
             let got = s.wake(read);
             assert_eq!(got.len(), 1);
-            assert_eq!(got[0].text.as_deref(), Some(SECRET));
+            let notice = describe(&s.f.store, &got[0].moment).expect("described");
+            assert_eq!(notice.text.as_deref(), Some(SECRET));
             // The same event delivered again (a reconnect replays it), and a
             // reaction on it later: nothing more.
             let again = s.event("message.received", &received, 12);

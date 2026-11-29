@@ -39,7 +39,8 @@ use zbus::{Connection, MatchRule, MessageStream};
 
 use super::server::{OBJECT_PATH, Server};
 use super::{
-    EventSink, Finish, Notifier, Permission, PlatformEvent, Shown, Tag, Urgency, escape_markup,
+    Admitted, EventSink, Finish, Notifier, Permission, PlatformEvent, Shown, Tag, Urgency,
+    escape_markup,
 };
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -81,8 +82,8 @@ impl LinuxNotifier {
 }
 
 impl Notifier for LinuxNotifier {
-    fn show(&self, tag: Tag, shown: &Shown) {
-        let _ = self.commands.try_send(Command::Show(tag, Box::new(shown.clone())));
+    fn show(&self, tag: Tag, admitted: &Admitted) {
+        let _ = self.commands.try_send(Command::Show(tag, Box::new(admitted.shown().clone())));
     }
 
     fn withdraw(&self, tags: &[Tag]) {

@@ -45,7 +45,7 @@ use parking_lot::Mutex;
 use ramflux_desktop_sdk::local::app_log;
 use ramflux_desktop_sdk::local::identity::APP_ID;
 
-use super::{EventSink, Finish, Notifier, Permission, PlatformEvent, Shown, Tag};
+use super::{Admitted, EventSink, Finish, Notifier, Permission, PlatformEvent, Tag};
 
 /// The prefix of every request identifier this app gives.
 fn prefix() -> String {
@@ -178,7 +178,8 @@ async fn allowed(gate: &Mutex<Gate>, sink: &EventSink) -> bool {
 }
 
 impl Notifier for MacNotifier {
-    fn show(&self, tag: Tag, shown: &Shown) {
+    fn show(&self, tag: Tag, admitted: &Admitted) {
+        let shown = admitted.shown();
         let gate = self.gate.clone();
         let sink = self.sink.clone();
         let notification = Notification::new()

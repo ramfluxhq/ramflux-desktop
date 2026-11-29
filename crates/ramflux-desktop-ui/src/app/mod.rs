@@ -808,6 +808,9 @@ impl StoreHandle {
         for account in accounts {
             self.resume_hold.hold(account);
         }
+        // What a held account (with its lock on) shows goes at once, not at
+        // the next wake.
+        crate::notify::sweep_now(self, cx);
         self.emit_reset(cx);
     }
 

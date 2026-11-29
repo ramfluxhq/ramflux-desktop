@@ -7,9 +7,13 @@
 //! incoming call), in which conversation and from whom. [`compose`] decides,
 //! from the device's [`PreviewLevel`], what the notification shows; the
 //! [`Ledger`] decides when it may be shown and keeps every delivered
-//! notification per account and conversation so it can be taken back; a
-//! [`Notifier`] hands it to the platform. The decision and the bookkeeping
-//! are platform-neutral and unit-tested; only delivery is per platform:
+//! notification per account and conversation so it can be taken back; it
+//! holds a [`Candidate`] (which message), never text. The [`gate`] decides,
+//! at the moment of showing and from the current state, whether it may be
+//! shown at all, composes it then, and is the only caller of a
+//! [`Notifier`], which hands it to the platform. The decision and the
+//! bookkeeping are platform-neutral and unit-tested; only delivery is per
+//! platform:
 //!
 //! - **Linux** ([`linux`]): the freedesktop notifications D-Bus interface
 //!   over one session-bus connection owned by one long-lived task, with the
@@ -29,12 +33,20 @@
 //!   group off).
 //! - **Elsewhere**: a no-op.
 //!
-//! What raises a notice is [`incoming`]: a message the daemon announced as
-//! received, in a direct or group conversation, while the window is not the
-//! active one, never for an account whose app lock is engaged or not known
-//! yet. Calls are not raised yet.
+//! What offers a notice is [`incoming`]: a message the daemon announced as
+//! received, in a direct or group conversation. Whether it appears is the
+//! [`gate`]'s decision when it is due: never for an account whose app lock
+//! is engaged or not known yet, while the window waits for the daemon after
+//! coming back (for an account whose lock is on), without a live daemon, or
+//! while the window is the active one. Calls are not raised yet.
 //!
-//! Taking back: when an account's app lock engages, when it signs out or is
+//! Taking back: [`sweep`] runs at every store wake, before every timer
+//! flush and when the resume hold starts, and takes back everything shown,
+//! held back or waiting for every account the [`gate`] does not allow any
+//! more: its app lock engaged or its state unknown, the resume hold, its
+//! session gone, or no live daemon (then every account). Cards the platform
+//! reported closed are taken back too (macOS may report one closed while
+//! Notification Center still lists it). When an account signs out or is
 //! removed, everything of that account goes; when a conversation is opened
 //! or read, that conversation's goes; when the preview level is lowered,
 //! everything goes; when the app quits, everything goes, and the quit waits
@@ -49,6 +61,7 @@
 //! presentations in any [`RATE_WINDOW`] across all conversations, and at
 //! most [`MAX_LIVE`] notifications kept (the oldest is taken back first).
 
+pub mod gate;
 pub mod incoming;
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -56,7 +69,7 @@ pub mod linux;
 pub mod macos;
 pub mod server;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::mpsc;
@@ -65,13 +78,17 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Entity,
-    Global, Task,
+    Global, Task, WeakEntity,
 };
 use ramflux_desktop_core::source::SourceWake;
-use ramflux_desktop_core::{AccountId, ContextId, Store};
+use ramflux_desktop_core::{AccountId, ContextId, MomentId, Store};
 use ramflux_desktop_sdk::local::{NotificationSettings, NotificationStore, PreviewLevel, app_log};
 use unicode_segmentation::UnicodeSegmentation as _;
 
+pub use gate::Admitted;
+use gate::{Gate, HandleView, NoView, ShowView};
+
+use crate::app::StoreHandle;
 use crate::i18n::{tr, tr_args};
 use crate::shell::Shell;
 
@@ -374,8 +391,10 @@ impl EventSink {
 /// Hands notifications to the platform. Never blocks the caller; failures
 /// are logged (never with a name or text), not returned.
 pub trait Notifier {
-    /// Shows `shown` as `tag`; a tag shown before is replaced in place.
-    fn show(&self, tag: Tag, shown: &Shown);
+    /// Shows what the gate admitted as `tag`; a tag shown before is
+    /// replaced in place. Only the [`gate`] can call it: nothing else can
+    /// make its argument.
+    fn show(&self, tag: Tag, admitted: &Admitted);
 
     /// Takes back these notifications, delivered or still on their way, and
     /// releases what the platform held for them.
@@ -397,7 +416,7 @@ pub type Finish = Pin<Box<dyn Future<Output = ()>>>;
 pub struct NoopNotifier;
 
 impl Notifier for NoopNotifier {
-    fn show(&self, _: Tag, _: &Shown) {}
+    fn show(&self, _: Tag, _: &Admitted) {}
     fn withdraw(&self, _: &[Tag]) {}
 }
 
@@ -418,13 +437,33 @@ pub fn platform_notifier(sink: EventSink, executor: &BackgroundExecutor) -> Box<
     }
 }
 
-/// What the ledger asks the platform to do.
+/// What the ledger asks the platform to do. The ledger never shows
+/// anything: showing is the [`gate`]'s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Show (or replace in place) this notification.
-    Show(Tag, Shown),
     /// Take these back.
     Withdraw(Vec<Tag>),
+}
+
+/// What may be shown once it is due and the [`gate`] admits it: a reference
+/// to the message, never its text (that is composed at the moment of
+/// showing, from the message as it is then).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// What it is about.
+    pub kind: NoticeKind,
+    /// The conversation it belongs to.
+    pub conversation: ContextId,
+    /// The message.
+    pub moment: MomentId,
+}
+
+impl Candidate {
+    /// One live notification per key and account (per conversation and
+    /// kind).
+    fn key(&self) -> String {
+        format!("{}:{}", self.kind.tag(), self.conversation.as_str())
+    }
 }
 
 /// One notification the ledger keeps: delivered, waiting for its cool-down
@@ -438,8 +477,10 @@ struct Slot {
     delivered: bool,
     /// When it was last presented.
     shown_at: Option<Instant>,
-    /// The newest content not presented yet.
-    pending: Option<Shown>,
+    /// The newest message not presented yet.
+    pending: Option<Candidate>,
+    /// The message presented last.
+    last_moment: Option<MomentId>,
     /// Whether its conversation was seen unread since it was kept (a read
     /// afterwards takes it back).
     saw_unread: bool,
@@ -453,15 +494,20 @@ pub struct Ledger {
     slots: BTreeMap<Tag, Slot>,
     /// Presentations within the last [`RATE_WINDOW`].
     recent: VecDeque<Instant>,
+    /// Tags the platform reported closed, per account (at most [`MAX_LIVE`]
+    /// each, the oldest dropped first): a report may come early, so they
+    /// are still taken back with their account.
+    residue: BTreeMap<AccountId, VecDeque<Tag>>,
 }
 
 impl Ledger {
-    /// Offers `shown` for `account`: replaces what that account shows for
-    /// the same conversation and kind, presented now or once the cool-down
-    /// and the rate cap allow.
-    pub fn offer(&mut self, account: &AccountId, shown: Shown, now: Instant) -> Vec<Command> {
+    /// Offers `candidate` for `account`: it replaces what that account holds
+    /// back for the same conversation and kind, and is presented once the
+    /// cool-down and the rate cap allow and the [`gate`] admits it. Making
+    /// room past [`MAX_LIVE`] takes the oldest back.
+    pub fn offer(&mut self, account: &AccountId, candidate: Candidate) -> Vec<Command> {
         let mut commands = Vec::new();
-        let key = shown.replace_key.clone().unwrap_or_else(|| format!("once:{}", self.next));
+        let key = candidate.key();
         let existing = self
             .slots
             .iter()
@@ -482,10 +528,11 @@ impl Ledger {
                     Slot {
                         account: account.clone(),
                         key,
-                        conversation: shown.conversation.clone(),
+                        conversation: Some(candidate.conversation.clone()),
                         delivered: false,
                         shown_at: None,
                         pending: None,
+                        last_moment: None,
                         saw_unread: false,
                     },
                 );
@@ -493,15 +540,15 @@ impl Ledger {
             }
         };
         if let Some(slot) = self.slots.get_mut(&tag) {
-            slot.pending = Some(shown);
+            slot.pending = Some(candidate);
         }
-        commands.extend(self.present(tag, now));
         commands
     }
 
-    /// Presents what waits for `tag` when its cool-down and the rate cap
-    /// allow.
-    fn present(&mut self, tag: Tag, now: Instant) -> Option<Command> {
+    /// The next candidate the cool-down and the rate cap let go at `now`,
+    /// taken out of its slot (so it is never returned twice), with its tag
+    /// and account.
+    pub fn next_ready(&mut self, now: Instant) -> Option<(Tag, AccountId, Candidate)> {
         while self
             .recent
             .front()
@@ -512,30 +559,42 @@ impl Ledger {
         if self.recent.len() >= RATE_CAP {
             return None;
         }
-        let slot = self.slots.get_mut(&tag)?;
-        if slot.shown_at.is_some_and(|at| now.saturating_duration_since(at) < COOL_DOWN) {
-            return None;
-        }
-        let shown = slot.pending.take()?;
-        slot.delivered = true;
-        slot.shown_at = Some(now);
-        self.recent.push_back(now);
-        Some(Command::Show(tag, shown))
+        let (tag, slot) = self.slots.iter_mut().find(|(_, slot)| {
+            slot.pending.is_some()
+                && slot.shown_at.is_none_or(|at| now.saturating_duration_since(at) >= COOL_DOWN)
+        })?;
+        let candidate = slot.pending.take()?;
+        Some((*tag, slot.account.clone(), candidate))
     }
 
-    /// Presents everything that waited and may go now. While the window is
-    /// `active` nothing is presented: what waited is dropped.
-    pub fn flush(&mut self, now: Instant, active: bool) -> Vec<Command> {
-        if active {
-            for slot in self.slots.values_mut() {
-                slot.pending = None;
+    /// `tag` was handed to the platform with `moment` at `now`: only this
+    /// counts against the rate cap.
+    pub fn presented(&mut self, tag: Tag, moment: MomentId, now: Instant) {
+        if let Some(slot) = self.slots.get_mut(&tag) {
+            slot.delivered = true;
+            slot.shown_at = Some(now);
+            slot.last_moment = Some(moment);
+            self.recent.push_back(now);
+            if let Some(residue) = self.residue.get_mut(&slot.account) {
+                residue.retain(|t| *t != tag);
             }
-            self.slots.retain(|_, slot| slot.delivered);
-            return Vec::new();
         }
-        let waiting: Vec<Tag> =
-            self.slots.iter().filter(|(_, s)| s.pending.is_some()).map(|(t, _)| *t).collect();
-        waiting.into_iter().filter_map(|tag| self.present(tag, now)).collect()
+    }
+
+    /// The gate refused what `tag` held back: it is dropped, never offered
+    /// again; a slot never delivered goes with it.
+    pub fn refused(&mut self, tag: Tag) {
+        if let Some(slot) = self.slots.get_mut(&tag) {
+            slot.pending = None;
+            if !slot.delivered {
+                self.slots.remove(&tag);
+            }
+        }
+    }
+
+    /// The message `tag` presented last.
+    pub fn last_moment(&self, tag: Tag) -> Option<&MomentId> {
+        self.slots.get(&tag).and_then(|slot| slot.last_moment.as_ref())
     }
 
     /// When something that waits may be presented, if anything waits.
@@ -558,11 +617,15 @@ impl Ledger {
 
     /// Drops `tags`; the delivered ones are taken back.
     fn forget(&mut self, tags: &[Tag]) -> Option<Command> {
-        let delivered: Vec<Tag> = tags
-            .iter()
-            .filter_map(|tag| self.slots.remove(tag).filter(|slot| slot.delivered).map(|_| *tag))
-            .collect();
+        let delivered = self.remove(tags);
         (!delivered.is_empty()).then_some(Command::Withdraw(delivered))
+    }
+
+    /// Drops `tags`; the delivered ones.
+    fn remove(&mut self, tags: &[Tag]) -> Vec<Tag> {
+        tags.iter()
+            .filter_map(|tag| self.slots.remove(tag).filter(|slot| slot.delivered).map(|_| *tag))
+            .collect()
     }
 
     fn take(&mut self, keep: impl Fn(&Slot) -> bool) -> Vec<Command> {
@@ -571,9 +634,15 @@ impl Ledger {
         self.forget(&tags).into_iter().collect()
     }
 
-    /// Takes back everything of `account`.
+    /// Takes back everything of `account`, delivered, held back or reported
+    /// closed, in one command.
     pub fn withdraw_account(&mut self, account: &AccountId) -> Vec<Command> {
-        self.take(|slot| slot.account != *account)
+        let tags = self.tags_of(account);
+        let mut gone = self.remove(&tags);
+        gone.extend(self.residue.remove(account).unwrap_or_default());
+        gone.sort_unstable();
+        gone.dedup();
+        (!gone.is_empty()).then_some(Command::Withdraw(gone)).into_iter().collect()
     }
 
     /// Takes back what `account` shows for `conversation`.
@@ -587,36 +656,56 @@ impl Ledger {
         })
     }
 
-    /// Takes back everything.
+    /// Takes back everything, also what was reported closed.
     pub fn withdraw_all(&mut self) -> Vec<Command> {
-        self.take(|_| false)
+        let tags: Vec<Tag> = self.slots.keys().copied().collect();
+        let mut gone = self.remove(&tags);
+        gone.extend(std::mem::take(&mut self.residue).into_values().flatten());
+        gone.sort_unstable();
+        gone.dedup();
+        (!gone.is_empty()).then_some(Command::Withdraw(gone)).into_iter().collect()
     }
 
-    /// The platform says `tag` is gone: it is forgotten, unless a newer
-    /// message for it still waits.
+    /// The platform says `tag` is gone: the slot is released, unless a newer
+    /// message for it still waits, and the tag is kept as residue of its
+    /// account (taken back with the account; a no-op when it is gone).
     pub fn closed(&mut self, tag: Tag) {
-        if let Some(slot) = self.slots.get_mut(&tag) {
-            slot.delivered = false;
-            if slot.pending.is_none() {
-                self.slots.remove(&tag);
+        let Some(slot) = self.slots.get_mut(&tag) else { return };
+        if slot.delivered {
+            let residue = self.residue.entry(slot.account.clone()).or_default();
+            if !residue.contains(&tag) {
+                residue.push_back(tag);
             }
+            while residue.len() > MAX_LIVE {
+                residue.pop_front();
+            }
+        }
+        slot.delivered = false;
+        if slot.pending.is_none() {
+            self.slots.remove(&tag);
         }
     }
 
     /// The user clicked `tag`: what it opens (it is gone from the screen).
     pub fn clicked(&mut self, tag: Tag) -> Option<Activation> {
+        for residue in self.residue.values_mut() {
+            residue.retain(|t| *t != tag);
+        }
+        self.residue.retain(|_, residue| !residue.is_empty());
         let slot = self.slots.remove(&tag)?;
         Some(Activation { account: slot.account, conversation: slot.conversation })
     }
 
     /// The accounts that have notifications kept.
     pub fn accounts(&self) -> Vec<AccountId> {
-        let mut accounts: Vec<AccountId> =
+        let accounts: BTreeSet<AccountId> =
             self.slots.values().map(|slot| slot.account.clone()).collect();
-        accounts.dedup();
-        accounts.sort();
-        accounts.dedup();
-        accounts
+        accounts.into_iter().collect()
+    }
+
+    /// The accounts with cards the platform reported closed.
+    pub fn residue_accounts(&self) -> Vec<AccountId> {
+        self.residue.iter().filter(|(_, r)| !r.is_empty()).map(|(a, _)| a.clone()).collect()
     }
 
     /// Takes back what `account` shows for conversations `store` reports
@@ -644,7 +733,7 @@ impl Ledger {
         self.slots.len()
     }
 
-    /// Whether nothing is kept.
+    /// Whether nothing is kept (closed residue aside).
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
@@ -657,13 +746,15 @@ impl Ledger {
 
 /// The application's notification service.
 pub struct Notifications {
-    notifier: Box<dyn Notifier>,
+    gate: Gate,
     store: NotificationStore,
     settings: NotificationSettings,
     ledger: Ledger,
     fresh: incoming::Freshness,
     permission: Permission,
     flush: Option<Task<()>>,
+    /// The store handle the timer flush reads the current state from.
+    handle: Option<WeakEntity<StoreHandle>>,
 }
 
 impl Global for Notifications {}
@@ -673,13 +764,14 @@ impl Notifications {
     pub fn new(notifier: Box<dyn Notifier>, store: NotificationStore) -> Self {
         let settings = store.load();
         Self {
-            notifier,
+            gate: Gate::new(notifier),
             store,
             settings,
             ledger: Ledger::default(),
             fresh: incoming::Freshness::default(),
             permission: Permission::Unknown,
             flush: None,
+            handle: None,
         }
     }
 
@@ -696,9 +788,19 @@ impl Notifications {
     fn run(&mut self, commands: Vec<Command>) {
         for command in commands {
             match command {
-                Command::Show(tag, shown) => self.notifier.show(tag, &shown),
-                Command::Withdraw(tags) => self.notifier.withdraw(&tags),
+                Command::Withdraw(tags) => self.gate.withdraw(&tags),
             }
+        }
+    }
+
+    /// Sets the preview level (not saved); a lower level takes back
+    /// everything, also what waits.
+    fn set_level(&mut self, level: PreviewLevel) {
+        let lower = level.reveals() < self.preview().reveals();
+        self.settings.preview = Some(level);
+        if lower {
+            let commands = self.ledger.withdraw_all();
+            self.run(commands);
         }
     }
 }
@@ -708,7 +810,9 @@ impl Notifications {
 pub fn install(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
     let (sink, events, wake) = EventSink::channel();
     let notifier = platform_notifier(sink, cx.background_executor());
-    cx.set_global(Notifications::new(notifier, NotificationStore::default_location()));
+    let mut service = Notifications::new(notifier, NotificationStore::default_location());
+    service.handle = Some(shell.read(cx).store().downgrade());
+    cx.set_global(service);
     cx.on_app_quit(quit).detach();
     cx.spawn(async move |cx| {
         loop {
@@ -838,37 +942,64 @@ fn open(
     }
 }
 
-/// Offers `notices` of `account` at the device's preview level. Does
-/// nothing before [`install`]. The caller has checked that the account may
-/// show anything (see [`incoming::may_show`]).
-pub(crate) fn offer(account: &AccountId, notices: Vec<Notice>, cx: &mut App) {
-    if notices.is_empty() || !cx.has_global::<Notifications>() {
+/// Offers `candidates` of `account` and presents what is due and what the
+/// gate admits against `view`. Does nothing before [`install`].
+pub(crate) fn offer(
+    account: &AccountId,
+    candidates: Vec<Candidate>,
+    view: &dyn ShowView,
+    cx: &mut App,
+) {
+    if candidates.is_empty() || !cx.has_global::<Notifications>() {
         return;
     }
     let now = cx.background_executor().now();
     cx.update_global::<Notifications, _>(|service, _| {
-        let level = service.preview();
-        for notice in &notices {
-            let commands = service.ledger.offer(account, compose(notice, level), now);
-            service.run(commands);
-        }
+        offer_now(service, account, candidates, view, now);
     });
     schedule(cx);
 }
 
-/// Presents what waited, if the window is still not the active one.
+/// [`offer`] at `now`.
+fn offer_now(
+    service: &mut Notifications,
+    account: &AccountId,
+    candidates: Vec<Candidate>,
+    view: &dyn ShowView,
+    now: Instant,
+) {
+    for candidate in candidates {
+        let commands = service.ledger.offer(account, candidate);
+        service.run(commands);
+    }
+    let level = service.preview();
+    service.gate.present_due(&mut service.ledger, view, level, now);
+}
+
+/// The timer: takes back what is not allowed any more, then presents what
+/// waited and the gate admits now.
 fn flush(cx: &mut App) {
     if !cx.has_global::<Notifications>() {
         return;
     }
     let now = cx.background_executor().now();
     let active = cx.active_window().is_some();
-    cx.update_global::<Notifications, _>(|service, _| {
+    cx.update_global::<Notifications, _>(|service, cx| {
         service.flush = None;
-        let commands = service.ledger.flush(now, active);
-        service.run(commands);
+        let handle = service.handle.as_ref().and_then(WeakEntity::upgrade);
+        match &handle {
+            Some(handle) => flush_now(service, &HandleView::new(handle.read(cx), active), now),
+            None => flush_now(service, &NoView, now),
+        }
     });
     schedule(cx);
+}
+
+/// [`flush`] at `now` against `view`.
+fn flush_now(service: &mut Notifications, view: &dyn ShowView, now: Instant) {
+    sweep(service, view);
+    let level = service.preview();
+    service.gate.present_due(&mut service.ledger, view, level, now);
 }
 
 /// Arms one timer for the next waiting notification.
@@ -884,16 +1015,47 @@ fn schedule(cx: &mut App) {
     cx.update_global::<Notifications, _>(|service, _| service.flush = Some(task));
 }
 
-/// Takes back everything `accounts` show (an app lock engaged, a sign-out,
-/// a removal). Does nothing before [`install`].
+/// Takes back everything shown, held back or waiting for every account
+/// `view` does not allow now (see [`gate::allows`]).
+pub(crate) fn sweep(service: &mut Notifications, view: &dyn ShowView) {
+    let mut accounts: BTreeSet<AccountId> = service.ledger.accounts().into_iter().collect();
+    accounts.extend(service.ledger.residue_accounts());
+    accounts.extend(service.fresh.waiting());
+    for account in accounts {
+        if !gate::allows(view, &account) {
+            revoke(service, &account);
+        }
+    }
+}
+
+/// Takes back everything of `account`, delivered, held back or reported
+/// closed, and drops its waiting announcements.
+fn revoke(service: &mut Notifications, account: &AccountId) {
+    let commands = service.ledger.withdraw_account(account);
+    service.run(commands);
+    service.fresh.of(account).drop_pending();
+}
+
+/// [`sweep`] against the current state of `handle` (the resume hold has just
+/// started). Does nothing before [`install`].
+pub(crate) fn sweep_now(handle: &StoreHandle, cx: &mut App) {
+    if !cx.has_global::<Notifications>() {
+        return;
+    }
+    let view = HandleView::new(handle, cx.active_window().is_some());
+    cx.update_global::<Notifications, _>(|service, _| sweep(service, &view));
+}
+
+/// Takes back everything `accounts` show, hold back or left waiting (an
+/// app lock engaged, a sign-out, a removal). Does nothing before
+/// [`install`].
 pub fn withdraw_accounts(accounts: &[AccountId], cx: &mut App) {
     if accounts.is_empty() || !cx.has_global::<Notifications>() {
         return;
     }
     cx.update_global::<Notifications, _>(|service, _| {
         for account in accounts {
-            let commands = service.ledger.withdraw_account(account);
-            service.run(commands);
+            revoke(service, account);
         }
     });
 }
@@ -921,7 +1083,7 @@ pub fn quit(cx: &mut App) -> impl Future<Output = ()> + use<> {
             service.fresh.drop_all_pending();
             let commands = service.ledger.withdraw_all();
             service.run(commands);
-            service.notifier.finish()
+            service.gate.finish()
         })
     });
     let timer = cx.background_executor().timer(QUIT_WAIT);
@@ -946,18 +1108,14 @@ async fn first_of(mut a: Finish, b: impl Future<Output = ()>) {
 }
 
 /// Changes and saves the preview level; a lower level takes back
-/// everything already shown.
+/// everything already shown or held back. A higher level shows nothing by
+/// itself: what is shown next is composed at it.
 pub fn set_preview(level: PreviewLevel, cx: &mut App) {
     if !cx.has_global::<Notifications>() {
         return;
     }
     let service = cx.global_mut::<Notifications>();
-    let lower = level.reveals() < service.preview().reveals();
-    service.settings.preview = Some(level);
-    if lower {
-        let commands = service.ledger.withdraw_all();
-        service.run(commands);
-    }
+    service.set_level(level);
     if let Err(error) = service.store.save(&service.settings) {
         app_log::warn(&format!("cannot save the notification choice: {error}"));
     }
@@ -986,9 +1144,7 @@ pub fn show_permission(permission: Permission, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
+    use super::gate::testing::*;
     use super::*;
 
     const SENDER: &str = "Mira Okafor";
@@ -1183,23 +1339,20 @@ mod tests {
         assert_eq!(events.try_recv().ok(), Some(PlatformEvent::Clicked(7)));
     }
 
-    fn shown_for(conversation: &str, body: &str) -> Shown {
-        let n = Notice {
-            conversation: Some(ContextId::new(conversation)),
-            text: Some(body.into()),
-            ..notice(NoticeKind::Message)
-        };
-        compose(&n, PreviewLevel::SenderAndText)
+    fn a() -> AccountId {
+        AccountId::new("acct-a")
     }
 
-    fn shows_of(commands: &[Command]) -> Vec<Tag> {
-        commands
-            .iter()
-            .filter_map(|c| match c {
-                Command::Show(tag, _) => Some(*tag),
-                Command::Withdraw(_) => None,
-            })
-            .collect()
+    fn b() -> AccountId {
+        AccountId::new("acct-b")
+    }
+
+    fn service(level: PreviewLevel) -> (Notifications, FakeSender) {
+        let fake = FakeSender::default();
+        let mut service =
+            Notifications::new(Box::new(fake.clone()), NotificationStore::in_memory());
+        service.set_level(level);
+        (service, fake)
     }
 
     fn withdrawn(commands: &[Command]) -> Vec<Tag> {
@@ -1207,7 +1360,6 @@ mod tests {
             .iter()
             .flat_map(|c| match c {
                 Command::Withdraw(tags) => tags.clone(),
-                Command::Show(..) => Vec::new(),
             })
             .collect()
     }
@@ -1215,137 +1367,127 @@ mod tests {
     #[test]
     fn one_conversation_stays_one_bounded_notification() {
         let t0 = Instant::now();
-        let account = AccountId::new("acct-1");
-        let mut ledger = Ledger::default();
-        let first = ledger.offer(&account, shown_for("c1", "m0"), t0);
-        assert_eq!(shows_of(&first), vec![0]);
+        let mut view = allowed();
+        let (mut service, fake) = service(PreviewLevel::SenderAndText);
+        let first = view.say(&a(), "c1", "m0", "m0");
+        offer_now(&mut service, &a(), vec![first], &view, t0);
+        assert_eq!(fake.shows().iter().map(|(t, _)| *t).collect::<Vec<_>>(), vec![0]);
         // A burst inside the cool-down: nothing more is presented, one slot.
         for n in 1..200 {
             let at = t0 + Duration::from_millis(n * 10);
-            assert!(ledger.offer(&account, shown_for("c1", &format!("m{n}")), at).is_empty());
+            let next = view.say(&a(), "c1", &format!("m{n}"), &format!("m{n}"));
+            offer_now(&mut service, &a(), vec![next], &view, at);
         }
-        assert_eq!(ledger.len(), 1, "one notification per conversation");
+        assert_eq!(fake.shows().len(), 1);
+        assert_eq!(service.ledger().len(), 1, "one notification per conversation");
         // After the cool-down the newest is shown once, in place (same tag).
-        let due = ledger.next_due().expect("a replacement waits");
+        let due = service.ledger().next_due().expect("a replacement waits");
         assert_eq!(due, t0 + COOL_DOWN);
-        let flushed = ledger.flush(due, false);
-        assert_eq!(flushed.len(), 1);
-        match &flushed[0] {
-            Command::Show(tag, shown) => {
-                assert_eq!(*tag, 0, "replaced in place");
-                assert_eq!(shown.body, "m199", "the newest message");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        assert!(ledger.next_due().is_none());
-        assert!(ledger.flush(due + COOL_DOWN, false).is_empty());
+        flush_now(&mut service, &view, due);
+        let shown = fake.shows();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1].0, 0, "replaced in place");
+        assert_eq!(shown[1].1.body, "m199", "the newest message");
+        assert!(service.ledger().next_due().is_none());
+        flush_now(&mut service, &view, due + COOL_DOWN);
+        assert_eq!(fake.shows().len(), 2);
     }
 
     #[test]
     fn the_global_cap_and_the_live_cap_hold() {
         let t0 = Instant::now();
-        let account = AccountId::new("acct-1");
-        let mut ledger = Ledger::default();
-        let mut shown = 0;
+        let mut view = allowed();
+        let (mut service, fake) = service(PreviewLevel::SenderOnly);
         for n in 0..(MAX_LIVE + 10) {
-            shown += shows_of(&ledger.offer(&account, shown_for(&format!("c{n}"), "hi"), t0)).len();
+            context(view.store(&a()), &format!("c{n}"), "Direct", false);
+            let next = view.say(&a(), &format!("c{n}"), &format!("m{n}"), "hi");
+            offer_now(&mut service, &a(), vec![next], &view, t0);
         }
-        assert_eq!(shown, RATE_CAP, "at most the cap within the window");
-        assert!(ledger.len() <= MAX_LIVE, "bounded bookkeeping: {}", ledger.len());
+        assert_eq!(fake.shows().len(), RATE_CAP, "at most the cap within the window");
+        assert!(service.ledger().len() <= MAX_LIVE, "bounded: {}", service.ledger().len());
         // The rest is presented as the window moves on, still within the cap.
-        let later = ledger.flush(t0 + RATE_WINDOW, false);
-        assert_eq!(shows_of(&later).len(), RATE_CAP);
-        // Past the live cap the oldest delivered one was taken back.
-        let mut ledger = Ledger::default();
-        let mut taken = Vec::new();
+        flush_now(&mut service, &view, t0 + RATE_WINDOW);
+        assert_eq!(fake.shows().len(), RATE_CAP * 2);
+        // Past the live cap the oldest delivered one is taken back.
+        let mut view = allowed();
+        let (mut service, fake) = self::service(PreviewLevel::SenderOnly);
         for n in 0..=MAX_LIVE {
             let at = t0 + RATE_WINDOW * u32::try_from(n).unwrap_or(0);
-            taken.extend(withdrawn(&ledger.offer(&account, shown_for(&format!("c{n}"), "hi"), at)));
+            context(view.store(&a()), &format!("c{n}"), "Direct", false);
+            let next = view.say(&a(), &format!("c{n}"), &format!("m{n}"), "hi");
+            offer_now(&mut service, &a(), vec![next], &view, at);
         }
-        assert_eq!(taken, vec![0]);
-        assert_eq!(ledger.len(), MAX_LIVE);
+        assert_eq!(fake.withdrawn(), vec![0]);
+        assert_eq!(service.ledger().len(), MAX_LIVE);
     }
 
     #[test]
     fn nothing_waits_while_the_window_is_active() {
         let t0 = Instant::now();
-        let account = AccountId::new("acct-1");
-        let mut ledger = Ledger::default();
-        ledger.offer(&account, shown_for("c1", "a"), t0);
-        ledger.offer(&account, shown_for("c1", "b"), t0 + Duration::from_secs(1));
-        assert!(ledger.flush(t0 + COOL_DOWN, true).is_empty());
-        assert!(ledger.next_due().is_none());
-        assert_eq!(ledger.len(), 1, "the delivered one stays until taken back");
+        let mut view = allowed();
+        let (mut service, fake) = service(PreviewLevel::SenderOnly);
+        let first = view.say(&a(), "c1", "m1", "a");
+        offer_now(&mut service, &a(), vec![first], &view, t0);
+        let second = view.say(&a(), "c1", "m2", "b");
+        offer_now(&mut service, &a(), vec![second], &view, t0 + Duration::from_secs(1));
+        view.active = true;
+        flush_now(&mut service, &view, t0 + COOL_DOWN);
+        assert_eq!(fake.shows().len(), 1);
+        assert!(service.ledger().next_due().is_none());
+        assert_eq!(service.ledger().len(), 1, "the delivered one stays until taken back");
     }
 
     #[test]
     fn withdraw_on_lock_read_sign_out_and_level_names_the_right_tags() {
         let t0 = Instant::now();
-        let a = AccountId::new("acct-a");
-        let b = AccountId::new("acct-b");
-        let mut ledger = Ledger::default();
+        let mut view = allowed();
+        let (mut service, _fake) = service(PreviewLevel::SenderOnly);
         let step = |n: u64| t0 + Duration::from_secs(n);
-        ledger.offer(&a, shown_for("c1", "x"), step(0)); // tag 0
-        ledger.offer(&a, shown_for("c2", "x"), step(1)); // tag 1
-        ledger.offer(&b, shown_for("c1", "x"), step(2)); // tag 2
-        ledger.offer(&b, shown_for("c3", "x"), step(3)); // tag 3
+        let mut say = |service: &mut Notifications, account: &AccountId, c: &str, m: &str, n| {
+            let next = view.say(account, c, m, "x");
+            offer_now(service, account, vec![next], &view, step(n));
+        };
+        say(&mut service, &a(), "c1", "a1", 0); // tag 0
+        say(&mut service, &a(), "c2", "a2", 1); // tag 1
+        say(&mut service, &b(), "c1", "b1", 2); // tag 2
+        say(&mut service, &b(), "c3", "b3", 3); // tag 3
+        let ledger = &mut service.ledger;
         // Read: only that account's conversation.
-        assert_eq!(withdrawn(&ledger.withdraw_conversation(&a, &ContextId::new("c1"))), vec![0]);
+        assert_eq!(withdrawn(&ledger.withdraw_conversation(&a(), &ContextId::new("c1"))), vec![0]);
         // Lock (or sign-out): everything of that account, nothing else.
-        assert_eq!(withdrawn(&ledger.withdraw_account(&b)), vec![2, 3]);
-        assert_eq!(ledger.tags_of(&a), vec![1]);
-        assert!(ledger.withdraw_account(&b).is_empty(), "nothing left to take back");
+        assert_eq!(withdrawn(&ledger.withdraw_account(&b())), vec![2, 3]);
+        assert_eq!(ledger.tags_of(&a()), vec![1]);
+        assert!(ledger.withdraw_account(&b()).is_empty(), "nothing left to take back");
         // A waiting replacement of a locked account goes too, without a call.
-        ledger.offer(&a, shown_for("c2", "y"), step(4));
-        assert_eq!(withdrawn(&ledger.withdraw_account(&a)), vec![1]);
-        assert!(ledger.next_due().is_none());
+        say(&mut service, &a(), "c2", "a4", 4);
+        assert!(service.ledger.next_due().is_some());
+        assert_eq!(withdrawn(&service.ledger.withdraw_account(&a())), vec![1]);
+        assert!(service.ledger.next_due().is_none());
         // A lower level: everything.
-        ledger.offer(&a, shown_for("c9", "x"), step(100));
-        ledger.offer(&b, shown_for("c9", "x"), step(101));
-        assert_eq!(withdrawn(&ledger.withdraw_all()).len(), 2);
-        assert!(ledger.is_empty());
+        say(&mut service, &a(), "c9", "a9", 100);
+        say(&mut service, &b(), "c9", "b9", 101);
+        assert_eq!(withdrawn(&service.ledger.withdraw_all()).len(), 2);
+        assert!(service.ledger.is_empty());
     }
 
     #[test]
     fn closed_and_clicked_release_the_slot() {
         let t0 = Instant::now();
-        let a = AccountId::new("acct-a");
-        let mut ledger = Ledger::default();
-        ledger.offer(&a, shown_for("c1", "x"), t0);
-        ledger.offer(&a, shown_for("c2", "x"), t0);
+        let mut view = allowed();
+        let (mut service, _fake) = service(PreviewLevel::SenderOnly);
+        let both = vec![view.say(&a(), "c1", "m1", "x"), view.say(&a(), "c2", "m2", "x")];
+        offer_now(&mut service, &a(), both, &view, t0);
+        let ledger = &mut service.ledger;
         ledger.closed(0);
-        assert_eq!(ledger.tags_of(&a), vec![1]);
+        assert_eq!(ledger.tags_of(&a()), vec![1]);
+        assert_eq!(ledger.residue_accounts(), vec![a()], "a closed card stays residue");
         let click = ledger.clicked(1).expect("known tag");
-        assert_eq!(
-            click,
-            Activation { account: a.clone(), conversation: Some(ContextId::new("c2")) }
-        );
+        assert_eq!(click, Activation { account: a(), conversation: Some(ContextId::new("c2")) });
         assert!(ledger.is_empty());
         assert_eq!(ledger.clicked(1), None);
-    }
-
-    /// The platform seam: records what it was asked, and how often it was
-    /// asked to finish.
-    #[derive(Clone, Default)]
-    struct FakeSender(Rc<RefCell<Vec<Command>>>, Rc<std::cell::Cell<u32>>);
-
-    impl Notifier for FakeSender {
-        fn show(&self, tag: Tag, shown: &Shown) {
-            self.0.borrow_mut().push(Command::Show(tag, shown.clone()));
-        }
-        fn withdraw(&self, tags: &[Tag]) {
-            self.0.borrow_mut().push(Command::Withdraw(tags.to_vec()));
-        }
-        fn finish(&self) -> Finish {
-            let finished = self.1.clone();
-            // Only once everything was withdrawn before it.
-            let withdrawn = self.0.borrow().iter().any(|c| matches!(c, Command::Withdraw(_)));
-            Box::pin(async move {
-                if withdrawn {
-                    finished.set(finished.get() + 1);
-                }
-            })
-        }
+        // The residue goes with its account; a clicked card leaves none.
+        assert_eq!(withdrawn(&ledger.withdraw_account(&a())), vec![0]);
+        assert!(ledger.residue_accounts().is_empty());
     }
 
     #[gpui_kit::test]
@@ -1353,30 +1495,27 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let fake = FakeSender::default();
-        let (calls, finished) = (fake.0.clone(), fake.1.clone());
-        let a = AccountId::new("acct-a");
-        let b = AccountId::new("acct-b");
+        let finished = fake.1.clone();
         let quitting = cx.update(|cx| {
-            cx.set_global(Notifications::new(Box::new(fake), NotificationStore::in_memory()));
+            cx.set_global(Notifications::new(
+                Box::new(fake.clone()),
+                NotificationStore::in_memory(),
+            ));
             set_preview(PreviewLevel::SenderOnly, cx);
-            let n = |c: &str| Notice {
-                conversation: Some(ContextId::new(c)),
-                ..notice(NoticeKind::Message)
-            };
+            let mut view = allowed();
+            let a1 = vec![view.say(&a(), "c1", "a1", "x"), view.say(&a(), "c2", "a2", "x")];
+            let b1 = vec![view.say(&b(), "c1", "b1", "x")];
             // Account B locks with a card on screen: it goes at once.
-            offer(&a, vec![n("c1"), n("c2")], cx);
-            offer(&b, vec![n("c1")], cx);
-            withdraw_accounts(std::slice::from_ref(&b), cx);
+            offer(&a(), a1, &view, cx);
+            offer(&b(), b1, &view, cx);
+            withdraw_accounts(&[b()], cx);
             // A waiting replacement of A, and an announcement waiting for its
             // row: neither survives the quit.
-            offer(&a, vec![n("c1")], cx);
+            let held = vec![view.say(&a(), "c1", "a3", "x")];
+            offer(&a(), held, &view, cx);
             cx.update_global::<Notifications, _>(|service, _| {
-                let seen = service.fresh.of(&a);
-                let arrived = incoming::Arrivals {
-                    announced: [(ramflux_desktop_core::MomentId::new("m"), 9)].into(),
-                };
-                let store = Store::new();
-                assert!(incoming::notices(&store, seen, true, &arrived, Instant::now()).is_empty());
+                service.fresh.of(&a()).hold_for_test(&MomentId::new("m"), 9, Instant::now());
+                assert_eq!(service.fresh.waiting(), vec![a()]);
             });
             quit(cx)
         });
@@ -1386,17 +1525,9 @@ mod tests {
             let service = cx.global::<Notifications>();
             assert!(service.ledger().is_empty(), "nothing is kept");
             assert!(service.flush.is_none(), "nothing waits to be presented");
+            assert!(service.fresh.waiting().is_empty(), "no announcement waits");
         });
-        let mut withdrawn: Vec<Tag> = calls
-            .borrow()
-            .iter()
-            .flat_map(|c| match c {
-                Command::Withdraw(tags) => tags.clone(),
-                Command::Show(..) => Vec::new(),
-            })
-            .collect();
-        withdrawn.sort_unstable();
-        assert_eq!(withdrawn, vec![0, 1, 2], "every card shown, of every account");
+        assert_eq!(fake.withdrawn(), vec![0, 1, 2], "every card shown, of every account");
         // Quitting again (nothing installed changes) still resolves.
         cx.update(quit).await;
         assert_eq!(finished.get(), 2);
@@ -1410,40 +1541,66 @@ mod tests {
     #[gpui_kit::test]
     fn the_service_calls_the_platform_seam_with_the_right_tags(cx: &mut gpui_kit::TestAppContext) {
         let fake = FakeSender::default();
-        let calls = fake.0.clone();
         cx.update(|cx| {
-            cx.set_global(Notifications::new(Box::new(fake), NotificationStore::in_memory()));
+            cx.set_global(Notifications::new(
+                Box::new(fake.clone()),
+                NotificationStore::in_memory(),
+            ));
             set_preview(PreviewLevel::SenderOnly, cx);
-            let a = AccountId::new("acct-a");
-            let b = AccountId::new("acct-b");
-            let n = |c: &str| Notice {
-                conversation: Some(ContextId::new(c)),
-                ..notice(NoticeKind::Message)
-            };
-            offer(&a, vec![n("c1"), n("c2")], cx);
-            offer(&b, vec![n("c1")], cx);
-            withdraw_conversation(&a, &ContextId::new("c2"), cx);
-            withdraw_accounts(std::slice::from_ref(&b), cx);
+            let mut view = allowed();
+            let a1 = vec![view.say(&a(), "c1", "a1", SECRET), view.say(&a(), "c2", "a2", SECRET)];
+            let b1 = vec![view.say(&b(), "c1", "b1", SECRET)];
+            offer(&a(), a1, &view, cx);
+            offer(&b(), b1, &view, cx);
+            withdraw_conversation(&a(), &ContextId::new("c2"), cx);
+            withdraw_accounts(&[b()], cx);
             // Lowering the level takes back the rest.
             set_preview(PreviewLevel::Generic, cx);
-            // Raising it again takes nothing back.
+            // Raising it again takes nothing back and shows nothing.
             set_preview(PreviewLevel::SenderAndText, cx);
         });
-        let calls = calls.borrow();
-        let shows: Vec<Tag> = shows_of(&calls);
-        assert_eq!(shows, vec![0, 1, 2]);
-        assert!(calls.iter().all(|c| match c {
-            Command::Show(_, shown) => !shown.body.contains(TEXT),
-            Command::Withdraw(_) => true,
-        }));
-        let withdraws: Vec<Vec<Tag>> = calls
-            .iter()
-            .filter_map(|c| match c {
-                Command::Withdraw(tags) => Some(tags.clone()),
-                Command::Show(..) => None,
-            })
-            .collect();
-        assert_eq!(withdraws, vec![vec![1], vec![2], vec![0]]);
+        let shows = fake.shows();
+        assert_eq!(shows.iter().map(|(t, _)| *t).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(shows.iter().all(|(_, shown)| !shown.body.contains(SECRET)));
+        assert_eq!(fake.withdrawals(), vec![vec![1], vec![2], vec![0]]);
+    }
+
+    #[gpui_kit::test]
+    async fn nothing_reaches_the_platform_when_the_view_refuses(cx: &mut gpui_kit::TestAppContext) {
+        let fake = FakeSender::default();
+        let quitting = cx.update(|cx| {
+            cx.set_global(Notifications::new(
+                Box::new(fake.clone()),
+                NotificationStore::in_memory(),
+            ));
+            set_preview(PreviewLevel::SenderAndText, cx);
+            // Every message exists, but there is no live daemon.
+            let mut view = allowed();
+            let a1 = vec![view.say(&a(), "c1", "m1", SECRET), view.say(&a(), "c2", "m2", SECRET)];
+            view.live = false;
+            offer(&a(), a1.clone(), &view, cx);
+            offer(&a(), a1.clone(), &refusing(), cx);
+            // The timer flush without a store handle.
+            flush(cx);
+            // A store wake and the resume hold over a handle with no daemon.
+            let handle = StoreHandle::new();
+            let arrived = incoming::Arrivals { announced: [(MomentId::new("m1"), 9)].into() };
+            incoming::wake(&handle, &[(a(), arrived)], cx);
+            sweep_now(&handle, cx);
+            set_preview(PreviewLevel::Generic, cx);
+            set_preview(PreviewLevel::SenderAndText, cx);
+            cx.update_global::<Notifications, _>(|service, _| {
+                offer_now(service, &a(), a1.clone(), &view, Instant::now());
+                flush_now(service, &view, Instant::now() + RATE_WINDOW);
+                service.ledger.closed(0);
+                assert_eq!(service.ledger.clicked(0), None);
+            });
+            withdraw_conversation(&a(), &ContextId::new("c1"), cx);
+            withdraw_accounts(&[a(), b()], cx);
+            quit(cx)
+        });
+        quitting.await;
+        assert!(fake.shows().is_empty(), "no show: {:?}", fake.shows());
     }
 
     fn lock_store(locked: &[&str], held_presented: Option<&str>) -> Store {
