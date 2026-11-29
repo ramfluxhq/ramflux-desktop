@@ -52,6 +52,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AppLockCodeSheet { .. } => "AppLockCodeSheet",
         DomainEvent::AppLockCodeRefused { .. } => "AppLockCodeRefused",
         DomainEvent::AppLockLifecycleAnswered { .. } => "AppLockLifecycleAnswered",
+        DomainEvent::AppLockReported { .. } => "AppLockReported",
         DomainEvent::NodeSettingsChanged { .. } => "NodeSettingsChanged",
         DomainEvent::NodeProbed { .. } => "NodeProbed",
         DomainEvent::NodeRemoved { .. } => "NodeRemoved",
@@ -91,7 +92,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 68;
+const DOMAIN_EVENT_VARIANTS: usize = 69;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -578,6 +579,16 @@ fn all_domain_events() -> Vec<DomainEvent> {
         DomainEvent::AppLockLifecycleAnswered {
             account_id: AccountId::new("a-1"),
             phase: ramflux_desktop_core::AppLockPhase::Foreground,
+        },
+        DomainEvent::AppLockReported {
+            account_id: AccountId::new("a-1"),
+            report: LockReport {
+                unlocked: true,
+                enabled: true,
+                armed: true,
+                remaining_ms: 300_000,
+                at: Some(std::time::Duration::from_millis(1_000_250)),
+            },
         },
         DomainEvent::NodeSettingsChanged {
             node_id: NodeId::new("n-1"),

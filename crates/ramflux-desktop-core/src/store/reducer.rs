@@ -71,6 +71,7 @@ impl Store {
                 self.app_locks.remove(account_id);
                 self.app_lock_sheets.remove(account_id);
                 self.app_lock_refusals.remove(account_id);
+                self.app_lock_reports.remove(account_id);
                 self.schema.remove(account_id);
                 self.username_claims.remove(account_id);
                 self.username_lookups.remove(&Some(account_id.clone()));
@@ -95,6 +96,14 @@ impl Store {
             }
             DomainEvent::AppLockChanged { account_id, lock } => {
                 self.app_lock_changed(account_id, lock, changes);
+            }
+            DomainEvent::AppLockReported { account_id, report } => {
+                // Only a report received on the current connection counts:
+                // one that arrives while disconnected is not kept.
+                if self.source_status == crate::event::SourceStatus::Connected {
+                    self.app_lock_reports.insert(account_id.clone(), report.clone());
+                    changes.accounts.insert(account_id.clone());
+                }
             }
             DomainEvent::AppLockCodeSheet { account_id, open } => {
                 if *open {
@@ -492,6 +501,10 @@ impl Store {
                 // account takes the runtime's card sessions with it.
                 if *status != crate::event::SourceStatus::Connected {
                     self.cards_reset(changes);
+                    // No report of an app lock outlives its connection: until
+                    // a lock is read again, nothing vouches for it. The lock
+                    // states the lock screen reads stay as they are.
+                    self.app_lock_reports.clear();
                 }
             }
         }

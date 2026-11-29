@@ -3,25 +3,38 @@
 
 //! When the app lock of the open account is read again by the bridge itself.
 //!
-//! The daemon locks an account on its own clock, and an unfocused window
-//! receives nothing on its ordinary connections. Two reads therefore come
-//! from the bridge: one at the time the daemon said the lock is due (plus a
-//! small margin), and a repeated one, with growing backoff, after a read that
-//! could not be answered (the lock stays closed meanwhile).
+//! The daemon locks an account on its own clock, which keeps running while
+//! the computer sleeps, and an unfocused window receives nothing on its
+//! ordinary connections. Two reads therefore come from the bridge: one at the
+//! time the daemon said the lock is due (plus a small margin, and at least
+//! every [`REFRESH`] while it counts down), and a repeated one, with growing
+//! backoff, after a read that could not be answered (the lock stays closed
+//! meanwhile). The first is planned on the uptime clock and on the
+//! sleep-counting clock of [`crate::clock::since_boot`]: the uptime clock
+//! stops during sleep, so while a lock counts down the bridge checks at
+//! least every [`PROBE`] whether its deadline passed during a sleep.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ramflux_desktop_core::{AccountId, AppLockCodeRefusal, DomainEvent, SecretInput};
+use ramflux_desktop_core::{AccountId, AppLockCodeRefusal, DomainEvent, LockReport, SecretInput};
 use serde_json::Value;
 use tokio::time::Instant;
 
 use super::scope::Task;
 use crate::bus::attended::CodeRequest;
-use crate::translate::Scope;
+use crate::translate::{self, Scope};
 
 /// Added to the daemon's remaining time so the read lands after the lock.
 pub(super) const MARGIN: Duration = Duration::from_millis(250);
+
+/// The longest wait between two reads of a lock that counts down, so a report
+/// of it never grows too old to vouch while the bridge is awake.
+pub(super) const REFRESH: Duration = Duration::from_secs(60);
+
+/// The longest wait between two checks of the sleep-counting clock while a
+/// lock counts down (a sleep does not advance the uptime clock).
+pub(super) const PROBE: Duration = Duration::from_secs(5);
 
 /// The longest wait between two repeated reads of an unreadable lock (and
 /// between two tries to open a stream the lock refuses).
@@ -80,33 +93,38 @@ pub(super) struct AppLockWatch {
 
 #[derive(Debug, Default)]
 struct Plan {
+    /// When the read is due, on the uptime clock.
     due: Option<Instant>,
+    /// When the read is due on the sleep-counting clock, for a lock that
+    /// counts down (`None` for the backoff after an unreadable read).
+    due_boot: Option<Duration>,
     failures: u32,
 }
 
 impl AppLockWatch {
-    /// Plans the next read of `account` from a lock the daemon reported: at
-    /// its remaining time when it is enabled and armed (counting down from a
-    /// report that the window went away); otherwise nothing is due.
-    pub(super) fn observe(&mut self, account: &AccountId, body: &Value, now: Instant) {
-        let due = match body["remaining_ms"].as_u64() {
-            Some(ms)
-                if ms > 0
-                    && body["enabled"].as_bool() == Some(true)
-                    && body["state"].as_str() == Some("armed") =>
-            {
-                Some(now + Duration::from_millis(ms) + MARGIN)
-            }
-            _ => None,
-        };
-        match due {
-            Some(due) => {
-                self.plans.insert(account.clone(), Plan { due: Some(due), failures: 0 });
-            }
-            None => {
-                self.plans.remove(account);
-            }
+    /// Plans the next read of `account` from a daemon lock body received at
+    /// `now` (uptime) and `boot` (the sleep-counting clock), and returns what
+    /// the body vouches for. A lock that is open, on and counting down is
+    /// read at its remaining time, and at least every [`REFRESH`]; otherwise
+    /// nothing is due.
+    pub(super) fn observe(
+        &mut self,
+        account: &AccountId,
+        body: &Value,
+        now: Instant,
+        boot: Option<Duration>,
+    ) -> LockReport {
+        let report = translate::lock_report_of(body, boot);
+        if report.unlocked && report.enabled && report.armed && report.remaining_ms > 0 {
+            let wait = (Duration::from_millis(report.remaining_ms) + MARGIN).min(REFRESH);
+            self.plans.insert(
+                account.clone(),
+                Plan { due: Some(now + wait), due_boot: boot.map(|boot| boot + wait), failures: 0 },
+            );
+        } else {
+            self.plans.remove(account);
         }
+        report
     }
 
     /// Plans a repeated read of `account` after an unreadable one: `base`,
@@ -116,6 +134,7 @@ impl AppLockWatch {
         let doubled = base.saturating_mul(1u32 << plan.failures.min(5));
         plan.failures = plan.failures.saturating_add(1);
         plan.due = Some(now + doubled.min(BACKOFF_CAP.max(base)));
+        plan.due_boot = None;
     }
 
     /// Drops the plan of one account (it was removed from this device).
@@ -128,18 +147,29 @@ impl AppLockWatch {
         self.plans.clear();
     }
 
-    /// When the earliest read is due.
-    pub(super) fn next_due(&self) -> Option<Instant> {
-        self.plans.values().filter_map(|plan| plan.due).min()
+    /// When the earliest read is due; while a lock counts down, at most
+    /// [`PROBE`] from `now` (a sleep does not advance `now`, so this bounds
+    /// the read after a wake).
+    pub(super) fn next_due(&self, now: Instant) -> Option<Instant> {
+        let due = self.plans.values().filter_map(|plan| plan.due).min();
+        if self.plans.values().any(|plan| plan.due_boot.is_some()) {
+            Some(due.map_or(now + PROBE, |due| due.min(now + PROBE)))
+        } else {
+            due
+        }
     }
 
-    /// The accounts whose read is due at `now`; each is taken (planned again
-    /// by the answer).
-    pub(super) fn take_due(&mut self, now: Instant) -> Vec<AccountId> {
+    /// The accounts whose read is due at `now` (uptime) or at `boot` (the
+    /// deadline passed during a sleep); each is taken (planned again by the
+    /// answer).
+    pub(super) fn take_due(&mut self, now: Instant, boot: Option<Duration>) -> Vec<AccountId> {
         let mut due = Vec::new();
         for (account, plan) in &mut self.plans {
-            if plan.due.is_some_and(|at| now >= at) {
+            let by_uptime = plan.due.is_some_and(|at| now >= at);
+            let by_boot = plan.due_boot.zip(boot).is_some_and(|(at, boot)| boot >= at);
+            if by_uptime || by_boot {
                 plan.due = None;
+                plan.due_boot = None;
                 due.push(account.clone());
             }
         }
@@ -239,16 +269,23 @@ mod tests {
         AccountId::new(name)
     }
 
+    /// A point on the sleep-counting clock.
+    const B0: Duration = Duration::from_secs(1_000);
+
+    fn armed(ms: u64) -> Value {
+        json!({"enabled": true, "state": "armed", "remaining_ms": ms, "timeout_ms": ms})
+    }
+
     #[test]
     fn an_armed_lock_is_read_after_its_remaining_time() {
         let now = Instant::now();
         let mut watch = AppLockWatch::default();
         let a = id("a");
-        watch.observe(&a, &json!({"enabled": true, "state": "armed", "remaining_ms": 4_000}), now);
-        assert_eq!(watch.next_due(), Some(now + Duration::from_millis(4_000) + MARGIN));
-        assert!(watch.take_due(now).is_empty());
-        assert_eq!(watch.take_due(now + Duration::from_secs(5)), vec![a]);
-        assert_eq!(watch.next_due(), None);
+        watch.observe(&a, &armed(4_000), now, Some(B0));
+        assert_eq!(watch.next_due(now), Some(now + Duration::from_millis(4_000) + MARGIN));
+        assert!(watch.take_due(now, Some(B0)).is_empty());
+        assert_eq!(watch.take_due(now + Duration::from_secs(5), Some(B0)), vec![a]);
+        assert_eq!(watch.next_due(now), None);
     }
 
     #[test]
@@ -261,13 +298,17 @@ mod tests {
             json!({"enabled": true, "state": "locked", "remaining_ms": 0}),
             // An open account with no deadline: nothing to wait for.
             json!({"enabled": true, "state": "unlocked", "remaining_ms": 0}),
-            json!({"enabled": true, "state": "unlocked", "remaining_ms": 4_000}),
             json!({"enabled": true, "state": "armed", "remaining_ms": 0}),
             json!({"enabled": true, "state": "armed"}),
         ] {
-            watch.observe(&a, &body, now);
-            assert_eq!(watch.next_due(), None, "{body}");
+            watch.observe(&a, &body, now, Some(B0));
+            assert_eq!(watch.next_due(now), None, "{body}");
         }
+        // Time left on an open lock counts down as an armed one does (its
+        // report stops vouching at the deadline), so it is read too.
+        let counting = json!({"enabled": true, "state": "unlocked", "remaining_ms": 4_000});
+        watch.observe(&a, &counting, now, Some(B0));
+        assert_eq!(watch.take_due(now + Duration::from_millis(4_250), None), vec![a]);
     }
 
     #[test]
@@ -275,13 +316,14 @@ mod tests {
         let now = Instant::now();
         let mut watch = AppLockWatch::default();
         let (a, b) = (id("a"), id("b"));
-        watch.observe(&a, &json!({"enabled": true, "state": "armed", "remaining_ms": 1_000}), now);
-        watch.observe(&b, &json!({"enabled": true, "state": "armed", "remaining_ms": 9_000}), now);
-        assert_eq!(watch.take_due(now + Duration::from_secs(2)), vec![a.clone()]);
-        assert_eq!(watch.next_due(), Some(now + Duration::from_millis(9_000) + MARGIN));
+        watch.observe(&a, &armed(1_000), now, Some(B0));
+        watch.observe(&b, &armed(9_000), now, Some(B0));
+        assert_eq!(watch.take_due(now + Duration::from_secs(2), None), vec![a.clone()]);
+        assert!(watch.take_due(now + Duration::from_secs(9), None).is_empty());
         // A later answer of one account leaves the other's plan alone.
-        watch.observe(&a, &json!({"enabled": true, "state": "unlocked", "remaining_ms": 0}), now);
-        assert_eq!(watch.take_due(now + Duration::from_secs(10)), vec![b]);
+        let open = json!({"enabled": true, "state": "unlocked", "remaining_ms": 0});
+        watch.observe(&a, &open, now, Some(B0));
+        assert_eq!(watch.take_due(now + Duration::from_secs(10), None), vec![b]);
     }
 
     #[test]
@@ -293,14 +335,46 @@ mod tests {
         let mut waits = Vec::new();
         for _ in 0..8 {
             watch.unreadable(&a, base, now);
-            waits.push(watch.next_due().map(|at| at - now));
+            waits.push(watch.next_due(now).map(|at| at - now));
         }
         assert_eq!(waits[0], Some(Duration::from_secs(1)));
         assert_eq!(waits[1], Some(Duration::from_secs(2)));
         assert_eq!(waits[2], Some(Duration::from_secs(4)));
         assert_eq!(waits[7], Some(Duration::from_secs(30)));
-        watch.observe(&a, &json!({"enabled": true, "state": "locked"}), now);
+        watch.observe(&a, &json!({"enabled": true, "state": "locked"}), now, Some(B0));
         watch.unreadable(&a, base, now);
-        assert_eq!(watch.next_due(), Some(now + base));
+        assert_eq!(watch.next_due(now), Some(now + base));
+    }
+
+    #[test]
+    fn a_deadline_that_passed_during_sleep_is_read_at_the_next_probe() {
+        let i0 = Instant::now();
+        let mut watch = AppLockWatch::default();
+        let a = id("a");
+        let report = watch.observe(&a, &armed(300_000), i0, Some(B0));
+        assert!(report.armed && report.remaining_ms == 300_000 && report.at == Some(B0));
+        // The bridge wakes within the probe, whatever the uptime deadline.
+        assert_eq!(watch.next_due(i0), Some(i0 + PROBE));
+        // Five seconds of uptime, but three hours on the clock that counts
+        // sleep: the deadline passed during the sleep, so it is read now.
+        let three_hours = Duration::from_secs(3 * 3_600);
+        assert_eq!(
+            watch.take_due(i0 + Duration::from_secs(5), Some(B0 + three_hours)),
+            vec![a.clone()]
+        );
+        // Without a sleep, five seconds in, nothing is due yet.
+        watch.observe(&a, &armed(300_000), i0, Some(B0));
+        assert!(watch.take_due(i0 + Duration::from_secs(5), Some(B0 + PROBE)).is_empty());
+    }
+
+    #[test]
+    fn an_armed_lock_is_read_again_within_the_refresh() {
+        let i0 = Instant::now();
+        let mut watch = AppLockWatch::default();
+        let a = id("a");
+        watch.observe(&a, &armed(3_600_000), i0, Some(B0));
+        assert!(watch.next_due(i0).is_some_and(|due| due <= i0 + PROBE));
+        assert!(watch.take_due(i0 + REFRESH - Duration::from_millis(1), None).is_empty());
+        assert_eq!(watch.take_due(i0 + REFRESH, None), vec![a]);
     }
 }

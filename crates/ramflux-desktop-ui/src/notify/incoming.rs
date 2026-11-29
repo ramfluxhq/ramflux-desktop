@@ -303,7 +303,8 @@ pub fn wake(handle: &StoreHandle, arrivals: &[(AccountId, Arrivals)], cx: &mut A
     if !cx.has_global::<Notifications>() {
         return;
     }
-    let view = HandleView::new(handle, cx.active_window().is_some());
+    let boot = cx.global::<Notifications>().boot_now();
+    let view = HandleView::new(handle, cx.active_window().is_some(), boot);
     let now = cx.background_executor().now();
     let offers = cx.update_global::<Notifications, _>(|service, _| {
         decide(service, &view, handle.active_account(), arrivals, now)
@@ -417,13 +418,20 @@ mod tests {
             f
         }
 
-        /// The daemon's store of the same moment, with the app lock read
-        /// (or not read yet).
+        /// The daemon's store of the same moment, connected, with the app
+        /// lock read at the fixtures' clock (or not read yet), through the
+        /// real parsers.
         fn entry(state: Option<&str>) -> Store {
+            use crate::notify::gate::testing::{T0, report};
+
             let mut entry = Self::empty();
+            entry.apply(DomainEvent::SourceStatusChanged(
+                ramflux_desktop_core::SourceStatus::Connected,
+            ));
             entry.apply(account_event(None));
             if let Some(state) = state {
-                entry.apply(lock_event(state));
+                let body = json!({"enabled": true, "state": state, "reason": "timeout"});
+                report(&mut entry.store, "acct-1", &body, Some(T0));
             }
             entry.store
         }
@@ -756,16 +764,16 @@ mod tests {
 
     #[test]
     fn a_lock_and_a_message_in_the_same_wake_never_notify() {
-        use crate::notify::gate::testing::FixedView;
+        use crate::notify::gate::testing::{FixedView, T0, connection};
 
         let (mut f, mut seen, now) = started();
         let account = account();
         let view = |entry: Store, own: &Store, held: bool| FixedView {
-            entry,
+            daemon: Some(entry),
             own: [(account.clone(), own.clone())].into(),
-            live: true,
             active: false,
             held: if held { [account.clone()].into() } else { Default::default() },
+            boot: Some(T0),
         };
         // The daemon's store after this wake applied the lock: engaged.
         let locked = view(Fixture::entry(Some("locked")), &f.store, false);
@@ -782,9 +790,9 @@ mod tests {
         assert!(gate::allows(&view(Fixture::entry(Some("unlocked")), &f.store, false), &account));
         assert!(!gate::allows(&view(Fixture::entry(Some("unlocked")), &f.store, true), &account));
         let mut gone = view(Fixture::entry(Some("unlocked")), &f.store, false);
-        gone.live = false;
+        connection(gone.daemon_mut(), ramflux_desktop_core::SourceStatus::Disconnected);
         assert!(!gate::allows(&gone, &account));
-        gone.live = true;
+        let mut gone = view(Fixture::entry(Some("unlocked")), &f.store, false);
         gone.own.clear();
         assert!(!gate::allows(&gone, &account), "a signed-out or removed account");
         f.apply(lock_event("locked"));

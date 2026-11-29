@@ -340,11 +340,14 @@ impl Task {
                         | ramflux_desktop_core::methods::APP_LOCK_LIFECYCLE
                 ) && let Some(id) = body["account_id"].as_str()
                 {
-                    self.app_lock_watch.observe(
-                        &ramflux_desktop_core::AccountId::new(id),
+                    let account_id = ramflux_desktop_core::AccountId::new(id);
+                    let report = self.app_lock_watch.observe(
+                        &account_id,
                         &answer,
                         tokio::time::Instant::now(),
+                        crate::clock::since_boot(),
                     );
+                    events.push(DomainEvent::AppLockReported { account_id, report });
                 }
                 events.extend(Self::creation_ended(method, body));
                 if method == ramflux_desktop_core::methods::ACCOUNT_REMOVE_LOCAL

@@ -16,6 +16,7 @@
 //! - [`plan`]: effects to daemon requests, and the reads.
 //! - [`translate`]: daemon answers and events to domain events.
 //! - [`capabilities`]: what the daemon cannot do yet, with reasons.
+//! - [`clock`]: a clock that keeps running while the computer sleeps.
 //! - [`diagnostics`]: the redacted diagnostics bundle.
 //! - [`directory`]: what the client directories list that requests need.
 //! - [`pins`]: pinned contexts persisted in the desktop settings file.
@@ -37,6 +38,7 @@ pub mod bridge;
 pub mod bus;
 pub mod business;
 pub mod capabilities;
+pub mod clock;
 mod completion;
 pub mod config;
 pub mod cursor;

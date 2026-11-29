@@ -245,6 +245,16 @@ pub enum DomainEvent {
         /// The phase the answered report named.
         phase: crate::intent::AppLockPhase,
     },
+    /// The bridge received a daemon report of an account's app lock (with
+    /// its [`DomainEvent::AppLockChanged`]): what it said and when. Kept
+    /// only while the source is connected; the show gate for notifications
+    /// reads it, the lock screen does not.
+    AppLockReported {
+        /// Account.
+        account_id: AccountId,
+        /// The report.
+        report: crate::model::LockReport,
+    },
     /// Local node settings changed. Setting a default clears the previous one.
     NodeSettingsChanged {
         /// Node.

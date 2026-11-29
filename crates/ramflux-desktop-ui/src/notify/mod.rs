@@ -36,17 +36,21 @@
 //! What offers a notice is [`incoming`]: a message the daemon announced as
 //! received, in a direct or group conversation. Whether it appears is the
 //! [`gate`]'s decision when it is due: never for an account whose app lock
-//! is engaged or not known yet, while the window waits for the daemon after
-//! coming back (for an account whose lock is on), without a live daemon, or
-//! while the window is the active one. Calls are not raised yet.
+//! is engaged or not known yet (also one that engaged during a sleep, or one
+//! not read again since the daemon came back), while the window waits for
+//! the daemon after coming back (for an account whose lock is on), while the
+//! daemon is not connected, or while the window is the active one. Calls are
+//! not raised yet.
 //!
 //! Taking back: [`sweep`] runs at every store wake, before every timer
-//! flush and when the resume hold starts, and takes back everything shown,
-//! held back or waiting for every account the [`gate`] does not allow any
-//! more: its app lock engaged or its state unknown, the resume hold, its
-//! session gone, or no live daemon (then every account). Cards the platform
-//! reported closed are taken back too (macOS may report one closed while
-//! Notification Center still lists it). When an account signs out or is
+//! flush, when the resume hold starts and when the computer wakes from
+//! sleep, and takes back everything shown, held back or waiting for every
+//! account the [`gate`] does not allow any more: its app lock engaged or its
+//! state unknown (also when the daemon's report of an open lock stopped
+//! vouching for it, as after a sleep past its deadline), the resume hold, its
+//! session gone, or the daemon not connected (then every account). Cards the
+//! platform reported closed are taken back too (macOS may report one closed
+//! while Notification Center still lists it). When an account signs out or is
 //! removed, everything of that account goes; when a conversation is opened
 //! or read, that conversation's goes; when the preview level is lowered,
 //! everything goes; when the app quits, everything goes, and the quit waits
@@ -72,13 +76,14 @@ pub mod server;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Entity,
-    Global, Task, WeakEntity,
+    Global, Subscription, Task, WeakEntity,
 };
 use ramflux_desktop_core::source::SourceWake;
 use ramflux_desktop_core::{AccountId, ContextId, MomentId, Store};
@@ -668,22 +673,26 @@ impl Ledger {
 
     /// The platform says `tag` is gone: the slot is released, unless a newer
     /// message for it still waits, and the tag is kept as residue of its
-    /// account (taken back with the account; a no-op when it is gone).
-    pub fn closed(&mut self, tag: Tag) {
-        let Some(slot) = self.slots.get_mut(&tag) else { return };
+    /// account (taken back with the account; a no-op when it is gone). A
+    /// residue tag pushed out past [`MAX_LIVE`] is taken back at once, in
+    /// case the report came early and it is still on screen.
+    pub fn closed(&mut self, tag: Tag) -> Vec<Command> {
+        let Some(slot) = self.slots.get_mut(&tag) else { return Vec::new() };
+        let mut evicted = Vec::new();
         if slot.delivered {
             let residue = self.residue.entry(slot.account.clone()).or_default();
             if !residue.contains(&tag) {
                 residue.push_back(tag);
             }
             while residue.len() > MAX_LIVE {
-                residue.pop_front();
+                evicted.extend(residue.pop_front());
             }
         }
         slot.delivered = false;
         if slot.pending.is_none() {
             self.slots.remove(&tag);
         }
+        (!evicted.is_empty()).then_some(Command::Withdraw(evicted)).into_iter().collect()
     }
 
     /// The user clicked `tag`: what it opens (it is gone from the screen).
@@ -755,6 +764,10 @@ pub struct Notifications {
     flush: Option<Task<()>>,
     /// The store handle the timer flush reads the current state from.
     handle: Option<WeakEntity<StoreHandle>>,
+    /// The clock of the lock reports, which keeps running during sleep.
+    clock: Rc<dyn Fn() -> Option<Duration>>,
+    /// The sweep when the computer wakes from sleep.
+    wake: Option<Subscription>,
 }
 
 impl Global for Notifications {}
@@ -772,7 +785,20 @@ impl Notifications {
             permission: Permission::Unknown,
             flush: None,
             handle: None,
+            clock: Rc::new(ramflux_desktop_sdk::clock::since_boot),
+            wake: None,
         }
+    }
+
+    /// Now, on the clock of the lock reports.
+    fn boot_now(&self) -> Option<Duration> {
+        (self.clock)()
+    }
+
+    /// Replaces the clock of the lock reports.
+    #[cfg(test)]
+    fn set_clock(&mut self, clock: impl Fn() -> Option<Duration> + 'static) {
+        self.clock = Rc::new(clock);
     }
 
     /// The preview level in force.
@@ -812,6 +838,9 @@ pub fn install(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
     let notifier = platform_notifier(sink, cx.background_executor());
     let mut service = Notifications::new(notifier, NotificationStore::default_location());
     service.handle = Some(shell.read(cx).store().downgrade());
+    // A lock may have engaged during the sleep: take back at once what the
+    // gate no longer allows (never shows anything).
+    service.wake = Some(cx.on_system_wake(wake_sweep));
     cx.set_global(service);
     cx.on_app_quit(quit).detach();
     cx.spawn(async move |cx| {
@@ -829,7 +858,8 @@ pub fn install(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
                     }
                     PlatformEvent::Closed(tag) => {
                         cx.update_global::<Notifications, _>(|service, _| {
-                            service.ledger.closed(tag);
+                            let commands = service.ledger.closed(tag);
+                            service.run(commands);
                         });
                     }
                     PlatformEvent::Permission(permission) => show_permission(permission, cx),
@@ -986,9 +1016,12 @@ fn flush(cx: &mut App) {
     let active = cx.active_window().is_some();
     cx.update_global::<Notifications, _>(|service, cx| {
         service.flush = None;
+        let boot = service.boot_now();
         let handle = service.handle.as_ref().and_then(WeakEntity::upgrade);
         match &handle {
-            Some(handle) => flush_now(service, &HandleView::new(handle.read(cx), active), now),
+            Some(handle) => {
+                flush_now(service, &HandleView::new(handle.read(cx), active, boot), now);
+            }
             None => flush_now(service, &NoView, now),
         }
     });
@@ -1042,8 +1075,34 @@ pub(crate) fn sweep_now(handle: &StoreHandle, cx: &mut App) {
     if !cx.has_global::<Notifications>() {
         return;
     }
-    let view = HandleView::new(handle, cx.active_window().is_some());
+    let boot = cx.global::<Notifications>().boot_now();
+    let view = HandleView::new(handle, cx.active_window().is_some(), boot);
     cx.update_global::<Notifications, _>(|service, _| sweep(service, &view));
+}
+
+/// The computer woke from sleep: [`sweep`] against the current state, with
+/// the clock read now. Never presents anything. Does nothing before
+/// [`install`].
+fn wake_sweep(cx: &mut App) {
+    if !cx.has_global::<Notifications>() {
+        return;
+    }
+    let active = cx.active_window().is_some();
+    cx.update_global::<Notifications, _>(|service, cx| {
+        let boot = service.boot_now();
+        let handle = service.handle.as_ref().and_then(WeakEntity::upgrade);
+        match &handle {
+            Some(handle) => {
+                wake_sweep_now(service, &HandleView::new(handle.read(cx), active, boot))
+            }
+            None => wake_sweep_now(service, &NoView),
+        }
+    });
+}
+
+/// [`wake_sweep`] against `view`: takes back, presents nothing.
+fn wake_sweep_now(service: &mut Notifications, view: &dyn ShowView) {
+    sweep(service, view);
 }
 
 /// Takes back everything `accounts` show, hold back or left waiting (an
@@ -1144,6 +1203,8 @@ pub fn show_permission(permission: Permission, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use ramflux_desktop_core::AppLockState;
+
     use super::gate::testing::*;
     use super::*;
 
@@ -1574,10 +1635,10 @@ mod tests {
                 NotificationStore::in_memory(),
             ));
             set_preview(PreviewLevel::SenderAndText, cx);
-            // Every message exists, but there is no live daemon.
+            // Every message exists, but the daemon is not connected.
             let mut view = allowed();
             let a1 = vec![view.say(&a(), "c1", "m1", SECRET), view.say(&a(), "c2", "m2", SECRET)];
-            view.live = false;
+            connection(view.daemon_mut(), ramflux_desktop_core::SourceStatus::Disconnected);
             offer(&a(), a1.clone(), &view, cx);
             offer(&a(), a1.clone(), &refusing(), cx);
             // The timer flush without a store handle.
@@ -1601,6 +1662,170 @@ mod tests {
         });
         quitting.await;
         assert!(fake.shows().is_empty(), "no show: {:?}", fake.shows());
+    }
+
+    fn secs(t0: Instant, n: u64) -> Instant {
+        t0 + Duration::from_secs(n)
+    }
+
+    const THREE_HOURS: Duration = Duration::from_secs(3 * 3_600);
+
+    #[test]
+    fn a_sleep_past_the_lock_timeout_shows_nothing_on_wake() {
+        let mut view = allowed();
+        // The window went away: the lock counts down five minutes from T0.
+        view.report("acct-a", &armed_body(300_000));
+        let (mut service, fake) = service(PreviewLevel::SenderAndText);
+        let i0 = Instant::now();
+        let first = view.say(&a(), "c1", "m1", "one");
+        offer_now(&mut service, &a(), vec![first], &view, i0);
+        assert_eq!(fake.shows().len(), 1, "shown before the sleep");
+        view.boot = Some(T0 + Duration::from_secs(5));
+        let second = view.say(&a(), "c1", "m2", SECRET);
+        offer_now(&mut service, &a(), vec![second], &view, secs(i0, 5));
+        assert_eq!(fake.shows().len(), 1, "held back by the cool-down");
+        // The computer sleeps for three hours: the uptime clock moves ten
+        // seconds, the clock that counts sleep three hours. The daemon has
+        // locked the account, but nothing has been read since.
+        view.boot = Some(T0 + THREE_HOURS);
+        flush_now(&mut service, &view, secs(i0, 15));
+        assert_eq!(fake.shows().len(), 1, "nothing is shown on wake");
+        assert!(fake.shows().iter().all(|(_, s)| !s.body.contains(SECRET)));
+        assert_eq!(fake.withdrawn(), vec![0], "what was shown before the sleep is taken back");
+        assert!(service.ledger().tags_of(&a()).is_empty());
+        // The lock screen's input is what the daemon said last.
+        let daemon = view.daemon.as_ref().expect("daemon");
+        assert_eq!(daemon.app_lock(&a()).map(|l| l.state), Some(AppLockState::Unlocked));
+    }
+
+    #[test]
+    fn cards_shown_before_the_sleep_are_withdrawn_at_the_wake() {
+        let mut view = allowed();
+        view.report("acct-a", &armed_body(300_000));
+        view.report("acct-b", &serde_json::json!({"enabled": false, "state": "unlocked"}));
+        let (mut service, fake) = service(PreviewLevel::SenderOnly);
+        let i0 = Instant::now();
+        let shown = vec![view.say(&a(), "c1", "m1", "x"), view.say(&a(), "c2", "m2", "x")];
+        offer_now(&mut service, &a(), shown, &view, i0);
+        let other = view.say(&b(), "c1", "b1", "x");
+        offer_now(&mut service, &b(), vec![other], &view, i0);
+        assert!(service.ledger.closed(1).is_empty(), "tag 1 is residue now");
+        assert_eq!(fake.shows().len(), 3);
+        fake.clear();
+        // The wake event, and nothing else: no flush, no arrivals.
+        view.boot = Some(T0 + THREE_HOURS);
+        wake_sweep_now(&mut service, &view);
+        assert_eq!(fake.withdrawals(), vec![vec![0, 1]], "all of A's in one");
+        assert!(fake.shows().is_empty(), "the wake never presents");
+        assert_eq!(service.ledger().tags_of(&b()), vec![2], "B has no lock counting down");
+    }
+
+    /// A and B allowed, each with a delivered card (tags 0 and 1) and a
+    /// replacement held back, then the daemon's connection goes.
+    fn disconnected() -> (FixedView, Notifications, FakeSender, Instant) {
+        let mut view = allowed();
+        let (mut service, fake) = service(PreviewLevel::SenderAndText);
+        let i0 = Instant::now();
+        let first = view.say(&a(), "c1", "m1", "x");
+        offer_now(&mut service, &a(), vec![first], &view, i0);
+        let other = view.say(&b(), "c1", "b1", "x");
+        offer_now(&mut service, &b(), vec![other], &view, i0);
+        let held = view.say(&a(), "c1", "m2", "x");
+        offer_now(&mut service, &a(), vec![held], &view, secs(i0, 5));
+        let held = view.say(&b(), "c1", "b2", "x");
+        offer_now(&mut service, &b(), vec![held], &view, secs(i0, 5));
+        assert_eq!(fake.shows().len(), 2);
+        assert!(service.ledger().next_due().is_some());
+        fake.clear();
+        connection(view.daemon_mut(), ramflux_desktop_core::SourceStatus::Disconnected);
+        (view, service, fake, i0)
+    }
+
+    /// [`disconnected`], then the store wake that applied it, the flush, and
+    /// the connection back with no lock read yet.
+    fn reconnected_without_a_read() -> (FixedView, Notifications, FakeSender, Instant) {
+        let (mut view, mut service, fake, i0) = disconnected();
+        let offers = incoming::decide(&mut service, &view, None, &[], secs(i0, 6));
+        assert!(offers.is_empty());
+        assert_eq!(fake.withdrawn(), vec![0, 1], "every card of A and B");
+        assert_eq!(fake.withdrawals(), vec![vec![0], vec![1]], "each account in one");
+        assert!(service.ledger().is_empty(), "nothing is held back either");
+        flush_now(&mut service, &view, secs(i0, 15));
+        assert!(fake.shows().is_empty(), "no show while disconnected");
+        // What the lock screen reads is unchanged by the disconnect.
+        let daemon = view.daemon.as_ref().expect("daemon");
+        assert_eq!(daemon.app_lock(&a()).map(|l| l.state), Some(AppLockState::Unlocked));
+        assert!(!daemon.app_locked(&a()));
+        // The daemon is back, but no lock has been read on this connection.
+        connection(view.daemon_mut(), ramflux_desktop_core::SourceStatus::Connected);
+        let next = view.say(&a(), "c3", "m3", "x");
+        offer_now(&mut service, &a(), vec![next], &view, secs(i0, 20));
+        assert!(fake.shows().is_empty(), "no show before the lock is read again");
+        (view, service, fake, i0)
+    }
+
+    #[test]
+    fn a_daemon_disconnect_withdraws_everything_until_the_lock_is_read_again() {
+        let (view, service, fake, _) = reconnected_without_a_read();
+        assert!(fake.shows().is_empty());
+        assert!(service.ledger().is_empty());
+        assert!(!gate::allows(&view, &b()), "B is not read again either");
+    }
+
+    #[test]
+    fn a_reconnect_with_the_account_still_unlocked_resumes() {
+        let (mut view, mut service, fake, i0) = reconnected_without_a_read();
+        view.report("acct-a", &open_body());
+        let next = view.say(&a(), "c4", "m4", SECRET);
+        offer_now(&mut service, &a(), vec![next], &view, secs(i0, 21));
+        let shows = fake.shows();
+        assert_eq!(shows.len(), 1);
+        assert_eq!(shows[0].1.body, SECRET, "at the preview level in force");
+        assert!(!gate::allows(&view, &b()), "B waits for its own read");
+    }
+
+    #[gpui_kit::test]
+    fn the_wake_sweep_reads_the_clock_then_and_never_presents(cx: &mut gpui_kit::TestAppContext) {
+        let fake = FakeSender::default();
+        let clock = Rc::new(std::cell::Cell::new(Some(T0)));
+        cx.update(|cx| {
+            let mut service =
+                Notifications::new(Box::new(fake.clone()), NotificationStore::in_memory());
+            let read = clock.clone();
+            service.set_clock(move || read.get());
+            cx.set_global(service);
+            set_preview(PreviewLevel::SenderOnly, cx);
+            assert_eq!(cx.global::<Notifications>().boot_now(), Some(T0));
+            clock.set(Some(T0 + THREE_HOURS));
+            assert_eq!(cx.global::<Notifications>().boot_now(), Some(T0 + THREE_HOURS));
+            let mut view = allowed();
+            let shown = vec![view.say(&a(), "c1", "m1", "x")];
+            offer(&a(), shown, &view, cx);
+            // No store handle is installed: the wake allows nothing.
+            wake_sweep(cx);
+        });
+        assert_eq!(fake.shows().len(), 1, "only the offer before the wake");
+        assert_eq!(fake.withdrawals(), vec![vec![0]]);
+    }
+
+    #[test]
+    fn an_evicted_residue_tag_is_withdrawn() {
+        let mut view = allowed();
+        let (mut service, fake) = service(PreviewLevel::SenderOnly);
+        let i0 = Instant::now();
+        let mut evictions = Vec::new();
+        for n in 0..=MAX_LIVE {
+            let at = i0 + RATE_WINDOW * u32::try_from(n).unwrap_or(0);
+            context(view.store(&a()), &format!("c{n}"), "Direct", false);
+            let next = view.say(&a(), &format!("c{n}"), &format!("m{n}"), "x");
+            offer_now(&mut service, &a(), vec![next], &view, at);
+            let tag = Tag::try_from(n).unwrap_or(0);
+            evictions.push(service.ledger.closed(tag));
+        }
+        assert_eq!(fake.shows().len(), MAX_LIVE + 1);
+        assert!(evictions[..MAX_LIVE].iter().all(Vec::is_empty));
+        assert_eq!(evictions[MAX_LIVE], vec![Command::Withdraw(vec![0])], "the oldest residue");
+        assert_eq!(service.ledger.residue.get(&a()).map(VecDeque::len), Some(MAX_LIVE));
     }
 
     fn lock_store(locked: &[&str], held_presented: Option<&str>) -> Store {

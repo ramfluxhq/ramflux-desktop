@@ -55,9 +55,10 @@ mod task;
 mod vault;
 
 pub use account::{
-    Account, AccountKind, AppLock, AppLockCodeRefusal, AppLockState, Device, LockState,
-    NetworkingCapacity, NetworkingReason, NetworkingReasonKind, Node, NodeHealth, NodeProbe,
-    PinSource, ProbeOutcome, RegistrationRefusal, SecureSessions,
+    Account, AccountKind, AppLock, AppLockCodeRefusal, AppLockState, Device, LOCK_GUARD,
+    LOCK_REPORT_MAX_AGE, LockReport, LockState, NetworkingCapacity, NetworkingReason,
+    NetworkingReasonKind, Node, NodeHealth, NodeProbe, PinSource, ProbeOutcome,
+    RegistrationRefusal, SecureSessions,
 };
 pub use account_code::{ACCOUNT_CODE_DIGITS, AccountCodeProblem, check_account_code};
 pub use actor::{Actor, ConfirmGesture, ConfirmationIssuer, HumanConfirmation};

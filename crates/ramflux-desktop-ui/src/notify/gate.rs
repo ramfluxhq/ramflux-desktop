@@ -8,33 +8,48 @@
 //! cool-down and the caps) and keeps a [`Candidate`]: a reference to the
 //! message, never its text. [`Gate::present_due`] takes each candidate that
 //! is due and asks [`admit`] against the current state ([`ShowView`]): the
-//! account's session is open, its app lock is known and open, the window
-//! does not wait for the daemon after coming back (for a lock that is on),
-//! a daemon is live, the window is not the active one, the message is still
-//! there, not deleted, not from a blocked sender, in a conversation that is
-//! not muted, and was not shown already. Only then is the text composed, at
+//! daemon is connected now, the account's session is open, its app lock is
+//! known and open, the window does not wait for the daemon after coming back
+//! (for a lock that is on), the window is not the active one, the message is
+//! still there, not deleted, not from a blocked sender, in a conversation
+//! that is not muted, and was not shown already. Only then is the text
+//! composed, at
 //! the preview level in force, and wrapped in an [`Admitted`], the only
 //! argument [`Notifier::show`] takes. Nothing outside this file can make
 //! one, so nothing outside it can show anything.
+//!
+//! An app lock counts as known and open only while the latest daemon report
+//! of it, received on the current connection, still vouches for that
+//! ([`LockReport::vouches`]): a lock that counts down stops vouching shortly
+//! before its deadline and when its report grows old, measured on a clock
+//! that keeps running while the computer sleeps (the wall clock never takes
+//! part). So a lock that engaged during a sleep counts as engaged from its
+//! deadline, before the daemon is read again; and after the daemon was away,
+//! no lock counts as open until it has been read again.
 //!
 //! A refused candidate is dropped, never queued again, and does not count
 //! against the rate cap. [`allows`] is also the rule for taking back: the
 //! sweep in [`super`] removes everything of an account it does not allow.
 
-use std::sync::LazyLock;
-use std::time::Instant;
+use std::fmt;
+use std::time::{Duration, Instant};
 
-use ramflux_desktop_core::{AccountId, AppLock, AppLockState, MomentId, Store};
+use ramflux_desktop_core::{AccountId, AppLock, AppLockState, MomentId, SourceStatus, Store};
 use ramflux_desktop_sdk::local::PreviewLevel;
 
 use super::{Candidate, Finish, Ledger, NoticeKind, Notifier, Shown, Tag, compose, incoming};
 use crate::app::StoreHandle;
 
 /// A notification the gate admitted at the moment of showing. Only this
-/// module can make one.
-#[derive(Debug)]
+/// module can make one. Its `Debug` prints none of what it shows.
 pub struct Admitted {
     shown: Shown,
+}
+
+impl fmt::Debug for Admitted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Admitted { .. }")
+    }
 }
 
 impl Admitted {
@@ -46,12 +61,15 @@ impl Admitted {
 
 /// The current state the gate reads; nothing in it is cached.
 pub(crate) trait ShowView {
-    /// Whether a live daemon feeds the window.
-    fn live(&self) -> bool;
+    /// The live daemon's own store (its connection, every account's app lock
+    /// and the reports of them), if a daemon feeds the window.
+    fn daemon(&self) -> Option<&Store>;
+    /// Now, on the clock of the lock reports
+    /// ([`ramflux_desktop_sdk::clock::since_boot`]), sampled once per wake,
+    /// flush or sweep; `None` when it is unavailable.
+    fn boot_now(&self) -> Option<Duration>;
     /// Whether the window is the active one.
     fn window_active(&self) -> bool;
-    /// The store holding every account's app lock (the daemon's).
-    fn entry(&self) -> &Store;
     /// The store of `account`'s own open session, if it has one.
     fn own(&self, account: &AccountId) -> Option<&Store>;
     /// Whether the window waits for the daemon about `account` after it
@@ -63,24 +81,26 @@ pub(crate) trait ShowView {
 pub(crate) struct HandleView<'a> {
     handle: &'a StoreHandle,
     active: bool,
+    boot_now: Option<Duration>,
 }
 
 impl<'a> HandleView<'a> {
-    /// A view over `handle`; `active` is whether the window is the active one.
-    pub(crate) fn new(handle: &'a StoreHandle, active: bool) -> Self {
-        Self { handle, active }
+    /// A view over `handle`; `active` is whether the window is the active
+    /// one, and `boot_now` the sleep-counting clock sampled now.
+    pub(crate) fn new(handle: &'a StoreHandle, active: bool, boot_now: Option<Duration>) -> Self {
+        Self { handle, active, boot_now }
     }
 }
 
 impl ShowView for HandleView<'_> {
-    fn live(&self) -> bool {
-        self.handle.is_live()
+    fn daemon(&self) -> Option<&Store> {
+        self.handle.daemon_store()
+    }
+    fn boot_now(&self) -> Option<Duration> {
+        self.boot_now
     }
     fn window_active(&self) -> bool {
         self.active
-    }
-    fn entry(&self) -> &Store {
-        self.handle.entry_store()
     }
     fn own(&self, account: &AccountId) -> Option<&Store> {
         self.handle.account_store(account)
@@ -90,22 +110,20 @@ impl ShowView for HandleView<'_> {
     }
 }
 
-static NO_STORE: LazyLock<Store> = LazyLock::new(Store::new);
-
 /// The view when there is no store handle (not installed, or dropped): it
 /// allows nothing.
 #[derive(Debug, Default)]
 pub(crate) struct NoView;
 
 impl ShowView for NoView {
-    fn live(&self) -> bool {
-        false
+    fn daemon(&self) -> Option<&Store> {
+        None
+    }
+    fn boot_now(&self) -> Option<Duration> {
+        None
     }
     fn window_active(&self) -> bool {
         false
-    }
-    fn entry(&self) -> &Store {
-        &NO_STORE
     }
     fn own(&self, _: &AccountId) -> Option<&Store> {
         None
@@ -124,11 +142,21 @@ fn resume_hold_counts(lock: &AppLock) -> bool {
 /// Whether `account` may have anything shown, held back or waiting now.
 /// One rule for admission and for taking back.
 pub(crate) fn allows(view: &dyn ShowView, account: &AccountId) -> bool {
+    // A live daemon, connected now (no report survives a disconnect, so this
+    // line is defence: the report check below refuses as well).
+    let Some(daemon) = view.daemon() else { return false };
+    if daemon.source_status() != SourceStatus::Connected {
+        return false;
+    }
     let Some(own) = view.own(account) else { return false };
-    let Some(lock) = view.entry().app_lock(account) else { return false };
-    view.live()
+    // Never read: unknown.
+    let Some(lock) = daemon.app_lock(account) else { return false };
+    // Not read on this connection: unknown.
+    let Some(report) = daemon.app_lock_report(account) else { return false };
+    // Still true now, on the clock that counts sleep.
+    report.vouches(view.boot_now())
         && lock.state == AppLockState::Unlocked
-        && !view.entry().app_locked(account)
+        && !daemon.app_locked(account)
         && !own.app_locked(account)
         && !(view.resume_held(account) && resume_hold_counts(lock))
 }
@@ -212,9 +240,10 @@ pub(crate) mod testing {
 
     use ramflux_desktop_core::{
         Account, Context, ContextId, DomainEvent, EventEnvelope, Lifecycle, MessagePayload, Moment,
-        MomentKind, Participant, ParticipantId, Timestamp,
+        MomentKind, Participant, ParticipantId, SourceStatus, Timestamp,
     };
-    use serde_json::json;
+    use ramflux_desktop_sdk::translate::{app_lock_of, lock_report_of};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::notify::{Finish, Notifier};
@@ -222,24 +251,29 @@ pub(crate) mod testing {
     /// The secret every fixture message carries.
     pub(crate) const SECRET: &str = "the vault code is 4417";
 
-    /// A view whose state the test sets.
+    /// Where the fixtures' sleep-counting clock stands when they start.
+    pub(crate) const T0: Duration = Duration::from_secs(1_000);
+
+    /// A view whose state the test sets. Its daemon's connection and lock
+    /// reports come only from events applied to its daemon store.
     pub(crate) struct FixedView {
-        pub(crate) entry: Store,
+        pub(crate) daemon: Option<Store>,
         pub(crate) own: BTreeMap<AccountId, Store>,
-        pub(crate) live: bool,
         pub(crate) active: bool,
         pub(crate) held: BTreeSet<AccountId>,
+        /// Now, on the sleep-counting clock.
+        pub(crate) boot: Option<Duration>,
     }
 
     impl ShowView for FixedView {
-        fn live(&self) -> bool {
-            self.live
+        fn daemon(&self) -> Option<&Store> {
+            self.daemon.as_ref()
+        }
+        fn boot_now(&self) -> Option<Duration> {
+            self.boot
         }
         fn window_active(&self) -> bool {
             self.active
-        }
-        fn entry(&self) -> &Store {
-            &self.entry
         }
         fn own(&self, account: &AccountId) -> Option<&Store> {
             self.own.get(account)
@@ -263,13 +297,35 @@ pub(crate) mod testing {
         DomainEvent::AccountUpdated(account)
     }
 
-    /// Sets `account`'s app lock in `entry` (on, in `state`).
-    pub(crate) fn lock(entry: &mut Store, account: &str, state: &str) {
-        let lock: AppLock = serde_json::from_value(json!({
-            "enabled": true, "timeout_ms": 0, "state": state, "reason": "manual",
-        }))
-        .expect("lock");
-        put(entry, DomainEvent::AppLockChanged { account_id: AccountId::new(account), lock });
+    /// Applies what the bridge delivers for one daemon lock `body` of
+    /// `account` received at `at` (the sleep-counting clock): the lock, and
+    /// the report of it, both through the real parsers.
+    pub(crate) fn report(store: &mut Store, account: &str, body: &Value, at: Option<Duration>) {
+        let account_id = AccountId::new(account);
+        let lock = app_lock_of(body);
+        put(store, DomainEvent::AppLockChanged { account_id: account_id.clone(), lock });
+        let report = lock_report_of(body, at);
+        put(store, DomainEvent::AppLockReported { account_id, report });
+    }
+
+    /// A daemon body: the lock on and open, nothing counting down.
+    pub(crate) fn open_body() -> Value {
+        json!({"enabled": true, "state": "unlocked", "remaining_ms": 0})
+    }
+
+    /// A daemon body: the lock on and engaged.
+    pub(crate) fn locked_body() -> Value {
+        json!({"enabled": true, "state": "locked", "reason": "manual", "remaining_ms": 0})
+    }
+
+    /// A daemon body: the lock on and counting down `ms`.
+    pub(crate) fn armed_body(ms: u64) -> Value {
+        json!({"enabled": true, "state": "armed", "remaining_ms": ms, "timeout_ms": ms})
+    }
+
+    /// The daemon's connection changes to `status`.
+    pub(crate) fn connection(store: &mut Store, status: SourceStatus) {
+        put(store, DomainEvent::SourceStatusChanged(status));
     }
 
     /// The store of `account`'s own session: itself, a person and an agent,
@@ -346,32 +402,59 @@ pub(crate) mod testing {
         put(store, DomainEvent::ParticipantUpserted(participant));
     }
 
-    /// Accounts `acct-a` and `acct-b`, both open, their locks on and open,
-    /// a live daemon and the window in the background.
+    /// A daemon store, connected, that knows `accounts` (no lock read yet).
+    pub(crate) fn connected_daemon(accounts: &[&str]) -> Store {
+        let mut daemon = Store::new();
+        connection(&mut daemon, SourceStatus::Connected);
+        for id in accounts {
+            put(&mut daemon, account_event(id, None));
+        }
+        daemon
+    }
+
+    /// Accounts `acct-a` and `acct-b`, both open, their locks on and open
+    /// (reported at [`T0`]), a connected daemon and the window in the
+    /// background, at [`T0`].
     pub(crate) fn allowed() -> FixedView {
-        let mut entry = Store::new();
+        let mut daemon = connected_daemon(&["acct-a", "acct-b"]);
         let mut own = BTreeMap::new();
         for id in ["acct-a", "acct-b"] {
-            put(&mut entry, account_event(id, None));
-            lock(&mut entry, id, "unlocked");
+            report(&mut daemon, id, &open_body(), Some(T0));
             own.insert(AccountId::new(id), own_store(id));
         }
-        FixedView { entry, own, live: true, active: false, held: BTreeSet::new() }
+        FixedView {
+            daemon: Some(daemon),
+            own,
+            active: false,
+            held: BTreeSet::new(),
+            boot: Some(T0),
+        }
     }
 
     /// A view that allows nothing (no daemon, the window active, no lock
-    /// known, no session).
+    /// known, no session, no clock).
     pub(crate) fn refusing() -> FixedView {
         FixedView {
-            entry: Store::new(),
+            daemon: None,
             own: BTreeMap::new(),
-            live: false,
             active: true,
             held: BTreeSet::new(),
+            boot: None,
         }
     }
 
     impl FixedView {
+        /// The daemon store (which must exist).
+        pub(crate) fn daemon_mut(&mut self) -> &mut Store {
+            self.daemon.as_mut().expect("a daemon store")
+        }
+
+        /// Applies one daemon lock `body` of `account`, received now.
+        pub(crate) fn report(&mut self, account: &str, body: &Value) {
+            let at = self.boot;
+            report(self.daemon_mut(), account, body, at);
+        }
+
         /// The own store of `account` (which must have one).
         pub(crate) fn store(&mut self, account: &AccountId) -> &mut Store {
             self.own.get_mut(account).expect("an open account")
@@ -526,7 +609,7 @@ mod tests {
     fn held_back_then_locked_is_never_shown() {
         let mut view = allowed();
         let (mut service, fake, t0) = shown_then_held(&mut view);
-        lock(&mut view.entry, "acct-a", "locked");
+        view.report("acct-a", &locked_body());
         gate_alone(&mut service, &view, secs(t0, 15));
         assert_eq!(fake.shows().len(), 1, "the gate alone refuses");
         flush_now(&mut service, &view, secs(t0, 15));
@@ -547,18 +630,8 @@ mod tests {
             .collect();
         offer_now(&mut service, &a(), all, &view, t0);
         assert_eq!(fake.shows().len(), RATE_CAP, "the ninth is held by the cap");
-        // The daemon's store forgets A's lock (a reconnect resets it).
-        let mut entry = Store::new();
-        put(
-            &mut entry,
-            ramflux_desktop_core::DomainEvent::AccountUpdated(
-                serde_json::from_value(serde_json::json!({
-                    "id": "acct-a", "label": "acct-a", "lock_state": "Unlocked",
-                }))
-                .expect("account"),
-            ),
-        );
-        view.entry = entry;
+        // The daemon's store knows A but not its lock.
+        view.daemon = Some(connected_daemon(&["acct-a"]));
         gate_alone(&mut service, &view, t0 + RATE_WINDOW);
         assert_eq!(fake.shows().len(), RATE_CAP, "the gate alone refuses");
         flush_now(&mut service, &view, t0 + RATE_WINDOW);
@@ -587,7 +660,7 @@ mod tests {
         let other = view.say(&b(), "c1", "b1", "hi");
         offer_now(&mut service, &b(), vec![other], &view, secs(t0, 6));
         assert_eq!(fake.shows().len(), 2);
-        view.live = false;
+        connection(view.daemon_mut(), ramflux_desktop_core::SourceStatus::Disconnected);
         gate_alone(&mut service, &view, secs(t0, 15));
         assert_eq!(fake.shows().len(), 2, "the gate alone refuses");
         flush_now(&mut service, &view, secs(t0, 15));
@@ -684,13 +757,13 @@ mod tests {
         let mut view = allowed();
         let (mut service, fake) = service(PreviewLevel::SenderOnly);
         let t0 = Instant::now();
-        lock(&mut view.entry, "acct-a", "locked");
+        view.report("acct-a", &locked_body());
         let refused: Vec<Candidate> = (0..RATE_CAP)
             .map(|n| view.say(&a(), &format!("c{n}"), &format!("r{n}"), "hi"))
             .collect();
         offer_now(&mut service, &a(), refused, &view, t0);
         assert!(fake.shows().is_empty());
-        lock(&mut view.entry, "acct-a", "unlocked");
+        view.report("acct-a", &open_body());
         let admitted: Vec<Candidate> = (0..RATE_CAP)
             .map(|n| view.say(&a(), &format!("c{n}"), &format!("s{n}"), "hi"))
             .collect();
@@ -727,27 +800,31 @@ mod tests {
     fn every_disallow_transition_takes_everything_back() {
         type Change = fn(&mut FixedView);
         let cases: [(&str, Change, bool); 6] = [
-            ("lock engaged in entry", |v| lock(&mut v.entry, "acct-a", "locked"), false),
+            ("lock engaged in the daemon store", |v| v.report("acct-a", &locked_body()), false),
             (
                 "lock engaged in own",
                 |v| {
                     let own = v.store(&a());
-                    lock(own, "acct-a", "locked");
+                    report(own, "acct-a", &locked_body(), Some(T0));
                 },
                 false,
             ),
             (
                 "lock unknown",
                 |v| {
-                    let mut entry = Store::new();
-                    lock(&mut entry, "acct-b", "unlocked");
-                    v.entry = entry;
+                    let mut daemon = connected_daemon(&["acct-a", "acct-b"]);
+                    report(&mut daemon, "acct-b", &open_body(), Some(T0));
+                    v.daemon = Some(daemon);
                 },
                 false,
             ),
             ("resume hold", |v| assert!(v.held.insert(a())), false),
             ("session gone", |v| assert!(v.own.remove(&a()).is_some()), false),
-            ("daemon lost", |v| v.live = false, true),
+            (
+                "daemon lost",
+                |v| connection(v.daemon_mut(), ramflux_desktop_core::SourceStatus::Disconnected),
+                true,
+            ),
         ];
         // Each through the store wake and through the timer flush.
         type Path = fn(&mut Notifications, &FixedView);
@@ -792,7 +869,7 @@ mod tests {
         let first = view.say(&a(), "c1", "m1", "x");
         offer_now(&mut service, &a(), vec![first], &view, Instant::now());
         service.ledger.closed(0);
-        lock(&mut view.entry, "acct-a", "locked");
+        view.report("acct-a", &locked_body());
         sweep(&mut service, &view);
         assert_eq!(fake.withdrawals(), vec![vec![0]]);
     }
@@ -803,18 +880,85 @@ mod tests {
         let (mut service, fake) = service(PreviewLevel::SenderOnly);
         let first = view.say(&a(), "c1", "m1", "x");
         offer_now(&mut service, &a(), vec![first], &view, Instant::now());
-        let open: AppLock = serde_json::from_value(serde_json::json!({
-            "enabled": false, "timeout_ms": 0, "state": "unlocked",
-        }))
-        .expect("lock");
-        put(
-            &mut view.entry,
-            ramflux_desktop_core::DomainEvent::AppLockChanged { account_id: a(), lock: open },
-        );
+        view.report("acct-a", &serde_json::json!({"enabled": false, "state": "unlocked"}));
         view.held.insert(a());
         sweep(&mut service, &view);
         assert!(fake.withdrawals().is_empty(), "nothing to reveal without a lock");
         assert_eq!(service.ledger().tags_of(&a()), vec![0]);
+    }
+
+    /// `allows(A)` with the sleep-counting clock at `T0 + ms`.
+    fn allows_at(view: &mut FixedView, ms: u64) -> bool {
+        view.boot = Some(T0 + Duration::from_millis(ms));
+        allows(view, &a())
+    }
+
+    #[test]
+    fn before_the_deadline_the_same_report_still_vouches() {
+        let mut view = allowed();
+        view.report("acct-a", &armed_body(300_000));
+        assert!(allows_at(&mut view, 100_000));
+        assert!(!allows_at(&mut view, 299_500), "at the deadline, less the guard");
+        assert!(!allows_at(&mut view, 200_000), "too old, though before the deadline");
+        // A new report vouches again, until its own deadline less the guard.
+        view.boot = Some(T0 + Duration::from_secs(180));
+        view.report("acct-a", &armed_body(120_000));
+        assert!(allows_at(&mut view, 200_000));
+        assert!(allows_at(&mut view, 298_900), "a guard of one second, no more");
+        assert!(!allows_at(&mut view, 299_500), "within the guard of the deadline");
+        // B, whose lock does not count down, is unaffected by time.
+        view.boot = Some(T0 + Duration::from_secs(3 * 3_600));
+        assert!(allows(&view, &b()));
+    }
+
+    #[test]
+    fn a_clock_that_went_back_or_failed_does_not_vouch() {
+        let mut view = allowed();
+        view.report("acct-a", &armed_body(300_000));
+        assert!(allows_at(&mut view, 1_000), "a fresh report vouches");
+        view.boot = Some(T0 - Duration::from_secs(1));
+        assert!(!allows(&view, &a()), "the clock went back");
+        view.boot = None;
+        assert!(!allows(&view, &a()), "the clock is unavailable now");
+        // The bridge could not read the clock when the report came.
+        report(view.daemon_mut(), "acct-a", &armed_body(300_000), None);
+        view.boot = Some(T0);
+        assert!(!allows(&view, &a()), "a report without a time");
+        view.boot = Some(Duration::from_secs(10));
+        assert!(!allows(&view, &a()), "a report without a time, early after boot");
+        // A report stamped at the very start of the clock, and no clock now.
+        report(view.daemon_mut(), "acct-a", &armed_body(300_000), Some(Duration::ZERO));
+        view.boot = None;
+        assert!(!allows(&view, &a()), "no clock now, whatever the report's time");
+    }
+
+    #[test]
+    fn the_lock_rule_never_reads_the_wall_clock() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wall = concat!("System", "Time");
+        for path in [
+            root.join("src/notify/gate.rs"),
+            root.join("../ramflux-desktop-sdk/src/clock.rs"),
+            root.join("../ramflux-desktop-core/src/model/account.rs"),
+        ] {
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(!text.contains(wall), "{} reads the wall clock", path.display());
+        }
+    }
+
+    #[test]
+    fn admitted_never_prints_its_text() {
+        let notice = crate::notify::Notice {
+            kind: NoticeKind::Message,
+            sender: Some(SECRET.to_owned()),
+            text: Some(SECRET.to_owned()),
+            ..Default::default()
+        };
+        let shown = compose(&notice, PreviewLevel::SenderAndText);
+        assert!(shown.body.contains(SECRET) && shown.summary.contains(SECRET));
+        let printed = format!("{:?}", Admitted { shown });
+        assert!(!printed.contains(SECRET), "{printed}");
+        assert!(!printed.contains("4417"), "{printed}");
     }
 
     #[test]

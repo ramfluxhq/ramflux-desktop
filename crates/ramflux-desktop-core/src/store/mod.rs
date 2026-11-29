@@ -88,6 +88,10 @@ pub struct Store {
     app_lock_sheets: BTreeSet<AccountId>,
     /// The last refused account code per account (in memory only).
     app_lock_refusals: BTreeMap<AccountId, crate::model::AppLockCodeRefusal>,
+    /// The latest daemon report of each account's app lock received on the
+    /// current connection (none while disconnected). Only the show gate
+    /// for notifications reads it; the lock screen reads `app_locks`.
+    app_lock_reports: BTreeMap<AccountId, crate::model::LockReport>,
     nodes: BTreeMap<NodeId, Node>,
     devices: BTreeMap<DeviceId, Device>,
     participants: BTreeMap<ParticipantId, Participant>,
@@ -265,6 +269,14 @@ impl Store {
     /// while it is loading).
     pub fn app_lock(&self, id: &AccountId) -> Option<&AppLock> {
         self.app_locks.get(id)
+    }
+
+    /// The latest daemon report of an account's app lock received on the
+    /// current connection (`None` before the first one, and after the
+    /// connection went until the lock is read again). The lock screen does
+    /// not read it.
+    pub fn app_lock_report(&self, id: &AccountId) -> Option<&crate::model::LockReport> {
+        self.app_lock_reports.get(id)
     }
 
     /// Whether the daemon asked for the account code of this account's app lock change.
