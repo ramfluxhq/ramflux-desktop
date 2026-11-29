@@ -28,7 +28,7 @@ use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, tex
 
 use super::remove::LockNotice;
 use super::{AccountPath, EntryPage};
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{tr, tr_args, tr_count};
 use crate::ids::domain_id;
 use crate::route::{self, Accounts, AccountsRequest};
 
@@ -1069,7 +1069,15 @@ impl EntryPage {
                 };
                 Some((id, tr_args(key, &[("time", &crate::settings::account::countdown(wait_ms))])))
             } else if wrong_code {
-                Some(("lock-wrong-code", tr("entry.app_lock.wrong_code")))
+                // With the attempts left the daemon reports, the same line
+                // carries the count; until the lock is read again it does not.
+                let text = match lock_state.and_then(|lock| lock.code_attempts_left) {
+                    Some(left) if left > 0 => {
+                        tr_count("entry.app_lock.wrong_code_left", u64::from(left))
+                    }
+                    _ => tr("entry.app_lock.wrong_code"),
+                };
+                Some(("lock-wrong-code", text))
             } else if refused_text.is_some() {
                 Some(("lock-refused", tr("backend.failure.generic")))
             } else if self.lock_notice == Some(LockNotice::WrongCode) && !exhausted {
@@ -1318,6 +1326,9 @@ mod tests {
                 timeout_ms: 0,
                 state,
                 reason: Some(reason.to_owned()),
+                // Core reports a lock it closed after an unlock in this run
+                // as engaged; one never opened since it started is not.
+                engaged: Some(reason != "cold_start"),
                 ..AppLock::default()
             },
         });

@@ -314,12 +314,11 @@ impl Store {
 
     /// Whether the account is held by its app lock (lead decision 10.17,
     /// "H"): the broad reading of [`Store::app_locked`], except for an
-    /// account the daemon merely never opened since it started (its app lock
-    /// reason is `cold_start`). Every engagement (`timeout`, `manual`) and
-    /// every unknown, missing or unreadable reason counts (fail closed).
+    /// account the daemon merely never opened since it started (it reports
+    /// the lock not `engaged`). Every engagement and every unknown or
+    /// unreadable lock counts (fail closed).
     pub fn app_lock_holds(&self, id: &AccountId) -> bool {
-        self.app_locked(id)
-            && self.app_lock(id).is_none_or(|lock| lock.reason.as_deref() != Some("cold_start"))
+        self.app_locked(id) && self.app_lock(id).is_none_or(|lock| lock.engaged != Some(false))
     }
 
     /// Whether the daemon reports the account locked (an account the store

@@ -141,7 +141,7 @@ async fn daemon_scope_refreshes_on_actions_not_timers() {
     daemon.tick();
     settle(&mut daemon, &mut inbox).await;
     assert_eq!(fake.seen().len(), mark);
-    daemon.on_effect_done("account.unlock", &json!({}), Ok(json!({})), vec![]);
+    daemon.on_effect_done("account.unlock", &json!({}), None, Ok(json!({})), vec![]);
     settle(&mut daemon, &mut inbox).await;
     let methods: Vec<_> = fake.seen()[mark..].iter().map(|r| r.method.clone()).collect();
     assert_eq!(methods.len(), 2);

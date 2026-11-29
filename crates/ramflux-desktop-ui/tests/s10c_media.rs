@@ -174,6 +174,7 @@ fn v1_media_rows_thumbnail_policy_and_revoked() {
         reason_code: Some(REVOKED_REASON.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     };
     let after = rows(media_failed(&mut translator, "o-1", &revoked).events);
     assert_eq!(after[0].state, MediaState::Revoked);
@@ -195,6 +196,7 @@ fn revoked() -> BusError {
         reason_code: Some(REVOKED_REASON.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
@@ -353,6 +355,7 @@ fn media_rows_render_file_thumbnail_and_revoked_state(cx: &mut gpui_kit::TestApp
         reason_code: Some(REVOKED_REASON.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     };
     assert!(sdk_fake::push_media_failure(&path, "o-1", revoked));
     wait(cx, "the revoked row", |cx| {

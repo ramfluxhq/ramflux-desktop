@@ -143,6 +143,7 @@ mod tests {
             reason_code: reason.map(str::to_owned),
             details: details.map(Box::new),
             cause: None,
+            code_attempts: None,
         }
     }
 

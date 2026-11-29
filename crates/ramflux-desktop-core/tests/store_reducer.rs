@@ -272,6 +272,8 @@ fn only_an_app_lock_answer_names_the_account_in_app_locks() {
         armed: false,
         code_retry_after_ms: None,
         code_attempts_exhausted: false,
+        code_attempts_left: None,
+        engaged: None,
     };
     feed.ok(
         5,

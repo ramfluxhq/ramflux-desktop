@@ -319,6 +319,7 @@ mod tests {
             reason_code: reason.map(str::to_owned),
             details: None,
             cause: None,
+            code_attempts: None,
         }
     }
 
@@ -358,6 +359,7 @@ mod tests {
             reason_code: None,
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(t.request_failure(methods::CONTACT_ADD, &add, &other), None);
     }

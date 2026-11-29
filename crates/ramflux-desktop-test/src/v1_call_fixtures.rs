@@ -21,9 +21,9 @@ pub const SECRET_KEY: &str = "SECRET-BASE-KEY-0xC0FFEE";
 pub fn all_actions() -> Vec<(&'static str, CallAction)> {
     let key = || SECRET_KEY.to_owned();
     [
-        ("invite", Action::Invite(CallActionInvite { base_key: key() })),
+        ("invite", Action::Invite(CallActionInvite { base_key: key(), video_offer: None })),
         ("ringing", Action::Ringing(CallActionRinging {})),
-        ("answer", Action::Answer(CallActionAnswer { base_key: key() })),
+        ("answer", Action::Answer(CallActionAnswer { base_key: key(), video_selection: None })),
         ("ack", Action::Ack(CallActionAck { allocation: Some(VoicePeerAllocation::default()) })),
         ("ready", Action::Ready(CallActionReady { consent: Some(VoiceLeaseConsent::default()) })),
         ("reject", Action::Reject(CallActionReject {})),

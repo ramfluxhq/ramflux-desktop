@@ -160,6 +160,8 @@ fn lock_changes_need_a_known_account_and_devices_upsert() {
         id: DeviceId::new("dev-1"),
         account_id: AccountId::new("a-1"),
         label: "Laptop".to_owned(),
+        platform: None,
+        linked_at: None,
         this_device: false,
         revoked: true,
         last_seen: None,

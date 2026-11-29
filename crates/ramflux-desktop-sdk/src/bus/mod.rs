@@ -162,6 +162,35 @@ pub struct IoCause {
     pub raw_os_error: Option<i32>,
 }
 
+/// The attempts a wrong account code leaves, as the daemon counted them
+/// after the attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeAttempts {
+    /// Free attempts left before the next wait (`code_attempts_before_wait`);
+    /// 0 when this attempt started a wait or one is running.
+    pub before_wait: Option<u32>,
+    /// Attempts left before the code is exhausted
+    /// (`code_attempts_before_exhausted`).
+    pub before_exhausted: u32,
+}
+
+impl CodeAttempts {
+    /// The counters of a refusal body; `None` without the exhaustion count.
+    fn of(body: &Value) -> Option<Self> {
+        let count = |name: &str| body[name].as_u64().and_then(|n| u32::try_from(n).ok());
+        Some(Self {
+            before_wait: count("code_attempts_before_wait"),
+            before_exhausted: count("code_attempts_before_exhausted")?,
+        })
+    }
+
+    /// Whether the attempt left the code accepted at once: neither a wait
+    /// nor exhaustion follows it, so the counters say all there is to say.
+    pub fn free(self) -> bool {
+        self.before_exhausted > 0 && self.before_wait.is_some_and(|left| left > 0)
+    }
+}
+
 /// Why a request failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BusError {
@@ -182,6 +211,10 @@ pub enum BusError {
         /// The operating-system cause of an I/O refusal (`cause` on the
         /// error frame): the kind and errno, never text.
         cause: Option<Box<IoCause>>,
+        /// The attempt counters of a wrong account code, read from the
+        /// refusal body the error frame carries (only these two numbers are
+        /// kept; the body itself is dropped).
+        code_attempts: Option<CodeAttempts>,
     },
     /// No connection, or it broke.
     Transport(String),
@@ -199,6 +232,28 @@ impl BusError {
             reason_code: None,
             details: None,
             cause: None,
+            code_attempts: None,
+        }
+    }
+
+    /// A daemon error frame as the refusal it is: its typed error, plus the
+    /// attempt counters of a wrong account code from the frame's `body`.
+    /// Nothing else of the body is kept.
+    pub fn from_error_frame(error: Option<ramflux_sdk::LocalBusErrorBody>, body: &Value) -> Self {
+        let mut refusal = Self::from_error_body(error);
+        if let Self::Daemon { code, reason_code, code_attempts, .. } = &mut refusal
+            && (code == "wrong_passphrase" || reason_code.as_deref() == Some("wrong_passphrase"))
+        {
+            *code_attempts = CodeAttempts::of(body);
+        }
+        refusal
+    }
+
+    /// The attempt counters a wrong account code refusal carried.
+    pub fn code_attempts(&self) -> Option<CodeAttempts> {
+        match self {
+            Self::Daemon { code_attempts, .. } => *code_attempts,
+            _ => None,
         }
     }
 
@@ -220,6 +275,7 @@ impl BusError {
             cause: error.cause.map(|cause| {
                 Box::new(IoCause { kind: cause.kind, raw_os_error: cause.raw_os_error })
             }),
+            code_attempts: None,
         }
     }
 
@@ -457,6 +513,7 @@ impl From<SdkError> for BusError {
                     reason_code: Some(mapped.code().to_owned()),
                     details: None,
                     cause: None,
+                    code_attempts: None,
                 }
             }
             other => Self::Transport(other.to_string()),
