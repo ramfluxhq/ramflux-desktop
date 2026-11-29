@@ -16,10 +16,18 @@
 //! While an account is being removed its media folder is marked for
 //! erasure (process-wide, by folder): the gate stays shut for it, the
 //! outbox and the download folder refuse to be written, and the removal
-//! cancels the downloads registered here before the folder goes.
+//! cancels the downloads registered here before the folder goes, and the
+//! sends watched here.
+//!
+//! One process at a time acts for an account's media: the engine holds an
+//! exclusive lock on a file in the account's media folder while the
+//! account is open, and a process that cannot take it keeps the gate shut.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
@@ -93,7 +101,7 @@ pub(super) fn unseal(folder: &Path) {
 }
 
 /// Whether `path` is in a sealed media folder.
-pub(super) fn sealed(path: &Path) -> bool {
+pub(crate) fn sealed(path: &Path) -> bool {
     SEALED.lock().iter().any(|folder| path.starts_with(folder))
 }
 
@@ -111,14 +119,94 @@ struct Erasure {
     imports: BTreeSet<String>,
 }
 
-/// Marks `folder` as being erased: from now on nothing writes into it.
-pub(super) fn begin_erasure(folder: &Path) {
+/// Marks `folder` as being erased: from now on nothing writes into it,
+/// and every send watched for it is cancelled.
+pub(crate) fn begin_erasure(folder: &Path) {
     ERASING.lock().entry(folder.to_path_buf()).or_default().active = true;
+    let mut cancels = CANCELS.lock();
+    if let Some(flags) = cancels.remove(folder) {
+        for flag in flags.iter().filter_map(Weak::upgrade) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The cancel flags of the sends running for each media folder, in every
+/// scope of the process.
+static CANCELS: Mutex<BTreeMap<PathBuf, Vec<Weak<AtomicBool>>>> =
+    parking_lot::const_mutex(BTreeMap::new());
+
+/// Watches the cancel flag of a send running for `folder`: a removal of
+/// its account sets it (at once when one is under way).
+pub(super) fn watch_cancel(folder: &Path, cancel: &Arc<AtomicBool>) {
+    if erasing(folder) {
+        cancel.store(true, Ordering::SeqCst);
+        return;
+    }
+    let mut cancels = CANCELS.lock();
+    let flags = cancels.entry(folder.to_path_buf()).or_default();
+    flags.retain(|flag| flag.strong_count() > 0);
+    flags.push(Arc::downgrade(cancel));
+}
+
+/// The name of the lock file in an account's media folder.
+const LOCK_FILE: &str = ".media.lock";
+
+/// The media locks this process holds, by folder (a removal releases one).
+static LOCKS: Mutex<BTreeMap<PathBuf, Weak<File>>> = parking_lot::const_mutex(BTreeMap::new());
+
+/// The exclusive lock on an account's media folder: held while the value
+/// lives (or until its account is removed).
+#[derive(Debug)]
+pub(super) struct MediaLock {
+    file: Arc<File>,
+}
+
+/// Takes the exclusive lock on `folder` (created owner-only when missing).
+/// `Ok(None)` when another process (or another scope) holds it.
+///
+/// # Errors
+///
+/// The folder or its lock file cannot be created or locked.
+pub(super) fn take_lock(folder: &Path) -> std::io::Result<Option<MediaLock>> {
+    std::fs::create_dir_all(folder)?;
+    crate::importer::restrict(folder, 0o700);
+    let path = folder.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    crate::importer::restrict(&path, 0o600);
+    match file.try_lock() {
+        Ok(()) => {
+            let file = Arc::new(file);
+            LOCKS.lock().insert(folder.to_path_buf(), Arc::downgrade(&file));
+            Ok(Some(MediaLock { file }))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// The account of `folder` was removed: the lock this process holds on it
+/// is released.
+pub(super) fn release_lock(folder: &Path) {
+    if let Some(file) = LOCKS.lock().remove(folder).and_then(|file| file.upgrade()) {
+        let _ = file.unlock();
+    }
+}
+
+impl Drop for MediaLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Lifts the mark on `folder` (a removal that did not happen, or an
 /// account opened again).
-pub(super) fn end_erasure(folder: &Path) {
+pub(crate) fn end_erasure(folder: &Path) {
     let mut marks = ERASING.lock();
     if let Some(mark) = marks.get_mut(folder) {
         mark.active = false;
@@ -146,7 +234,7 @@ pub(super) fn reopened(folder: &Path) {
 }
 
 /// Whether `path` is in (or is) a media folder being erased.
-pub(super) fn erasing(path: &Path) -> bool {
+pub(crate) fn erasing(path: &Path) -> bool {
     ERASING.lock().iter().any(|(folder, mark)| mark.active && path.starts_with(folder))
 }
 
@@ -226,5 +314,22 @@ mod tests {
         assert!(erasing(&folder));
         reopened(&folder);
         assert!(!erasing(&folder));
+    }
+
+    #[test]
+    fn a_removal_cancels_the_sends_watched_for_its_folder() {
+        let folder = std::env::temp_dir().join(format!("rf-gate-cancel-{}", std::process::id()));
+        let other = folder.with_extension("other");
+        let (send, elsewhere) =
+            (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        watch_cancel(&folder, &send);
+        watch_cancel(&other, &elsewhere);
+        begin_erasure(&folder);
+        assert!(send.load(Ordering::SeqCst), "the removal cancels the send");
+        assert!(!elsewhere.load(Ordering::SeqCst), "another account's send goes on");
+        let late = Arc::new(AtomicBool::new(false));
+        watch_cancel(&folder, &late);
+        assert!(late.load(Ordering::SeqCst), "a send started during the removal is cancelled");
+        end_erasure(&folder);
     }
 }

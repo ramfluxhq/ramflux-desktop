@@ -328,6 +328,7 @@
   "backend.media.restart_unfinished": "Ramflux Desktop 关闭时正在发送的一条媒体消息未能完成。请查看会话，如果消息缺失，请重新发送。",
   "backend.media.restart_undecided": "未能为所有人删除。聊天中的其他人可能已收到。",
   "backend.media.restart_stopped": "发送已中止。聊天中的其他人可能已收到。",
+  "backend.media.open_elsewhere": "媒体已在另一个 Ramflux 窗口中打开。",
   "backend.media.not_cleaned": "有图片或视频无法移除位置和其他信息，因此未发送任何内容。",
   "backend.media.open_refused": "此文件无法在其他应用中打开。",
   "backend.failure.file": "无法读取或写入文件：%{reason}",

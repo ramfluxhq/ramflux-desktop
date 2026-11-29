@@ -33,6 +33,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Top-level boxes walked.
 pub const TOP_LEVEL_BOXES: usize = 1_000_000;
@@ -63,6 +64,9 @@ pub enum VideoError {
     /// The file breaks a rule of the walk (the reason is for logs only).
     #[error("not cleanable: {0}")]
     NotCleanable(&'static str),
+    /// The send was cancelled (nothing is left in the outbox).
+    #[error("cancelled")]
+    Cancelled,
 }
 
 fn refuse<T>(why: &'static str) -> Result<T, VideoError> {
@@ -679,30 +683,43 @@ pub fn check(path: &Path) -> Result<(), VideoError> {
 ///
 /// # Errors
 ///
-/// The source cannot be read, the copy cannot be written, or the file
-/// breaks a rule of the walk (nothing is left in the outbox then).
+/// The source cannot be read, the copy cannot be written, the file breaks
+/// a rule of the walk, or `cancel` was set (nothing is left in the outbox
+/// then).
 pub fn clean(
     source: &Path,
     outbox: &Path,
     index: usize,
     extension: &str,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, VideoError> {
+    cancelled(cancel)?;
     super::private_folder(outbox)?;
     let partial = outbox.join(format!("{index}.part"));
     let target = outbox.join(format!("{index}.{extension}"));
     let _ = std::fs::remove_file(&partial);
-    let result = clean_into(source, &partial, &target);
+    let result = clean_into(source, &partial, &target, cancel);
     if result.is_err() {
         let _ = std::fs::remove_file(&partial);
     }
     result.map(|()| target)
 }
 
-fn clean_into(source: &Path, partial: &Path, target: &Path) -> Result<(), VideoError> {
+fn cancelled(cancel: &AtomicBool) -> Result<(), VideoError> {
+    if cancel.load(Ordering::Relaxed) { Err(VideoError::Cancelled) } else { Ok(()) }
+}
+
+fn clean_into(
+    source: &Path,
+    partial: &Path,
+    target: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), VideoError> {
     // A clone where the file system has one (APFS), else a plain copy; the
     // walk reads the copy, so a source changed meanwhile cannot slip past.
     std::fs::copy(source, partial)?;
     super::restrict(partial, 0o600);
+    cancelled(cancel)?;
     let mut file = std::fs::OpenOptions::new().read(true).write(true).open(partial)?;
     let length = file.metadata()?.len();
     let found = walk(&mut std::io::BufReader::new(&mut file), length)?;
@@ -714,6 +731,7 @@ fn clean_into(source: &Path, partial: &Path, target: &Path) -> Result<(), VideoE
         return refuse("the cleaned copy still carries metadata");
     }
     drop(file);
+    cancelled(cancel)?;
     let _ = std::fs::remove_file(target);
     std::fs::rename(partial, target)?;
     Ok(())
@@ -876,6 +894,18 @@ pub(crate) mod tests {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
 
+    #[test]
+    fn a_cancelled_clean_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("rf-video-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let source = dir.join("camera.mp4");
+        std::fs::write(&source, camera_mp4(0)).expect("write");
+        let result = clean(&source, &dir.join("outbox"), 0, "mp4", &AtomicBool::new(true));
+        assert!(matches!(result, Err(VideoError::Cancelled)), "{result:?}");
+        assert!(!dir.join("outbox").exists(), "nothing is written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn walked(bytes: &[u8]) -> Result<Walk, VideoError> {
         walk(&mut Cursor::new(bytes), bytes.len() as u64)
     }
@@ -886,10 +916,11 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir)?;
         let source = dir.join("holiday.mp4");
         std::fs::write(&source, bytes)?;
-        let result = clean(&source, &dir.join("outbox"), 0, "mp4").and_then(|path| {
-            assert!(!path.to_string_lossy().contains("holiday"), "the name never leaves");
-            Ok(std::fs::read(path)?)
-        });
+        let result = clean(&source, &dir.join("outbox"), 0, "mp4", &AtomicBool::new(false))
+            .and_then(|path| {
+                assert!(!path.to_string_lossy().contains("holiday"), "the name never leaves");
+                Ok(std::fs::read(path)?)
+            });
         assert_eq!(std::fs::read(&source)?, bytes, "the source is never written");
         if result.is_err() {
             let left: Vec<_> = std::fs::read_dir(dir.join("outbox"))

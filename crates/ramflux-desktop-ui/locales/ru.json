@@ -337,6 +337,7 @@
   "backend.media.restart_unfinished": null,
   "backend.media.restart_undecided": null,
   "backend.media.restart_stopped": null,
+  "backend.media.open_elsewhere": null,
   "backend.media.not_cleaned": null,
   "backend.media.open_refused": null,
   "backend.failure.file": null,

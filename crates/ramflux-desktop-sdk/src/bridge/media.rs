@@ -323,6 +323,11 @@ pub(super) struct MediaJobs {
     /// turn (the daemon's cancel does not move the generation, so a read
     /// and a cancel of two sequences must not interleave).
     turns: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// The exclusive lock on the account's media folder, held while the
+    /// account is open.
+    lock: Option<media_gate::MediaLock>,
+    /// The person was told the account's media is open in another process.
+    told_elsewhere: bool,
 }
 
 impl MediaJobs {
@@ -543,6 +548,7 @@ impl Task {
         };
         run.waiting = false;
         run.cancel.store(false, Ordering::SeqCst);
+        media_gate::watch_cancel(&folder, &run.cancel);
         let outbox = outbox::folder(&folder, &run.job.operation);
         let turn = self.media_jobs.turn(&run.job.operation);
         let context = SendContext {
@@ -730,6 +736,10 @@ impl Task {
             Some(epoch) => epoch,
             None => {
                 if let Some(folder) = &folder {
+                    // Only one process acts for the account's media.
+                    if !self.hold_media_lock(folder) {
+                        return;
+                    }
                     // An account opened again lifts the mark of a removal
                     // that happened, and its seal.
                     media_gate::reopened(folder);
@@ -829,11 +839,42 @@ impl Task {
         }
     }
 
+    /// Takes (or keeps) the exclusive lock on the account's media folder.
+    /// When another process holds it, the person is told once and the
+    /// account's media stays shut in this one.
+    fn hold_media_lock(&mut self, folder: &Path) -> bool {
+        if self.media_jobs.lock.is_some() {
+            return true;
+        }
+        match media_gate::take_lock(folder) {
+            Ok(Some(lock)) => {
+                self.media_jobs.lock = Some(lock);
+                self.media_jobs.told_elsewhere = false;
+                true
+            }
+            Ok(None) => {
+                if !std::mem::replace(&mut self.media_jobs.told_elsewhere, true) {
+                    self.emit(vec![media_notice(key::MEDIA_OPEN_ELSEWHERE)]);
+                }
+                false
+            }
+            Err(error) => {
+                crate::local::app_log::warn(&format!(
+                    "the media folder could not be locked: {:?}",
+                    error.kind()
+                ));
+                false
+            }
+        }
+    }
+
     /// The account left the open set (locked, timed out, its stream says it
     /// is not open, the daemon went away, its scope ended): its epoch ends
     /// at once, and its running jobs stop. Sends wait for the next open,
     /// deletes continue then, downloads start again then.
     pub(super) fn close_media(&mut self) {
+        // Another process may act for the account's media now.
+        self.media_jobs.lock = None;
         if let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) {
             self.media_jobs.gate.close(&account);
             // Its outbox and private folder are neither read nor written
@@ -1833,6 +1874,7 @@ impl Task {
         let Some(folder) = self.media_folder(account) else { return };
         if removed {
             media_gate::finish_erasure(&folder);
+            media_gate::release_lock(&folder);
         } else {
             media_gate::end_erasure(&folder);
         }

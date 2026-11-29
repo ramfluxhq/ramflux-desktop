@@ -81,6 +81,9 @@ pub mod key {
     /// and may have reached the chat (listed in Files, with Delete for
     /// everyone and Remove from this device).
     pub const MEDIA_RESTART_STOPPED: &str = "backend.media.restart_stopped";
+    /// The account's media is open in another Ramflux Desktop process: it
+    /// stays shut in this one.
+    pub const MEDIA_OPEN_ELSEWHERE: &str = "backend.media.open_elsewhere";
     /// The file could not be read or written (`reason`).
     pub const FILE: &str = "backend.failure.file";
     /// A group send reached no one: `members` could not be resolved.

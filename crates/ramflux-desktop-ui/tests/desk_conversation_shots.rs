@@ -6,7 +6,9 @@
 //! `RAMFLUX_SHOTS_SET=media` captures the media transfer states instead (see
 //! `media` below); `RAMFLUX_SHOTS_SET=media-clean` captures the cleaning
 //! notices, refusals with their measured contrast, the video before and
-//! after download, and the starred states in right-to-left (see `clean`).
+//! after download, and the starred states in right-to-left (see `clean`);
+//! `RAMFLUX_SHOTS_SET=media-elsewhere` captures the notice shown when the
+//! account's media is open in another window (see `elsewhere`).
 
 #[path = "support/desk_conversation.rs"]
 mod source_facts;
@@ -29,6 +31,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if std::env::var("RAMFLUX_SHOTS_SET").as_deref() == Ok("media-clean") {
         return clean::run(&out);
+    }
+    if std::env::var("RAMFLUX_SHOTS_SET").as_deref() == Ok("media-elsewhere") {
+        return elsewhere::run(&out);
     }
     for width in [640., 800., 1024., 1440.] {
         for (label, mode) in [("light", ThemeMode::Light), ("dark", ThemeMode::Dark)] {
@@ -1084,6 +1089,100 @@ mod clean {
         std::fs::write(out.join("contrast.txt"), &report)?;
         print!("{report}");
         let _ = std::fs::remove_dir_all(&files);
+        Ok(())
+    }
+}
+
+/// The notice shown when the account's media is open in another window: the
+/// conversation with the notice in the status strip, light, en and zh-CN.
+/// Run with `RAMFLUX_SHOTS_SET=media-elsewhere`.
+mod elsewhere {
+    use std::error::Error;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use gpui_kit::HeadlessAppContext;
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, Point, WindowBounds, WindowOptions, px, size};
+    use ramflux_desktop_core::{ContextId, DomainEvent, EffectFailure, FailureCode};
+    use ramflux_desktop_test::load_fixture;
+    use ramflux_desktop_ui::{AppAssets, Shell};
+
+    pub fn run(out: &Path) -> Result<(), Box<dyn Error>> {
+        for locale in ["en", "zh-CN"] {
+            let mut scenario = load_fixture("s02_daily").map_err(|e| e.to_string())?;
+            // As the engine reports it (`media_notice`).
+            scenario.timeline.push((
+                900,
+                DomainEvent::EffectFailed(EffectFailure {
+                    method: ramflux_desktop_core::methods::ATTACH_OBJECT.to_owned(),
+                    code: FailureCode::Daemon("media_restart".to_owned()),
+                    message: "backend.media.open_elsewhere".to_owned(),
+                }),
+            ));
+            scenario.timeline.sort_by_key(|(at, _)| *at);
+            let mut cx = HeadlessAppContext::with_platform(
+                gpui_kit::platform::current_platform(true).text_system(),
+                Arc::new(AppAssets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                ramflux_desktop_ui::init(cx);
+                Theme::change(ThemeMode::Light, None, cx);
+                ramflux_desktop_ui::i18n::select_locale(locale, cx);
+            });
+            let (handle, shell) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                                origin: Point::default(),
+                                size: size(px(1024.), px(860.)),
+                            })),
+                            focus: false,
+                            show: false,
+                            ..Default::default()
+                        },
+                        cx,
+                        |window, cx| {
+                            cx.new(|cx| Shell::with_scenario("s02_daily", false, window, cx))
+                        },
+                    )
+                })
+                .map_err(|e| e.to_string())?;
+            let store = cx.update(|cx| shell.read(cx).store().clone());
+            cx.update(|cx| {
+                store.update(cx, |store, cx| {
+                    store.load_scenario(&scenario, cx);
+                    store.advance(1_000, cx);
+                })
+            });
+            cx.run_until_parked();
+            let workspace = cx.update(|cx| shell.read(cx).workspace().clone());
+            cx.update_window(handle, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.select_context(Some(ContextId::new("c-lena")), window, cx)
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .map_err(|e| e.to_string())?;
+            let shown = cx
+                .update_window(handle, |_, window, _| {
+                    window.find_all("status-failure").into_iter().any(|e| e.visible())
+                })
+                .map_err(|e| e.to_string())?;
+            if !shown {
+                return Err("the notice is not shown".into());
+            }
+            let screenshot = cx.capture_screenshot(handle).map_err(|e| e.to_string())?;
+            let path = out.join(format!("media-open_elsewhere-{locale}-light.png"));
+            screenshot.save(&path)?;
+            println!("wrote {}", path.display());
+        }
         Ok(())
     }
 }

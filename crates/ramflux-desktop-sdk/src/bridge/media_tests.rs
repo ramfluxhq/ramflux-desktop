@@ -1472,6 +1472,57 @@ async fn removal_cancels_imports_and_prepares_then_nothing_is_recreated() {
 }
 
 #[tokio::test]
+async fn a_second_scope_on_the_same_account_keeps_its_media_shut() {
+    let mut w = World::new("l10");
+    // A live send of the first scope, with its entry in the outbox.
+    w.parked_send(w.job(1, None)).await;
+    let entry = w.media().join("outbox").join("op");
+    assert!(entry.exists());
+    let seen = w.fake.seen().len();
+    // A second scope (another window) opens the same account.
+    let (mut b, mut b_inbox, b_rx) =
+        account_task(&w.path, &w.dir, Scope::Account(AccountId::new("a")));
+    b.resume_media();
+    b.resume_media();
+    for _ in 0..20 {
+        if let Ok(Some(Internal::Media(note))) =
+            tokio::time::timeout(Duration::from_millis(10), b_inbox.internal.recv()).await
+        {
+            b.on_media(note);
+        }
+    }
+    assert_eq!(b.media_gate().epoch("a"), None, "the second scope's gate stays shut");
+    assert_eq!(w.fake.seen().len(), seen, "no core call from the second scope");
+    assert!(entry.exists(), "no start-up cleanup of the first scope's outbox");
+    let notices: Vec<String> = b_rx
+        .try_iter()
+        .filter_map(|d| match d.event {
+            DomainEvent::EffectFailed(failure) => Some(failure.message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, vec![key::MEDIA_OPEN_ELSEWHERE.to_owned()], "one notice");
+    // The first scope locks: the lock is released and the second takes it.
+    w.task.close_media();
+    b.resume_media();
+    assert!(b.media_gate().epoch("a").is_some(), "the lock was released on lock");
+    b.close_media();
+    // The first scope takes it again; the account's removal releases it.
+    w.task.resume_media();
+    assert!(w.task.media_gate().epoch("a").is_some());
+    b.resume_media();
+    assert_eq!(b.media_gate().epoch("a"), None);
+    let (mut daemon, _daemon_inbox, _daemon_rx) = account_task(&w.path, &w.dir, Scope::Daemon);
+    daemon.removal_ended("a", true);
+    b.resume_media();
+    assert!(b.media_gate().epoch("a").is_some(), "the lock was released on removal");
+    b.close_media();
+    super::media_gate::reopened(&w.media());
+    drop(b);
+    w.end();
+}
+
+#[tokio::test]
 async fn scope_end_aborts_media_tasks() {
     let mut w = World::new("l09");
     w.parked_send(w.job(1, None)).await;

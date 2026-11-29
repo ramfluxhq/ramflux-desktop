@@ -331,6 +331,7 @@
   "backend.media.restart_unfinished": "A media message that was sending when Ramflux Desktop closed could not be finished. Check your conversations and send it again if it is missing.",
   "backend.media.restart_undecided": "Not deleted for everyone. It may have reached the chat.",
   "backend.media.restart_stopped": "Sending was aborted. It may have reached the chat.",
+  "backend.media.open_elsewhere": "Media is open in another Ramflux window.",
   "backend.media.not_cleaned": "A picture or video could not be cleaned of its location and other details, so nothing was sent.",
   "backend.media.open_refused": "This file can't be opened in another app.",
   "backend.failure.file": "The file could not be read or written: %{reason}",

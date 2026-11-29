@@ -24,7 +24,7 @@ mod jobs;
 mod live;
 mod media;
 mod media_delete;
-mod media_gate;
+pub(crate) mod media_gate;
 pub(crate) use media::file_safe;
 mod outbox;
 mod scope;

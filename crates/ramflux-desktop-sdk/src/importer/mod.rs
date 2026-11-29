@@ -272,7 +272,7 @@ pub fn assess(path: &Path) -> std::io::Result<Assessment> {
         MediaKind::Video => match video::check(path) {
             Ok(()) => Assessment::Media(MediaKind::Video),
             Err(video::VideoError::Io(error)) => return Err(error),
-            Err(video::VideoError::NotCleanable(_)) => video,
+            Err(video::VideoError::NotCleanable(_) | video::VideoError::Cancelled) => video,
         },
         MediaKind::Image | MediaKind::Animated if still::is_animated(path, sniffed.mime) => {
             let Some(format) = clean::Format::of(sniffed.mime) else { return Ok(picture) };
@@ -282,7 +282,7 @@ pub fn assess(path: &Path) -> std::io::Result<Assessment> {
             match clean::check(format, path) {
                 Ok(_) => Assessment::Media(MediaKind::Animated),
                 Err(clean::CleanError::Io(error)) => return Err(error),
-                Err(clean::CleanError::NotCleanable(_)) => picture,
+                Err(clean::CleanError::NotCleanable(_) | clean::CleanError::Cancelled) => picture,
             }
         }
         MediaKind::Image | MediaKind::Animated if size > IMAGE_SOURCE_LIMIT => picture,
@@ -337,12 +337,37 @@ pub fn prepare(
     if !as_media {
         return Ok(as_file(sniffed.mime));
     }
-    check(cancel)?;
+    check_target(target.outbox, cancel)?;
+    let result = prepare_media(source, size, sniffed, target, cancel);
+    // A copy written while the account closed, began to be removed, or the
+    // send was cancelled is not kept.
+    if let Err(ImportError::Cancelled) = check_target(target.outbox, cancel) {
+        if let Ok(prepared) = &result
+            && prepared.path.starts_with(target.outbox)
+        {
+            let _ = std::fs::remove_file(&prepared.path);
+        }
+        if crate::bridge::media_gate::erasing(target.outbox) {
+            let _ = std::fs::remove_dir_all(target.outbox);
+        }
+        return Err(ImportError::Cancelled);
+    }
+    result
+}
+
+fn prepare_media(
+    source: &Path,
+    size: u64,
+    sniffed: Sniffed,
+    target: Target<'_>,
+    cancel: &AtomicBool,
+) -> Result<Prepared, ImportError> {
     match sniffed.kind {
         MediaKind::Video if iso_video(sniffed) && size <= VIDEO_LIMIT => {
             let extension = if sniffed.mime == "video/quicktime" { "mov" } else { "mp4" };
-            let path = match video::clean(source, target.outbox, target.index, extension) {
+            let path = match video::clean(source, target.outbox, target.index, extension, cancel) {
                 Ok(path) => path,
+                Err(video::VideoError::Cancelled) => return Err(ImportError::Cancelled),
                 Err(video::VideoError::Io(error)) => return Err(ImportError::Io(error)),
                 Err(video::VideoError::NotCleanable(_)) => return Err(not_cleaned()),
             };
@@ -366,8 +391,10 @@ pub fn prepare(
         }
         MediaKind::Image if still::is_animated(source, sniffed.mime) => {
             let format = clean::Format::of(sniffed.mime).ok_or_else(not_cleaned)?;
-            let (path, _) = match clean::clean(format, source, target.outbox, target.index) {
+            let (path, _) = match clean::clean(format, source, target.outbox, target.index, cancel)
+            {
                 Ok(done) => done,
+                Err(clean::CleanError::Cancelled) => return Err(ImportError::Cancelled),
                 Err(clean::CleanError::Io(error)) => return Err(ImportError::Io(error)),
                 Err(clean::CleanError::NotCleanable(_)) => return Err(not_cleaned()),
             };
@@ -417,6 +444,19 @@ fn check(cancel: &AtomicBool) -> Result<(), ImportError> {
     if cancel.load(Ordering::Relaxed) { Err(ImportError::Cancelled) } else { Ok(()) }
 }
 
+/// `cancel` is set, or the outbox is in a media folder that is sealed or
+/// being erased.
+fn check_target(outbox: &Path, cancel: &AtomicBool) -> Result<(), ImportError> {
+    check(cancel)?;
+    if closed(outbox) { Err(ImportError::Cancelled) } else { Ok(()) }
+}
+
+/// Whether `path` is in a media folder that is sealed (its account closed)
+/// or being erased (its account being removed).
+fn closed(path: &Path) -> bool {
+    crate::bridge::media_gate::sealed(path) || crate::bridge::media_gate::erasing(path)
+}
+
 /// Drops thumbnails, largest first, until their sum fits the message budget
 /// (the fixed budget less the caption and 1,024 bytes per item).
 pub fn fit_thumbnails(items: &mut [Prepared], caption: &str) {
@@ -439,14 +479,27 @@ pub fn fit_thumbnails(items: &mut [Prepared], caption: &str) {
     }
 }
 
-/// Creates `folder` (and its parents) owner-only.
+/// Creates `folder` (and its parents) owner-only. A folder in an account's
+/// media folder that is sealed or being erased is refused; when that
+/// happens while it is created, what was created is removed again.
 ///
 /// # Errors
 ///
-/// The folder cannot be created.
+/// The folder cannot be created, or it is refused.
 pub fn private_folder(folder: &Path) -> std::io::Result<()> {
+    let refused = || std::io::Error::other("the media folder is closed");
+    if closed(folder) {
+        return Err(refused());
+    }
+    let created = folder.ancestors().take_while(|path| !path.exists()).last().map(Path::to_owned);
     std::fs::create_dir_all(folder)?;
     restrict(folder, 0o700);
+    if closed(folder) {
+        if let Some(created) = created {
+            let _ = std::fs::remove_dir_all(created);
+        }
+        return Err(refused());
+    }
     Ok(())
 }
 
@@ -675,6 +728,50 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every file under `folder` (none when it is gone).
+    fn files_under(folder: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+        entries
+            .flatten()
+            .flat_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() { files_under(&path) } else { vec![path] }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn removal_in_the_middle_of_an_album_leaves_nothing_in_the_media_folder() {
+        use crate::bridge::media_gate;
+        let dir = dir("album-removal");
+        let media = dir.join("media").join("a");
+        let outbox = media.join("outbox").join("op-1");
+        let picture = dir.join("beach.jpg");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([200, 120, 40]))
+            .save(&picture)
+            .expect("picture");
+        let video = dir.join("camera.mp4");
+        std::fs::write(&video, camera_video()).expect("video");
+        let never = AtomicBool::new(false);
+        let target = |index| Target { outbox: &outbox, index, stem: "IMG_x" };
+        // Item 0 is prepared, then the account is removed: its folder is
+        // marked and erased.
+        prepare(&picture, "beach.jpg", true, target(0), &never).expect("item 0");
+        media_gate::begin_erasure(&media);
+        std::fs::remove_dir_all(&media).expect("erased");
+        // The importer goes on with the next items (not cancelled).
+        for (index, source) in [(1, &video), (2, &picture)] {
+            let result = prepare(source, "x", true, target(index), &never);
+            assert!(matches!(result, Err(ImportError::Cancelled)), "item {index}: {result:?}");
+        }
+        assert!(private_folder(&outbox).is_err(), "the folder is not created again");
+        let left = files_under(&media);
+        media_gate::end_erasure(&media);
+        assert!(left.is_empty(), "left in an erased folder: {left:?}");
+        assert!(!media.exists(), "the media folder is not recreated");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -21,6 +21,7 @@
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The size of one copied piece.
 pub const PIECE: usize = 64 * 1024;
@@ -72,6 +73,9 @@ pub enum CleanError {
     /// The file is not a well-formed picture of its format (for logs only).
     #[error("not cleanable: {0}")]
     NotCleanable(&'static str),
+    /// The send was cancelled (nothing is left in the outbox).
+    #[error("cancelled")]
+    Cancelled,
 }
 
 impl From<std::io::Error> for CleanError {
@@ -192,14 +196,19 @@ pub fn check(format: Format, source: &Path) -> Result<Cleaned, CleanError> {
 ///
 /// # Errors
 ///
-/// The source cannot be read, the copy cannot be written, or the file is
-/// not a well-formed picture of `format` (nothing is left in the outbox).
+/// The source cannot be read, the copy cannot be written, the file is not
+/// a well-formed picture of `format`, or `cancel` was set (nothing is left
+/// in the outbox).
 pub fn clean(
     format: Format,
     source: &Path,
     outbox: &Path,
     index: usize,
+    cancel: &AtomicBool,
 ) -> Result<(PathBuf, Cleaned), CleanError> {
+    let cancelled =
+        || if cancel.load(Ordering::Relaxed) { Err(CleanError::Cancelled) } else { Ok(()) };
+    cancelled()?;
     super::private_folder(outbox)?;
     let partial = outbox.join(format!("{index}.part"));
     let target = outbox.join(format!("{index}.{}", format.extension()));
@@ -216,6 +225,7 @@ pub fn clean(
         let cleaned = run(format, source, Some(&mut file))?;
         file.sync_all()?;
         drop(file);
+        cancelled()?;
         let _ = std::fs::remove_file(&target);
         std::fs::rename(&partial, &target)?;
         Ok(cleaned)
@@ -695,7 +705,7 @@ pub(crate) mod tests {
         let source = dir.join("holiday.bin");
         std::fs::write(&source, bytes)?;
         let checked = check(format, &source);
-        let result = clean(format, &source, &dir.join("outbox"), 3);
+        let result = clean(format, &source, &dir.join("outbox"), 3, &AtomicBool::new(false));
         assert_eq!(std::fs::read(&source)?, bytes, "the source is never written");
         let out = match result {
             Ok((path, found)) => {
@@ -718,6 +728,17 @@ pub(crate) mod tests {
         };
         let _ = std::fs::remove_dir_all(&dir);
         out
+    }
+
+    #[test]
+    fn a_cancelled_clean_writes_nothing() {
+        let dir = dir("cancel");
+        let source = dir.join("party.gif");
+        std::fs::write(&source, gif_with_metadata()).expect("write");
+        let result = clean(Format::Gif, &source, &dir.join("outbox"), 0, &AtomicBool::new(true));
+        assert!(matches!(result, Err(CleanError::Cancelled)), "{result:?}");
+        assert!(!dir.join("outbox").exists(), "nothing is written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
