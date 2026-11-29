@@ -52,6 +52,18 @@ mod shots {
 
     const PASSPHRASE: &str = "river stone lantern harbor";
 
+    /// The window size: `RAMFLUX_SHOTS_WINDOW=WIDTHxHEIGHT` (for example the
+    /// minimum window size), else `default`.
+    fn window_size(default: (f32, f32)) -> (f32, f32) {
+        std::env::var("RAMFLUX_SHOTS_WINDOW")
+            .ok()
+            .and_then(|value| {
+                let (width, height) = value.split_once('x')?;
+                Some((width.parse().ok()?, height.parse().ok()?))
+            })
+            .unwrap_or(default)
+    }
+
     struct Run {
         cx: HeadlessAppContext,
         handle: WindowHandle<Root>,
@@ -71,8 +83,9 @@ mod shots {
         ) -> Self {
             let (handle, shell) = cx
                 .update(|cx| {
+                    let (width, height) = window_size((1280., height));
                     let bounds =
-                        Bounds { origin: Point::default(), size: size(px(1280.), px(height)) };
+                        Bounds { origin: Point::default(), size: size(px(width), px(height)) };
                     gpui_kit::open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),

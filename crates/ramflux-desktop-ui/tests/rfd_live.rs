@@ -296,6 +296,7 @@ fn the_daemons_timeout_locks_an_unfocused_window_without_a_focus_change(cx: &mut
     let started = std::time::Instant::now();
     wait(cx, "the lock page", |cx| page(cx, &shell) == Page::Lock);
     println!("the lock page showed {:?} after the background report", started.elapsed());
+    assert_no_error(cx, handle, "the lock page after the timeout");
     assert!(
         started.elapsed() >= Duration::from_millis(1_000),
         "the page cannot show before the daemon's deadline"
@@ -332,6 +333,7 @@ fn a_lock_sent_by_another_control_client_shows_the_lock_page(cx: &mut TestAppCon
     let started = std::time::Instant::now();
     wait(cx, "the lock page", |cx| page(cx, &shell) == Page::Lock);
     println!("the lock page showed {:?} after the control client's lock", started.elapsed());
+    assert_no_error(cx, handle, "the lock page after the control client's lock");
     assert!(
         lock_state(cx, &shell, &account)
             .is_some_and(|lock| lock.state == ramflux_desktop_core::AppLockState::Locked)
@@ -483,6 +485,33 @@ fn idle(cx: &mut TestAppContext, ms: u64) {
     }
 }
 
+/// The lock family's error elements (the list the no-error check reads).
+/// Add a new error element of the lock family here in the same change.
+const ERROR_ELEMENTS: [&str; 4] =
+    ["lock-refused", "lock-wrong-code", "lock-recovery-wrong-code", "lock-code-wait"];
+
+/// A page that is not in an error state shows none of the lock family's
+/// error elements, nor the generic failure sentence, once it has settled
+/// (1.5 s after it appeared). The failure names the page and the element.
+fn assert_no_error(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
+    page: &str,
+) {
+    idle(cx, 1_500);
+    for id in ERROR_ELEMENTS {
+        assert!(
+            !exists(cx, handle, id),
+            "{page}: the error element {id} is on a page that is not in an error state"
+        );
+    }
+    let generic = tr("backend.failure.generic");
+    assert!(
+        !has_label(cx, handle, generic.as_ref()),
+        "{page}: the failure sentence {generic:?} is on a page that is not in an error state"
+    );
+}
+
 /// Types `code` on the lock page and presses Unlock.
 fn type_code(
     cx: &mut TestAppContext,
@@ -534,6 +563,7 @@ fn the_cover_stays_bound_to_the_presented_account_beside_a_session_locked_one(
     assert!(result.starts_with("submitted"), "{result}");
     wait(cx, "the cover", |cx| page(cx, &shell) == Page::Lock);
     assert!(lock_page_names(cx, handle, &a), "the cover is bound to A");
+    assert_no_error(cx, handle, "the cover");
     assert!(!exists(cx, handle, "lock-back") && !exists(cx, handle, "account-picker"));
     // The account list refreshes on its own; the cover stays A's.
     idle(cx, 3_000);
@@ -582,6 +612,7 @@ fn after_a_restart_a_cold_account_never_covers_the_one_opened_from_the_picker(
     );
     click_id(cx, handle, format!("account-{b}"));
     assert!(lock_page_names(cx, handle, &b), "the picked row's lock page");
+    assert_no_error(cx, handle, "the picked row's lock page");
     assert!(exists(cx, handle, "lock-back"), "Back to accounts");
     type_code(cx, handle, &code);
     wait(cx, "B's workspace", |cx| page(cx, &shell) == Page::Workspace);
@@ -593,6 +624,7 @@ fn after_a_restart_a_cold_account_never_covers_the_one_opened_from_the_picker(
     click_id(cx, handle, format!("identity-unlock-{a}"));
     wait(cx, "A's lock page", |cx| page(cx, &shell) == Page::Lock);
     assert!(lock_page_names(cx, handle, &a));
+    assert_no_error(cx, handle, "A's lock page");
     click(cx, handle, "lock-back");
     wait(cx, "back to B", |cx| page(cx, &shell) == Page::Workspace);
     assert_eq!(presented(cx, &shell).as_ref(), Some(&b));
@@ -644,6 +676,7 @@ fn a_background_timeout_of_another_account_leaves_the_presented_one_usable(
     click_id(cx, handle, format!("identity-unlock-{b}"));
     wait(cx, "B's lock page", |cx| page(cx, &shell) == Page::Lock);
     assert!(lock_page_names(cx, handle, &b));
+    assert_no_error(cx, handle, "B's lock page");
     click(cx, handle, "lock-back");
     wait(cx, "back to A", |cx| page(cx, &shell) == Page::Workspace);
     assert_eq!(presented(cx, &shell).as_ref(), Some(&a));
@@ -682,6 +715,7 @@ fn a_stale_unlock_preference_never_moves_the_window_off_a_held_presented_account
     click_id(cx, handle, format!("identity-unlock-{b}"));
     wait(cx, "B's lock page", |cx| page(cx, &shell) == Page::Lock);
     assert!(lock_page_names(cx, handle, &b));
+    assert_no_error(cx, handle, "B's lock page before a code is typed");
     let wrong: String = code.chars().map(|c| if c == '0' { '1' } else { '0' }).collect::<String>();
     type_code(cx, handle, &wrong);
     wait(cx, "the refusal", |cx| {
@@ -705,6 +739,7 @@ fn a_stale_unlock_preference_never_moves_the_window_off_a_held_presented_account
     assert!(result.starts_with("submitted"), "{result}");
     wait(cx, "A's cover", |cx| page(cx, &shell) == Page::Lock);
     assert!(lock_page_names(cx, handle, &a));
+    assert_no_error(cx, handle, "A's cover");
 
     // B is opened by another process; the code travels in the child's
     // environment only.

@@ -18,6 +18,8 @@
 //! RAMFLUX_SHOTS_DIR=/some/dir RAMFLUX_SHOTS_LOCALE=zh-CN \
 //!   cargo test -p ramflux-desktop-ui --test ceremony_shots
 //! ```
+//!
+//! `RAMFLUX_SHOTS_WINDOW=640x480` draws in another window size.
 
 mod common;
 
@@ -52,6 +54,18 @@ mod shots {
 
     const PASSPHRASE: &str = "482915";
 
+    /// The window size: `RAMFLUX_SHOTS_WINDOW=WIDTHxHEIGHT` (for example the
+    /// minimum window size), else `default`.
+    fn window_size(default: (f32, f32)) -> (f32, f32) {
+        std::env::var("RAMFLUX_SHOTS_WINDOW")
+            .ok()
+            .and_then(|value| {
+                let (width, height) = value.split_once('x')?;
+                Some((width.parse().ok()?, height.parse().ok()?))
+            })
+            .unwrap_or(default)
+    }
+
     struct Run {
         cx: HeadlessAppContext,
         handle: WindowHandle<Root>,
@@ -74,8 +88,9 @@ mod shots {
             });
             let (handle, shell) = cx
                 .update(|cx| {
+                    let (width, height) = window_size((1100., 900.));
                     let bounds =
-                        Bounds { origin: Point::default(), size: size(px(1100.), px(900.)) };
+                        Bounds { origin: Point::default(), size: size(px(width), px(height)) };
                     gpui_kit::open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
