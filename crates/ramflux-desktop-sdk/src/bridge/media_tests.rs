@@ -106,6 +106,9 @@ struct Core {
     refuse_resume: bool,
     /// Download bytes served by `attachment.import.read`.
     download: Vec<u8>,
+    /// Every request in the order the fake applied it (a held answer is
+    /// applied when released).
+    applied: Vec<String>,
 }
 
 type Shared = Arc<(Mutex<Core>, Condvar)>;
@@ -180,6 +183,7 @@ fn not_owner() -> Reply {
 fn answer(shared: &Shared, method: &str, body: &Value) -> Reply {
     let (lock, wake) = &**shared;
     let mut core = lock.lock();
+    core.applied.push(method.to_owned());
     match method {
         "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
         "attachment.prepare.begin" => {
@@ -424,6 +428,7 @@ fn fast() -> Timing {
         replay: vec![Duration::from_millis(1); 3],
         authority: Duration::from_millis(1),
         auto_resume: true,
+        commit_hold: None,
     }
 }
 
@@ -904,10 +909,18 @@ async fn own_call_success_after_the_tap_deletes_by_id() {
     w.wait(|w| w.fake.answer_held()).await;
     w.core().finish_parked(&key);
     w.wake();
+    // The running procedure is never stopped beside its own calls: its
+    // read goes on, and the delete by the id follows it.
+    w.drain().await;
+    w.fake.release_held_answer();
     w.until("deleted", World::removed).await;
-    assert!(w.calls("attachment.prepare.cancel").is_empty(), "the known id goes straight on");
     let deletes = w.calls("conversation.delete");
     assert_eq!(deletes.last().map(|d| d.body["message_id"].clone()), Some(json!("m-1")));
+    let applied = w.core().applied.clone();
+    let last_cancel = applied.iter().rposition(|m| m == "attachment.prepare.cancel");
+    let first_delete = applied.iter().position(|m| m == "conversation.delete");
+    assert!(last_cancel < first_delete, "no cancel after the delete: {applied:?}");
+    assert!(w.calls("attachment.prepare.cancel").len() <= 1, "never cancelled twice");
     w.end();
 }
 
@@ -2129,5 +2142,213 @@ async fn drained_replay_does_not_complete_without_a_client_resume() {
     assert!(!w.core().paused.is_empty(), "still paused: the fake never resumes by itself");
     assert!(!matches!(w.state(0), Some(TransferState::Complete)));
     assert!(w.core().ids.is_empty(), "no completion recorded");
+    w.end();
+}
+
+// Stored before sent, and one cancel sequence per send at a time.
+
+/// Gives the commit point of the next send a hold; answers it.
+fn hold_commits(w: &mut World) -> Arc<tokio::sync::Semaphore> {
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    w.task.media_jobs.timing.commit_hold = Some(hold.clone());
+    hold
+}
+
+/// Starts `job` with its commit point held; answers once every file is
+/// staged (the commit has its turn and waits).
+async fn staged_send(w: &mut World, job: SendJob) -> Arc<tokio::sync::Semaphore> {
+    let hold = hold_commits(w);
+    let files = job.items.len();
+    w.task.media(Job::Send(Box::new(job)));
+    w.wait(|w| w.calls("attachment.prepare.finish").len() == files).await;
+    w.drain().await;
+    hold
+}
+
+#[tokio::test]
+async fn failing_commit_write_sends_nothing() {
+    let mut w = World::new("d47");
+    let job = w.job(1, None);
+    let hold = staged_send(&mut w, job).await;
+    super::super::outbox::tests::fail_writes(&w.media().join("outbox"));
+    hold.add_permits(1);
+    w.until("not sent", |w| matches!(w.state(0), Some(TransferState::Failed { .. }))).await;
+    assert!(w.calls("conversation.send").is_empty(), "nothing is issued");
+    assert!(w.calls("attachment.prepare.cancel").is_empty(), "the prepares are kept");
+    assert!(
+        matches!(w.state(0), Some(TransferState::Failed { reason }) if reason == key::MEDIA_SEND_FAILED)
+    );
+    // Retry under the same operation finds the prepare again (nothing is
+    // staged twice) and delivers once.
+    super::super::outbox::tests::heal(&w.media().join("outbox"));
+    w.task.media_jobs.timing.commit_hold = None;
+    let chunks = w.calls("attachment.prepare.chunk").len();
+    w.task.media(Job::Send(Box::new(w.job(1, None))));
+    w.until("sent", |w| matches!(w.state(0), Some(TransferState::Complete))).await;
+    assert_eq!(w.calls("attachment.prepare.chunk").len(), chunks, "nothing staged again");
+    assert!(w.begins_under("op"), "the same operation");
+    assert_eq!(w.calls("conversation.send").len(), 1);
+    assert_eq!(w.core().ids.len(), 1, "delivered once");
+    w.end();
+}
+
+#[tokio::test]
+async fn commit_to_a_missing_entry_sends_nothing() {
+    let mut w = World::new("d48");
+    let job = w.job(1, None);
+    let hold = staged_send(&mut w, job).await;
+    // The entry goes before the commit writes into it.
+    let _ = std::fs::remove_dir_all(w.media().join("outbox").join("op"));
+    hold.add_permits(1);
+    w.until("not sent", |w| matches!(w.state(0), Some(TransferState::Failed { .. }))).await;
+    assert!(w.calls("conversation.send").is_empty(), "no message send without the entry");
+    assert!(!w.media().join("outbox").join("op").join("entry.json").exists(), "none made");
+    w.end();
+}
+
+#[tokio::test]
+async fn unreadable_entry_at_the_commit_sends_nothing() {
+    let mut w = World::new("d49");
+    let job = w.job(1, None);
+    let hold = staged_send(&mut w, job).await;
+    let file = w.media().join("outbox").join("op").join("entry.json");
+    std::fs::write(&file, b"{not an entry").expect("garbage");
+    hold.add_permits(1);
+    w.until("not sent", |w| matches!(w.state(0), Some(TransferState::Failed { .. }))).await;
+    assert!(w.calls("conversation.send").is_empty());
+    assert_eq!(std::fs::read(&file).expect("bytes"), b"{not an entry", "never overwritten");
+    w.end();
+}
+
+#[tokio::test]
+async fn refused_delete_record_makes_no_core_call() {
+    let mut w = World::new("d51");
+    w.parked_send(w.job(1, None)).await;
+    w.drain().await;
+    let before = w.state(0);
+    super::super::outbox::tests::fail_writes(&w.media().join("outbox"));
+    w.confirm_delete();
+    w.drain().await;
+    assert!(w.calls("attachment.prepare.status").is_empty(), "no read");
+    assert!(w.calls("attachment.prepare.cancel").is_empty(), "no cancel");
+    assert_eq!(w.state(0), before, "the row stays as it was");
+    assert!(!w.notices().is_empty(), "the person is told");
+    // The confirm can be repeated once the store writes again.
+    super::super::outbox::tests::heal(&w.media().join("outbox"));
+    w.confirm_delete();
+    w.until("removed", World::removed).await;
+    assert_eq!(w.core().after_confirm, 0);
+    w.end();
+}
+
+#[tokio::test]
+async fn cancel_racing_the_commit_point_becomes_delete() {
+    let mut w = World::new("d42");
+    let job = w.job(1, None);
+    let hold = staged_send(&mut w, job).await;
+    // The commit has its turn; the delete is confirmed meanwhile.
+    w.confirm_delete();
+    assert_eq!(w.state(0), Some(TransferState::Deleting));
+    w.drain().await;
+    assert!(
+        w.calls("attachment.prepare.status").is_empty(),
+        "the delete waits for the commit's turn before it reads"
+    );
+    hold.add_permits(1);
+    w.until("removed", World::removed).await;
+    assert!(w.calls("conversation.send").is_empty(), "the commit saw the delete: nothing issued");
+    assert_eq!(w.calls("attachment.prepare.cancel").len(), 1);
+    assert_eq!(w.core().after_confirm, 0);
+    w.end();
+}
+
+#[tokio::test]
+async fn new_key_and_delete_run_one_at_a_time() {
+    // An issued send refused `expired` with its prepares granted (some
+    // devices may have it): the stop decision and a delete confirmed while
+    // the stop's read is held run one after the other.
+    let mut w = World::new("d43");
+    w.fake.hold_next_answer("conversation.send");
+    w.core().modes.push_back(Mode::Answer(refusal("expired")));
+    w.task.media(Job::Send(Box::new(w.job(1, None))));
+    w.wait(|w| w.fake.answer_held()).await;
+    for p in w.prepares() {
+        w.core().set(&p, "granted");
+    }
+    // The stop decision's first read is held (holds release in order).
+    w.fake.hold_next_answer("attachment.prepare.status");
+    w.fake.release_held_answer();
+    w.wait(|w| w.fake.answer_held()).await;
+    w.confirm_delete();
+    w.drain().await;
+    w.fake.release_held_answer();
+    w.until("decided", |w| w.undecided() || w.removed()).await;
+    let prepare = w.prepares()[0].clone();
+    let cancels: Vec<_> = w
+        .calls("attachment.prepare.cancel")
+        .into_iter()
+        .filter(|c| c.body["prepare_id"] == prepare.as_str())
+        .collect();
+    assert_eq!(cancels.len(), 1, "exactly one cancel for the prepare");
+    assert_eq!(w.core().state(&prepare), "cleaning", "never forged into fenced");
+    assert!(w.undecided(), "granted rows: not deleted, may have reached the chat");
+    assert!(w.begins_under("op"), "no new key");
+    w.end();
+}
+
+#[tokio::test]
+async fn a_delete_never_runs_beside_its_own_cancel_in_flight() {
+    // The delete's cancel is on its way when the send's own answer gives
+    // the message id: the delete by that id waits until the cancel was
+    // applied, so no cancel ever lands after the delete.
+    let mut w = World::new("d45");
+    w.parked_send(w.job(1, None)).await;
+    {
+        let key = w.prepares().join(",");
+        let mut core = w.core();
+        for p in prepares_of(&key) {
+            core.set(&p, "admitted");
+        }
+        core.deliver(&key, 2, false);
+    }
+    w.fake.hold_next_answer("attachment.prepare.cancel");
+    w.confirm_delete();
+    w.wait(|w| w.fake.answer_held()).await;
+    let id = w.core().ids.values().next().cloned().expect("id");
+    w.task.on_media(Note::Sent {
+        message: "desk-msg-1".to_owned(),
+        result: Ok(json!({ "message_id": id, "delivery_state": "submitted" })),
+    });
+    w.drain().await;
+    assert!(w.calls("conversation.delete").is_empty(), "no delete beside the running cancel");
+    w.fake.release_held_answer();
+    w.until("removed", World::removed).await;
+    let applied = w.core().applied.clone();
+    let last_cancel = applied.iter().rposition(|m| m == "attachment.prepare.cancel");
+    let first_delete = applied.iter().position(|m| m == "conversation.delete");
+    assert!(last_cancel < first_delete, "{applied:?}");
+    assert_eq!(w.calls("attachment.prepare.cancel").len(), 1);
+    let deletes = w.calls("conversation.delete");
+    assert!(deletes.iter().all(|d| d.body["message_id"] == id.as_str()));
+    w.end();
+}
+
+#[tokio::test]
+async fn entry_turn_is_released_when_the_account_seals() {
+    let mut w = World::new("l22");
+    w.parked_send(w.job(1, None)).await;
+    w.fake.hold_next_answer("attachment.prepare.status");
+    w.confirm_delete();
+    w.wait(|w| w.fake.answer_held()).await;
+    // The holder is blocked in a call; the account seals.
+    w.task.close_media();
+    w.fake.release_held_answer();
+    w.drain().await;
+    let reads = w.calls("attachment.prepare.status").len();
+    w.hold_back_sends();
+    w.task.resume_media();
+    w.until("removed", World::removed).await;
+    assert!(w.calls("attachment.prepare.status").len() > reads, "one sequence ran after unlock");
+    assert_eq!(w.calls("attachment.prepare.cancel").len(), 1);
     w.end();
 }

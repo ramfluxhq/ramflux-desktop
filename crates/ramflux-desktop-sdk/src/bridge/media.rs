@@ -34,8 +34,9 @@
 //! replay sends that object). The account's private media folder keeps an
 //! outbox entry per send (owner only, see `bridge::outbox`) with no message
 //! content: its operation, prepares, the copies and whether the user paused
-//! or deleted it; the prepares are written before the message send is
-//! issued. When the desktop restarts, a send it left cannot be sent again
+//! or deleted it. The message send is issued only after the prepares were
+//! written into that entry (a failed write sends nothing), and a delete is
+//! recorded there before its first call. When the desktop restarts, a send it left cannot be sent again
 //! (its body is gone) and has no conversation to be shown in. Once the
 //! account opens, each entry is settled from the states after the cancel
 //! only (a prepare already cancelled is not cancelled again): a `fenced`
@@ -127,6 +128,10 @@ pub(super) struct Timing {
     /// Pauses the user did not make are resumed (a test switches it off to
     /// check the fake never resumes by itself).
     pub(super) auto_resume: bool,
+    /// Holds each commit point once it has its turn, until a permit is
+    /// given (a test seam).
+    #[cfg(test)]
+    pub(super) commit_hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Default for Timing {
@@ -136,6 +141,8 @@ impl Default for Timing {
             replay: media_delete::REPLAY_WAITS.to_vec(),
             authority: AUTHORITY_RETRY,
             auto_resume: true,
+            #[cfg(test)]
+            commit_hold: None,
         }
     }
 }
@@ -170,7 +177,11 @@ enum Authority {
 
 /// A delete for everyone of a send that has not finished.
 struct DeleteRun {
+    /// The procedure while it runs (until its result is applied).
     task: Option<tokio::task::AbortHandle>,
+    /// Asked to run again while it ran (the send's own answer gave the id
+    /// meanwhile): it runs again once the running one ended.
+    again: bool,
     /// The message id, once the daemon gave it.
     message_id: Option<String>,
     /// What the user sees.
@@ -305,11 +316,24 @@ pub(super) struct MediaJobs {
     pub(super) timing: Timing,
     /// Removals waiting for their media to be erased first.
     removals: BTreeMap<String, (String, Value, crate::plan::Plan)>,
+    /// One turn per send operation: the commit point, a delete for
+    /// everyone, the decision on a stop, the settling of an entry an
+    /// earlier run left and a removal from this device each run in turn,
+    /// never two at once, and none decides from what it read before its
+    /// turn (the daemon's cancel does not move the generation, so a read
+    /// and a cancel of two sequences must not interleave).
+    turns: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl MediaJobs {
     fn send_of(&self, object: &ObjectId) -> Option<&String> {
         self.sends.iter().find(|(_, run)| run.job.item(object).is_some()).map(|(id, _)| id)
+    }
+
+    /// The turn of the send under `operation` (only keys are kept).
+    fn turn(&mut self, operation: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        self.turns.entry(operation.to_owned()).or_default().clone()
     }
 }
 
@@ -444,7 +468,9 @@ impl Task {
                 run.retried = false;
                 run.authority = Authority::Untried;
                 run.issue.lock().stopped = false;
-                self.persist_send(&account, &run);
+                // Best effort here: the commit point before the message send
+                // checks the entry and stops the send when it is not there.
+                let _ = self.persist_send(&account, &run);
                 self.spawn_send(&account, &mut run);
                 let message = run.job.message.clone();
                 self.media_jobs.sends.insert(message, run);
@@ -517,8 +543,12 @@ impl Task {
         run.waiting = false;
         run.cancel.store(false, Ordering::SeqCst);
         let outbox = outbox::folder(&folder, &run.job.operation);
+        let turn = self.media_jobs.turn(&run.job.operation);
         let context = SendContext {
             gated,
+            turn,
+            #[cfg(test)]
+            commit_hold: self.media_jobs.timing.commit_hold.clone(),
             internal: self.internal.clone(),
             outbox,
             cancel: run.cancel.clone(),
@@ -538,25 +568,40 @@ impl Task {
         run.task = Some(task.abort_handle());
     }
 
-    /// Writes the outbox entry of `run` (keeping what the entry holds).
-    fn persist_send(&self, account: &str, run: &SendRun) {
+    /// Writes the outbox entry of `run` (keeping what the entry holds: a
+    /// prepare or the delete it recorded is never cleared here).
+    fn persist_send(&self, account: &str, run: &SendRun) -> std::io::Result<()> {
         // Nothing of a closed account is written.
         if self.media_jobs.gate.epoch(account).is_none() {
-            return;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the account is closed",
+            ));
         }
-        let Some(folder) = self.media_folder(account) else { return };
+        let Some(folder) = self.media_folder(account) else {
+            return Err(std::io::Error::other("no media folder"));
+        };
         let dir = outbox::folder(&folder, &run.job.operation);
         let prepares = run.prepares.lock().clone();
-        let mut entry = outbox::load(&dir).unwrap_or_else(|| Entry::of(&run.job, &prepares));
-        entry.update(&run.job, &prepares);
-        entry.user_paused = run.user_paused.load(Ordering::SeqCst);
-        entry.deleting = run.delete.is_some();
-        if let Some(prepared) = run.prepared.lock().as_deref() {
-            entry.set_prepared(&dir, prepared);
-        }
-        if outbox::save(&dir, &entry).is_err() {
+        let prepared = run.prepared.lock().clone();
+        let paused = run.user_paused.load(Ordering::SeqCst);
+        let deleting = run.delete.is_some();
+        let written = outbox::upsert(
+            &dir,
+            || Entry::of(&run.job, &prepares),
+            |entry| {
+                entry.update(&run.job, &prepares);
+                entry.user_paused = paused;
+                entry.deleting |= deleting;
+                if let Some(prepared) = prepared.as_deref() {
+                    entry.set_prepared(&dir, prepared);
+                }
+            },
+        );
+        if written.is_err() {
             crate::local::app_log::warn("attachment outbox entry not written");
         }
+        written
     }
 
     /// Runs `calls` for the account while it is open (short calls whose
@@ -608,7 +653,7 @@ impl Task {
             }
         });
         if let Some(run) = self.media_jobs.sends.get(&message) {
-            self.persist_send(account, run);
+            let _ = self.persist_send(account, run);
         }
         let events = self.translator.media_paused(&job);
         self.emit(events);
@@ -644,7 +689,7 @@ impl Task {
             return;
         }
         run.user_paused.store(false, Ordering::SeqCst);
-        self.persist_send(account, &run);
+        let _ = self.persist_send(account, &run);
         let events = self.translator.media_resumed(&run.job);
         self.emit(events);
         if run.issued() {
@@ -895,13 +940,16 @@ impl Task {
         if entries.is_empty() || self.media_jobs.gate.epoch(account).is_none() {
             return;
         }
+        let mut turns = Vec::with_capacity(entries.len());
         for (_, entry) in &entries {
             self.media_jobs.settling.insert(entry.operation.clone());
+            turns.push(self.media_jobs.turn(&entry.operation));
         }
         let internal = self.internal.clone();
         self.spawn_aux(account, move |gated| async move {
             let mut settled = Vec::with_capacity(entries.len());
-            for (dir, entry) in entries {
+            for ((dir, entry), turn) in entries.into_iter().zip(turns) {
+                let _turn = turn.lock_owned().await;
                 let result =
                     if gated.open() { settle(&gated, &entry).await } else { Settled::Unknown };
                 settled.push((dir, entry, result));
@@ -974,12 +1022,26 @@ impl Task {
                 return;
             }
             if let Some((dir, entry)) = self.media_jobs.restored.get_mut(&operation) {
-                entry.deleting = true;
-                if self.media_jobs.gate.epoch(account).is_some()
-                    && outbox::save(dir, entry).is_err()
-                {
-                    crate::local::app_log::warn("attachment outbox entry not written");
+                // The intent is recorded first; when the store refuses it,
+                // nothing is called and the files stay as they were.
+                let recorded = if self.media_jobs.gate.epoch(account).is_some() {
+                    outbox::update(dir, &operation, |kept| {
+                        kept.deleting = true;
+                        outbox::Change::Write
+                    })
+                    .map(|_| ())
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "the account is closed",
+                    ))
+                };
+                if let Err(error) = recorded {
+                    let method = ramflux_desktop_core::methods::OBJECT_CANCEL;
+                    self.emit(vec![file_failure(method, &error.to_string())]);
+                    return;
                 }
+                entry.deleting = true;
                 let objects = entry.objects();
                 let events = self.translator.media_restored_deleting(&objects);
                 self.emit(events);
@@ -1018,28 +1080,20 @@ impl Task {
         if run.delete.is_some() {
             return;
         }
-        // It may have been issued once a prepare is recorded or the message
+        // It may have been issued once a prepare is known or the message
         // send went: then Cancel is Delete for everyone.
+        if run.issued() || !run.known_prepares().is_empty() {
+            self.delete_send(account, message);
+            return;
+        }
         let issued = {
             let mut issue = run.issue.lock();
             issue.stopped = true;
             issue.issued
-        } || !run.known_prepares().is_empty();
+        };
         run.cancel.store(true, Ordering::SeqCst);
         if issued {
-            // Record the intent first; the send's own call is left to answer.
-            run.delete = Some(DeleteRun { task: None, message_id: None, shown: Shown::Working });
-            let job = run.job.clone();
-            if let Some(run) = self.media_jobs.sends.get(message) {
-                self.persist_send(account, run);
-            }
-            let events = self.translator.media_deleting(&job);
-            self.emit(events);
-            // One cancel sequence per send at a time: a stop being decided
-            // hands over to the delete when it ends.
-            if self.media_jobs.sends.get(message).is_some_and(|r| r.stopping.is_none()) {
-                self.spawn_delete(account, message);
-            }
+            self.delete_send(account, message);
             return;
         }
         // Nothing may have been issued yet (no prepare recorded, no message
@@ -1056,14 +1110,52 @@ impl Task {
         self.emit(events);
     }
 
+    /// Delete for everyone of an issued send: the intent is recorded in its
+    /// outbox entry before anything else; when the store refuses it, no call
+    /// is made and the row stays as it was (the confirm can be repeated).
+    /// Then the send's own call is left to answer, and the procedure runs.
+    fn delete_send(&mut self, account: &str, message: &str) {
+        let Some(run) = self.media_jobs.sends.get_mut(message) else { return };
+        run.delete =
+            Some(DeleteRun { task: None, again: false, message_id: None, shown: Shown::Working });
+        let recorded =
+            self.media_jobs.sends.get(message).map(|run| self.persist_send(account, run));
+        let Some(run) = self.media_jobs.sends.get_mut(message) else { return };
+        if let Some(Err(error)) = recorded {
+            run.delete = None;
+            let failure =
+                file_failure(ramflux_desktop_core::methods::OBJECT_CANCEL, &error.to_string());
+            self.emit(vec![failure]);
+            return;
+        }
+        run.issue.lock().stopped = true;
+        run.cancel.store(true, Ordering::SeqCst);
+        let job = run.job.clone();
+        let events = self.translator.media_deleting(&job);
+        self.emit(events);
+        // One cancel sequence per send at a time: a stop being decided
+        // hands over to the delete when it ends.
+        if self.media_jobs.sends.get(message).is_some_and(|r| r.stopping.is_none()) {
+            self.spawn_delete(account, message);
+        }
+    }
+
     /// Runs the delete of `message` (with the account open; otherwise it
-    /// waits for the next open).
+    /// waits for the next open). A procedure still running is never stopped
+    /// and run a second time beside it (its cancel may be on its way to the
+    /// daemon): it is asked to run again once it ended.
     fn spawn_delete(&mut self, account: &str, message: &str) {
         let Some(gated) = self.gated(account) else { return };
+        let Some(operation) = self.media_jobs.sends.get(message).map(|r| r.job.operation.clone())
+        else {
+            return;
+        };
+        let turn = self.media_jobs.turn(&operation);
         let Some(run) = self.media_jobs.sends.get_mut(message) else { return };
         let Some(delete) = &mut run.delete else { return };
-        if let Some(task) = delete.task.take() {
-            task.abort();
+        if delete.task.is_some() {
+            delete.again = true;
+            return;
         }
         let input = DeleteInput {
             operation: run.job.operation.clone(),
@@ -1075,7 +1167,14 @@ impl Task {
         let internal = self.internal.clone();
         let message = message.to_owned();
         let task = tokio::spawn(async move {
-            let outcome = media_delete::resolve(&gated, &input).await;
+            let outcome = {
+                let _turn = turn.lock_owned().await;
+                if gated.open() {
+                    media_delete::resolve(&gated, &input).await
+                } else {
+                    Outcome::Stopped { message_id: None }
+                }
+            };
             if let Some(body) = input.body {
                 crate::bus::wipe(body);
             }
@@ -1146,7 +1245,9 @@ impl Task {
                 self.emit(events);
                 return;
             }
+            let turn = self.media_jobs.turn(&operation);
             self.spawn_aux(account, move |gated| async move {
+                let _turn = turn.lock_owned().await;
                 let request = BusRequest::new(
                     Some(&gated.account),
                     "message",
@@ -1269,7 +1370,7 @@ impl Task {
                 if let Some(run) = self.media_jobs.sends.get(&message)
                     && run.delete.is_none()
                 {
-                    self.persist_send(&account, run);
+                    let _ = self.persist_send(&account, run);
                 }
                 return;
             }
@@ -1515,8 +1616,12 @@ impl Task {
         };
         let internal = self.internal.clone();
         let message = message.to_owned();
+        let turn = self.media_jobs.turn(&input.operation);
         self.spawn_aux(account, move |gated| async move {
-            let outcome = if input.prepares.is_empty() {
+            let _turn = turn.lock_owned().await;
+            let outcome = if !gated.open() {
+                Outcome::Stopped { message_id: None }
+            } else if input.prepares.is_empty() {
                 Outcome::Undecided
             } else {
                 media_delete::resolve(&gated, &input).await
@@ -1608,7 +1713,19 @@ impl Task {
             return Vec::new();
         };
         delete.task = None;
+        let again = std::mem::take(&mut delete.again);
         let job = run.job.clone();
+        if again && matches!(outcome, Outcome::Undecided | Outcome::Stopped { .. }) {
+            // Asked to run again (the id is known now): it runs again with
+            // it, after this run ended.
+            if let Outcome::Stopped { message_id: Some(id) } = &outcome {
+                delete.message_id.get_or_insert_with(|| id.clone());
+            }
+            delete.shown = Shown::Working;
+            self.media_jobs.sends.insert(message.to_owned(), run);
+            self.spawn_delete(account, message);
+            return Vec::new();
+        }
         match outcome {
             Outcome::Deleted { message_id, revoke_pending } => {
                 if revoke_pending && !self.media_jobs.revokes.contains(&message_id) {
@@ -1939,6 +2056,10 @@ fn hex(bytes: &[u8]) -> String {
 /// What a send task works with.
 struct SendContext {
     gated: Gated,
+    /// The send operation's turn (see [`MediaJobs`]).
+    turn: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    commit_hold: Option<Arc<tokio::sync::Semaphore>>,
     internal: tokio::sync::mpsc::UnboundedSender<Internal>,
     outbox: PathBuf,
     cancel: Arc<AtomicBool>,
@@ -1955,19 +2076,88 @@ impl SendContext {
         let _ = self.internal.send(Internal::Media(note));
     }
 
-    /// Writes the prepares into the outbox entry (before the message send
-    /// is issued, so a restart finds them).
-    fn keep_prepares(&self, job: &SendJob) {
+    /// Records the prepared files (their facts and copies) in the outbox
+    /// entry, before staging. Best effort: the commit point checks the entry
+    /// again.
+    fn keep_prepared(&self, job: &SendJob) {
         let prepares = self.prepares.lock().clone();
-        let mut entry = outbox::load(&self.outbox).unwrap_or_else(|| Entry::of(job, &prepares));
-        entry.update(job, &prepares);
-        if let Some(prepared) = self.prepared.lock().as_deref() {
-            entry.set_prepared(&self.outbox, prepared);
-        }
-        if outbox::save(&self.outbox, &entry).is_err() {
+        let prepared = self.prepared.lock().clone();
+        let written = outbox::upsert(
+            &self.outbox,
+            || Entry::of(job, &prepares),
+            |entry| {
+                entry.update(job, &prepares);
+                if let Some(prepared) = prepared.as_deref() {
+                    entry.set_prepared(&self.outbox, prepared);
+                }
+            },
+        );
+        if written.is_err() {
             crate::local::app_log::warn("attachment outbox entry not written");
         }
     }
+
+    /// The commit point, the one way to the message send. In the send's
+    /// turn: nothing is issued when the send was cancelled or is being
+    /// deleted, or the account closed; then the prepares and the facts are
+    /// written into the send's own entry (it must be there and readable,
+    /// and the write must complete), with no await between the gate and the
+    /// write. Only after that write may the message send be issued. When it
+    /// fails nothing is issued and the send shows as not sent, under the
+    /// same operation; the prepares made are kept (they hold no grant and a
+    /// retry finds them again).
+    async fn commit(&self, job: &SendJob) -> Result<(), BusError> {
+        let _turn = self.turn.clone().lock_owned().await;
+        #[cfg(test)]
+        if let Some(hold) = &self.commit_hold
+            && let Ok(permit) = hold.acquire().await
+        {
+            permit.forget();
+        }
+        if self.cancel.load(Ordering::SeqCst) || self.issue.lock().stopped {
+            return Err(stopped());
+        }
+        if !self.gated.open() {
+            return Err(closed());
+        }
+        let prepares = self.prepares.lock().clone();
+        let prepared = self.prepared.lock().clone();
+        let written = outbox::update(&self.outbox, &job.operation, |entry| {
+            if entry.deleting {
+                return outbox::Change::Keep;
+            }
+            entry.update(job, &prepares);
+            if let Some(prepared) = prepared.as_deref() {
+                entry.set_prepared(&self.outbox, prepared);
+            }
+            if entry.complete() { outbox::Change::Write } else { outbox::Change::Keep }
+        });
+        match written {
+            Ok(outbox::Change::Write) => {}
+            Ok(outbox::Change::Keep) => return Err(stopped()),
+            Err(_) => {
+                crate::local::app_log::warn("attachment send not recorded; nothing was sent");
+                return Err(BusError::daemon(
+                    NOT_RECORDED,
+                    "the send could not be recorded before it went",
+                ));
+            }
+        }
+        let mut issue = self.issue.lock();
+        if issue.stopped {
+            return Err(stopped());
+        }
+        issue.issued = true;
+        Ok(())
+    }
+}
+
+/// The local refusal of a send whose commit write failed.
+const NOT_RECORDED: &str = "outbox_unrecorded";
+
+/// The refusal of a send stopped before its message send.
+fn stopped() -> BusError {
+    BusError::daemon("cancelled", "the send was stopped")
 }
 
 /// Prepares every file of `job` and sends the message.
@@ -1983,21 +2173,21 @@ async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
         }
         context.note(Note::Prepared { message: job.message.clone(), index, prepare });
     }
-    context.keep_prepares(job);
-    // The body is made once per operation and kept as it went.
+    // The body is made once per operation and kept as it went (before the
+    // commit point, so a delete that follows it has the body).
     let body = {
         let mut kept = context.body.lock();
         kept.get_or_insert_with(|| send_body(job, &context.prepares.lock())).clone()
     };
+    if let Err(error) = context.commit(job).await {
+        crate::bus::wipe(body);
+        return Err(error);
+    }
     let mut waits = context.waits.iter();
     let answer = loop {
-        {
-            // A cancel decides before this point or after it, never between.
-            let mut issue = context.issue.lock();
-            if issue.stopped {
-                break Err(BusError::daemon("cancelled", "the send was stopped"));
-            }
-            issue.issued = true;
+        if context.issue.lock().stopped {
+            // A delete took over: no further attempt.
+            break Err(stopped());
         }
         context.note(Note::Uploading { message: job.message.clone() });
         // The same key on every attempt: the daemon resumes the upload of
@@ -2069,7 +2259,7 @@ async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prep
         importer::ImportError::Io(error) => io_error(&error),
     })?;
     *context.prepared.lock() = Some(prepared.clone());
-    context.keep_prepares(job);
+    context.keep_prepared(job);
     Ok(prepared)
 }
 

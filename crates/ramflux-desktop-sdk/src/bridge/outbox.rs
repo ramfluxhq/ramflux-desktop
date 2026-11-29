@@ -135,12 +135,20 @@ impl Entry {
         self.set_prepares(prepares);
     }
 
+    /// Records the prepares known now. A prepare the entry holds is never
+    /// cleared by a write that does not know it (only the erasure of the
+    /// entry, or the move to a new operation, clears it).
     fn set_prepares(&mut self, prepares: &[Option<Prepare>]) {
         for (item, prepare) in self.items.iter_mut().zip(prepares) {
-            item.prepare = prepare
-                .as_ref()
-                .map(|p| KeptPrepare { id: p.id.clone(), generation: p.generation });
+            if let Some(p) = prepare {
+                item.prepare = Some(KeptPrepare { id: p.id.clone(), generation: p.generation });
+            }
         }
+    }
+
+    /// Whether every file has its prepare recorded.
+    pub(super) fn complete(&self) -> bool {
+        self.items.iter().all(|item| item.prepare.is_some())
     }
 
     /// Records the prepared files of the send in `dir`: their facts, and
@@ -215,15 +223,116 @@ pub(super) fn load(dir: &Path) -> Option<Entry> {
 /// Reads the entry in `dir`, also for a closed account (the erasure of a
 /// removed account only).
 fn load_any(dir: &Path) -> Option<Entry> {
+    read_any(dir).ok().flatten()
+}
+
+/// Reads the entry in `dir`: `None` when there is none; an error when one
+/// is there but cannot be read (not a regular file, too large, not of the
+/// current version, or not decodable).
+fn read_any(dir: &Path) -> std::io::Result<Option<Entry>> {
     #[cfg(test)]
     tests::touched(dir);
     let path = dir.join(FILE);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if !meta.file_type().is_file() || meta.len() > MAX_ENTRY {
-        return None;
+        return Err(unreadable());
     }
-    let text = zeroize::Zeroizing::new(std::fs::read(&path).ok()?);
-    serde_json::from_slice::<Entry>(&text).ok().filter(Entry::is_current)
+    let text = zeroize::Zeroizing::new(std::fs::read(&path)?);
+    serde_json::from_slice::<Entry>(&text)
+        .ok()
+        .filter(Entry::is_current)
+        .map(Some)
+        .ok_or_else(unreadable)
+}
+
+fn unreadable() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "the outbox entry cannot be read")
+}
+
+fn refused(why: &'static str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied, why)
+}
+
+/// One read-modify-write of an entry at a time in this process (the
+/// engine and a send task both write entries).
+static WRITES: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+
+/// What [`update`] does to the entry it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    /// Write the changed entry.
+    Write,
+    /// Leave it as it is (the change does not apply).
+    Keep,
+}
+
+/// Changes the entry of `operation` in `dir` and writes it back, in one
+/// step. It fails, writing nothing, when the store cannot be read (an
+/// entry that cannot be read is never overwritten), when no entry of
+/// `operation` is there, or when the write does not complete.
+///
+/// # Errors
+///
+/// See above; also every refusal of [`save`].
+pub(super) fn update(
+    dir: &Path,
+    operation: &str,
+    change: impl FnOnce(&mut Entry) -> Change,
+) -> std::io::Result<Change> {
+    if media_gate::sealed(dir) {
+        return Err(refused("the account is closed"));
+    }
+    let _one = WRITES.lock();
+    let Some(mut entry) = read_any(dir)? else {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no outbox entry"));
+    };
+    if entry.operation != operation {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no outbox entry"));
+    }
+    match change(&mut entry) {
+        Change::Write => save_entry(dir, &entry).map(|()| Change::Write),
+        Change::Keep => Ok(Change::Keep),
+    }
+}
+
+/// As [`update`], but an absent entry is first made with `make` (an entry
+/// that cannot be read still fails). A new entry is refused when the
+/// outbox already holds as many sends as are ever read back.
+///
+/// # Errors
+///
+/// As [`update`], and the outbox is full.
+pub(super) fn upsert(
+    dir: &Path,
+    make: impl FnOnce() -> Entry,
+    change: impl FnOnce(&mut Entry),
+) -> std::io::Result<()> {
+    if media_gate::sealed(dir) {
+        return Err(refused("the account is closed"));
+    }
+    let _one = WRITES.lock();
+    let mut entry = match read_any(dir)? {
+        Some(entry) => entry,
+        None => {
+            if dir.parent().is_some_and(|outbox| sends_in(outbox) >= MAX_ENTRIES) {
+                return Err(refused("the outbox is full"));
+            }
+            make()
+        }
+    };
+    change(&mut entry);
+    save_entry(dir, &entry)
+}
+
+/// How many send folders `outbox` holds.
+fn sends_in(outbox: &Path) -> usize {
+    std::fs::read_dir(outbox).map_or(0, |entries| {
+        entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).count()
+    })
 }
 
 /// Writes `entry` into `dir` (created owner-only), replacing it whole.
@@ -233,19 +342,22 @@ fn load_any(dir: &Path) -> Option<Entry> {
 /// The folder or the file cannot be written, or the account's media is
 /// being erased.
 pub(super) fn save(dir: &Path, entry: &Entry) -> std::io::Result<()> {
+    let _one = WRITES.lock();
+    save_entry(dir, entry)
+}
+
+fn save_entry(dir: &Path, entry: &Entry) -> std::io::Result<()> {
     if media_gate::sealed(dir) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the account is closed",
-        ));
+        return Err(refused("the account is closed"));
     }
     #[cfg(test)]
     tests::touched(dir);
+    #[cfg(test)]
+    if tests::failing(dir) {
+        return Err(std::io::Error::other("the store refused the write"));
+    }
     if media_gate::erasing(dir) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the account's media is being erased",
-        ));
+        return Err(refused("the account's media is being erased"));
     }
     crate::importer::private_folder(dir)?;
     let text = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
@@ -342,6 +454,23 @@ pub(super) mod tests {
     /// How many loads and writes touched entries under `media`.
     pub(in super::super) fn touches(media: &Path) -> usize {
         TOUCHED.lock().iter().filter(|dir| dir.starts_with(media)).count()
+    }
+
+    /// Folders whose entry writes the store refuses (a test switch).
+    static FAILING: parking_lot::Mutex<Vec<PathBuf>> = parking_lot::const_mutex(Vec::new());
+
+    /// The store refuses every entry write under `root` until [`heal`].
+    pub(in super::super) fn fail_writes(root: &Path) {
+        FAILING.lock().push(root.to_path_buf());
+    }
+
+    /// The store writes under `root` again.
+    pub(in super::super) fn heal(root: &Path) {
+        FAILING.lock().retain(|dir| !dir.starts_with(root) && !root.starts_with(dir));
+    }
+
+    pub(super) fn failing(dir: &Path) -> bool {
+        FAILING.lock().iter().any(|root| dir.starts_with(root))
     }
 
     #[test]
@@ -523,6 +652,78 @@ pub(super) mod tests {
             .expect("old");
         assert!(list(&media).is_empty());
         assert!(!dir.exists(), "the old entry and its folder are gone");
+        let _ = std::fs::remove_dir_all(&media);
+    }
+
+    /// An entry that cannot be read is never overwritten: the update fails
+    /// and the file keeps its bytes.
+    #[test]
+    fn unreadable_store_is_never_overwritten() {
+        let media = dir("unreadable");
+        let job = job(&media);
+        let dir = folder(&media, &job.operation);
+        crate::importer::private_folder(&dir).expect("dir");
+        std::fs::write(dir.join(FILE), b"{not an entry").expect("garbage");
+        let before = std::fs::read(dir.join(FILE)).expect("bytes");
+        assert!(update(&dir, &job.operation, |_| Change::Write).is_err());
+        assert!(upsert(&dir, || Entry::of(&job, &[None, None]), |_| {}).is_err());
+        assert_eq!(std::fs::read(dir.join(FILE)).expect("bytes"), before, "unchanged");
+        let _ = std::fs::remove_dir_all(&media);
+    }
+
+    /// An update of an entry that is not there (or of another operation)
+    /// fails; nothing is created.
+    #[test]
+    fn commit_to_a_missing_entry_fails() {
+        let media = dir("missing");
+        let job = job(&media);
+        let dir = folder(&media, &job.operation);
+        let missing = update(&dir, &job.operation, |_| Change::Write).expect_err("no entry");
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert!(!dir.exists(), "nothing created");
+        save(&dir, &Entry::of(&job, &[None, None])).expect("written");
+        assert!(update(&dir, "another-operation", |_| Change::Write).is_err());
+        assert!(update(&dir, &job.operation, |_| Change::Write).is_ok());
+        let _ = std::fs::remove_dir_all(&media);
+    }
+
+    /// A write that does not know a prepare, or the delete, keeps them.
+    #[test]
+    fn whole_entry_writes_keep_monotonic_fields() {
+        let media = dir("monotonic");
+        let job = job(&media);
+        let dir = folder(&media, &job.operation);
+        let prepare = Some(Prepare { id: "p-1".to_owned(), generation: 3 });
+        let mut entry = Entry::of(&job, &[prepare.clone(), None]);
+        entry.deleting = true;
+        save(&dir, &entry).expect("written");
+        // A stale write that knows no prepare.
+        upsert(&dir, || Entry::of(&job, &[None, None]), |e| e.update(&job, &[None, None]))
+            .expect("written");
+        let back = load(&dir).expect("entry");
+        assert_eq!(back.prepares(), vec![prepare, None], "the prepare stays");
+        assert!(back.deleting, "the delete stays");
+        let _ = std::fs::remove_dir_all(&media);
+    }
+
+    /// A new entry is refused once the outbox holds as many sends as are
+    /// ever read back; an existing one is still written.
+    #[test]
+    fn store_cap_refuses_instead_of_dropping() {
+        let media = dir("cap");
+        let job = job(&media);
+        let kept = folder(&media, &job.operation);
+        save(&kept, &Entry::of(&job, &[None, None])).expect("written");
+        for n in 1..MAX_ENTRIES {
+            std::fs::create_dir_all(folder(&media, &format!("other-{n}"))).expect("dir");
+        }
+        let fresh = folder(&media, "one-more");
+        let mut other = job.clone();
+        other.operation = "one-more".to_owned();
+        let full = upsert(&fresh, || Entry::of(&other, &[None, None]), |_| {});
+        assert_eq!(full.expect_err("refused").kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!fresh.join(FILE).exists());
+        assert!(upsert(&kept, || Entry::of(&job, &[None, None]), |e| e.user_paused = true).is_ok());
         let _ = std::fs::remove_dir_all(&media);
     }
 
