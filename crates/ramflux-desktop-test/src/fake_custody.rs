@@ -411,14 +411,20 @@ impl FakeCustody {
                           "node_id": state.default_node, "principal_commitment": found.anchor }))
     }
 
+    /// Core's shape: a picker row `{id, display_name, locked}` per account in
+    /// `accounts` (locked ones too) beside the detail rows.
     fn list(state: &State) -> Reply {
-        let open: Vec<&String> =
-            state.accounts.iter().filter(|(_, a)| !a.locked).map(|(id, _)| id).collect();
+        let accounts: Vec<Value> = state
+            .accounts
+            .iter()
+            .map(|(id, a)| json!({ "id": id, "display_name": a.label, "locked": a.locked }))
+            .collect();
         let details: Vec<Value> = state
             .accounts
             .iter()
             .map(|(id, a)| {
-                let mut row = json!({ "id": id, "label": a.label, "kind": a.kind,
+                let mut row = json!({ "id": id, "label": a.label, "display_name": a.label,
+                                      "kind": a.kind, "locked": a.locked,
                                       "state": if a.locked { "locked" } else { "unlocked" },
                                       "networking": a.networking });
                 if state.report_custodian
@@ -430,7 +436,7 @@ impl FakeCustody {
             })
             .collect();
         Reply::Ok(
-            json!({ "accounts": open, "account_details": details, "active_account_id": null }),
+            json!({ "accounts": accounts, "account_details": details, "active_account_id": null }),
         )
     }
 

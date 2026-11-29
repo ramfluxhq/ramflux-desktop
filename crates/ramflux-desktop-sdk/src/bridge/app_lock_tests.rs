@@ -68,7 +68,7 @@ fn app_lock_states(delivered: &std_mpsc::Receiver<Delivery>) -> Vec<AppLockState
 
 fn daemon_listing() -> serde_json::Value {
     json!({
-        "accounts": ["acct-main"],
+        "accounts": [{"id": "acct-main", "display_name": "Main", "locked": false}],
         "account_details": [{"id": "acct-main", "state": "unlocked", "label": "Main"}]
     })
 }

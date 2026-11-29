@@ -57,6 +57,16 @@ Versioning.
   lookup state is kept per account, and answers that arrive after a lock are
   dropped.
 
+### Fixed
+
+- The account list is read in core's shape: `accounts` holds one row
+  `{id, display_name, locked}` per account, and an account is open only when
+  its row says `locked: false`. The desktop read the rows as plain ids, so it
+  saw no open account: every refresh of the list reported each open account
+  locked and then unlocked again (a window that drew in between closed and
+  reopened that account's session), and the daemon session never read the
+  status of an open account. The mock local bus answers in the same shape.
+
 ### Security
 
 - G10b audit round 2: a card image read always sends `object.get.finish` after a successful `object.get.begin` (also on an error or a cancelled task), so the daemon's plaintext spool never stays open; removing an account erases its pins, stream cursors, name changes and agent creations from the desktop settings file; the install confirmation is disabled when no `prx` file was found and the host refuses an install that names none; removing a locked account is sent only when the lock page's account is the dialog's. Smaller: job ids are not format-stripped, a failed card image write removes its `.part` file, and a card the runtime would not open is retried three times, then only on interaction.

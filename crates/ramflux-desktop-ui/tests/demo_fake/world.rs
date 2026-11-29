@@ -327,8 +327,11 @@ impl World {
             }
             "account.list" => {
                 let active = daemon.accounts.iter().find(|a| a.open).map(|a| a.id.clone());
-                let ids: Vec<&str> =
-                    daemon.accounts.iter().filter(|a| a.open).map(|a| a.id.as_str()).collect();
+                let rows: Vec<Value> = daemon
+                    .accounts
+                    .iter()
+                    .map(|a| json!({ "id": a.id, "display_name": a.label, "locked": !a.open }))
+                    .collect();
                 let details: Vec<Value> = daemon
                     .accounts
                     .iter()
@@ -341,7 +344,7 @@ impl World {
                         })
                     })
                     .collect();
-                json!({ "active_account_id": active, "accounts": ids, "account_details": details })
+                json!({ "active_account_id": active, "accounts": rows, "account_details": details })
             }
             "account.create" => {
                 let account = Account {

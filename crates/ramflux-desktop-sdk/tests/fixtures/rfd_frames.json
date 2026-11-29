@@ -92,7 +92,21 @@
   "account.list": {
     "active_account_id": "acct-main",
     "accounts": [
-      "acct-main"
+      {
+        "id": "acct-main",
+        "display_name": "Me",
+        "locked": false
+      },
+      {
+        "id": "acct-work",
+        "display_name": "Work",
+        "locked": true
+      },
+      {
+        "id": "acct-old",
+        "display_name": "",
+        "locked": true
+      }
     ],
     "account_details": [
       {
