@@ -475,6 +475,10 @@ impl Store {
                 self.answer_task(task_id, answer, changes)?;
             }
             DomainEvent::TaskRemoved { task_id } => self.remove_task(task_id, changes)?,
+            DomainEvent::JournalSnapshot { sequence } => {
+                // The first answer is the snapshot the session started from.
+                self.journal_snapshot.get_or_insert(*sequence);
+            }
             DomainEvent::SourceStatusChanged(status) => {
                 if self.source_status != *status {
                     self.source_status = *status;

@@ -170,6 +170,14 @@ pub enum DomainEvent {
     },
     /// Source connectivity changed.
     SourceStatusChanged(SourceStatus),
+    /// The daemon's journal position a read-model page or change read was
+    /// answered at (its `snapshot_sequence`). The store keeps the first one
+    /// it sees: messages whose journal sequence is above it arrived after
+    /// this session's first snapshot.
+    JournalSnapshot {
+        /// The journal head.
+        sequence: u64,
+    },
     /// Local settings of a context changed. `None` fields are unchanged.
     ContextSettingsChanged {
         /// Context.

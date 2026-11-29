@@ -281,6 +281,7 @@ pub fn event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::TaskAnswered { .. } => "TaskAnswered",
         DomainEvent::TaskRemoved { .. } => "TaskRemoved",
         DomainEvent::SourceStatusChanged(_) => "SourceStatusChanged",
+        DomainEvent::JournalSnapshot { .. } => "JournalSnapshot",
         DomainEvent::CapabilitiesUpdated(_) => "CapabilitiesUpdated",
         DomainEvent::DaemonInfoUpdated(_) => "DaemonInfoUpdated",
         DomainEvent::SyncStatusChanged(_) => "SyncStatusChanged",

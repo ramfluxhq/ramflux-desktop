@@ -160,6 +160,8 @@ pub struct Store {
     rejections: Vec<Rejection>,
     index: Indexes,
     bodies: BodyCache,
+    /// The journal position of the first read-model answer this store saw.
+    journal_snapshot: Option<u64>,
 }
 
 impl Store {
@@ -542,6 +544,13 @@ impl Store {
     /// Task by id.
     pub fn task(&self, id: &TaskId) -> Option<&Task> {
         self.tasks.get(id)
+    }
+
+    /// The daemon journal position of the first read-model answer this
+    /// store saw (see [`crate::DomainEvent::JournalSnapshot`]), once one
+    /// arrived.
+    pub fn journal_snapshot(&self) -> Option<u64> {
+        self.journal_snapshot
     }
 
     /// The text of a message moment, while its body is in memory. `None`

@@ -216,6 +216,7 @@ impl Translator {
         now: Timestamp,
     ) -> Option<DomainEvent> {
         let moment = Moment {
+            journal: None,
             order: None,
             id: message_moment_id(&job.context, &job.message),
             context_id: job.context.clone(),

@@ -406,6 +406,7 @@ impl Translator {
         let mut events = Vec::new();
         for context in contexts {
             let moment = Moment {
+                journal: None,
                 order: None,
                 id: MomentId::new(format!("name-change:{context}:{}", record.key())),
                 context_id: context,
