@@ -540,6 +540,7 @@
   "entry.node.known": null,
   "entry.node.label": null,
   "entry.node.review": null,
+  "entry.node.add_first": null,
   "entry.path.create": null,
   "entry.path.restore": null,
   "entry.restore.full_help": null,

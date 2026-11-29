@@ -179,6 +179,7 @@ impl EntryPage {
                     .child(
                         div()
                             .id("lock-remove-short-id")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_size(text_caption())
                             .text_color(cx.theme().muted_foreground)
                             .child(short),

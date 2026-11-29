@@ -7,12 +7,13 @@
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, ThemeStyled as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, ThemeStyled as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, Role, SharedString, Styled, Window, div,
 };
-use ramflux_desktop_navigation::scale::text_secondary;
+use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{design_px, space, text_secondary};
 
 use crate::i18n::tr;
 
@@ -36,6 +37,44 @@ pub(super) fn warning(id: &'static str, key: &str) -> AnyElement {
         text.clone(),
         Alert::warning(SharedString::from(format!("{id}-alert")), text).small(),
     )
+}
+
+/// A refusal the user can try again on the same form: one line in the error
+/// colour with the alert icon before it, no container and no tint. `spoken`
+/// is what a screen reader gets when it is not the visible text (a countdown
+/// is announced once, with the time it started at).
+pub(crate) fn status_line(
+    id: &'static str,
+    text: SharedString,
+    spoken: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    status_line_body(text.clone(), cx)
+        .id(id)
+        .role(Role::Status)
+        .aria_label(spoken.unwrap_or(text))
+        .test_support()
+        .into_any_element()
+}
+
+/// The icon and text of a status line, for a node that carries its own id,
+/// role and name.
+pub(crate) fn status_line_body(text: SharedString, cx: &App) -> gpui_kit::Div {
+    let danger = cx.theme().danger;
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap(space(1.5))
+        .text_size(text_secondary())
+        .text_color(danger)
+        .child(
+            Icon::new(IconName::CircleAlert)
+                .flex_none()
+                .size(design_px(16.0))
+                .mt(design_px(2.0))
+                .text_color(danger),
+        )
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 pub(super) fn muted(text: SharedString, cx: &App) -> AnyElement {

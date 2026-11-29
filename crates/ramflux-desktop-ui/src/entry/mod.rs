@@ -51,7 +51,7 @@ use crate::root::{ConfirmHost, IntentRoot};
 use crate::route::{EntryStep, Page, page_for};
 use crate::settings::backup::BackupPanel;
 
-pub(crate) use account_step::display_name;
+pub(crate) use account_step::{display_name, person_avatar};
 pub use ceremony::{CeremonyEvent, CeremonyPanel, Held, Pending};
 pub use daemon_step::failure_text as daemon_failure_text;
 pub use node_card::NodeCard;
@@ -167,6 +167,9 @@ pub struct EntryPage {
     code_clock: std::rc::Rc<std::cell::Cell<Option<(u64, std::time::Instant)>>>,
     /// Whether a refresh for the lock page countdown is already scheduled.
     code_ticking: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The text a screen reader was given when the current wait began: the
+    /// countdown is announced once, not on each tick.
+    wait_announced: std::rc::Rc<std::cell::RefCell<Option<(&'static str, gpui_kit::SharedString)>>>,
     /// The store's failure count when a node was last looked up; a node
     /// lookup failure after it is shown under the add-node form.
     node_lookup: Option<u64>,
@@ -329,6 +332,7 @@ impl EntryPage {
             lock_mark: None,
             code_clock: std::rc::Rc::default(),
             code_ticking: std::rc::Rc::default(),
+            wait_announced: std::rc::Rc::default(),
             node_lookup: None,
             session_wait: SessionWait::Idle,
             lock_view: None,
@@ -566,6 +570,9 @@ impl EntryPage {
             EntryStep::Account => 2,
         };
         let adding = self.adding_account && step == EntryStep::Account;
+        // A page that failed to load an account is not part of setting up:
+        // no stepper there either.
+        let setting_up = !adding && !self.session_failed(cx);
         let content = match step {
             EntryStep::Daemon => self.render_daemon(cx).into_any_element(),
             EntryStep::Node => self.render_node_step(cx).into_any_element(),
@@ -607,10 +614,9 @@ impl EntryPage {
                                 .text_color(palette.text),
                         )
                         .child(
-                            div()
-                                .text_size(rems(palette.size_page / 15.0))
-                                .font_semibold()
-                                .child(tr("entry.title")),
+                            div().text_size(rems(palette.size_page / 15.0)).font_semibold().child(
+                                tr(if adding { "entry.accounts.add" } else { "entry.title" }),
+                            ),
                         )
                         .when(!adding, |header| {
                             header.child(
@@ -624,7 +630,7 @@ impl EntryPage {
                 // Design A01: the three steps as chips, the current one filled.
                 // Adding another account next to existing ones has done the
                 // first two already: no stepper then (P1-16).
-                .when(!adding, |column| {
+                .when(setting_up, |column| {
                     column.child({
                         let palette = ramflux_desktop_navigation::palette(cx);
                         h_flex()
