@@ -58,6 +58,14 @@ pub(super) fn is_animated(path: &Path, mime: &str) -> bool {
     }
 }
 
+/// The pixel size of the picture at `path`, from its header only (under the
+/// decoder's limits).
+pub(super) fn header_size(path: &Path) -> Option<(u32, u32)> {
+    let mut reader = ImageReader::new(reader(path).ok()?).with_guessed_format().ok()?;
+    reader.limits(limits());
+    reader.into_dimensions().ok()
+}
+
 /// The first frame of an animated image, for its size and thumbnail.
 pub(super) fn first_frame(
     path: &Path,
@@ -131,8 +139,8 @@ fn jpeg(image: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
 }
 
 /// Re-encodes the still image at `source` into `outbox` as item `index`.
-/// `None` when it has too many pixels or does not decode (it then goes as
-/// a file, with its own bytes).
+/// `None` when it has too many pixels or does not decode (it is then not
+/// sent as a picture).
 pub(super) fn reencode(
     source: &Path,
     outbox: &Path,

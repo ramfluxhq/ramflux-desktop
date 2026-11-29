@@ -7,32 +7,46 @@
 //! | kind | sent as | facts on finish | thumbnail |
 //! |---|---|---|---|
 //! | still image (≤ 100 MP, ≤ 50 MB) | re-encoded: long edge ≤ 2,560 px, JPEG quality 82 (PNG when the source has alpha), orientation applied, no metadata, a generated name | width, height, `animated: false` | ≤ 320 px JPEG ≤ 16 KiB |
-//! | animated image (GIF, WebP, APNG; ≤ 15 MB) | its own bytes | width, height, `animated: true` | from the first frame |
-//! | video (MP4 or QuickTime, ≤ 200 MB) | its own bytes as `video/*` (no transcode) | width, height, duration from the header | none (no poster) |
-//! | anything else, or over its kind's cap | its own bytes as a file (≤ 2 GiB) | none | none |
+//! | animated image (GIF, WebP, APNG; ≤ 15 MB) | its frames byte for byte through the allow-list cleaner (`clean`), a generated name | width, height, `animated: true` | from the first frame |
+//! | animated image over 15 MB | the same cleaned copy, as its own file message after the album | none | none |
+//! | video (MP4 or QuickTime, ≤ 200 MB) | a copy with its metadata, times and foreign tracks neutralised (`video`), a generated name (no transcode) | width, height (turned with the display matrix), duration | none (no poster) |
+//! | a picture or video that cannot be cleaned (over its cap, undecodable, malformed, WebM, Matroska, AVI and the like) | never as media: the person chooses "Send as file" (its own bytes and name, its own message) or "Remove" | — | — |
+//! | a file sent as a file | its own bytes and name (≤ 2 GiB) | none | none |
 //!
-//! A re-encoded image is written into the send's outbox folder only (owner
-//! only); the source file is never changed and its name never leaves this
-//! device for a re-encoded image. The work is CPU-bound: the bridge runs it
-//! off its own task and can cancel it between steps.
+//! Nothing that should be cleaned is ever sent as it is: when a clean fails
+//! at send time the send is refused. Every copy is written into the send's
+//! outbox folder only (owner only); the source file is never changed, and
+//! its name never leaves this device for anything sent as media. The work
+//! is CPU-bound: the bridge runs it off its own task and can cancel it
+//! between steps. [`assess`] answers at pick time, with bounded reads, what
+//! [`prepare`] will do, so the composer can show it before Send.
+//!
+//! Media received from others is checked in [`received`] before it is drawn
+//! or handed to another app.
 
+mod clean;
 mod mp4;
+pub mod received;
 mod still;
+mod video;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ramflux_desktop_core::{MediaFacts, MediaKind};
 
-pub use mp4::{Mp4Header, read_header};
+pub use clean::Format as AnimatedFormat;
+pub use mp4::{Mp4Header, Playable, playable, read_header};
 
 /// The largest file the desktop sends, in bytes (2 GiB).
 pub const FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
-/// The largest video sent as a video (larger ones go as a file).
+/// The largest video sent as a video (a larger one is offered as a file).
 pub const VIDEO_LIMIT: u64 = 200 * 1024 * 1024;
-/// The largest animated image kept as one (larger ones go as a file).
+/// The largest animated image sent in an album (a larger one is cleaned and
+/// sent as its own file after the album).
 pub const ANIMATED_LIMIT: u64 = 15 * 1024 * 1024;
-/// The largest still image source re-encoded (larger ones go as a file).
+/// The largest still image source re-encoded (a larger one is offered as a
+/// file).
 pub const IMAGE_SOURCE_LIMIT: u64 = 50 * 1024 * 1024;
 /// The most pixels of a still image source re-encoded.
 pub const IMAGE_SOURCE_PIXELS: u64 = 100_000_000;
@@ -49,6 +63,34 @@ pub const THUMBNAIL_BYTES: usize = 16_384;
 pub const THUMBNAIL_BUDGET: usize = 96 * 1024;
 /// The most files in one message.
 pub const ALBUM_LIMIT: usize = 16;
+
+/// The refusal shown when a picture or video that must be cleaned cannot be
+/// at send time (the send is refused, nothing leaves).
+pub const NOT_CLEANED_REASON: &str = "backend.media.not_cleaned";
+
+/// Why a picture or video is not sent as media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotCleaned {
+    /// A still or animated picture.
+    Picture,
+    /// A video.
+    Video,
+}
+
+/// What sending a chosen file as media will do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Assessment {
+    /// Cleaned and sent in the album as this kind.
+    Media(MediaKind),
+    /// An animated picture over [`ANIMATED_LIMIT`]: cleaned, then sent as
+    /// its own file message after the album.
+    AnimatedAsFile,
+    /// Cannot be cleaned: never sent as media (the person may send the
+    /// original as a file, or remove it).
+    NotCleaned(NotCleaned),
+    /// Not a picture or a video at all.
+    File,
+}
 
 /// Why a file could not be prepared.
 #[derive(Debug, thiserror::Error)]
@@ -109,7 +151,7 @@ pub struct Sniffed {
 /// The file cannot be opened or read.
 pub fn sniff(path: &Path) -> std::io::Result<Sniffed> {
     let mut file = std::fs::File::open(path)?;
-    let mut header = [0_u8; 64];
+    let mut header = [0_u8; 192];
     let read = read_up_to(&mut file, &mut header)?;
     Ok(sniff_bytes(&header[..read], path))
 }
@@ -142,6 +184,26 @@ fn sniff_bytes(header: &[u8], path: &Path) -> Sniffed {
     if header.starts_with(b"BM") && header.len() >= 26 {
         return image("image/bmp");
     }
+    // Video containers the cleaner cannot read: shown as videos that cannot
+    // be cleaned, never sent as media.
+    if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Sniffed { mime: "video/webm", kind: MediaKind::Video };
+    }
+    if header.starts_with(b"RIFF") && header.get(8..12) == Some(b"AVI ".as_slice()) {
+        return Sniffed { mime: "video/x-msvideo", kind: MediaKind::Video };
+    }
+    if header.starts_with(b"FLV\x01") {
+        return Sniffed { mime: "video/x-flv", kind: MediaKind::Video };
+    }
+    if header.starts_with(&[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]) {
+        return Sniffed { mime: "video/x-ms-asf", kind: MediaKind::Video };
+    }
+    if header.first() == Some(&0x47) && header.get(188) == Some(&0x47) {
+        return Sniffed { mime: "video/mp2t", kind: MediaKind::Video };
+    }
+    if header.starts_with(b"OggS") {
+        return Sniffed { mime: "video/ogg", kind: MediaKind::Video };
+    }
     if header.get(4..8) == Some(b"ftyp".as_slice()) {
         let brand = header.get(8..12).unwrap_or_default();
         let mime = if brand == b"qt  " { "video/quicktime" } else { "video/mp4" };
@@ -171,6 +233,67 @@ fn sniff_bytes(header: &[u8], path: &Path) -> Sniffed {
 /// (`IMG_20261129_181530`).
 pub fn generated_stem() -> String {
     chrono::Local::now().format("IMG_%Y%m%d_%H%M%S").to_string()
+}
+
+/// Whether a sniffed video is ISO base media, which the cleaner reads.
+fn iso_video(sniffed: Sniffed) -> bool {
+    matches!(sniffed.mime, "video/mp4" | "video/quicktime")
+}
+
+/// The generated name of a video from an image stem (`VID_…`).
+fn video_stem(stem: &str) -> String {
+    match stem.strip_prefix("IMG_") {
+        Some(rest) => format!("VID_{rest}"),
+        None => format!("VID_{stem}"),
+    }
+}
+
+/// Whether the still picture at `path` decodes within the caps, from its
+/// header only.
+fn still_fits(path: &Path) -> bool {
+    still::header_size(path)
+        .is_some_and(|(width, height)| u64::from(width) * u64::from(height) <= IMAGE_SOURCE_PIXELS)
+}
+
+/// What sending the file at `path` as media will do, from bounded reads
+/// (headers, the video walk, the cleaner's dry run for an animated picture
+/// within its cap): the composer shows it before Send.
+///
+/// # Errors
+///
+/// The file cannot be opened or read.
+pub fn assess(path: &Path) -> std::io::Result<Assessment> {
+    let size = std::fs::metadata(path)?.len();
+    let sniffed = sniff(path)?;
+    let picture = Assessment::NotCleaned(NotCleaned::Picture);
+    let video = Assessment::NotCleaned(NotCleaned::Video);
+    Ok(match sniffed.kind {
+        MediaKind::Video if !iso_video(sniffed) || size > VIDEO_LIMIT => video,
+        MediaKind::Video => match video::check(path) {
+            Ok(()) => Assessment::Media(MediaKind::Video),
+            Err(video::VideoError::Io(error)) => return Err(error),
+            Err(video::VideoError::NotCleanable(_)) => video,
+        },
+        MediaKind::Image | MediaKind::Animated if still::is_animated(path, sniffed.mime) => {
+            let Some(format) = clean::Format::of(sniffed.mime) else { return Ok(picture) };
+            if size > ANIMATED_LIMIT {
+                return Ok(Assessment::AnimatedAsFile);
+            }
+            match clean::check(format, path) {
+                Ok(_) => Assessment::Media(MediaKind::Animated),
+                Err(clean::CleanError::Io(error)) => return Err(error),
+                Err(clean::CleanError::NotCleanable(_)) => picture,
+            }
+        }
+        MediaKind::Image | MediaKind::Animated if size > IMAGE_SOURCE_LIMIT => picture,
+        MediaKind::Image | MediaKind::Animated if !still_fits(path) => picture,
+        MediaKind::Image | MediaKind::Animated => Assessment::Media(MediaKind::Image),
+        MediaKind::File => Assessment::File,
+    })
+}
+
+fn not_cleaned() -> ImportError {
+    ImportError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, NOT_CLEANED_REASON))
 }
 
 /// Where a re-encoded copy goes: the send's outbox folder, the item's
@@ -216,57 +339,77 @@ pub fn prepare(
     }
     check(cancel)?;
     match sniffed.kind {
-        MediaKind::Video if size <= VIDEO_LIMIT => {
-            let header = read_header(source).ok();
-            let facts = MediaFacts {
-                width: header.and_then(|h| h.width),
-                height: header.and_then(|h| h.height),
-                duration_ms: header.and_then(|h| h.duration_ms),
-                animated: None,
+        MediaKind::Video if iso_video(sniffed) && size <= VIDEO_LIMIT => {
+            let extension = if sniffed.mime == "video/quicktime" { "mov" } else { "mp4" };
+            let path = match video::clean(source, target.outbox, target.index, extension) {
+                Ok(path) => path,
+                Err(video::VideoError::Io(error)) => return Err(ImportError::Io(error)),
+                Err(video::VideoError::NotCleanable(_)) => return Err(not_cleaned()),
             };
+            check(cancel)?;
+            let header = read_header(&path).ok();
+            let size = std::fs::metadata(&path)?.len();
             Ok(Prepared {
-                path: source.to_path_buf(),
-                name: name.to_owned(),
+                path,
+                name: format!("{}.{extension}", video_stem(target.stem)),
                 mime: sniffed.mime.to_owned(),
                 size,
                 kind: MediaKind::Video,
-                facts,
+                facts: MediaFacts {
+                    width: header.and_then(|h| h.width),
+                    height: header.and_then(|h| h.height),
+                    duration_ms: header.and_then(|h| h.duration_ms),
+                    animated: None,
+                },
                 thumbnail: None,
             })
         }
-        MediaKind::Image => {
-            let animated = still::is_animated(source, sniffed.mime);
-            if animated {
-                if size > ANIMATED_LIMIT {
-                    return Ok(as_file(sniffed.mime));
-                }
-                let first = still::first_frame(source, sniffed.mime, cancel)?;
-                check(cancel)?;
+        MediaKind::Image if still::is_animated(source, sniffed.mime) => {
+            let format = clean::Format::of(sniffed.mime).ok_or_else(not_cleaned)?;
+            let (path, _) = match clean::clean(format, source, target.outbox, target.index) {
+                Ok(done) => done,
+                Err(clean::CleanError::Io(error)) => return Err(ImportError::Io(error)),
+                Err(clean::CleanError::NotCleanable(_)) => return Err(not_cleaned()),
+            };
+            check(cancel)?;
+            let cleaned_size = std::fs::metadata(&path)?.len();
+            let name = format!("{}.{}", target.stem, format.extension());
+            // Over the album cap: the cleaned copy goes as its own file.
+            if size > ANIMATED_LIMIT {
                 return Ok(Prepared {
-                    path: source.to_path_buf(),
-                    name: name.to_owned(),
+                    path,
+                    name,
                     mime: sniffed.mime.to_owned(),
-                    size,
-                    kind: MediaKind::Animated,
-                    facts: MediaFacts {
-                        width: first.as_ref().map(image::DynamicImage::width),
-                        height: first.as_ref().map(image::DynamicImage::height),
-                        duration_ms: None,
-                        animated: Some(true),
-                    },
-                    thumbnail: first.as_ref().and_then(still::thumbnail),
+                    size: cleaned_size,
+                    kind: MediaKind::File,
+                    facts: MediaFacts::default(),
+                    thumbnail: None,
                 });
             }
-            if size > IMAGE_SOURCE_LIMIT {
-                return Ok(as_file(sniffed.mime));
-            }
-            match still::reencode(source, target.outbox, target.index, target.stem, cancel)? {
-                Some(encoded) => Ok(encoded),
-                // Too many pixels or not decodable: its own bytes, as a file.
-                None => Ok(as_file(sniffed.mime)),
-            }
+            let first = still::first_frame(&path, sniffed.mime, cancel)?;
+            check(cancel)?;
+            Ok(Prepared {
+                path,
+                name,
+                mime: sniffed.mime.to_owned(),
+                size: cleaned_size,
+                kind: MediaKind::Animated,
+                facts: MediaFacts {
+                    width: first.as_ref().map(image::DynamicImage::width),
+                    height: first.as_ref().map(image::DynamicImage::height),
+                    duration_ms: None,
+                    animated: Some(true),
+                },
+                thumbnail: first.as_ref().and_then(still::thumbnail),
+            })
         }
-        _ => Ok(as_file(sniffed.mime)),
+        MediaKind::Image if size <= IMAGE_SOURCE_LIMIT => {
+            still::reencode(source, target.outbox, target.index, target.stem, cancel)?
+                .ok_or_else(not_cleaned)
+        }
+        // Over its cap, not ISO base media, or not a picture or a video:
+        // never sent as it is in place of a cleaned copy.
+        _ => Err(not_cleaned()),
     }
 }
 
@@ -315,6 +458,19 @@ pub(crate) fn restrict(path: &Path, mode: u32) {
 
 #[cfg(not(unix))]
 pub(crate) fn restrict(_path: &Path, _mode: u32) {}
+
+/// A small playable MP4 (tests elsewhere in the crate).
+#[cfg(test)]
+pub(crate) fn sample_video() -> Vec<u8> {
+    mp4::tests::sample_mp4(3, 640, 360)
+}
+
+/// A camera-like MP4 carrying location, device and time metadata (tests
+/// elsewhere in the crate).
+#[cfg(test)]
+pub(crate) fn camera_video() -> Vec<u8> {
+    video::tests::camera_mp4(0)
+}
 
 #[cfg(test)]
 mod tests {
@@ -366,18 +522,31 @@ mod tests {
         assert!(small.iter().all(|i| i.thumbnail.is_some()), "within budget nothing is dropped");
     }
 
+    fn dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rf-importer-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
     #[test]
     fn a_file_sent_as_a_file_keeps_its_bytes_and_name() {
-        let dir = std::env::temp_dir().join(format!("rf-importer-file-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = dir("file");
         let source = dir.join("report.pdf");
         std::fs::write(&source, b"%PDF-1.7 body").expect("write");
         let never = AtomicBool::new(false);
         let target = Target { outbox: &dir, index: 0, stem: "IMG_x" };
-        let prepared = prepare(&source, "report.pdf", true, target, &never).expect("prepared");
+        let prepared = prepare(&source, "report.pdf", false, target, &never).expect("prepared");
         assert_eq!(prepared.path, source);
+        assert_eq!(prepared.name, "report.pdf");
         assert_eq!((prepared.mime.as_str(), prepared.kind), ("application/pdf", MediaKind::File));
         assert_eq!(prepared.facts, MediaFacts::default());
+        // Asked as media, it is never sent as it is.
+        assert!(prepare(&source, "report.pdf", true, target, &never).is_err());
         let cancelled = AtomicBool::new(true);
         let gif = dir.join("a.gif");
         std::fs::write(&gif, b"GIF89a").expect("write");
@@ -385,6 +554,127 @@ mod tests {
             prepare(&gif, "a.gif", true, target, &cancelled),
             Err(ImportError::Cancelled)
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn other_video_containers_are_videos_that_cannot_be_cleaned() {
+        let at = Path::new("clip.bin");
+        let webm = [0x1A, 0x45, 0xDF, 0xA3, 0x9F];
+        assert_eq!(sniff_bytes(&webm, at).kind, MediaKind::Video);
+        assert_eq!(sniff_bytes(b"RIFF\0\0\0\0AVI LIST", at).mime, "video/x-msvideo");
+        assert_eq!(sniff_bytes(b"OggS\0\x02", at).mime, "video/ogg");
+        let dir = dir("containers");
+        for (name, bytes) in
+            [("a.webm", webm.to_vec()), ("a.avi", b"RIFF\0\0\0\0AVI LIST".to_vec())]
+        {
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).expect("write");
+            assert_eq!(assess(&path).expect("assess"), Assessment::NotCleaned(NotCleaned::Video));
+            let never = AtomicBool::new(false);
+            let target = Target { outbox: &dir.join("outbox"), index: 0, stem: "IMG_x" };
+            assert!(prepare(&path, name, true, target, &never).is_err(), "{name}");
+            assert!(
+                !dir.join("outbox").exists()
+                    || std::fs::read_dir(dir.join("outbox")).expect("dir").count() == 0
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_video_goes_as_a_cleaned_copy_under_a_generated_name() {
+        let dir = dir("video");
+        let source = dir.join("IMG_4031 at home.mp4");
+        let bytes = video::tests::camera_mp4(0);
+        std::fs::write(&source, &bytes).expect("write");
+        assert_eq!(assess(&source).expect("assess"), Assessment::Media(MediaKind::Video));
+        let never = AtomicBool::new(false);
+        let outbox = dir.join("outbox");
+        let target = Target { outbox: &outbox, index: 1, stem: "IMG_20261129_120000_2" };
+        let prepared = prepare(&source, "IMG_4031 at home.mp4", true, target, &never).expect("ok");
+        assert_eq!(prepared.name, "VID_20261129_120000_2.mp4");
+        assert_eq!(prepared.path, outbox.join("1.mp4"));
+        assert_eq!((prepared.kind, prepared.mime.as_str()), (MediaKind::Video, "video/mp4"));
+        assert_eq!(prepared.facts.duration_ms, Some(10_000));
+        assert_eq!((prepared.facts.width, prepared.facts.height), (Some(1_080), Some(1_920)));
+        let out = std::fs::read(&prepared.path).expect("read");
+        for marker in video::tests::MARKERS {
+            assert!(!contains(&out, marker));
+        }
+        assert_eq!(std::fs::read(&source).expect("read"), bytes, "the source is unchanged");
+        // Over the cap, it is offered as a file instead.
+        let large = dir.join("large.mp4");
+        let file = std::fs::File::create(&large).expect("create");
+        file.set_len(VIDEO_LIMIT + 1).expect("length");
+        drop(file);
+        let mut head = std::fs::OpenOptions::new().write(true).open(&large).expect("open");
+        std::io::Write::write_all(&mut head, &bytes[..32]).expect("write");
+        drop(head);
+        assert_eq!(assess(&large).expect("assess"), Assessment::NotCleaned(NotCleaned::Video));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn animated_pictures_are_cleaned_and_a_large_one_goes_as_its_own_file() {
+        let dir = dir("animated");
+        let gif = clean::tests::gif_with_metadata();
+        let small = dir.join("party.gif");
+        std::fs::write(&small, &gif).expect("write");
+        assert_eq!(assess(&small).expect("assess"), Assessment::Media(MediaKind::Animated));
+        let never = AtomicBool::new(false);
+        let outbox = dir.join("outbox");
+        let target = Target { outbox: &outbox, index: 0, stem: "IMG_20261129_120000" };
+        let prepared = prepare(&small, "party.gif", true, target, &never).expect("ok");
+        assert_eq!(prepared.name, "IMG_20261129_120000.gif");
+        assert_eq!(prepared.kind, MediaKind::Animated);
+        assert_eq!(prepared.facts.animated, Some(true));
+        let out = std::fs::read(&prepared.path).expect("read");
+        assert!(!contains(&out, b"XMP-MARKER") && !contains(&out, b"COMMENT-MARKER"));
+        // Over 15 MB (bytes after the trailer): cleaned, then its own file.
+        let mut big = gif.clone();
+        big.resize(usize::try_from(ANIMATED_LIMIT).expect("fits") + 1, 0x58);
+        let large = dir.join("large.gif");
+        std::fs::write(&large, &big).expect("write");
+        assert_eq!(assess(&large).expect("assess"), Assessment::AnimatedAsFile);
+        let target = Target { outbox: &outbox, index: 2, stem: "IMG_20261129_120000" };
+        let prepared = prepare(&large, "large.gif", true, target, &never).expect("ok");
+        assert_eq!(
+            (prepared.kind, prepared.name.as_str()),
+            (MediaKind::File, "IMG_20261129_120000.gif")
+        );
+        let out = std::fs::read(&prepared.path).expect("read");
+        assert!(!contains(&out, b"XMP-MARKER") && out.len() < gif.len());
+        // A malformed animated picture cannot be cleaned.
+        let broken = dir.join("broken.gif");
+        std::fs::write(&broken, &gif[..gif.len() - 14]).expect("write");
+        assert_eq!(assess(&broken).expect("assess"), Assessment::NotCleaned(NotCleaned::Picture));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_over_cap_or_undecodable_still_is_not_sent_as_a_picture() {
+        let dir = dir("still");
+        // A JPEG header followed by 50 MB of padding.
+        let huge = dir.join("huge.jpg");
+        let file = std::fs::File::create(&huge).expect("create");
+        file.set_len(IMAGE_SOURCE_LIMIT + 1).expect("length");
+        drop(file);
+        let mut head = std::fs::OpenOptions::new().write(true).open(&huge).expect("open");
+        std::io::Write::write_all(&mut head, &[0xFF, 0xD8, 0xFF, 0xE0]).expect("write");
+        drop(head);
+        assert_eq!(assess(&huge).expect("assess"), Assessment::NotCleaned(NotCleaned::Picture));
+        let broken = dir.join("broken.jpg");
+        std::fs::write(&broken, [0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F']).expect("write");
+        assert_eq!(assess(&broken).expect("assess"), Assessment::NotCleaned(NotCleaned::Picture));
+        let never = AtomicBool::new(false);
+        let target = Target { outbox: &dir.join("outbox"), index: 0, stem: "IMG_x" };
+        for path in [&huge, &broken] {
+            match prepare(path, "x.jpg", true, target, &never) {
+                Err(ImportError::Io(error)) => assert_eq!(error.to_string(), NOT_CLEANED_REASON),
+                other => panic!("{other:?}"),
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

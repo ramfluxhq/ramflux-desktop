@@ -240,7 +240,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             transfer(paused, object_id, "be resumed", methods::OBJECT_RETRY)
         }),
         IntentKind::OpenObject { object_id } => object(p, object_id).and_then(|object| {
-            if !matches!(object.transfer, TransferState::Complete) || object.local_path.is_none() {
+            // Only a received, fully downloaded file whose content checked
+            // out as a playable video leaves the app.
+            if !object.openable() {
                 return Err(IntentError::TransferState {
                     object: object_id.clone(),
                     action: "be opened",

@@ -377,9 +377,11 @@ fn describe_other(
             Some(tr("confirm.media.remove_local_detail")),
             Risk::High,
         ),
+        // The file leaves the app, and what the other app keeps stays.
         IntentKind::OpenObject { object_id } => {
             let name = store.object(object_id).map(ramflux_desktop_core::Object::label);
-            (tr("confirm.media.open"), name.map(Into::into), Risk::High)
+            let detail = name.map(|name| tr_args("confirm.media.open_detail", &[("name", &name)]));
+            (tr("confirm.media.open"), detail, Risk::High)
         }
         IntentKind::LeaveGroup { context_id } => {
             let group = store

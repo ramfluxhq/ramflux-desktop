@@ -176,6 +176,12 @@ pub struct Object {
     /// file this device sent). Shown inline when it is an image.
     #[serde(default)]
     pub local_path: Option<String>,
+    /// Whether the downloaded private copy checked out, by its content, as
+    /// a video another app may play (MP4 or QuickTime); the sender's name
+    /// and declared type play no part. Only such a received file is opened
+    /// outside the app.
+    #[serde(default)]
+    pub playable: bool,
 }
 
 impl Object {
@@ -197,6 +203,15 @@ impl Object {
     /// Whether the declared type is a video.
     pub fn is_video(&self) -> bool {
         self.mime.as_deref().is_some_and(|mime| mime.to_ascii_lowercase().starts_with("video/"))
+    }
+
+    /// Whether the object may be handed to another app: received, fully
+    /// downloaded, and its private copy checked out as a playable video.
+    pub fn openable(&self) -> bool {
+        self.direction == Direction::Inbound
+            && matches!(self.transfer, TransferState::Complete)
+            && self.local_path.is_some()
+            && self.playable
     }
 }
 
@@ -265,6 +280,7 @@ mod tests {
             preview: None,
             mime: Some("video/mp4".to_owned()),
             local_path: None,
+            playable: false,
         };
         assert_eq!(object.fraction().map(Fraction::percent), Some(60));
         assert!(object.transfer.is_under_way() && object.is_video());
@@ -272,5 +288,33 @@ mod tests {
         assert_eq!(object.fraction().map(Fraction::percent), Some(40));
         object.transfer = TransferState::Removed;
         assert!(object.transfer.is_final() && object.fraction().is_none());
+    }
+
+    #[test]
+    fn only_a_received_downloaded_checked_video_opens() {
+        let mut object = Object {
+            id: ObjectId::new("o"),
+            name: Some("clip.mp4".to_owned()),
+            size: Some(1_000),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("video/mp4".to_owned()),
+            local_path: Some("/media/acct/o".to_owned()),
+            playable: true,
+        };
+        assert!(object.openable());
+        object.playable = false;
+        assert!(!object.openable(), "a declared video whose content did not check out");
+        object.playable = true;
+        object.direction = Direction::Outbound;
+        assert!(!object.openable(), "this device's own file");
+        object.direction = Direction::Inbound;
+        object.transfer = TransferState::Transferring { transferred: 10 };
+        assert!(!object.openable(), "an incomplete download");
+        object.transfer = TransferState::Complete;
+        object.local_path = None;
+        assert!(!object.openable());
     }
 }

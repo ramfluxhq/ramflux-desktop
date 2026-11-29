@@ -29,8 +29,11 @@
 //!
 //! An inline thumbnail is shown for this account's own messages and a
 //! contact's, and for anyone else's only under the local switch; it is
-//! checked (codec, byte size, sides, signature) before it is kept and is
-//! never decoded otherwise.
+//! checked before it is kept (JPEG or WebP still, byte size, and a header
+//! read under fixed limits that must give the declared sides, see
+//! `importer::received`) and is never drawn otherwise. A downloaded copy
+//! is marked playable only when its content checks out as a video; only
+//! then may it be opened in another app.
 //!
 //! A file being sent is shown before the daemon lists its message: the
 //! message (receipt "sending") carries its media rows, and each object
@@ -56,6 +59,7 @@ use super::Translator;
 use super::conversation::message_moment_id;
 use super::reason::{key, keyed};
 use crate::bus::BusError;
+use crate::importer::received;
 use crate::plan::media::{MediaRef, SendJob, object_id};
 
 /// The topic of the daemon's transfer snapshots.
@@ -96,11 +100,6 @@ const KNOWN_CODES: [&str; 27] = [
 /// publishes its own figure (`attachment.limits`).
 pub const MAX_DEVICES: u32 = 64;
 
-/// The longest side of an inline thumbnail a sender may declare.
-const THUMBNAIL_SIDE: u32 = 320;
-/// The most bytes of an inline thumbnail.
-const THUMBNAIL_BYTES: usize = 16_384;
-
 /// The attachment refusal code of a failure: from the typed reason, the
 /// error code, `details.code`, or a known code at the start of the message.
 pub fn media_code(error: &BusError) -> Option<String> {
@@ -121,6 +120,9 @@ pub fn media_code(error: &BusError) -> Option<String> {
 /// its code; an unknown code says the send failed (the code goes to the
 /// diagnostic log only, never the daemon's own words).
 pub fn media_reason(error: &BusError) -> String {
+    if matches!(error, BusError::Daemon { code, .. } if code == "not_cleaned") {
+        return crate::importer::NOT_CLEANED_REASON.to_owned();
+    }
     match media_code(error).as_deref() {
         Some(code) => send_reason(code),
         None => key::MEDIA_SEND_FAILED.to_owned(),
@@ -204,38 +206,30 @@ fn facts_of(item: &Value) -> MediaFacts {
     }
 }
 
-/// The inline thumbnail of one file, after the cheap checks (codec, byte
-/// size, sides) and the signature check; `None` otherwise.
+/// The inline thumbnail of one file, when it may be drawn: a JPEG or WebP
+/// still whose header (read under fixed limits) gives the declared sides,
+/// at most 320 px and 16,384 bytes (`importer::received`); `None`
+/// otherwise, and the box keeps its fixed shape.
 fn thumbnail_of(item: &Value) -> Option<Thumbnail> {
     let wire = either(item, "inlineThumbnail", "inline_thumbnail");
     if !wire.is_object() {
         return None;
     }
     let mime = either(wire, "mimeType", "mime_type").as_str()?;
-    if !matches!(mime, "image/jpeg" | "image/webp" | "image/png") {
-        return None;
-    }
     let side = |name| number(&wire[name]).and_then(|n| u32::try_from(n).ok());
     let (width, height) = (side("width")?, side("height")?);
-    if !(1..=THUMBNAIL_SIDE).contains(&width) || !(1..=THUMBNAIL_SIDE).contains(&height) {
-        return None;
-    }
     let encoded = either(wire, "encodedImage", "encoded_image").as_str()?;
     // Protobuf JSON bytes: standard base64; the encoded length bounds the
     // decoded one before anything is allocated.
-    if encoded.len() > THUMBNAIL_BYTES.div_ceil(3) * 4 + 4 {
+    if encoded.len() > received::THUMBNAIL_TEXT {
         return None;
     }
     let bytes = decode_base64(encoded)?;
-    if bytes.is_empty() || bytes.len() > THUMBNAIL_BYTES {
-        return None;
-    }
-    let signed = match mime {
-        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
-        _ => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-    };
-    signed.then_some(Thumbnail { width, height, bytes })
+    received::thumbnail_drawable(mime, &bytes, width, height).then_some(Thumbnail {
+        width,
+        height,
+        bytes,
+    })
 }
 
 /// Standard or URL-safe base64, padded or not.
@@ -293,7 +287,9 @@ impl Translator {
                 );
             }
             // A file downloaded before (another run of the desktop) is in
-            // the private media folder under its object id.
+            // the private media folder under its object id; its content is
+            // checked once, when it is found.
+            let mut found = None;
             if !self.media_files.contains_key(&id)
                 && let Some(kept) = self
                     .media_folder
@@ -301,10 +297,14 @@ impl Translator {
                     .map(|dir| dir.join(crate::bridge::file_safe(id.as_str())))
                     .filter(|path| path.is_file())
             {
+                found = Some(!own && received::is_playable(&kept));
                 self.media_files.insert(id.clone(), kept);
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
+            let playable = !own
+                && local.is_some()
+                && found.unwrap_or_else(|| known.is_some_and(|o| o.playable));
             let held = known.filter(|o| {
                 o.transfer.is_under_way()
                     || o.transfer.is_final()
@@ -329,6 +329,7 @@ impl Translator {
                 preview: None,
                 mime: (!mime.is_empty()).then(|| mime.to_ascii_lowercase()),
                 local_path: local,
+                playable,
             };
             events.extend(self.put_object(object));
             views.push(MediaView {
@@ -360,9 +361,13 @@ impl Translator {
                 let _ = std::fs::remove_file(&path);
                 self.media_files.remove(&id);
             }
+            if let Some(folder) = &self.media_folder {
+                received::forget(folder, id.as_str());
+            }
             if let Some(mut object) = self.objects.get(&id).cloned() {
                 object.transfer = TransferState::Removed;
                 object.local_path = None;
+                object.playable = false;
                 events.extend(self.put_object(object));
             }
         }
@@ -388,6 +393,7 @@ impl Translator {
                 preview: None,
                 mime: Some(item.mime.clone()),
                 local_path: Some(item.source.display().to_string()),
+                playable: false,
             };
             events.extend(self.put_object(object));
         }
@@ -745,6 +751,7 @@ impl Translator {
                 preview: None,
                 mime: Some(mime.clone()),
                 local_path: None,
+                playable: false,
             }));
         }
         events
@@ -785,9 +792,10 @@ impl Translator {
         };
         if matches!(state, TransferState::Removed)
             && let Some(path) = self.media_files.remove(object)
-            && self.media_folder.as_ref().is_some_and(|folder| path.starts_with(folder))
+            && let Some(folder) = self.media_folder.as_ref().filter(|f| path.starts_with(f))
         {
             let _ = std::fs::remove_file(path);
+            received::forget(folder, object.as_str());
         }
         self.set_transfer(object, state)
     }
@@ -808,6 +816,8 @@ impl Translator {
         let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
         known.transfer = TransferState::Complete;
         known.local_path = Some(path.display().to_string());
+        // Only the content decides whether it may be opened elsewhere.
+        known.playable = known.direction == Direction::Inbound && received::is_playable(&path);
         if saved.is_some() {
             known.saved_to = saved;
         }
@@ -822,8 +832,12 @@ impl Translator {
         self.put_object(known)
     }
 
-    /// Where this account's downloaded files are kept.
+    /// Where this account's downloaded files are kept. Links handed to
+    /// another app by an earlier run are cleared.
     pub fn set_media_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        if let Some(folder) = &folder {
+            received::clear(folder);
+        }
         self.media_folder = folder;
     }
 
@@ -981,6 +995,9 @@ mod tests {
         assert_eq!(media_reason(&raw), key::MEDIA_SEND_FAILED);
         let locked = BusError::daemon("app_locked", "the app lock holds the account closed");
         assert_eq!(media_reason(&locked), key::MEDIA_SEND_FAILED);
+        // A picture or video that could not be cleaned says so.
+        let unclean = BusError::daemon("not_cleaned", crate::importer::NOT_CLEANED_REASON);
+        assert_eq!(media_reason(&unclean), crate::importer::NOT_CLEANED_REASON);
         // A missing authority is mostly transient: it reads as waiting.
         assert_eq!(reason("authority_unavailable"), key::MEDIA_WAITING);
         assert_eq!(
@@ -1012,6 +1029,25 @@ mod tests {
         );
     }
 
+    /// A real 32 x 18 JPEG, standard base64.
+    fn small_jpeg() -> (Vec<u8>, String) {
+        use image::ImageEncoder as _;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 40)
+            .write_image(&[120; 32 * 18 * 3], 32, 18, image::ExtendedColorType::Rgb8)
+            .expect("encode");
+        let url = ramflux_protocol::encode_base64url(&jpeg);
+        let standard: String = url
+            .chars()
+            .map(|c| match c {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            })
+            .collect();
+        (jpeg, standard)
+    }
+
     #[test]
     fn a_delete_for_everyone_shows_deleting_then_not_deleted() {
         let mut t = translator();
@@ -1028,12 +1064,14 @@ mod tests {
 
     #[test]
     fn declared_facts_and_checked_thumbnails_are_read_from_a_row() {
-        let jpeg = [0xff_u8, 0xd8, 0xff, 0xe0, 1, 2, 3];
-        let encoded = "/9j/4AECAw==";
-        assert_eq!(decode_base64(encoded).as_deref(), Some(jpeg.as_slice()));
+        assert_eq!(
+            decode_base64("/9j/4AECAw==").as_deref(),
+            Some([0xff_u8, 0xd8, 0xff, 0xe0, 1, 2, 3].as_slice())
+        );
+        let (jpeg, encoded) = small_jpeg();
         let item = serde_json::json!({
             "width": 1280, "height": 720, "durationMs": "30000", "animated": false,
-            "inlineThumbnail": { "mimeType": "image/jpeg", "width": 320, "height": 180,
+            "inlineThumbnail": { "mimeType": "image/jpeg", "width": 32, "height": 18,
                 "encodedImage": encoded },
         });
         let facts = facts_of(&item);
@@ -1050,6 +1088,12 @@ mod tests {
         let mut big = item.clone();
         big["inlineThumbnail"]["width"] = serde_json::json!(321);
         assert!(thumbnail_of(&big).is_none(), "a side over 320 px is refused");
+        let mut other = item.clone();
+        other["inlineThumbnail"]["width"] = serde_json::json!(30);
+        assert!(thumbnail_of(&other).is_none(), "a header that is not the declared size");
+        let mut png = item.clone();
+        png["inlineThumbnail"]["mimeType"] = serde_json::json!("image/png");
+        assert!(thumbnail_of(&png).is_none(), "PNG is refused");
         let mut gif = item.clone();
         gif["inlineThumbnail"]["mimeType"] = serde_json::json!("image/gif");
         assert!(thumbnail_of(&gif).is_none(), "an unknown codec is refused");
@@ -1058,5 +1102,51 @@ mod tests {
         assert!(thumbnail_of(&fake).is_none(), "bytes that are not the codec are refused");
         let half = serde_json::json!({ "width": 10 });
         assert_eq!(facts_of(&half).width, None, "a lone side is no size");
+    }
+
+    #[test]
+    fn only_content_that_checks_out_as_a_video_is_marked_playable() {
+        let dir = std::env::temp_dir()
+            .join(format!("rf-objects-playable-{}", std::process::id()))
+            .join("acct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut t = translator();
+        t.set_media_folder(Some(dir.clone()));
+        let row = serde_json::json!({ "content": { "message": { "media": [
+            { "fileName": "clip.mp4", "mimeType": "video/mp4", "size": "10" },
+            { "fileName": "clip2.mp4", "mimeType": "video/mp4", "size": "10" },
+        ] } } });
+        t.row_media("m-1", "d-1", (false, false), &row);
+        let (video, fake) = (object_id("m-1", 0), object_id("m-1", 1));
+        let video_path = dir.join(crate::bridge::file_safe(video.as_str()));
+        let fake_path = dir.join(crate::bridge::file_safe(fake.as_str()));
+        std::fs::write(&video_path, crate::importer::sample_video()).expect("write");
+        std::fs::write(&fake_path, b"<!doctype html><script>x()</script>").expect("write");
+        t.media_imported(&video, video_path.clone(), None);
+        t.media_imported(&fake, fake_path, None);
+        assert!(t.objects.get(&video).is_some_and(Object::openable));
+        assert!(
+            t.objects.get(&fake).is_some_and(|o| !o.playable && !o.openable()),
+            "declared a video, but its content is not one"
+        );
+        // A hand-over link goes with the message's private copies.
+        let link = received::hand_over(&video_path, video.as_str()).expect("link");
+        assert!(link.exists());
+        t.purge_message_media("m-1");
+        assert!(!link.exists() && !video_path.exists());
+        assert!(t.objects.get(&video).is_some_and(|o| !o.playable));
+        // A new run of the media folder clears earlier links.
+        std::fs::write(&video_path, crate::importer::sample_video()).expect("write");
+        let link = received::hand_over(&video_path, video.as_str()).expect("link");
+        t.set_media_folder(Some(dir.clone()));
+        assert!(!link.exists());
+        // A copy found from an earlier run is checked when it is found.
+        let mut later = translator();
+        later.set_media_folder(Some(dir.clone()));
+        later.row_media("m-1", "d-1", (false, false), &row);
+        assert!(later.objects.get(&video).is_some_and(|o| o.playable));
+        assert!(later.objects.get(&fake).is_some_and(|o| !o.playable));
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 }

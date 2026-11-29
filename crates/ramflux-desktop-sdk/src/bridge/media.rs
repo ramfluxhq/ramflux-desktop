@@ -2152,6 +2152,10 @@ impl SendContext {
     }
 }
 
+/// The local refusal of a send with a picture or video that could not be
+/// cleaned of its metadata.
+pub(crate) const NOT_CLEANED: &str = "not_cleaned";
+
 /// The local refusal of a send whose commit write failed.
 const NOT_RECORDED: &str = "outbox_unrecorded";
 
@@ -2256,6 +2260,11 @@ async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prep
     .map_err(|_| BusError::daemon("cancelled", "the preparation stopped"))?
     .map_err(|error| match error {
         importer::ImportError::Cancelled => BusError::daemon("cancelled", "cancelled"),
+        // A picture or video that could not be cleaned refuses the send
+        // with its own reason.
+        importer::ImportError::Io(error) if error.to_string() == importer::NOT_CLEANED_REASON => {
+            BusError::daemon(NOT_CLEANED, importer::NOT_CLEANED_REASON)
+        }
         importer::ImportError::Io(error) => io_error(&error),
     })?;
     *context.prepared.lock() = Some(prepared.clone());

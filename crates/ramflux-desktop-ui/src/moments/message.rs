@@ -443,7 +443,9 @@ fn box_ratio(row: &MediaView) -> f32 {
 
 /// The content of a picture or video box: the private copy of a finished
 /// picture, else the checked thumbnail, else a neutral placeholder; a badge
-/// for an animated picture, a play mark and the duration for a video.
+/// for an animated picture, the duration for a video, and a play mark only
+/// on a received video that is downloaded and may be opened (a click on the
+/// box then opens it, see [`open_on_click`]).
 fn visual_box(
     id: SharedString,
     row: &MediaView,
@@ -512,7 +514,7 @@ fn visual_box(
                     .text_color(palette.incoming_meta),
             )
         })
-        .when(kind == Visual::Video, |el| {
+        .when(kind == Visual::Video && object.is_some_and(Object::openable), |el| {
             el.child(
                 div()
                     .absolute()
@@ -528,12 +530,50 @@ fn visual_box(
                             .text_color(gpui_kit::white()),
                     ),
             )
-            .when_some(row.facts.duration_ms, |el, millis| {
+        })
+        .when(kind == Visual::Video, |el| {
+            el.when_some(row.facts.duration_ms, |el, millis| {
                 el.child(chip(duration_text(millis).into()))
             })
         })
         .when(kind == Visual::Animated, |el| el.child(chip(tr("moment.message.media.gif_badge"))))
 }
+
+/// A click on the box of a received, downloaded video opens it in another
+/// app, through the same confirmation as its Open button.
+fn open_on_click(
+    target: gpui_kit::Stateful<gpui_kit::Div>,
+    object: Option<&Object>,
+    sink: &EventSink,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let Some(object) = object.filter(|o| o.openable()) else { return target };
+    let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
+    let object_id = object.id.clone();
+    target.cursor_pointer().on_click(move |_, window, cx| {
+        sink.emit(
+            UiEventKind::ObjectActionPressed {
+                object_id: object_id.clone(),
+                action: ObjectAction::Open,
+            },
+            window,
+            cx,
+        );
+    })
+}
+
+/// The colour of a failure line: the bubble's own text colour on an
+/// outgoing bubble (red would not reach 4.5:1 on its fill; the alert glyph
+/// keeps the red), red on an incoming one.
+fn failure_color(outbound: bool, cx: &App) -> gpui_kit::Hsla {
+    if outbound {
+        ramflux_desktop_navigation::palette(cx).outgoing_text
+    } else {
+        crate::tone::text(cx.theme().danger, cx)
+    }
+}
+
+/// The line height of a caption-size line that may wrap.
+const CAPTION_LINE: f32 = 1.3;
 
 /// An album: up to 16 pictures and videos in a grid of square tiles, each
 /// with its own state over it, then one line for the whole message (the
@@ -589,6 +629,7 @@ fn album_grid(
             &object.map_or_else(|| tr("moment.message.attachment"), |o| state_text(o, outbound)),
         ))
         .children(overlay);
+        tile_box = open_on_click(tile_box, object, sink);
         if let Some(object) = object.filter(|o| {
             o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
         }) {
@@ -623,7 +664,6 @@ fn album_grid(
             TransferState::Failed { reason } => Some(reason.clone()),
             _ => None,
         };
-        let danger = crate::tone::text(cx.theme().danger, cx);
         let line = match &failure {
             Some(reason) if outbound => i18n::tr_args(
                 "moment.message.media.not_sent",
@@ -649,8 +689,9 @@ fn album_grid(
                     .role(gpui_kit::Role::Status)
                     .aria_label(line.clone())
                     .text_size(text_caption())
+                    .line_height(gpui_kit::relative(CAPTION_LINE))
                     .text_color(if failure.is_some() {
-                        danger
+                        failure_color(outbound, cx)
                     } else if outbound {
                         ramflux_desktop_navigation::palette(cx).outgoing_meta
                     } else {
@@ -854,7 +895,8 @@ fn transfer_actions(
                 );
         }
         TransferState::Complete if object.local_path.is_some() => {
-            if object.is_video() && object.direction == Direction::Inbound {
+            // Only a received video whose content checked out leaves the app.
+            if object.openable() {
                 actions = actions.child(
                     Button::new(id("open"))
                         .xsmall()
@@ -932,9 +974,10 @@ fn media_file(
             },
             &[("name", &name)],
         );
-        visual_box(id, row, Some(object), (MEDIA_WIDTH_PX, MEDIA_WIDTH_PX / ratio), cx)
-            .aria_label(aria)
-            .test_support()
+        let picture =
+            visual_box(id, row, Some(object), (MEDIA_WIDTH_PX, MEDIA_WIDTH_PX / ratio), cx)
+                .aria_label(aria);
+        open_on_click(picture, Some(object), sink).test_support()
     });
     let danger = crate::tone::text(cx.theme().danger, cx);
     v_flex()
@@ -987,7 +1030,8 @@ fn media_file(
                     .role(gpui_kit::Role::Status)
                     .aria_label(text.clone())
                     .text_size(text_caption())
-                    .text_color(danger)
+                    .line_height(gpui_kit::relative(CAPTION_LINE))
+                    .text_color(failure_color(outbound, cx))
                     .child(text)
                     .test_support(),
             )
