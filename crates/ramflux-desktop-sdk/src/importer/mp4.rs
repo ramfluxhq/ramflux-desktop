@@ -168,8 +168,7 @@ fn mvhd_duration(body: &[u8]) -> Option<u64> {
     } else {
         (u64::from(be32(body, 12)?), u64::from(be32(body, 16)?))
     };
-    if timescale == 0 || duration == u64::MAX || (version == 0 && duration == u64::from(u32::MAX))
-    {
+    if timescale == 0 || duration == u64::MAX || (version == 0 && duration == u64::from(u32::MAX)) {
         return None;
     }
     let millis = u128::from(duration) * 1_000 / u128::from(timescale);

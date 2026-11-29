@@ -46,13 +46,14 @@ fn reader(path: &Path) -> std::io::Result<BufReader<std::fs::File>> {
 pub(super) fn is_animated(path: &Path, mime: &str) -> bool {
     let Ok(file) = reader(path) else { return false };
     match mime {
+        // Bounded like every decode: a crafted canvas size is refused
+        // before a frame is allocated.
         "image/gif" => GifDecoder::new(file)
+            .and_then(|mut decoder| decoder.set_limits(limits()).map(|()| decoder))
             .map(|decoder| decoder.into_frames().take(2).filter(Result::is_ok).count() > 1)
             .unwrap_or(false),
         "image/webp" => WebPDecoder::new(file).is_ok_and(|decoder| decoder.has_animation()),
-        "image/png" => PngDecoder::new(file)
-            .and_then(|decoder| decoder.is_apng())
-            .unwrap_or(false),
+        "image/png" => PngDecoder::new(file).and_then(|decoder| decoder.is_apng()).unwrap_or(false),
         _ => false,
     }
 }
@@ -250,8 +251,9 @@ mod tests {
         std::fs::write(&source, jpeg_with_exif(3_000, 1_000)).expect("write");
         let outbox = dir.join("outbox");
         let never = AtomicBool::new(false);
-        let prepared =
-            reencode(&source, &outbox, 2, "IMG_20261129_120000", &never).expect("ok").expect("some");
+        let prepared = reencode(&source, &outbox, 2, "IMG_20261129_120000", &never)
+            .expect("ok")
+            .expect("some");
         assert_eq!(prepared.name, "IMG_20261129_120000.jpg", "a generated name");
         assert_eq!(prepared.path, outbox.join("2.jpg"), "written into the outbox");
         assert_eq!(prepared.mime, "image/jpeg");
@@ -298,6 +300,22 @@ mod tests {
     }
 
     #[test]
+    fn a_crafted_gif_canvas_is_refused_before_it_is_allocated() {
+        let dir = dir("crafted");
+        let path = dir.join("huge.gif");
+        // A logical screen of 65,535 x 65,535 and no frames.
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0x3B]);
+        std::fs::write(&path, bytes).expect("write");
+        let started = std::time::Instant::now();
+        assert!(!is_animated(&path, "image/gif"));
+        let never = AtomicBool::new(false);
+        assert!(first_frame(&path, "image/gif", &never).expect("ok").is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_animated_gif_is_told_from_a_still_one() {
         let dir = dir("gif");
         let animated = dir.join("a.gif");
@@ -306,11 +324,8 @@ mod tests {
             let file = std::fs::File::create(path).expect("create");
             let mut encoder = image::codecs::gif::GifEncoder::new(file);
             for n in 0..frames {
-                let frame = image::Frame::new(RgbaImage::from_pixel(
-                    20,
-                    10,
-                    Rgba([n * 100, 0, 0, 255]),
-                ));
+                let frame =
+                    image::Frame::new(RgbaImage::from_pixel(20, 10, Rgba([n * 100, 0, 0, 255])));
                 encoder.encode_frame(frame).expect("frame");
             }
         }

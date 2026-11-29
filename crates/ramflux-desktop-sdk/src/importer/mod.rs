@@ -173,9 +173,21 @@ pub fn generated_stem() -> String {
     chrono::Local::now().format("IMG_%Y%m%d_%H%M%S").to_string()
 }
 
-/// Prepares the file at `source` as item `index` of a send whose outbox
-/// folder is `outbox`. `as_media` is false for a file sent as a file
-/// (exact bytes whatever it is). `stem` names a re-encoded image.
+/// Where a re-encoded copy goes: the send's outbox folder, the item's
+/// index in the send, and the generated name's stem.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    /// The send's outbox folder.
+    pub outbox: &'a Path,
+    /// The item's index in the send.
+    pub index: usize,
+    /// The generated name of a re-encoded image, without extension.
+    pub stem: &'a str,
+}
+
+/// Prepares the file at `source` (chosen as `name`) for `target`.
+/// `as_media` is false for a file sent as a file (exact bytes whatever it
+/// is).
 ///
 /// # Errors
 ///
@@ -185,9 +197,7 @@ pub fn prepare(
     source: &Path,
     name: &str,
     as_media: bool,
-    outbox: &Path,
-    index: usize,
-    stem: &str,
+    target: Target<'_>,
     cancel: &AtomicBool,
 ) -> Result<Prepared, ImportError> {
     let size = std::fs::metadata(source)?.len();
@@ -250,7 +260,7 @@ pub fn prepare(
             if size > IMAGE_SOURCE_LIMIT {
                 return Ok(as_file(sniffed.mime));
             }
-            match still::reencode(source, outbox, index, stem, cancel)? {
+            match still::reencode(source, target.outbox, target.index, target.stem, cancel)? {
                 Some(encoded) => Ok(encoded),
                 // Too many pixels or not decodable: its own bytes, as a file.
                 None => Ok(as_file(sniffed.mime)),
@@ -344,7 +354,8 @@ mod tests {
     #[test]
     fn thumbnails_over_the_budget_go_largest_first() {
         // 16 items: 96 KiB less 16 KiB of overhead leaves 80 KiB.
-        let mut items: Vec<_> = (0..16).map(|i| item(if i == 3 { 16_000 } else { 6_000 })).collect();
+        let mut items: Vec<_> =
+            (0..16).map(|i| item(if i == 3 { 16_000 } else { 6_000 })).collect();
         fit_thumbnails(&mut items, "");
         assert!(items[3].thumbnail.is_none(), "the largest went first");
         let kept: usize =
@@ -362,8 +373,8 @@ mod tests {
         let source = dir.join("report.pdf");
         std::fs::write(&source, b"%PDF-1.7 body").expect("write");
         let never = AtomicBool::new(false);
-        let prepared =
-            prepare(&source, "report.pdf", true, &dir, 0, "IMG_x", &never).expect("prepared");
+        let target = Target { outbox: &dir, index: 0, stem: "IMG_x" };
+        let prepared = prepare(&source, "report.pdf", true, target, &never).expect("prepared");
         assert_eq!(prepared.path, source);
         assert_eq!((prepared.mime.as_str(), prepared.kind), ("application/pdf", MediaKind::File));
         assert_eq!(prepared.facts, MediaFacts::default());
@@ -371,7 +382,7 @@ mod tests {
         let gif = dir.join("a.gif");
         std::fs::write(&gif, b"GIF89a").expect("write");
         assert!(matches!(
-            prepare(&gif, "a.gif", true, &dir, 0, "IMG_x", &cancelled),
+            prepare(&gif, "a.gif", true, target, &cancelled),
             Err(ImportError::Cancelled)
         ));
         let _ = std::fs::remove_dir_all(&dir);
