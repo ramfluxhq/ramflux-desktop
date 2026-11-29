@@ -205,6 +205,10 @@ mod shots {
         /// checking that every landmark of the board is on screen.
         /// `prepare` runs after each switch (to open a popover, for one).
         fn shot_with(&mut self, name: &str, landmarks: &[&str], prepare: Option<&Prepare>) {
+            // `RAMFLUX_SHOTS_ONLY=<prefix>` saves only the boards it names.
+            if std::env::var("RAMFLUX_SHOTS_ONLY").is_ok_and(|only| !name.starts_with(&only)) {
+                return;
+            }
             let dev = self.cx.update(|cx| self.shell.read(cx).is_dev_panel_visible());
             assert!(!dev, "screenshots are taken with the developer panel closed");
             for (locale, lang) in [("zh-CN", "zh"), ("en", "en")] {
@@ -537,10 +541,48 @@ mod shots {
             ("g01_settings_account", SettingsSection::Account, "account-current"),
             ("g13_settings_appearance", SettingsSection::Appearance, "appearance-mode"),
             ("d01_settings_agents", SettingsSection::Agents, "settings-header"),
-            ("g14_settings_notifications", SettingsSection::Notifications, "notifications-levels"),
         ] {
             run.settings(section);
             run.shot(name, &["settings-header", landmark]);
+            run.close_settings();
+        }
+        // Settings › Notifications: the default (generic) level, each other
+        // level chosen, and the system refusing notifications or this build
+        // unable to show any.
+        {
+            use ramflux_desktop_sdk::local::{NotificationStore, PreviewLevel};
+            use ramflux_desktop_ui::notify::{self, NoopNotifier, Notifications, Permission};
+            run.cx.update(|cx| {
+                cx.set_global(Notifications::new(
+                    Box::new(NoopNotifier),
+                    NotificationStore::in_memory(),
+                ));
+            });
+            run.settings(SettingsSection::Notifications);
+            let landmarks = ["settings-header", "notifications-levels"];
+            run.shot("g14_settings_notifications", &landmarks);
+            for (name, level) in [
+                ("g14b_notifications_sender_only", PreviewLevel::SenderOnly),
+                ("g14c_notifications_sender_and_text", PreviewLevel::SenderAndText),
+            ] {
+                run.cx.update(|cx| notify::set_preview(level, cx));
+                run.cx.run_until_parked();
+                run.shot(name, &landmarks);
+            }
+            run.cx.update(|cx| notify::set_preview(PreviewLevel::Generic, cx));
+            for (name, permission, landmark) in [
+                ("g14d_notifications_denied", Permission::Denied, "notifications-denied"),
+                (
+                    "g14e_notifications_unavailable",
+                    Permission::Unavailable,
+                    "notifications-unavailable",
+                ),
+            ] {
+                run.cx.update(|cx| notify::show_permission(permission, cx));
+                run.cx.run_until_parked();
+                run.shot(name, &["settings-header", "notifications-levels", landmark]);
+            }
+            run.cx.update(|cx| notify::show_permission(Permission::Unknown, cx));
             run.close_settings();
         }
 

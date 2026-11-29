@@ -374,10 +374,14 @@ impl StoreHandle {
         self.live.is_some()
     }
 
-    /// Tells the rendered account's source which context the user looks at.
-    pub fn focus(&mut self, context: Option<&ContextId>) {
+    /// Tells the rendered account's source which context the user looks at;
+    /// what that conversation shows as a system notification is taken back.
+    pub fn focus(&mut self, context: Option<&ContextId>, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session_mut() {
             session.focus(context);
+        }
+        if let (Some(account), Some(context)) = (self.active.clone(), context) {
+            crate::notify::withdraw_conversation(&account, context, cx);
         }
     }
 
@@ -563,10 +567,6 @@ impl StoreHandle {
                 background.push(account.clone());
             }
         }
-        // Messages that arrived while the window is not the active one.
-        for (account, added) in &arrivals {
-            crate::notify::incoming::raise(self, account, added, cx);
-        }
         if let Some(applied) = foreground {
             self.publish(applied, cx);
         }
@@ -574,6 +574,12 @@ impl StoreHandle {
             cx.emit(StoreEvent::BackgroundChanged(account));
         }
         self.advance_live(ms, cx);
+        // Notifications are decided only now, once the daemon session's
+        // changes of this wake (app locks, accounts, the resume hold) are
+        // applied: a lock and a message arriving together never notify, and
+        // what a locked or closed account shows is taken back before the
+        // window renders the lock.
+        crate::notify::incoming::wake(self, &arrivals, cx);
         self.coordinate_cards(ms);
         self.drive_calls(cx);
         self.refresh_clocks(cx);
@@ -819,6 +825,11 @@ impl StoreHandle {
     /// Whether an account's app lock is still awaited after a resume.
     pub fn resume_held(&self) -> bool {
         !self.resume_hold.is_empty()
+    }
+
+    /// Whether `account`'s app lock is still awaited after a resume.
+    pub fn resume_holds(&self, account: &AccountId) -> bool {
+        self.resume_hold.holds(account)
     }
 
     /// Releases the resume hold of an account when the daemon answered its

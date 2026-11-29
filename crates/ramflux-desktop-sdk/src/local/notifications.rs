@@ -14,25 +14,35 @@ use super::settings_file::{self, SettingsError};
 
 /// How much a notification about a message, call or approval reveals.
 ///
-/// The default is [`PreviewLevel::SenderOnly`]: the notification says who
-/// wrote (useful enough to decide whether to look) but never what, so no
+/// The default is [`PreviewLevel::Generic`], as on the phones: the
+/// notification says only that a message arrived, so neither a name nor
 /// end-to-end encrypted text reaches the notification server, its on-screen
-/// card or any history it keeps.
+/// card or any history it keeps. The other two levels are opt-in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewLevel {
     /// The sender's name and the text (or a short preview of it).
     SenderAndText,
     /// The sender's name only.
-    #[default]
     SenderOnly,
     /// Neither: a generic notice that something arrived.
-    Nothing,
+    #[default]
+    Generic,
 }
 
 impl PreviewLevel {
     /// Every level, from most to least revealing.
-    pub const ALL: [Self; 3] = [Self::SenderAndText, Self::SenderOnly, Self::Nothing];
+    pub const ALL: [Self; 3] = [Self::SenderAndText, Self::SenderOnly, Self::Generic];
+
+    /// How much the level reveals (higher reveals more), to tell a lower
+    /// level from a higher one.
+    pub const fn reveals(self) -> u8 {
+        match self {
+            Self::SenderAndText => 2,
+            Self::SenderOnly => 1,
+            Self::Generic => 0,
+        }
+    }
 }
 
 /// The persisted notification choices; `None` means the default.
@@ -108,8 +118,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_shows_the_sender_only() {
-        assert_eq!(NotificationSettings::default().preview_or_default(), PreviewLevel::SenderOnly);
+    fn the_default_is_the_generic_level() {
+        assert_eq!(NotificationSettings::default().preview_or_default(), PreviewLevel::Generic);
+        assert!(PreviewLevel::Generic.reveals() < PreviewLevel::SenderOnly.reveals());
+        assert!(PreviewLevel::SenderOnly.reveals() < PreviewLevel::SenderAndText.reveals());
     }
 
     #[test]
@@ -125,7 +137,7 @@ mod tests {
             assert_eq!(store.load(), chosen);
         }
         let text = std::fs::read_to_string(&file).expect("file");
-        assert!(text.contains("\"preview\": \"nothing\""), "{text}");
+        assert!(text.contains("\"preview\": \"generic\""), "{text}");
         assert_eq!(
             settings_file::read(&file).and_then(|s| s.appearance.theme),
             Some("dark".into()),

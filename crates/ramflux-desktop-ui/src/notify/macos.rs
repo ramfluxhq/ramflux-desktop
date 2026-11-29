@@ -1,58 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! The macOS sender: `NSUserNotificationCenter` through `notify-rust` (and
-//! its `mac-notification-sys` bridge; this crate has no `unsafe` of its own).
+//! The macOS sender: `UNUserNotificationCenter` through `mac-usernotifications`
+//! (the backend of `notify-rust`'s `preview-macos-un` feature, used directly
+//! for its asynchronous handles; this crate has no `unsafe` of its own).
 //!
-//! Each notification is delivered on a short-lived thread of its own. The
-//! bridge returns only after the user acted on the banner (clicked it,
-//! pressed its button or dismissed it) when the notification carries an
-//! action, which is how a click is learned; the main run loop GPUI drives
-//! delivers the callback. A banner that nobody touches would keep its thread
-//! waiting, so at most [`MAX_WAITING`] threads wait at once: further
-//! notifications are delivered without click-through.
+//! Nothing is shown unless the process runs from its app bundle and that
+//! bundle is registered under the app's identifier: no other identity is
+//! ever borrowed, so a bare `cargo run` binary shows no notification at all
+//! ([`super::Permission::Unavailable`]). The user is asked for permission
+//! once, at the first message that would be shown (the system shows its own
+//! prompt; the window is not brought forward); a refusal is reported to
+//! Settings › Notifications.
 //!
-//! What this backend cannot do, because the bridge offers no call for it:
-//! replace a live notification of the same conversation (they stack) and
-//! take delivered notifications back ([`Notifier::withdraw_all`] does
-//! nothing). Notifications are attributed to the application when it runs
-//! from its bundle; a bare `cargo run` binary has none and macOS shows the
-//! banner under a default sender.
+//! Every notification is a request whose identifier is derived from its
+//! [`Tag`]: showing the tag again replaces it in place, and taking it back
+//! removes the identifier from the delivered and the pending requests. One
+//! asynchronous task per live notification (on the app's background
+//! executor, not a thread) waits for the click or the dismissal; replacing
+//! or taking it back drops that task, which releases its response handle.
+//! The [`super::Ledger`] bounds how many exist. All Objective-C calls run on
+//! the crate's one worker thread.
 //!
-//! A failed delivery is one warning in the log, never a message text.
+//! On start, what an earlier run left in Notification Center is removed:
+//! which account it belonged to and whether that account's app lock is
+//! engaged are not known any more.
+//!
+//! A failed delivery is one warning in the log, never a name or a text.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use notify_rust::Notification;
+use gpui_kit::{BackgroundExecutor, Task};
+use mac_usernotifications::{AuthorizationStatus, Notification};
+use parking_lot::Mutex;
 use ramflux_desktop_sdk::local::app_log;
-use ramflux_desktop_sdk::local::identity::{APP_ID, APP_NAME};
+use ramflux_desktop_sdk::local::identity::APP_ID;
 
-use super::{Activation, ActivationSink, Notifier, Shown};
+use super::{EventSink, Notifier, Permission, PlatformEvent, Shown, Tag};
 
-/// The action id the bridge reports for a click on the banner itself.
-const DEFAULT_ACTION: &str = "default";
-
-/// Delivery threads that may wait for a click at the same time.
-pub(crate) const MAX_WAITING: usize = 16;
-
-/// Sends through `NSUserNotificationCenter`.
-pub struct MacNotifier {
-    sink: ActivationSink,
-    waiting: Arc<AtomicUsize>,
-}
-
-impl MacNotifier {
-    /// A sender reporting clicks to `sink`.
-    pub fn new(sink: ActivationSink) -> Self {
-        if running_from_bundle(std::env::current_exe().ok().as_deref())
-            && let Err(error) = notify_rust::set_application(APP_ID)
-        {
-            app_log::warn(&format!("cannot attribute notifications to the application: {error}"));
-        }
-        Self { sink, waiting: Arc::default() }
-    }
+/// The prefix of every request identifier this app gives.
+fn identifier(tag: Tag) -> String {
+    format!("{APP_ID}.notice.{tag}")
 }
 
 /// Whether `exe` sits inside an application bundle (`X.app/Contents/MacOS`).
@@ -62,67 +53,185 @@ pub(crate) fn running_from_bundle(exe: Option<&Path>) -> bool {
     })
 }
 
-impl Notifier for MacNotifier {
-    fn show(&self, shown: &Shown) {
-        let shown = shown.clone();
-        let sink = self.sink.clone();
-        let waiting = self.waiting.clone();
-        let spawned = std::thread::Builder::new()
-            .name("notification".to_owned())
-            .spawn(move || deliver(&shown, &sink, &waiting));
-        if let Err(error) = spawned {
-            app_log::warn(&format!("cannot start a notification thread: {error}"));
+/// Whether notifications may be used at all: the executable is inside an
+/// app bundle and the main bundle carries the app's identifier.
+pub(crate) fn registered(exe: Option<&Path>, bundle_id: Option<&str>) -> bool {
+    running_from_bundle(exe) && bundle_id == Some(APP_ID)
+}
+
+/// The main bundle's identifier, if it has one.
+fn bundle_identifier() -> Option<String> {
+    objc2_foundation::NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string())
+}
+
+/// What is known about the permission, shared with the delivery tasks.
+#[derive(Debug, Default)]
+struct Gate {
+    status: Option<AuthorizationStatus>,
+    asked: bool,
+}
+
+/// Sends through `UNUserNotificationCenter`.
+pub struct MacNotifier {
+    sink: EventSink,
+    executor: BackgroundExecutor,
+    gate: Arc<Mutex<Gate>>,
+    /// The task waiting for each live notification's click or dismissal.
+    live: RefCell<HashMap<Tag, Task<()>>>,
+}
+
+impl MacNotifier {
+    /// The sender for this process: a [`MacNotifier`] when the app runs from
+    /// its registered bundle, else one that shows nothing (and says so).
+    pub fn start(sink: EventSink, executor: &BackgroundExecutor) -> Box<dyn Notifier> {
+        let exe = std::env::current_exe().ok();
+        if !registered(exe.as_deref(), bundle_identifier().as_deref()) {
+            sink.send(PlatformEvent::Permission(Permission::Unavailable));
+            return Box::new(super::NoopNotifier);
         }
+        let notifier = Self {
+            sink: sink.clone(),
+            executor: executor.clone(),
+            gate: Arc::default(),
+            live: RefCell::default(),
+        };
+        let gate = notifier.gate.clone();
+        executor
+            .spawn(async move {
+                // What an earlier run left behind goes first (the worker runs
+                // requests in order, so this precedes any new notification).
+                let prefix = format!("{APP_ID}.notice.");
+                for id in mac_usernotifications::get_delivered_notification_ids().await {
+                    if id.starts_with(&prefix) {
+                        mac_usernotifications::close_delivered(&id).await;
+                    }
+                }
+                if let Ok(settings) = mac_usernotifications::get_notification_settings().await {
+                    let status = settings.authorization_status;
+                    gate.lock().status = Some(status);
+                    sink.send(PlatformEvent::Permission(permission_of(Some(status))));
+                }
+            })
+            .detach();
+        Box::new(notifier)
     }
 }
 
-fn deliver(shown: &Shown, sink: &ActivationSink, waiting: &AtomicUsize) {
-    let mut notification = Notification::new();
-    notification.appname(APP_NAME).summary(&shown.summary).body(&shown.body);
-    // Without an action the bridge does not wait and a click is not
-    // reported: the action is what makes the banner clickable through.
-    let may_wait = shown.conversation.is_some()
-        && waiting
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_WAITING).then_some(n + 1))
-            .is_ok();
-    if may_wait {
-        notification.action(DEFAULT_ACTION, &shown.open_label);
+fn permission_of(status: Option<AuthorizationStatus>) -> Permission {
+    match status {
+        Some(
+            AuthorizationStatus::Authorized
+            | AuthorizationStatus::Provisional
+            | AuthorizationStatus::Ephemeral,
+        ) => Permission::Granted,
+        Some(AuthorizationStatus::Denied) => Permission::Denied,
+        _ => Permission::Unknown,
     }
-    let handle = match notification.show() {
-        Ok(handle) => handle,
-        Err(error) => {
-            if may_wait {
-                waiting.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Whether notifications may be shown; asks once while undecided.
+async fn allowed(gate: &Mutex<Gate>, sink: &EventSink) -> bool {
+    let ask = {
+        let mut gate = gate.lock();
+        match gate.status {
+            Some(AuthorizationStatus::NotDetermined) | None if !gate.asked => {
+                gate.asked = true;
+                true
             }
-            app_log::warn(&format!("cannot show a notification: {error}"));
-            return;
+            _ => false,
         }
     };
-    if !may_wait {
-        // Dropping the handle sends it at once, without waiting.
-        drop(handle);
-        return;
+    if ask {
+        let status = match mac_usernotifications::request_auth().await {
+            Ok(true) => AuthorizationStatus::Authorized,
+            Ok(false) => AuthorizationStatus::Denied,
+            Err(error) => {
+                app_log::warn(&format!("cannot ask to show notifications: {error}"));
+                AuthorizationStatus::Unknown
+            }
+        };
+        gate.lock().status = Some(status);
+        sink.send(PlatformEvent::Permission(permission_of(Some(status))));
     }
-    handle.wait_for_action(|action| {
-        if action == DEFAULT_ACTION {
-            sink.activate(Activation { conversation: shown.conversation.clone() });
+    permission_of(gate.lock().status) == Permission::Granted
+}
+
+impl Notifier for MacNotifier {
+    fn show(&self, tag: Tag, shown: &Shown) {
+        let gate = self.gate.clone();
+        let sink = self.sink.clone();
+        let notification =
+            Notification::new().title(&shown.summary).message(&shown.body).id(&identifier(tag));
+        let task = self.executor.spawn(async move {
+            if !allowed(&gate, &sink).await {
+                return;
+            }
+            let handle = match notification.send().await {
+                Ok(handle) => handle,
+                Err(error) => {
+                    app_log::warn(&format!("cannot show a notification: {error}"));
+                    return;
+                }
+            };
+            // Without buttons macOS reports a click on the banner; a
+            // dismissal is noticed when the request leaves the delivered
+            // list.
+            match handle.response().await {
+                Ok(response) if response.is_default_action() => {
+                    sink.send(PlatformEvent::Clicked(tag));
+                }
+                Ok(_) => sink.send(PlatformEvent::Closed(tag)),
+                Err(_) => {}
+            }
+        });
+        // Replacing drops the task of the notification it replaces.
+        self.live.borrow_mut().insert(tag, task);
+    }
+
+    fn withdraw(&self, tags: &[Tag]) {
+        let mut live = self.live.borrow_mut();
+        for tag in tags {
+            // Dropping the task stops waiting and releases its handle.
+            live.remove(tag);
+            let id = identifier(*tag);
+            mac_usernotifications::blocking::cancel_pending(&id);
+            mac_usernotifications::blocking::close_delivered(&id);
         }
-    });
-    waiting.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::running_from_bundle;
+    use super::*;
 
     #[test]
-    fn a_bundle_executable_is_recognised() {
+    fn only_the_registered_bundle_may_notify() {
         let inside = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS/ramflux-desktop");
         assert!(running_from_bundle(Some(inside)));
         assert!(!running_from_bundle(Some(Path::new("/work/target/debug/ramflux-desktop"))));
         assert!(!running_from_bundle(Some(Path::new("/work/Contents/MacOS/ramflux-desktop"))));
         assert!(!running_from_bundle(None));
+        assert!(registered(Some(inside), Some(APP_ID)));
+        // Never under another identity: Finder, Terminal or none.
+        assert!(!registered(Some(inside), Some("com.apple.finder")));
+        assert!(!registered(Some(inside), Some("com.apple.Terminal")));
+        assert!(!registered(Some(inside), None));
+        let bare = Path::new("/work/target/debug/ramflux-desktop");
+        assert!(!registered(Some(bare), Some(APP_ID)));
+        // The test binary itself is not a registered bundle.
+        let exe = std::env::current_exe().ok();
+        assert!(!registered(exe.as_deref(), bundle_identifier().as_deref()));
+    }
+
+    #[test]
+    fn identifiers_are_the_apps_own_and_stable_per_tag() {
+        assert_eq!(identifier(7), format!("{APP_ID}.notice.7"));
+        assert_ne!(identifier(7), identifier(8));
+        assert_eq!(permission_of(Some(AuthorizationStatus::Denied)), Permission::Denied);
+        assert_eq!(permission_of(Some(AuthorizationStatus::Authorized)), Permission::Granted);
+        assert_eq!(permission_of(Some(AuthorizationStatus::NotDetermined)), Permission::Unknown);
+        assert_eq!(permission_of(None), Permission::Unknown);
     }
 }
