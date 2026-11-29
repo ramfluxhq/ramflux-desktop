@@ -6,10 +6,12 @@
 //! A row carries the file facts the desktop shows (name, type, size) and
 //! never a key slot, read capability or manifest. An inline thumbnail is
 //! shown only under the local opt-in (off by default) and only after the
-//! cheap checks, in this order: opt-in, codec, byte size, width, height. The
-//! bytes are decoded (header-checked against the declared codec) last, so a
-//! thumbnail that fails an earlier check is never decoded and its bytes are
-//! not kept. An object refusal later turns the row `Revoked` (the typed
+//! cheap checks, in this order: opt-in, codec (a JPEG or WebP still), byte
+//! size, width, height (at most 320 px each). The header is read last, under
+//! fixed limits, and must sniff as the declared codec and give the declared
+//! sides (`importer::received`, the same check as every other received
+//! thumbnail), so a thumbnail that fails an earlier check is never read and
+//! its bytes are not kept. An object refusal later turns the row `Revoked` (the typed
 //! revoke refusal) or `Unavailable` (any other failure) and drops what was
 //! kept of the object.
 
@@ -24,14 +26,13 @@ use crate::translate::Translator;
 /// The longest inline thumbnail, in bytes.
 pub const THUMBNAIL_MAX_BYTES: usize = 16_384;
 /// The longest side of an inline thumbnail, in pixels.
-pub const THUMBNAIL_MAX_SIDE: u32 = 512;
+pub const THUMBNAIL_MAX_SIDE: u32 = crate::importer::received::THUMBNAIL_SIDE;
 /// The typed reason the daemon gives when an object's access was revoked.
 pub const REVOKED_REASON: &str = "object_revoked";
 
-/// Codecs a thumbnail may use.
+/// Codecs a thumbnail may use (stills only; PNG is never drawn).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Codec {
-    Png,
     Jpeg,
     Webp,
 }
@@ -100,7 +101,7 @@ fn accepted(translator: &mut Translator, wire: &WireThumbnail) -> Option<Thumbna
     if !(1..=THUMBNAIL_MAX_SIDE).contains(&wire.height) {
         return None;
     }
-    decode(translator, codec, &wire.encoded_image).then(|| Thumbnail {
+    decode(translator, codec, wire).then(|| Thumbnail {
         width: wire.width,
         height: wire.height,
         bytes: wire.encoded_image.clone(),
@@ -109,27 +110,32 @@ fn accepted(translator: &mut Translator, wire: &WireThumbnail) -> Option<Thumbna
 
 fn codec_of(mime: &str) -> Option<Codec> {
     match mime {
-        "image/png" => Some(Codec::Png),
         "image/jpeg" => Some(Codec::Jpeg),
         "image/webp" => Some(Codec::Webp),
         _ => None,
     }
 }
 
-/// Checks that the bytes are the declared codec (its signature); the image
-/// itself is decoded only when it is painted.
-fn decode(translator: &mut Translator, codec: Codec, bytes: &[u8]) -> bool {
+/// Reads the header under fixed limits: the bytes must sniff as the declared
+/// codec, be a still, and give the declared sides; the image itself is
+/// decoded only when it is painted.
+fn decode(translator: &mut Translator, codec: Codec, wire: &WireThumbnail) -> bool {
     #[cfg(feature = "test-support")]
     {
         translator.thumbnail_decodes += 1;
     }
     #[cfg(not(feature = "test-support"))]
     let _ = &translator;
-    match codec {
-        Codec::Png => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
-        Codec::Jpeg => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        Codec::Webp => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-    }
+    let mime = match codec {
+        Codec::Jpeg => "image/jpeg",
+        Codec::Webp => "image/webp",
+    };
+    crate::importer::received::thumbnail_drawable(
+        mime,
+        &wire.encoded_image,
+        wire.width,
+        wire.height,
+    )
 }
 
 /// Whether `failure` is the typed revoke refusal.
