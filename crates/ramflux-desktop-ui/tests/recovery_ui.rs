@@ -5,10 +5,13 @@
 //! production window on the mock source, read through the accessibility
 //! tree: the entry is on a locked person's account of a daemon that offers
 //! it, and nowhere else; it opens only from the user's own action and sends
-//! nothing secret before the account fingerprint is typed; the 24 words and
-//! the passphrase leave their inputs the moment they are sent; the five
-//! minutes are visible and a record nobody asked for is never shown; cancel
-//! is always there; initial focus never lands on a button.
+//! nothing secret before "Recover account"; every screen names the account
+//! (name and short id); the fingerprint is never typed or compared, only
+//! shown under collapsed technical details, and the confirm carries the
+//! daemon's own; the 24 words and the passphrase leave their inputs the
+//! moment they are sent; the five minutes are visible and a record nobody
+//! asked for is never shown; cancel is always there; initial focus never
+//! lands on a button.
 
 mod common;
 
@@ -115,7 +118,15 @@ fn inputs_empty(cx: &mut TestAppContext, shell: &Entity<Shell>) -> bool {
     cx.update(|cx| panel.read(cx).inputs().into_iter().all(|i| i.read(cx).value().is_empty()))
 }
 
-/// The fingerprint as the screen groups it.
+/// The account row every screen starts with: the name and the short id.
+fn names_the_account(cx: &mut TestAppContext, handle: Handle) -> bool {
+    let row = in_window(cx, handle, |window, _| {
+        window.try_find("recovery-account").and_then(|e| e.label().map(str::to_owned))
+    });
+    row.as_deref() == Some(ramflux_desktop_ui::i18n::join("Alex", "r").as_ref())
+}
+
+/// The fingerprint as the details group it.
 fn grouped() -> String {
     DEMO_ANCHOR
         .chars()
@@ -138,15 +149,14 @@ fn open_recovery(cx: &mut TestAppContext, handle: Handle) {
     click(cx, handle, "account-recover-acct-r");
 }
 
-/// To the screen that asks for the fingerprint, the words and the passphrase.
+/// To the screen that asks for the words and the passphrase.
 fn to_check(cx: &mut TestAppContext, handle: Handle) {
     open_recovery(cx, handle);
     click(cx, handle, "recovery-continue");
     advance(cx, 300);
 }
 
-fn type_all(cx: &mut TestAppContext, handle: Handle, fingerprint: &str, phrase: &str, pass: &str) {
-    type_into(cx, handle, "recovery-fingerprint-input", fingerprint);
+fn type_all(cx: &mut TestAppContext, handle: Handle, phrase: &str, pass: &str) {
     type_into(cx, handle, "recovery-phrase-input", phrase);
     type_into(cx, handle, "recovery-passphrase-input", pass);
 }
@@ -188,7 +198,7 @@ fn the_entry_is_not_there_before_the_daemon_offers_the_phrase(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn nothing_is_sent_until_the_user_continues_and_nothing_secret_until_the_fingerprint(
+fn nothing_is_sent_until_the_user_continues_and_nothing_secret_until_recover(
     cx: &mut TestAppContext,
 ) {
     let (handle, shell) = world(cx);
@@ -202,8 +212,9 @@ fn nothing_is_sent_until_the_user_continues_and_nothing_secret_until_the_fingerp
     assert_eq!(count(cx, &shell, "account.recover"), 0, "opening it sends nothing");
     // The warning and what is needed are announced before anything else.
     assert!(has_label(cx, handle, &tr("recovery.intro.warning")));
-    assert!(has_label(cx, handle, &tr_args("recovery.intro.title", &[("name", "Alex")])));
-    // Continue asks for the fingerprint only: one request, no secret.
+    assert!(has_label(cx, handle, &tr("recovery.intro.title")));
+    assert!(names_the_account(cx, handle), "the intro names the account");
+    // Continue prepares the recovery: one request, no secret.
     click(cx, handle, "recovery-continue");
     assert_eq!(pending(cx, &shell), Some(RecoveryPending::Begin));
     assert_eq!(disabled(cx, handle, "recovery-continue"), Some(true), "a second press waits");
@@ -217,47 +228,36 @@ fn nothing_is_sent_until_the_user_continues_and_nothing_secret_until_the_fingerp
 }
 
 #[gpui_kit::test]
-fn the_fingerprint_is_shown_and_must_be_typed_before_the_phrase_can_be_sent(
-    cx: &mut TestAppContext,
-) {
+fn no_fingerprint_is_asked_for_and_it_shows_only_under_collapsed_details(cx: &mut TestAppContext) {
     let (handle, shell) = world(cx);
     to_check(cx, handle);
+    assert!(has_label(cx, handle, &tr("recovery.check.title")));
+    assert!(names_the_account(cx, handle), "the form names the account");
+    // Nothing to type, tick or compare about the fingerprint.
+    assert!(!exists(cx, handle, "recovery-fingerprint-input"));
     let shown = tr_args("recovery.fingerprint.shown", &[("value", &grouped())]).to_string();
-    assert!(has_label(cx, handle, &shown), "{shown}");
+    assert!(!has_label(cx, handle, &shown), "the details are collapsed");
+    assert!(!exists(cx, handle, "recovery-anchor"));
     assert_eq!(disabled(cx, handle, "recovery-submit"), Some(true), "nothing typed");
 
-    // The words and the passphrase alone are not enough.
+    // The words and the passphrase are all the form needs.
     type_into(cx, handle, "recovery-phrase-input", &demo_phrase());
     type_into(cx, handle, "recovery-passphrase-input", PASSPHRASE);
-    assert_eq!(disabled(cx, handle, "recovery-submit"), Some(true), "the fingerprint is missing");
-    // A fingerprint that is not this account's is named.
-    type_into(
-        cx,
-        handle,
-        "recovery-fingerprint-input",
-        "k3J9xQ2mP8vL1nRtYb6WcZ4dHf7GsA0eUiO5TqMaV-X",
-    );
-    assert!(has_label(cx, handle, &tr("recovery.fingerprint.mismatch")));
-    assert_eq!(disabled(cx, handle, "recovery-submit"), Some(true));
-    let role = in_window(cx, handle, |window, _| window.find("recovery-fingerprint-state").role());
-    assert_eq!(role, Some(Role::Alert));
-    // The right one, with or without the groups' spaces, is confirmed.
-    let panel = panel(cx, &shell);
-    in_window(cx, handle, |window, cx| {
-        let input = panel.read(cx).inputs()[0].clone();
-        input.update(cx, |input, cx| input.set_value("", window, cx));
-    });
-    type_into(cx, handle, "recovery-fingerprint-input", &grouped());
-    assert!(has_label(cx, handle, &tr("recovery.fingerprint.match")));
     assert_ne!(disabled(cx, handle, "recovery-submit"), Some(true));
     assert_eq!(count(cx, &shell, "account.recover.confirm"), 0, "nothing was sent meanwhile");
+
+    // The fingerprint the daemon named, one click away, and gone again.
+    click(cx, handle, "recovery-details-toggle");
+    assert!(has_label(cx, handle, &shown), "{shown}");
+    click(cx, handle, "recovery-details-toggle");
+    assert!(!has_label(cx, handle, &shown));
+    assert_eq!(count(cx, &shell, "account.recover.confirm"), 0);
 }
 
 #[gpui_kit::test]
 fn the_phrase_is_counted_and_a_word_that_cannot_be_one_is_named(cx: &mut TestAppContext) {
     let (handle, shell) = world(cx);
     to_check(cx, handle);
-    type_into(cx, handle, "recovery-fingerprint-input", DEMO_ANCHOR);
     type_into(cx, handle, "recovery-passphrase-input", PASSPHRASE);
     let ten = (1..=10).map(demo_word).collect::<Vec<_>>().join(" ");
     type_into(cx, handle, "recovery-phrase-input", &ten);
@@ -266,7 +266,7 @@ fn the_phrase_is_counted_and_a_word_that_cannot_be_one_is_named(cx: &mut TestApp
     assert_eq!(disabled(cx, handle, "recovery-submit"), Some(true), "10 of 24");
     let panel = panel(cx, &shell);
     in_window(cx, handle, |window, cx| {
-        let input = panel.read(cx).inputs()[1].clone();
+        let input = panel.read(cx).inputs()[0].clone();
         input.update(cx, |input, cx| input.set_value(format!("{ten} xqzvw "), window, cx));
     });
     let unknown = tr_args("recovery.phrase.unknown", &[("number", "11")]).to_string();
@@ -281,18 +281,20 @@ fn sending_clears_every_input_at_once_and_the_words_travel_beside_the_body(
 ) {
     let (handle, shell) = world(cx);
     to_check(cx, handle);
-    type_all(cx, handle, &grouped(), &demo_phrase(), PASSPHRASE);
+    type_all(cx, handle, &demo_phrase(), PASSPHRASE);
     assert!(has_label(cx, handle, &tr("recovery.phrase.ready")));
     click(cx, handle, "recovery-submit");
     // Before the daemon answers: nothing typed is left, and the wait is neutral.
     assert!(inputs_empty(cx, &shell), "the inputs were cleared at once");
     assert_eq!(pending(cx, &shell), Some(RecoveryPending::Confirm));
     assert!(exists(cx, handle, "recovery-checking"));
+    assert!(names_the_account(cx, handle), "the wait names the account");
     let role = in_window(cx, handle, |window, _| window.find("recovery-checking-text").role());
     assert_eq!(role, Some(Role::Status));
     advance(cx, 300);
     assert_eq!(count(cx, &shell, "account.recover.confirm"), 1);
     let body = last_body(cx, &shell, "account.recover.confirm");
+    // The fingerprint sent is the one the daemon named; nobody typed it.
     assert_eq!(body["confirmed_anchor"], DEMO_ANCHOR);
     let text = body.to_string();
     assert!(!text.contains(PASSPHRASE) && !text.contains(demo_word(3)), "{text}");
@@ -300,6 +302,7 @@ fn sending_clears_every_input_at_once_and_the_words_travel_beside_the_body(
     // The result says what is true, and the account is open.
     assert!(matches!(phase(cx, &shell), Some(RecoveryPhase::Recovered(_))));
     assert!(exists(cx, handle, "recovery-done"));
+    assert!(names_the_account(cx, handle), "the result names the account");
     assert!(has_label(cx, handle, &tr_args("recovery.done.text", &[("name", "Alex")])));
     assert!(has_label(cx, handle, &tr("ceremony.done.state_text")));
     assert_eq!(
@@ -319,11 +322,12 @@ fn wrong_words_a_wrong_passphrase_and_another_fingerprint_change_nothing(cx: &mu
     let wrong = (1..=24).map(|n| demo_word(n + 1)).collect::<Vec<_>>().join(" ");
     let (handle, shell) = world(cx);
     to_check(cx, handle);
-    type_all(cx, handle, DEMO_ANCHOR, &wrong, PASSPHRASE);
+    type_all(cx, handle, &wrong, PASSPHRASE);
     click(cx, handle, "recovery-submit");
     advance(cx, 300);
     assert_eq!(phase(cx, &shell), Some(RecoveryPhase::Failed(CeremonyFailure::ConfirmationFailed)));
     assert!(has_label(cx, handle, &tr("recovery.ended.mismatch")), "the refusal is announced");
+    assert!(names_the_account(cx, handle), "the end names the account");
     let role = in_window(cx, handle, |window, _| window.find("recovery-ended-text").role());
     assert_eq!(role, Some(Role::Alert));
     assert!(inputs_empty(cx, &shell));
@@ -338,7 +342,7 @@ fn wrong_words_a_wrong_passphrase_and_another_fingerprint_change_nothing(cx: &mu
     assert!(exists(cx, handle, "recovery-intro"), "starting over begins with the explanation");
     click(cx, handle, "recovery-continue");
     advance(cx, 300);
-    type_all(cx, handle, DEMO_ANCHOR, &demo_phrase(), "not the passphrase");
+    type_all(cx, handle, &demo_phrase(), "not the passphrase");
     click(cx, handle, "recovery-submit");
     advance(cx, 300);
     assert_eq!(phase(cx, &shell), Some(RecoveryPhase::Failed(CeremonyFailure::Invalid)));
@@ -357,10 +361,10 @@ fn cancel_is_on_every_screen_escape_cancels_and_nothing_typed_stays(cx: &mut Tes
     assert!(exists(cx, handle, "account-recover-acct-r"));
     assert_eq!(count(cx, &shell, "account.recover"), 0);
 
-    // The fingerprint screen: cancel erases the daemon's copy and what is typed.
+    // The phrase screen: cancel erases the daemon's copy and what is typed.
     to_check(cx, handle);
     assert!(exists(cx, handle, "recovery-cancel"));
-    type_all(cx, handle, "k3J9", "abandon ability", "secret");
+    type_all(cx, handle, "abandon ability", "secret");
     click(cx, handle, "recovery-cancel");
     advance(cx, 300);
     assert_eq!(phase(cx, &shell), Some(RecoveryPhase::Cancelled));
@@ -370,7 +374,7 @@ fn cancel_is_on_every_screen_escape_cancels_and_nothing_typed_stays(cx: &mut Tes
 
     // Escape does the same.
     to_check(cx, handle);
-    type_all(cx, handle, "k3J9", "abandon ability", "secret");
+    type_all(cx, handle, "abandon ability", "secret");
     in_window(cx, handle, |window, cx| window.press("escape", cx));
     advance(cx, 300);
     assert_eq!(phase(cx, &shell), Some(RecoveryPhase::Cancelled));
@@ -387,7 +391,7 @@ fn the_five_minutes_are_visible_and_an_expired_recovery_keeps_nothing(cx: &mut T
     })
     .expect("countdown");
     assert!(first.contains("5:00") || first.contains("4:5"), "{first}");
-    type_all(cx, handle, "k3J9", "abandon ability", "secret");
+    type_all(cx, handle, "abandon ability", "secret");
     jump(cx, &shell, u64::try_from(CEREMONY_TTL_MS).unwrap_or(0));
     assert!(exists(cx, handle, "recovery-ended"));
     assert!(has_label(cx, handle, &tr("recovery.ended.expired")), "the expiry is announced");
@@ -428,7 +432,7 @@ fn a_recovery_record_nobody_asked_for_is_never_shown(cx: &mut TestAppContext) {
 fn closing_the_window_tells_the_daemon_to_let_go_and_clears_what_is_typed(cx: &mut TestAppContext) {
     let (handle, shell) = world(cx);
     to_check(cx, handle);
-    type_all(cx, handle, "k3J9", "abandon ability", "secret");
+    type_all(cx, handle, "abandon ability", "secret");
     assert!(gpui_kit::VisualTestContext::from_window(handle.into(), cx).simulate_close());
     cx.run_until_parked();
     assert_eq!(count(cx, &shell, "account.recover.cancel"), 1);
@@ -446,7 +450,7 @@ fn focus_lands_on_an_input_or_the_text_never_on_a_button(cx: &mut TestAppContext
         (heading.role(), heading.label().map(str::to_owned))
     });
     assert_eq!(role, Some(Role::Heading));
-    assert_eq!(name, Some(tr_args("recovery.intro.title", &[("name", "Alex")]).to_string()));
+    assert_eq!(name, Some(tr("recovery.intro.title").to_string()));
     // A stray Enter or Space on the intro starts nothing.
     in_window(cx, handle, |window, cx| window.press("enter", cx));
     in_window(cx, handle, |window, cx| window.press("space", cx));
@@ -455,8 +459,8 @@ fn focus_lands_on_an_input_or_the_text_never_on_a_button(cx: &mut TestAppContext
 
     click(cx, handle, "recovery-continue");
     advance(cx, 300);
-    assert_eq!(target(cx, handle, &shell), Some("recovery-fingerprint-input"));
-    type_all(cx, handle, &grouped(), &demo_phrase(), PASSPHRASE);
+    assert_eq!(target(cx, handle, &shell), Some("recovery-phrase-input"));
+    type_all(cx, handle, &demo_phrase(), PASSPHRASE);
     click(cx, handle, "recovery-submit");
     assert_eq!(target(cx, handle, &shell), Some("recovery-checking-text"));
     advance(cx, 300);
@@ -493,6 +497,8 @@ fn every_control_of_the_recovery_has_a_role_and_a_name(cx: &mut TestAppContext) 
     assert_eq!(unnamed(cx, handle), Vec::<String>::new(), "the intro");
     click(cx, handle, "recovery-continue");
     advance(cx, 300);
-    type_all(cx, handle, "k3J9", "abandon ability", "secret");
-    assert_eq!(unnamed(cx, handle), Vec::<String>::new(), "the fingerprint screen");
+    type_all(cx, handle, "abandon ability", "secret");
+    assert_eq!(unnamed(cx, handle), Vec::<String>::new(), "the phrase screen");
+    click(cx, handle, "recovery-details-toggle");
+    assert_eq!(unnamed(cx, handle), Vec::<String>::new(), "the phrase screen, details open");
 }

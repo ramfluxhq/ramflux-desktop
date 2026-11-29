@@ -20,7 +20,7 @@ use ramflux_desktop_core::{
 };
 use ramflux_desktop_test::Scenario;
 use ramflux_desktop_test::mock_ceremony::{DEMO_POSITIONS, demo_word};
-use ramflux_desktop_test::mock_recovery::{DEMO_ANCHOR, demo_phrase};
+use ramflux_desktop_test::mock_recovery::demo_phrase;
 use ramflux_desktop_ui::actions::OpenPalette;
 use ramflux_desktop_ui::settings::SettingsSection;
 use ramflux_desktop_ui::settings::device_approval::LinkRequest;
@@ -361,14 +361,6 @@ fn recovery_done(run: &mut Run) -> Step {
     recovery_intro(run)?;
     run.click("recovery-continue")?;
     run.tick(300);
-    let grouped = DEMO_ANCHOR
-        .chars()
-        .collect::<Vec<_>>()
-        .chunks(4)
-        .map(|g| g.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ");
-    run.type_into("recovery-fingerprint-input", &grouped)?;
     run.type_into("recovery-phrase-input", &demo_phrase())?;
     run.type_into("recovery-passphrase-input", PASSPHRASE)?;
     run.click("recovery-submit")?;

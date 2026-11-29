@@ -198,8 +198,6 @@ fn a_locked_account_is_recovered_from_its_phrase_through_the_real_source(cx: &mu
         daemon(cx, &shell, |s| s.recovery().map(|r| r.phase.clone()))
             == Some(RecoveryPhase::Prepared)
     });
-    let anchor = custody.anchor_of("acct-r").expect("anchor");
-    type_into(cx, handle, "recovery-fingerprint-input", &anchor);
     type_into(cx, handle, "recovery-phrase-input", &fake_custody::phrase());
     type_into(cx, handle, "recovery-passphrase-input", PASSPHRASE);
     click(cx, handle, "recovery-submit");
