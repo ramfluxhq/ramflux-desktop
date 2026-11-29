@@ -28,6 +28,8 @@ pub struct MockAgents {
     /// The numbers of the restarts left unanswered, until a test lets
     /// their answers arrive late.
     held_restarts: BTreeSet<u64>,
+    /// A stop gets no answer yet (it is still stopping the runtime).
+    stop_unanswered: bool,
     /// A status read is refused with this code (a runtime that does not
     /// answer the read either).
     status_refusal: Option<AgentRefusal>,
@@ -41,6 +43,7 @@ impl Default for MockAgents {
             next_request: 1,
             restart_unanswered: false,
             held_restarts: BTreeSet::new(),
+            stop_unanswered: false,
             status_refusal: None,
             host: AgentHostStatus {
                 state: AgentHostState::Absent,
@@ -75,6 +78,12 @@ impl MockAgents {
     /// status read still answers the scripted state.
     pub fn script_restart_unanswered(&mut self, unanswered: bool) {
         self.restart_unanswered = unanswered;
+    }
+
+    /// Whether a stop goes unanswered, as for a runtime that takes its time
+    /// to stop: an answer sent meanwhile for another action arrives first.
+    pub fn script_stop_unanswered(&mut self, unanswered: bool) {
+        self.stop_unanswered = unanswered;
     }
 
     /// Whether a status read is refused, and with which code. The refusal
@@ -127,6 +136,9 @@ impl MockAgents {
         if let Effect::AgentRuntime { action, nonce, .. } = effect {
             if self.restart_unanswered && *action == AgentRuntimeAction::Restart {
                 self.held_restarts.insert(*nonce);
+                return Some(Vec::new());
+            }
+            if self.stop_unanswered && *action == AgentRuntimeAction::Stop {
                 return Some(Vec::new());
             }
             if let (AgentRuntimeAction::Status, Some(refusal)) = (action, &self.status_refusal) {
@@ -342,6 +354,27 @@ mod tests {
                     && status.refusal.is_none()
             ));
         }
+    }
+
+    #[test]
+    fn an_unanswered_stop_gets_no_answer_until_it_is_scripted_back() {
+        let mut mock = MockAgents::default();
+        mock.script_host_state(AgentHostState::Running);
+        mock.script_stop_unanswered(true);
+        let stop = Effect::AgentRuntime {
+            action: AgentRuntimeAction::Stop,
+            provider: String::new(),
+            model: String::new(),
+            key: None,
+            nonce: 4,
+            confirmed_path: None,
+        };
+        assert_eq!(mock.answer(&stop), Some(Vec::new()));
+        mock.script_stop_unanswered(false);
+        assert!(matches!(
+            mock.answer(&stop).expect("ours").as_slice(),
+            [DomainEvent::AgentHostUpdated(status)] if status.nonce == 4
+        ));
     }
 
     #[test]

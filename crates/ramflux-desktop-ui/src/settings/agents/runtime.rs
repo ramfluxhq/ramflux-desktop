@@ -169,8 +169,9 @@ impl AgentsPanel {
         if !self.runtime.timed_out(nonce) {
             return;
         }
-        let read = self.runtime_action(AgentRuntimeAction::Status, window, cx);
-        self.runtime.stall_on(read);
+        if let Some(read) = self.runtime_action(AgentRuntimeAction::Status, window, cx) {
+            self.runtime.stall_on(read);
+        }
         cx.notify();
     }
 
@@ -208,6 +209,7 @@ impl AgentsPanel {
         let can_install = !self.runtime_inputs.provider.read(cx).value().trim().is_empty()
             && !self.runtime_inputs.model.read(cx).value().trim().is_empty()
             && !self.runtime_inputs.key.read(cx).value().trim().is_empty();
+        let confirming = self.runtime_confirmation_pending(cx);
         v_flex()
             .id("agent-runtime")
             .test_support()
@@ -265,7 +267,7 @@ impl AgentsPanel {
                             .small()
                             .design_primary(cx)
                             .design_label(tr("agents.runtime.install"))
-                            .design_disabled(!can_install, cx)
+                            .design_disabled(!can_install || confirming, cx)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.install_runtime(window, cx)),
                             ),
@@ -339,6 +341,8 @@ impl AgentsPanel {
         kind: ButtonKind,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A runtime action waiting for its confirmation disables the others.
+        let enabled = enabled && !self.runtime_confirmation_pending(cx);
         Button::new(id)
             .small()
             .design(kind, cx)
@@ -351,7 +355,11 @@ impl AgentsPanel {
     }
 
     /// Install: the key is taken from its field once and cleared there.
+    /// Nothing happens while a runtime action waits for its confirmation.
     fn install_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.runtime_confirmation_pending(cx) {
+            return;
+        }
         let provider = self.runtime_inputs.provider.read(cx).value().trim().to_owned();
         let model = self.runtime_inputs.model.read(cx).value().trim().to_owned();
         let key = SecretInput::new(self.runtime_inputs.key.read(cx).value().trim().to_owned());
@@ -369,13 +377,17 @@ impl AgentsPanel {
     }
 
     /// A runtime action without a key (status, restart, stop, uninstall).
-    /// Returns the number it was sent with.
+    /// Returns the number it was sent with, or `None` when a runtime action
+    /// waits for its confirmation: then nothing is sent.
     fn runtime_action(
         &mut self,
         action: AgentRuntimeAction,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
+    ) -> Option<u64> {
+        if self.runtime_confirmation_pending(cx) {
+            return None;
+        }
         let nonce = self.next_host_nonce();
         let kind = IntentKind::AgentRuntime {
             action,
@@ -389,7 +401,7 @@ impl AgentsPanel {
         if action == AgentRuntimeAction::Restart && submitted == Submitted::Running {
             self.start_restart_deadline(nonce, window, cx);
         }
-        nonce
+        Some(nonce)
     }
 
     /// Submits a runtime action through the root and records what that did:

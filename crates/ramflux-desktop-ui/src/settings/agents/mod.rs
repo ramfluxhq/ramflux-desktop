@@ -224,10 +224,31 @@ impl AgentsPanel {
         self.host_nonce
     }
 
+    /// The number of the runtime action the root holds for the owner's
+    /// confirmation, if it holds one.
+    fn root_pending_runtime(&self, cx: &App) -> Option<u64> {
+        match self.root.read(cx).pending_intent().map(|intent| &intent.kind) {
+            Some(IntentKind::AgentRuntime { nonce, .. }) => Some(*nonce),
+            _ => None,
+        }
+    }
+
+    /// Whether a runtime action waits for the owner's confirmation. While
+    /// one does, every runtime button is disabled and every runtime handler
+    /// does nothing: a new action would take the waiting one's place.
+    pub(super) fn runtime_confirmation_pending(&self, cx: &App) -> bool {
+        self.runtime.awaiting_confirmation().is_some() || self.root_pending_runtime(cx).is_some()
+    }
+
     /// The confirmation strip closed: a decline ends the action that waited
-    /// for it, a confirmation lets it run.
+    /// for it, a confirmation lets it run. A decline of another intent the
+    /// root replaced with this panel's action is not this action's answer:
+    /// the root still holds it.
     fn confirmation_closed(&mut self, declined: bool, cx: &mut Context<Self>) {
-        self.runtime.confirmation_closed(declined);
+        let waiting = self.runtime.awaiting_confirmation();
+        if waiting.is_none() || waiting != self.root_pending_runtime(cx) {
+            self.runtime.confirmation_closed(declined);
+        }
         cx.notify();
     }
 

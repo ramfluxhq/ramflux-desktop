@@ -542,6 +542,8 @@ pub struct Owed {
 /// - an install or a restart that runs is owed an adoption; a later install
 ///   or restart that runs replaces it, and a confirmed stop or uninstall
 ///   cancels it; a declined or pending confirmation keeps it;
+/// - while an action awaits its confirmation, no other runtime action is
+///   sent ([`RuntimeActions::awaiting_confirmation`]);
 /// - the owed answer adopts once: when its session holds it as the highest
 ///   adoptable answer and no runtime change answered after it;
 /// - an owed adoption ends with its session (closed or locked) or when
@@ -695,6 +697,14 @@ impl RuntimeActions {
     /// Whether an install runs: confirmed, not ended.
     pub fn installing(&self) -> bool {
         self.follows(AgentRuntimeAction::Install)
+    }
+
+    /// The number of the action waiting for the owner's confirmation, if
+    /// one is. While it waits, the panel sends no other runtime action: a
+    /// new one would take its place here, and the confirmation would then
+    /// run without its rule.
+    pub fn awaiting_confirmation(&self) -> Option<u64> {
+        self.followed.filter(|followed| followed.confirming).map(|followed| followed.nonce)
     }
 
     /// The origin of the owed adoption: `None` when nothing is owed,

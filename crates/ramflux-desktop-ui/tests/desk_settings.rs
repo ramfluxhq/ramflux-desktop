@@ -706,6 +706,208 @@ fn late_refused_restart_is_not_adopted(cx: &mut TestAppContext) {
     assert!(exists(cx, handle, "agent-runtime-unreachable"), "the failed restart is shown");
 }
 
+/// The number of the newest runtime action answered on the active account.
+/// The mock answers every action it receives at once (but a held restart),
+/// so an action that was not sent leaves this unchanged.
+fn newest_answer(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Option<u64> {
+    with_store(cx, shell, |store| store.host_newest().map(|host| host.nonce))
+}
+
+/// The runtime buttons, each shown but disabled.
+fn runtime_buttons_disabled(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
+    ids: &[&str],
+) {
+    for id in ids {
+        assert_eq!(offered(cx, handle, id), Some(false), "{id} waits for the confirmation");
+    }
+}
+
+#[gpui_kit::test]
+fn a_status_check_while_an_uninstall_awaits_confirmation_is_refused(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    click(cx, handle, "agent-runtime-uninstall");
+    assert!(strip_open(cx, &shell), "the uninstall asks for a confirmation");
+    runtime_buttons_disabled(
+        cx,
+        handle,
+        &[
+            "agent-runtime-status-check",
+            "agent-runtime-restart",
+            "agent-runtime-stop",
+            "agent-runtime-uninstall",
+        ],
+    );
+    // Restart 1 hangs, status read 2 answered; the uninstall is 3. The owner
+    // tries to check the status before confirming: nothing goes out.
+    assert_eq!(newest_answer(cx, &shell), Some(2));
+    click(cx, handle, "agent-runtime-status-check");
+    advance(cx, 1000);
+    assert_eq!(newest_answer(cx, &shell), Some(2), "no status read while the strip is open");
+    assert!(strip_open(cx, &shell), "the uninstall still waits for its answer");
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    assert_eq!(
+        with_store(cx, &shell, |store| store.agent_host().map(|host| host.state)),
+        Some(AgentHostState::Absent),
+        "the confirmed uninstall ran"
+    );
+    // The late restart is not adopted: the uninstall cancelled it.
+    answer_held_restart(cx, &shell);
+    assert_eq!(adoptions(cx, &shell), 0);
+    assert_eq!(adopted(cx, &shell), None);
+    assert!(has_label(cx, handle, &ramflux_desktop_ui::i18n::tr("agents.runtime.absent")));
+    assert_eq!(offered(cx, handle, "agent-runtime-status-check"), Some(true), "enabled again");
+}
+
+#[gpui_kit::test]
+fn a_restart_while_an_uninstall_awaits_confirmation_is_refused(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert!(strip_open(cx, &shell));
+    runtime_buttons_disabled(cx, handle, &["agent-runtime-restart"]);
+    click(cx, handle, "agent-runtime-restart");
+    advance(cx, 1000);
+    assert_eq!(newest_answer(cx, &shell), None, "no restart while the strip is open");
+    assert_eq!(adoptions(cx, &shell), 0);
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    // The uninstall is the first and only runtime action sent.
+    assert_eq!(newest_answer(cx, &shell), Some(1), "only the uninstall ran");
+    assert_eq!(adoptions(cx, &shell), 0);
+    assert!(
+        has_label(cx, handle, &ramflux_desktop_ui::i18n::tr("agents.runtime.absent")),
+        "the panel shows the uninstall's result"
+    );
+}
+
+#[gpui_kit::test]
+fn a_replaced_install_confirmation_is_declined_and_never_runs(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{Intent, IntentKind};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    feed_host(cx, &shell, host_status(AgentHostState::Absent, None, 0));
+    type_into(cx, handle, "agent-runtime-provider", "openai");
+    type_into(cx, handle, "agent-runtime-model", "gpt");
+    type_into(cx, handle, "agent-runtime-key", "sk-test");
+    click(cx, handle, "agent-runtime-install");
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    // Which intent the root holds: a runtime action, another one, none.
+    let pending = |cx: &mut TestAppContext| {
+        cx.update(|cx| match root.read(cx).pending_intent().map(|intent| &intent.kind) {
+            Some(IntentKind::AgentRuntime { .. }) => "runtime",
+            Some(_) => "other",
+            None => "none",
+        })
+    };
+    assert_eq!(pending(cx), "runtime", "the install waits for its confirmation");
+    runtime_buttons_disabled(cx, handle, &["agent-runtime-status-check"]);
+    // Another confirmation replaces the install's before the owner answers
+    // it: the install is declined.
+    let other = root.clone();
+    in_window(cx, handle, move |window, cx| {
+        let kind = IntentKind::RevokeDevice { device_id: "dev-phone-01".into() };
+        other.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
+    });
+    assert_eq!(pending(cx), "other", "the other confirmation replaced the install");
+    assert_eq!(
+        offered(cx, handle, "agent-runtime-status-check"),
+        Some(true),
+        "no runtime action waits any more"
+    );
+    // Confirming the other one does not run the install.
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    assert_eq!(newest_answer(cx, &shell), None, "the install never ran");
+    assert!(
+        !has_label(cx, handle, &ramflux_desktop_ui::i18n::tr("agents.runtime.installing")),
+        "the panel does not wait for an install that never ran"
+    );
+    assert_eq!(offered(cx, handle, "agent-runtime-status-check"), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_stop_that_replaces_another_confirmation_still_cancels_the_late_restart(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{Intent, IntentKind};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    // Another confirmation is open when the owner presses Stop: the stop
+    // replaces it, and the decline the root reports for it is not the stop's.
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    in_window(cx, handle, move |window, cx| {
+        let kind = IntentKind::RevokeDevice { device_id: "dev-phone-01".into() };
+        root.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
+    });
+    assert!(strip_open(cx, &shell));
+    script_agents(cx, &shell, |agents| agents.script_stop_unanswered(true));
+    click(cx, handle, "agent-runtime-stop");
+    runtime_buttons_disabled(cx, handle, &["agent-runtime-status-check", "agent-runtime-restart"]);
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    // The late restart answers before the stop does: the confirmed stop
+    // cancelled its adoption.
+    answer_held_restart(cx, &shell);
+    assert_eq!(adoptions(cx, &shell), 0, "the confirmed stop cancelled the late restart");
+    assert_eq!(adopted(cx, &shell), None);
+}
+
+#[gpui_kit::test]
+fn a_runtime_confirmation_is_declined_when_its_account_is_left_or_locked(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let store = store_handle(cx, &shell);
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    let pending =
+        |cx: &mut TestAppContext| cx.update(|cx| root.read(cx).pending_intent().is_some());
+    let other = cx.update(|cx| {
+        let handle = store.read(cx);
+        let active = handle.active_account().cloned();
+        handle.accounts().find(|id| Some(*id) != active.as_ref()).cloned()
+    });
+    let other = other.expect("test: the scenario has a second account");
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert!(pending(cx), "the uninstall waits for its confirmation");
+    // Another account is rendered: the uninstall reviewed for the first one
+    // is declined, and nothing can confirm it on the other.
+    cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(&other, cx)));
+    advance(cx, 1000);
+    assert!(!pending(cx), "the switch declined the uninstall");
+    assert!(!strip_open(cx, &shell));
+    // On the other account, a lock declines it as well.
+    show(cx, &shell, SettingsSection::Agents);
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    click(cx, handle, "agent-runtime-uninstall");
+    assert!(pending(cx), "the uninstall waits for its confirmation");
+    lock_active_account(cx, handle, &shell);
+    advance(cx, 1000);
+    assert!(!pending(cx), "the lock declined the uninstall");
+    assert_eq!(newest_answer(cx, &shell), None, "no uninstall ran");
+}
+
 #[gpui_kit::test]
 fn restart_before_an_account_switch_is_adopted_after_it(cx: &mut TestAppContext) {
     let _locale = locale_guard();
@@ -733,6 +935,44 @@ fn restart_before_an_account_switch_is_adopted_after_it(cx: &mut TestAppContext)
     assert_eq!(adoptions(cx, &shell), 0, "not answered yet");
     advance(cx, 5000);
     assert_eq!(adoptions(cx, &shell), 1, "the answer of the first account's restart adopts");
+    assert_eq!(
+        with_store(cx, &shell, |store| store.agent_host().cloned()),
+        None,
+        "nothing was sent on the other account"
+    );
+}
+
+#[gpui_kit::test]
+fn restart_answered_in_the_background_after_a_switch_is_adopted(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let store = store_handle(cx, &shell);
+    let other = cx.update(|cx| {
+        let handle = store.read(cx);
+        let active = handle.active_account().cloned();
+        handle.accounts().find(|id| Some(*id) != active.as_ref()).cloned()
+    });
+    let other = other.expect("test: the scenario has a second account");
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    // The clock stops, so nothing the foreground publishes reaches the
+    // panel: only the background session's own change does, as on a live
+    // daemon whose wake drains the sessions without moving time.
+    let late = take_host_event(cx, &shell, |agents| agents.answer_held_restart());
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.stop_clock();
+            h.mock_mut().expect("a mock source").inject(0, late);
+        })
+    });
+    cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(&other, cx)));
+    cx.run_until_parked();
+    assert_eq!(adoptions(cx, &shell), 0, "not answered yet");
+    cx.update(|cx| store.update(cx, |s, cx| s.advance(0, cx)));
+    cx.run_until_parked();
+    assert_eq!(adoptions(cx, &shell), 1, "the background answer adopts");
     assert_eq!(
         with_store(cx, &shell, |store| store.agent_host().cloned()),
         None,

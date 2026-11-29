@@ -70,8 +70,10 @@ pub enum RootEvent {
     /// The strip closed (confirmed or cancelled); the host restores focus.
     ConfirmClosed,
     /// A pending confirmation went away without being submitted (declined,
-    /// or cancelled because the page changed). Reported before
-    /// [`RootEvent::ConfirmClosed`] when the strip closes on a decline.
+    /// cancelled because the page changed, or replaced by another intent
+    /// that needs a confirmation). Reported before
+    /// [`RootEvent::ConfirmClosed`] when the strip closes on a decline; a
+    /// replacement keeps the strip open for the new intent.
     ConfirmDeclined,
     /// An action on this surface was not performed because the surface
     /// changed after the user reviewed it.
@@ -203,7 +205,10 @@ impl IntentRoot {
                     *confirmed_path = request.runtime_path().map(str::to_owned);
                 }
                 if let Some(replaced) = self.pending.replace(intent) {
+                    // The replaced intent never runs: its page hears so, and
+                    // no later confirmation can stand in for it.
                     self.record_intent(&replaced, "confirmation replaced", cx);
+                    cx.emit(RootEvent::ConfirmDeclined);
                 }
                 self.confirm.update(cx, |strip, cx| strip.open(request, window, cx));
                 cx.notify();

@@ -802,6 +802,40 @@ fn confirmed_stop_cancels_the_late_adoption() {
 }
 
 #[test]
+fn confirmed_uninstall_cancels_a_late_restart_that_answers_before_it() {
+    let mut feed = world();
+    let mut actions = late_restart();
+    feed.ok(10, read(AgentHostState::Running, 2));
+    assert_eq!(observe(&mut actions, &feed), None);
+    actions.sent(3, AgentRuntimeAction::Uninstall, Submitted::AwaitingConfirmation);
+    assert_eq!(actions.awaiting_confirmation(), Some(3));
+    actions.confirmation_closed(false);
+    assert_eq!(actions.awaiting_confirmation(), None);
+    // The late restart answers after the confirmation but before the
+    // uninstall does: only the cancel stands between it and an adoption.
+    feed.ok(11, applied(1));
+    assert_eq!(observe(&mut actions, &feed), None, "the uninstall cancelled the adoption");
+    feed.ok(12, changed(AgentHostState::Absent, 3));
+    assert_eq!(observe(&mut actions, &feed), None);
+    assert_eq!(view(&actions, &feed), (Some(AgentHostState::Absent), None));
+}
+
+#[test]
+fn only_a_confirmation_in_progress_is_awaited() {
+    let mut actions = RuntimeActions::new(owner());
+    assert_eq!(actions.awaiting_confirmation(), None);
+    actions.sent(1, AgentRuntimeAction::Restart, Submitted::Running);
+    assert_eq!(actions.awaiting_confirmation(), None, "a running action awaits nothing");
+    actions.sent(2, AgentRuntimeAction::Stop, Submitted::AwaitingConfirmation);
+    assert_eq!(actions.awaiting_confirmation(), Some(2));
+    actions.confirmation_closed(true);
+    assert_eq!(actions.awaiting_confirmation(), None, "declined");
+    actions.sent(3, AgentRuntimeAction::Install, Submitted::AwaitingConfirmation);
+    actions.account_changed(Some(AccountId::new("other")));
+    assert_eq!(actions.awaiting_confirmation(), None, "the account changed");
+}
+
+#[test]
 fn declined_stop_keeps_the_late_adoption() {
     let mut feed = world();
     let mut actions = late_restart();
