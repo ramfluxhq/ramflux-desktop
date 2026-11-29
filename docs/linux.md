@@ -163,10 +163,16 @@ to look, and no encrypted text ever reaches the notification server. Text
 previews are cleaned of control characters, and escaped when the server
 interprets markup.
 
-Not done yet: what raises a notification (a message while the window is not
-focused, mute rules, approvals, calls) and the Settings control for the
-level both come with the notifications work package; the sending side and
-the click-through are in place. macOS and Windows show nothing for now.
+A notification is raised for a message that arrives in a direct or group
+conversation while the window is not the active one (muted conversations,
+your own messages, deleted messages and history read when a conversation
+opens stay silent), and never for an account whose app lock is engaged: not
+even a generic card. The level is chosen in Settings › Notifications.
+
+Not done yet: approvals and calls raise no notification (calls are on hold),
+and a card is not taken back when its conversation is read. macOS shows
+cards through its notification centre (no replacement of a live card); Windows
+shows nothing.
 
 ## Window chrome on tiling compositors
 
@@ -230,7 +236,8 @@ the owner's release-key decision; the workflow marks the place.
 
 - Not built or run on Linux by the author of this support: everything in
   [linux-verification.md](linux-verification.md) is open.
-- Notification triggers and the privacy control in Settings are not wired.
+- Notifications for approvals and calls are not raised; a card is not taken
+  back when its conversation is read.
 - Clicking a notification on Wayland relies on the compositor accepting the
   window activation; GPUI requests it without the server's activation token.
 - No tray icon (by design), no autostart entry, no systemd user unit yet.

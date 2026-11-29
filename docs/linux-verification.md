@@ -57,9 +57,9 @@ available; use Settings › Diagnostics or the archive name).
 
 ## 4. Notifications
 
-Notification triggers are not wired yet; until they are, exercise the sender
-from a debug build (for example a temporary call to
-`ramflux_desktop_ui::notify::post` from the developer panel) and check:
+Messages raise notifications while the window is not the active one. Send a
+message from a peer with the window unfocused (or behind another window) and
+check:
 
 | # | Check | How | A | B | C | D |
 |---|---|---|---|---|---|---|

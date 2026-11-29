@@ -7,6 +7,10 @@ Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- System notifications for incoming messages on macOS and Linux. A message that arrives in a direct or group conversation while the window is not the active one raises one notification per conversation (the newest message); muted conversations, your own messages, deleted messages and history read when a conversation opens stay silent, and so do calls (on hold). The default preview level is "sender only"; message text is shown only at "sender and message" and is never logged. While an account's app lock is engaged nothing at all is shown for it, not even a generic card. macOS sends through `notify-rust` (NSUserNotificationCenter; clicking the banner opens the conversation; no replacement or withdrawal of a delivered card), Linux keeps the freedesktop sender. Settings has a Notifications section with the three preview levels (English and Simplified Chinese). `Changes` gains `added_moments`.
+
 ### Changed
 
 - Core pinned to e2fea7923b18d639fc3400a22113b6d82cf82994 (from 089f116572ace02f23b904eb868172d562d91a89). The call fixtures fill the new optional video fields and the new video track call action maps to no call signal (video calls are not offered on the desktop).
