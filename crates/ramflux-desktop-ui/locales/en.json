@@ -1667,6 +1667,8 @@
   "agents.runtime.running_unknown_version": "PRX is running.",
   "agents.runtime.stopped": "PRX is installed and stopped.",
   "agents.runtime.stale": "PRX is older than this desktop expects. Restart the runtime to run the current copy.",
+  "agents.runtime.starting": "PRX is starting.",
+  "agents.runtime.unreachable": "PRX is installed but not reachable. Restart the runtime, or check its status.",
   "agents.runtime.install_help": "Install PRX with the provider and model your agents will use. The provider key is used once, for the install, and is never shown again.",
   "agents.runtime.key": "Provider key",
   "agents.runtime.key_placeholder": "Provider key (cleared after the install)",

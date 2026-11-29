@@ -1639,6 +1639,8 @@
   "agents.runtime.running_unknown_version": "PRX 正在运行。",
   "agents.runtime.stopped": "PRX 已安装，但已停止。",
   "agents.runtime.stale": "PRX 版本早于本桌面的预期。请重启运行环境以运行当前版本。",
+  "agents.runtime.starting": "PRX 正在启动。",
+  "agents.runtime.unreachable": "PRX 已安装，但无法连接。请重启运行环境，或检查其状态。",
   "agents.runtime.install_help": "请使用智能体将采用的提供方和模型安装 PRX。提供方密钥只用于本次安装，之后不会再显示。",
   "agents.runtime.key": "提供方密钥",
   "agents.runtime.key_placeholder": "提供方密钥（安装后清空）",

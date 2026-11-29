@@ -222,8 +222,14 @@ impl AgentsPanel {
     }
 
     /// Records a runtime action just submitted as the one being followed.
-    fn arm_host_action(&mut self, nonce: u64, install: bool) {
-        self.host_action = Some(HostAction::new(nonce, install));
+    fn arm_host_action(&mut self, nonce: u64, install: bool, restart: bool) {
+        let action = HostAction::new(nonce, install);
+        self.host_action = Some(if restart { action.restarting() } else { action });
+    }
+
+    /// Whether a restart is running: submitted, not ended.
+    fn starting(&self) -> bool {
+        self.host_action.is_some_and(|action| action.starting())
     }
 
     /// Whether an install is running: submitted, not ended. While the owner

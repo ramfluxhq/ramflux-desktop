@@ -71,6 +71,8 @@ pub fn status_line(store: &Store) -> SharedString {
         AgentHostState::Installing => tr("agents.runtime.installing"),
         AgentHostState::Stopped => tr("agents.runtime.stopped"),
         AgentHostState::Stale => tr("agents.runtime.stale"),
+        AgentHostState::Starting => tr("agents.runtime.starting"),
+        AgentHostState::Unreachable => tr("agents.runtime.unreachable"),
         AgentHostState::Running => match host.prx_version.as_deref() {
             Some(version) => tr_args("agents.runtime.running", &[("version", version)]),
             None => tr("agents.runtime.running_unknown_version"),
@@ -92,8 +94,12 @@ impl AgentsPanel {
             status_line(self.store.read(cx).store())
         };
         let refusal = state.as_ref().and_then(|(_, refusal)| refusal.clone());
+        let starting = self.starting();
+        let line = if starting && !installing { tr("agents.runtime.starting") } else { line };
         let host_state = if installing {
             Some(AgentHostState::Installing)
+        } else if starting {
+            Some(AgentHostState::Starting)
         } else {
             state.map(|(state, _)| state)
         };
@@ -118,8 +124,11 @@ impl AgentsPanel {
                     .aria_label(line.clone())
                     .test_support()
                     .children(
-                        (host_state == Some(AgentHostState::Installing))
-                            .then(|| Spinner::new().small()),
+                        matches!(
+                            host_state,
+                            Some(AgentHostState::Installing | AgentHostState::Starting)
+                        )
+                        .then(|| Spinner::new().small()),
                     )
                     .child(line),
             )
@@ -202,10 +211,16 @@ impl AgentsPanel {
     ) -> AnyElement {
         let installed = matches!(
             state,
-            Some(AgentHostState::Running | AgentHostState::Stopped | AgentHostState::Stale)
+            Some(
+                AgentHostState::Running
+                    | AgentHostState::Stopped
+                    | AgentHostState::Stale
+                    | AgentHostState::Unreachable
+            )
         );
+        // Stop needs a runtime that answers; an unreachable one is restarted.
         let running = state == Some(AgentHostState::Running);
-        let busy = state == Some(AgentHostState::Installing);
+        let busy = matches!(state, Some(AgentHostState::Installing | AgentHostState::Starting));
         h_flex()
             .gap(space(2.))
             .flex_wrap()
@@ -280,7 +295,7 @@ impl AgentsPanel {
             nonce,
             confirmed_path: None,
         };
-        self.arm_host_action(nonce, true);
+        self.arm_host_action(nonce, true, false);
         self.submit_host(kind, window, cx);
     }
 
@@ -300,7 +315,7 @@ impl AgentsPanel {
             nonce,
             confirmed_path: None,
         };
-        self.arm_host_action(nonce, false);
+        self.arm_host_action(nonce, false, action == AgentRuntimeAction::Restart);
         self.submit_host(kind, window, cx);
     }
 

@@ -1667,6 +1667,8 @@
   "agents.runtime.running_unknown_version": null,
   "agents.runtime.stopped": null,
   "agents.runtime.stale": null,
+  "agents.runtime.starting": null,
+  "agents.runtime.unreachable": null,
   "agents.runtime.install_help": null,
   "agents.runtime.key": null,
   "agents.runtime.key_placeholder": null,

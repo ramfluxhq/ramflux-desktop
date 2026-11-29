@@ -419,6 +419,10 @@ pub enum AgentHostState {
     Stopped,
     /// Running an older runtime than the daemon: restart it.
     Stale,
+    /// Starting: a restart is under way and the runtime has not answered yet.
+    Starting,
+    /// Installed, but it did not answer the last request.
+    Unreachable,
     /// Not known yet.
     Unknown,
 }
@@ -464,6 +468,19 @@ impl AgentHostStatus {
     /// answer to the runtime action submitted as `nonce`, it installed or
     /// restarted a running runtime, and it was not refused. Any other
     /// answer (an earlier one, or one for another action) adopts nothing.
+    /// Whether the runtime is installed on this computer, in any state:
+    /// the states a restart or an uninstall applies to.
+    pub fn installed(&self) -> bool {
+        matches!(
+            self.state,
+            AgentHostState::Running
+                | AgentHostState::Stopped
+                | AgentHostState::Stale
+                | AgentHostState::Starting
+                | AgentHostState::Unreachable
+        )
+    }
+
     pub fn adoption_for(&self, nonce: u64) -> Option<&std::path::Path> {
         let fresh = self.nonce == nonce && self.applied && self.refusal.is_none();
         if !fresh || self.state != AgentHostState::Running {
@@ -496,13 +513,21 @@ pub enum HostStep {
 pub struct HostAction {
     nonce: u64,
     install: bool,
+    restart: bool,
     confirming: bool,
 }
 
 impl HostAction {
     /// An action submitted with `nonce`; `install` when it installs.
     pub fn new(nonce: u64, install: bool) -> Self {
-        Self { nonce, install, confirming: false }
+        Self { nonce, install, restart: false, confirming: false }
+    }
+
+    /// Marks the action as a restart: the runtime shows as starting until
+    /// its answer arrives.
+    pub fn restarting(mut self) -> Self {
+        self.restart = true;
+        self
     }
 
     /// The number the action was submitted with.
@@ -518,6 +543,11 @@ impl HostAction {
     /// Whether an install is running: submitted, confirmed, not ended.
     pub fn installing(&self) -> bool {
         self.install && !self.confirming
+    }
+
+    /// Whether a restart is running: submitted, confirmed, not ended.
+    pub fn starting(&self) -> bool {
+        self.restart && !self.confirming
     }
 
     /// The confirmation strip closed. A decline ends the action when it was

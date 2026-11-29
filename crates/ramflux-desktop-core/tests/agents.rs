@@ -341,6 +341,27 @@ fn a_restart_adopts_the_runtime_once_and_never_early() {
     assert_eq!(follow(&feed.store, &mut submitted), None);
     assert!(submitted.is_none(), "the refused status ends the action");
     assert_eq!(restarts.len(), 2, "two restarts, the install's and the restart's");
+
+    // A restart in flight shows as starting; a restart that PRX did not
+    // answer leaves the installed runtime unreachable, and a later status
+    // read that gets through clears it.
+    let restart = HostAction::new(4, false).restarting();
+    assert!(restart.starting());
+    let mut confirming = restart;
+    confirming.await_confirmation();
+    assert!(!confirming.starting(), "not starting while it waits for the confirmation");
+    feed.ok(
+        4,
+        DomainEvent::AgentHostUpdated(AgentHostStatus {
+            refusal: Some(AgentRefusal::PrxUnavailable),
+            ..answer(4)
+        }),
+    );
+    let held = feed.store.agent_host().expect("a status");
+    assert_eq!(held.state, AgentHostState::Unreachable);
+    assert!(held.installed());
+    feed.ok(5, DomainEvent::AgentHostUpdated(answer(5)));
+    assert_eq!(feed.store.agent_host().map(|h| h.state), Some(AgentHostState::Running));
 }
 
 fn listed(cursor: &str) -> DomainEvent {

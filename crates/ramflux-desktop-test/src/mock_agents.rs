@@ -50,6 +50,15 @@ impl MockAgents {
         self.custody_state = state.to_owned();
     }
 
+    /// Sets the state the runtime is in (running, stopped, starting,
+    /// unreachable, ...): a status read answers it until an action changes it.
+    pub fn script_host_state(&mut self, state: AgentHostState) {
+        self.host.state = state;
+        if state == AgentHostState::Running {
+            self.host.prx_version = Some("mock".to_owned());
+        }
+    }
+
     /// Adds a record, as the daemon would list it.
     pub fn insert_record(&mut self, record: AgentRecord) {
         self.records.insert(record.agent_anchor.clone(), record);
@@ -235,6 +244,32 @@ mod tests {
             mock.answer(&unknown).expect("ours").as_slice(),
             [DomainEvent::AgentRosterStateChanged(AgentRosterState::Failed(_))]
         ));
+    }
+
+    #[test]
+    fn a_status_read_answers_each_scripted_host_state() {
+        let mut mock = MockAgents::default();
+        for state in [
+            AgentHostState::Running,
+            AgentHostState::Stopped,
+            AgentHostState::Starting,
+            AgentHostState::Unreachable,
+        ] {
+            mock.script_host_state(state);
+            let effect = Effect::AgentRuntime {
+                action: AgentRuntimeAction::Status,
+                provider: String::new(),
+                model: String::new(),
+                key: None,
+                nonce: 1,
+                confirmed_path: None,
+            };
+            assert!(matches!(
+                mock.answer(&effect).expect("ours").as_slice(),
+                [DomainEvent::AgentHostUpdated(status)] if status.state == state
+                    && status.refusal.is_none()
+            ));
+        }
     }
 
     #[test]

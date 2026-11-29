@@ -99,6 +99,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     lock_scenes(&out)?;
+    host_scenes(&out)?;
     Ok(())
 }
 
@@ -302,6 +303,70 @@ const RECOVERY_CODE: &str = "482915";
 
 /// The lock pages and Settings › App lock (UX-FIX-01 round 3), each named
 /// `lock-NN_<state>_<locale>_<theme>.png`.
+/// Settings › Agents, the PRX runtime panel in each host state: the status
+/// line and the actions the state allows, and no error element on any.
+fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    use ramflux_desktop_core::{AgentHostState, AgentHostStatus};
+    let status = |state: AgentHostState| {
+        DomainEvent::AgentHostUpdated(AgentHostStatus {
+            state,
+            prx_version: (state != AgentHostState::Absent).then(|| "0.4.2".to_owned()),
+            refusal: None,
+            state_dir: None,
+            applied: false,
+            nonce: 0,
+        })
+    };
+    // (name, state, buttons that must be on screen, buttons that must not)
+    let cases: [(&str, AgentHostState, &[&str], &[&str]); 4] = [
+        (
+            "running",
+            AgentHostState::Running,
+            &["agent-runtime-restart", "agent-runtime-stop", "agent-runtime-uninstall"],
+            &[],
+        ),
+        (
+            "stopped",
+            AgentHostState::Stopped,
+            &["agent-runtime-restart", "agent-runtime-uninstall"],
+            &["agent-runtime-stop"],
+        ),
+        (
+            "starting",
+            AgentHostState::Starting,
+            &["agent-runtime-status-check"],
+            &["agent-runtime-stop", "agent-runtime-install"],
+        ),
+        (
+            "unreachable",
+            AgentHostState::Unreachable,
+            &["agent-runtime-restart", "agent-runtime-uninstall"],
+            &["agent-runtime-stop"],
+        ),
+    ];
+    for locale in ["en", "zh-CN"] {
+        for (name, state, shown, hidden) in cases {
+            let mut s = Scene::open(locale, 860.)?;
+            s.inject(vec![status(state)]);
+            let shell = s.shell.clone();
+            s.cx.update(|cx| {
+                shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Agents, cx))
+            });
+            s.advance(100);
+            assert!(s.has("agent-runtime-status"), "{name}: the status line");
+            for id in shown {
+                assert!(s.has(id), "{name}: {id} is offered");
+            }
+            for id in hidden {
+                assert!(!s.has(id), "{name}: {id} is not offered");
+            }
+            assert!(!s.has("agent-runtime-refusal"), "{name}: no error element");
+            s.shot(out, &format!("host-{name}"), locale)?;
+        }
+    }
+    Ok(())
+}
+
 fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let personal = "a-personal";
     let archive = "a-0-archive";

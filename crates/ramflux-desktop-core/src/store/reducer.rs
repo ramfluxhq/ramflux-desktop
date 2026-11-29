@@ -17,8 +17,9 @@ use super::{MAX_AUDIT, Store};
 use crate::event::DomainEvent;
 use crate::ids::{AccountId, ContextId, GrantId, MomentId, NodeId, Timestamp};
 use crate::model::{
-    AgentHostStatus, AgentRecord, AgentRosterState, AppLock, AppLockState, Context, Disappearing,
-    GrantState, Lifecycle, LockState, Moment, MomentKind, NodeHealth, NodeProbe,
+    AgentHostState, AgentHostStatus, AgentRecord, AgentRefusal, AgentRosterState, AppLock,
+    AppLockState, Context, Disappearing, GrantState, Lifecycle, LockState, Moment, MomentKind,
+    NodeHealth, NodeProbe,
 };
 
 impl Store {
@@ -419,7 +420,18 @@ impl Store {
                 // A refused action reports no state of its own: the runtime
                 // stays as it was last seen, with the refusal and the number.
                 let next = match (&self.agent_host, &status.refusal) {
-                    (Some(held), Some(_)) => AgentHostStatus {
+                    (Some(held), Some(refusal)) => AgentHostStatus {
+                        // An installed runtime that did not answer is
+                        // unreachable until a request reaches it again.
+                        state: if held.installed()
+                            && matches!(
+                                refusal,
+                                AgentRefusal::PrxUnavailable | AgentRefusal::PrxSpawn
+                            ) {
+                            AgentHostState::Unreachable
+                        } else {
+                            held.state
+                        },
                         refusal: status.refusal.clone(),
                         applied: false,
                         nonce: status.nonce,

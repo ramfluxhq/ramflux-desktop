@@ -368,6 +368,8 @@ pub fn host_status_of(answer: &Value, action: &str, nonce: u64) -> AgentHostStat
         "stopped" => AgentHostState::Stopped,
         "stale" => AgentHostState::Stale,
         "installing" => AgentHostState::Installing,
+        "starting" => AgentHostState::Starting,
+        "unreachable" => AgentHostState::Unreachable,
         _ => AgentHostState::Unknown,
     };
     let version = answer["prx_version"].as_str().unwrap_or_default();
