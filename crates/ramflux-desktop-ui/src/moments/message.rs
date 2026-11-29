@@ -380,8 +380,22 @@ fn state_text(object: &Object, outbound: bool) -> SharedString {
         TransferState::Complete if outbound => tr("moment.message.media.sent"),
         TransferState::Complete => tr("moment.message.media.downloaded"),
         TransferState::Queued => tr("moment.message.media.not_downloaded"),
+        // The second line of these goes on its own line
+        // ([`may_have_reached`]), never cut off with the row.
+        TransferState::NotDeleted { undecided: true } => tr("object.not_deleted"),
+        TransferState::SendStopped => tr("object.send_aborted"),
         other => i18n::transfer(other),
     }
+}
+
+/// The second line of a send that may have reached the chat (a delete for
+/// everyone nothing decided, or a send the desktop stopped itself).
+fn may_have_reached(object: &Object) -> Option<SharedString> {
+    matches!(
+        object.transfer,
+        TransferState::NotDeleted { undecided: true } | TransferState::SendStopped
+    )
+    .then(|| tr("object.may_have_reached"))
 }
 
 /// The size line under a transfer's bar: "{done} of {total}" while a share
@@ -694,7 +708,11 @@ fn album_grid(
                 &[("reason", &i18n::backend_text(reason))],
             ),
             Some(reason) => i18n::backend_text(reason),
-            None => text,
+            // The album's line wraps, so both lines are read in full.
+            None => match may_have_reached(object) {
+                Some(second) => format!("{text} {second}").into(),
+                None => text,
+            },
         };
         v_flex()
             .gap(space(1.))
@@ -983,7 +1001,12 @@ fn media_file(
     } else {
         i18n::join(&i18n::size(object.size), &state).to_string()
     };
-    let label = i18n::join(&name, &detail).to_string();
+    let second = may_have_reached(object);
+    // The row reads as one element, both lines included.
+    let label = match &second {
+        Some(second) => format!("{} {second}", i18n::join(&name, &detail)),
+        None => i18n::join(&name, &detail).to_string(),
+    };
     let muted = if outbound {
         ramflux_desktop_navigation::palette(cx).outgoing_meta
     } else {
@@ -1041,6 +1064,17 @@ fn media_file(
                     .child(line)
                     .test_support()
             }))
+        })
+        .when_some(second, |col, second| {
+            col.child(
+                div()
+                    .id(SharedString::from(format!("message-media-note-{index}")))
+                    .text_size(text_caption())
+                    .line_height(gpui_kit::relative(CAPTION_LINE))
+                    .text_color(muted)
+                    .child(second)
+                    .test_support(),
+            )
         })
         .when_some(failure, |col, reason| {
             let text = if outbound {

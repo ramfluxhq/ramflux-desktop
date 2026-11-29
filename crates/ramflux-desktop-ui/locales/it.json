@@ -163,6 +163,8 @@
   "object.not_deleted": null,
   "object.not_deleted_undecided": null,
   "object.send_stopped": null,
+  "object.send_aborted": null,
+  "object.may_have_reached": null,
   "grant.risk": null,
   "grant.scope": null,
   "grant.args_hash": null,

@@ -163,6 +163,8 @@
   "object.not_deleted": "未能为所有人删除。",
   "object.not_deleted_undecided": "未能为所有人删除。聊天中的其他人可能已收到。",
   "object.send_stopped": "发送已中止。聊天中的其他人可能已收到。",
+  "object.send_aborted": "发送已中止。",
+  "object.may_have_reached": "聊天中的其他人可能已收到。",
   "grant.risk": "风险",
   "grant.scope": "范围",
   "grant.args_hash": "参数指纹",

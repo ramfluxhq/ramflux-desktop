@@ -163,6 +163,8 @@
   "object.not_deleted": "Not deleted for everyone.",
   "object.not_deleted_undecided": "Not deleted for everyone. It may have reached the chat.",
   "object.send_stopped": "Sending was aborted. It may have reached the chat.",
+  "object.send_aborted": "Sending was aborted.",
+  "object.may_have_reached": "It may have reached the chat.",
   "grant.risk": "Risk",
   "grant.scope": "Scope",
   "grant.args_hash": "Arguments fingerprint",
