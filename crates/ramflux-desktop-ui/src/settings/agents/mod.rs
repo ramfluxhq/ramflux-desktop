@@ -29,7 +29,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Task, Window, div};
-use ramflux_desktop_core::{AgentAccessMode, HostAction, HostStep, Intent, IntentKind, Store};
+use ramflux_desktop_core::{
+    AccountId, AgentAccessMode, AgentHostState, HostAction, HostStep, Intent, IntentKind, Store,
+};
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::tr;
@@ -85,6 +87,13 @@ pub struct AgentsPanel {
     /// A restart went unanswered: the status read sent for it carries this
     /// number, and until it answers the runtime shows as unreachable.
     stalled: Option<u64>,
+    /// A restart the panel stopped following before it answered (its wait
+    /// ran out, or a status read was sent while it ran): its answer still
+    /// adopts the runtime when it arrives, whatever is followed then.
+    late_restart: Option<u64>,
+    /// The account whose store the follow state above belongs to. The panel
+    /// lives on the window and the store on the account: a switch drops it.
+    account: Option<AccountId>,
     /// The new-agent wizard.
     wizard: Option<wizard::Wizard>,
     /// The wizard's typed fields.
@@ -142,6 +151,7 @@ impl AgentsPanel {
                 }
             }),
         ];
+        let account = store.read(cx).active_account().cloned();
         Self {
             store,
             root,
@@ -150,6 +160,8 @@ impl AgentsPanel {
             host_action: None,
             restart_wait: None,
             stalled: None,
+            late_restart: None,
+            account,
             wizard: None,
             wizard_inputs,
             runtime_inputs,
@@ -181,13 +193,51 @@ impl AgentsPanel {
     /// Ends the wait of the wizard's creation once the store holds its
     /// answer, and follows the runtime action the panel submitted.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        self.drop_follow_on_account_change(cx);
         let store = self.store.read(cx).store();
         if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
             sent.observe(store);
         }
         self.follow_host(cx);
+        self.follow_late_restart(cx);
         self.settle_stall(cx);
         self.follow_settings(cx);
+    }
+
+    /// The rendered account changed: the runtime action followed, its wait,
+    /// the stall and a late restart all belong to the account they were
+    /// sent on, so they are dropped. Nothing is then sent on the new
+    /// account for them, and its panel shows its own store.
+    fn drop_follow_on_account_change(&mut self, cx: &mut Context<Self>) {
+        let account = self.store.read(cx).active_account().cloned();
+        if account == self.account {
+            return;
+        }
+        self.account = account;
+        self.host_action = None;
+        self.restart_wait = None;
+        self.stalled = None;
+        self.late_restart = None;
+    }
+
+    /// The answer of a restart no longer followed has arrived: it adopts the
+    /// runtime as the followed answer would have, and a healthy one ends
+    /// the stall its wait left behind. Its number ends the watch either way.
+    fn follow_late_restart(&mut self, cx: &mut Context<Self>) {
+        let Some(nonce) = self.late_restart else { return };
+        let Some(host) = self.state(cx).agent_host().filter(|host| host.nonce == nonce) else {
+            return;
+        };
+        let healthy = healthy(host, nonce);
+        let adopt = host.adoption_for(nonce).map(std::path::Path::to_path_buf);
+        self.late_restart = None;
+        if healthy {
+            self.stalled = None;
+        }
+        if let Some(state_dir) = adopt {
+            self.adopt_with(state_dir, cx);
+        }
+        cx.notify();
     }
 
     /// Gives the next runtime action its number.
@@ -213,12 +263,7 @@ impl AgentsPanel {
     /// the panel shows what it found. Anything else stays unreachable.
     fn settle_stall(&mut self, cx: &mut Context<Self>) {
         let Some(nonce) = self.stalled else { return };
-        let healthy = self.state(cx).agent_host().is_some_and(|host| {
-            host.nonce == nonce
-                && host.refusal.is_none()
-                && host.state != ramflux_desktop_core::AgentHostState::Starting
-        });
-        if healthy {
+        if self.state(cx).agent_host().is_some_and(|host| healthy(host, nonce)) {
             self.stalled = None;
         }
     }
@@ -301,6 +346,12 @@ impl AgentsPanel {
             Part::Unavailable => self.render_unavailable(cx),
         }
     }
+}
+
+/// Whether `host` is the answer to `nonce` and the runtime answered it: not
+/// refused, not still starting.
+fn healthy(host: &ramflux_desktop_core::AgentHostStatus, nonce: u64) -> bool {
+    host.nonce == nonce && host.refusal.is_none() && host.state != AgentHostState::Starting
 }
 
 fn item(panel: &Entity<AgentsPanel>, part: Part) -> SettingItem {

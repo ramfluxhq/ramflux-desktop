@@ -217,6 +217,12 @@ impl DaemonLauncher {
         &self.state
     }
 
+    /// The PRX state directory the next start of the owned daemon adopts,
+    /// once an install or a restart of the runtime has named one.
+    pub fn runtime_state_dir(&self) -> Option<&std::path::Path> {
+        self.runtime_state_dir.as_deref()
+    }
+
     /// Whether a daemon started by the desktop is running (or stopping).
     pub fn owns_daemon(&self) -> bool {
         self.process.is_some()

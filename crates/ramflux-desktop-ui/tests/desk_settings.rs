@@ -285,7 +285,7 @@ fn the_runtime_panel_offers_each_state_its_actions(cx: &mut TestAppContext) {
     const UNINSTALL: &str = "agent-runtime-uninstall";
     // (state, [(button, offered and enabled)], the create button's reason shows)
     type Case<'a> = (AgentHostState, [(&'a str, Option<bool>); 4], bool);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             AgentHostState::Running,
             [
@@ -307,9 +307,16 @@ fn the_runtime_panel_offers_each_state_its_actions(cx: &mut TestAppContext) {
             true,
         ),
         // A runtime that reports "starting" offers the status read, enabled,
-        // and nothing else.
+        // and nothing else. The create button's reason is not repeated: the
+        // status line already says the runtime is starting.
         (
             AgentHostState::Starting,
+            [(CHECK, Some(true)), (RESTART, None), (STOP, None), (UNINSTALL, None)],
+            false,
+        ),
+        // No runtime yet: the install form is the next step, not creating.
+        (
+            AgentHostState::Absent,
             [(CHECK, Some(true)), (RESTART, None), (STOP, None), (UNINSTALL, None)],
             true,
         ),
@@ -407,4 +414,180 @@ fn an_unanswered_restart_leaves_starting_on_its_own(cx: &mut TestAppContext) {
         assert_eq!(exists(cx, handle, "agent-runtime-unreachable"), unreachable, "{answer:?}");
         assert_eq!(offered(cx, handle, "agent-runtime-restart"), Some(true), "{answer:?}");
     }
+}
+
+/// Changes the active account's mock runtime.
+fn script_agents(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+    f: impl FnOnce(&mut ramflux_desktop_test::mock_agents::MockAgents),
+) {
+    let store = store_handle(cx, shell);
+    cx.update(|cx| {
+        store.update(cx, |h, _| f(h.mock_mut().expect("a mock source").ceremony_mut().agents_mut()))
+    });
+}
+
+/// Lets the restart the mock runtime held answer now, late: it restarted.
+fn answer_held_restart(cx: &mut TestAppContext, shell: &Entity<Shell>) {
+    let store = store_handle(cx, shell);
+    let event = cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut().expect("a mock source").ceremony_mut().agents_mut().answer_held_restart()
+        })
+    });
+    feed_host(cx, shell, event.expect("test: a restart was held"));
+}
+
+/// The state directory the owned daemon was told to adopt, if any.
+fn adopted(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Option<std::path::PathBuf> {
+    cx.update(|cx| {
+        shell.read(cx).launcher().read(cx).runtime_state_dir().map(std::path::Path::to_path_buf)
+    })
+}
+
+/// A running runtime whose restart hangs; a status read answers running.
+fn hanging_restart(cx: &mut TestAppContext, shell: &Entity<Shell>) {
+    feed_host(cx, shell, host_status(AgentHostState::Running, None, 0));
+    script_agents(cx, shell, |agents| {
+        agents.script_restart_unanswered(true);
+        agents.script_host_state(AgentHostState::Running);
+    });
+}
+
+/// Lets the restart's wait run out and the status read sent for it answer.
+fn outwait_restart(cx: &mut TestAppContext) {
+    use ramflux_desktop_ui::settings::agents::RESTART_WAIT;
+    cx.executor().advance_clock(RESTART_WAIT + std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    advance(cx, 1000);
+}
+
+#[gpui_kit::test]
+fn a_restart_that_answers_after_its_wait_still_adopts_the_runtime(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    // The status read answered running; nothing was adopted yet.
+    assert!(!exists(cx, handle, "agent-runtime-unreachable"));
+    assert_eq!(adopted(cx, &shell), None, "a status read adopts nothing");
+    // The restart finishes late, applied and running: the owned daemon
+    // restarts with the runtime's state directory.
+    answer_held_restart(cx, &shell);
+    assert_eq!(
+        adopted(cx, &shell).as_deref(),
+        Some(std::path::Path::new("/mock/prx")),
+        "the late restart answer adopts the runtime"
+    );
+    assert_eq!(offered(cx, handle, "agent-runtime-restart"), Some(true));
+}
+
+#[gpui_kit::test]
+fn a_status_read_during_a_restart_keeps_the_restart_adoptable(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    assert_eq!(offered(cx, handle, "agent-runtime-restart"), None, "starting");
+    // The owner checks the status while the restart runs.
+    click(cx, handle, "agent-runtime-status-check");
+    advance(cx, 1000);
+    assert_eq!(offered(cx, handle, "agent-runtime-restart"), Some(true), "the read answered");
+    assert_eq!(adopted(cx, &shell), None);
+    // The restart's wait is gone with it: nothing turns unreachable later.
+    outwait_restart(cx);
+    assert!(!exists(cx, handle, "agent-runtime-unreachable"));
+    // The restart's own answer arrives and adopts the runtime.
+    answer_held_restart(cx, &shell);
+    assert_eq!(adopted(cx, &shell).as_deref(), Some(std::path::Path::new("/mock/prx")));
+}
+
+#[gpui_kit::test]
+fn a_refused_status_read_after_the_wait_leaves_the_runtime_unreachable(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    hanging_restart(cx, &shell);
+    script_agents(cx, &shell, |agents| {
+        agents.script_status_refusal(Some(AgentRefusal::PrxUnavailable));
+    });
+    click(cx, handle, "agent-runtime-restart");
+    outwait_restart(cx);
+    // The read was refused: one warning, and the ways out stay enabled.
+    assert!(exists(cx, handle, "agent-runtime-unreachable"));
+    assert!(!exists(cx, handle, "agent-runtime-refusal"), "the failure is shown once");
+    assert_eq!(offered(cx, handle, "agent-runtime-status-check"), Some(true));
+    assert_eq!(offered(cx, handle, "agent-runtime-restart"), Some(true));
+    assert_eq!(offered(cx, handle, "agent-runtime-stop"), None);
+    // The restart then answers healthy: the warning goes and it adopts.
+    answer_held_restart(cx, &shell);
+    assert!(!exists(cx, handle, "agent-runtime-unreachable"));
+    assert_eq!(adopted(cx, &shell).as_deref(), Some(std::path::Path::new("/mock/prx")));
+}
+
+#[gpui_kit::test]
+fn stop_and_uninstall_run_only_after_the_owner_confirms(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    script_agents(cx, &shell, |agents| agents.script_host_state(AgentHostState::Running));
+    feed_host(cx, &shell, host_status(AgentHostState::Running, None, 0));
+    let held = |cx: &mut TestAppContext| {
+        with_store(cx, &shell, |store| store.agent_host().map(|host| host.state))
+    };
+    for button in ["agent-runtime-stop", "agent-runtime-uninstall"] {
+        click(cx, handle, button);
+        assert!(strip_open(cx, &shell), "{button} asks for a confirmation");
+        advance(cx, 1000);
+        assert_eq!(held(cx), Some(AgentHostState::Running), "{button}: nothing ran yet");
+        click(cx, handle, "confirm-cancel");
+        advance(cx, 1000);
+        assert!(!strip_open(cx, &shell));
+        assert_eq!(held(cx), Some(AgentHostState::Running), "{button}: declined, nothing ran");
+    }
+    // Confirmed, the stop runs.
+    click(cx, handle, "agent-runtime-stop");
+    tap_confirm(cx, handle);
+    advance(cx, 1000);
+    assert_eq!(held(cx), Some(AgentHostState::Stopped), "the confirmed stop ran");
+}
+
+#[gpui_kit::test]
+fn an_account_switch_drops_the_restart_the_panel_follows(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let store = store_handle(cx, &shell);
+    let other = cx.update(|cx| {
+        let handle = store.read(cx);
+        let active = handle.active_account().cloned();
+        handle.accounts().find(|id| Some(*id) != active.as_ref()).cloned()
+    });
+    let other = other.expect("test: the scenario has a second account");
+    hanging_restart(cx, &shell);
+    click(cx, handle, "agent-runtime-restart");
+    let starting = ramflux_desktop_ui::i18n::tr("agents.runtime.starting");
+    assert!(has_label(cx, handle, &starting), "the restart runs on the first account");
+    cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(&other, cx)));
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    assert!(!has_label(cx, handle, &starting), "the other account shows its own runtime");
+    // The wait would have run out here: no status read goes out on the other
+    // account, and it shows no unreachable runtime it never had.
+    outwait_restart(cx);
+    assert!(!exists(cx, handle, "agent-runtime-unreachable"));
+    assert_eq!(
+        with_store(cx, &shell, |store| store.agent_host().cloned()),
+        None,
+        "nothing was sent on the other account"
+    );
 }

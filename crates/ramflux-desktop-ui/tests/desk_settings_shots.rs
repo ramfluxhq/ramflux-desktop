@@ -230,6 +230,28 @@ impl Scene {
         })
     }
 
+    /// The owner restarts a runtime that hangs: the restart is never
+    /// answered, the panel's wait runs out, and the status read it sends is
+    /// refused as well.
+    fn restart_unanswered(&mut self) {
+        use ramflux_desktop_core::{AgentHostState, AgentRefusal};
+        let store = self.cx.update(|cx| self.shell.read(cx).store().clone());
+        self.cx.update(|cx| {
+            store.update(cx, |h, _| {
+                let agents = h.mock_mut().expect("a mock source").ceremony_mut().agents_mut();
+                agents.script_host_state(AgentHostState::Running);
+                agents.script_restart_unanswered(true);
+                agents.script_status_refusal(Some(AgentRefusal::PrxUnavailable));
+            })
+        });
+        self.click("agent-runtime-restart");
+        assert!(self.has("agent-runtime-status-check"), "starting offers the status read");
+        let wait = ramflux_desktop_ui::settings::agents::RESTART_WAIT;
+        self.cx.advance_clock(wait + std::time::Duration::from_secs(1));
+        self.cx.run_until_parked();
+        self.advance(1000);
+    }
+
     fn has(&mut self, id: &str) -> bool {
         let id = id.to_owned();
         self.window(move |window, _| window.try_find(id).is_some())
@@ -309,10 +331,23 @@ fn app_lock_reason(
 /// The account code the mock daemon checks on a recovery.
 const RECOVERY_CODE: &str = "482915";
 
+/// What a runtime scene does after its events are fed.
+#[derive(Clone, Copy)]
+enum Act<'a> {
+    /// Nothing: the fed state is shown.
+    Show,
+    /// Clicks a button.
+    Click(&'a str),
+    /// The owner restarts, the runtime never answers, and the status read
+    /// sent after the wait is refused too.
+    RestartUnanswered,
+}
+
 /// Settings › Agents, the PRX runtime panel as the owner meets it: each host
-/// state, an unreachable runtime with its refusal, the Stop and Uninstall
-/// confirmations, a roster with an agent, and a narrow window. Each is named
-/// `host-<state>_<locale>_<theme>.png`.
+/// state, no runtime installed, an unreachable runtime with its refusal, a
+/// restart unanswered past its wait, the Stop and Uninstall confirmations, a
+/// roster with an agent (its avatar and AI marker), and a narrow window.
+/// Each is named `host-<state>_<locale>_<theme>.png`.
 fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
     use ramflux_desktop_core::{
         AgentAccess, AgentHostState, AgentHostStatus, AgentLifecycle, AgentPersona, AgentRecord,
@@ -346,17 +381,31 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         }],
         journal_cursor: "cursor-1".into(),
     };
-    // (name, width, events fed first, a button to click, ids that must be on screen)
-    type Case<'a> = (&'a str, f32, Vec<DomainEvent>, Option<&'a str>, &'a [&'a str]);
+    // (name, width, events fed first, what the owner does, ids that must be on screen)
+    type Case<'a> = (&'a str, f32, Vec<DomainEvent>, Act<'a>, &'a [&'a str]);
     let cases: Vec<Case> = vec![
-        ("running", 1024., vec![status(AgentHostState::Running, None, 0)], None, &[]),
-        ("stopped", 1024., vec![status(AgentHostState::Stopped, None, 0)], None, &[]),
+        ("running", 1024., vec![status(AgentHostState::Running, None, 0)], Act::Show, &[]),
+        ("stopped", 1024., vec![status(AgentHostState::Stopped, None, 0)], Act::Show, &[]),
+        (
+            "absent",
+            1024.,
+            vec![status(AgentHostState::Absent, None, 0)],
+            Act::Show,
+            &["agent-runtime-install", "agent-create-runtime-first"],
+        ),
         (
             "starting",
             1024.,
             vec![status(AgentHostState::Starting, None, 0)],
-            None,
+            Act::Show,
             &["agent-runtime-status-check"],
+        ),
+        (
+            "restart-timeout",
+            1024.,
+            vec![status(AgentHostState::Running, None, 0)],
+            Act::RestartUnanswered,
+            &["agent-runtime-unreachable", "agent-runtime-restart"],
         ),
         (
             "unreachable",
@@ -365,7 +414,7 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
                 status(AgentHostState::Running, None, 0),
                 status(AgentHostState::Running, Some(AgentRefusal::PrxUnavailable), 1),
             ],
-            None,
+            Act::Show,
             &["agent-runtime-unreachable"],
         ),
         (
@@ -375,29 +424,33 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
                 status(AgentHostState::Running, None, 0),
                 status(AgentHostState::Running, Some(AgentRefusal::PrxSpawn), 1),
             ],
-            None,
+            Act::Show,
             &["agent-runtime-unreachable"],
         ),
         (
             "confirm-uninstall",
             1024.,
             vec![status(AgentHostState::Running, None, 0)],
-            Some("agent-runtime-uninstall"),
+            Act::Click("agent-runtime-uninstall"),
             &["confirm-accept"],
         ),
         (
             "confirm-stop",
             1024.,
             vec![status(AgentHostState::Running, None, 0)],
-            Some("agent-runtime-stop"),
+            Act::Click("agent-runtime-stop"),
             &["confirm-accept"],
         ),
         (
             "roster",
             1024.,
             vec![status(AgentHostState::Running, None, 0), roster()],
-            None,
-            &["agent-row-agent-research"],
+            Act::Show,
+            &[
+                "agent-row-agent-research",
+                "agent-avatar-agent-research",
+                "agent-ai-marker-agent-research",
+            ],
         ),
         (
             "narrow",
@@ -406,12 +459,12 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
                 status(AgentHostState::Running, None, 0),
                 status(AgentHostState::Running, Some(AgentRefusal::PrxUnavailable), 1),
             ],
-            None,
+            Act::Show,
             &["agent-runtime-unreachable"],
         ),
     ];
     for locale in ["en", "zh-CN"] {
-        for (name, width, events, click, shown) in &cases {
+        for (name, width, events, act, shown) in &cases {
             let mut s = Scene::open_wide(locale, *width, 860.)?;
             s.inject(events.clone());
             let shell = s.shell.clone();
@@ -423,8 +476,10 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
                 s.has("agent-runtime-status") || s.has("agent-runtime-unreachable"),
                 "{name}: the status line"
             );
-            if let Some(id) = click {
-                s.click(id);
+            match *act {
+                Act::Show => {}
+                Act::Click(id) => s.click(id),
+                Act::RestartUnanswered => s.restart_unanswered(),
             }
             for id in *shown {
                 assert!(s.has(id), "{name}: {id} is on screen");

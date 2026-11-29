@@ -25,6 +25,12 @@ pub struct MockAgents {
     host: AgentHostStatus,
     /// A restart gets no answer (a runtime that hangs).
     restart_unanswered: bool,
+    /// The number of the last restart left unanswered, until a test lets
+    /// its answer arrive late.
+    held_restart: Option<u64>,
+    /// A status read is refused with this code (a runtime that does not
+    /// answer the read either).
+    status_refusal: Option<AgentRefusal>,
 }
 
 impl Default for MockAgents {
@@ -34,6 +40,8 @@ impl Default for MockAgents {
             custody_state: "authorization_pending".to_owned(),
             next_request: 1,
             restart_unanswered: false,
+            held_restart: None,
+            status_refusal: None,
             host: AgentHostStatus {
                 state: AgentHostState::Absent,
                 prx_version: None,
@@ -68,6 +76,19 @@ impl MockAgents {
         self.restart_unanswered = unanswered;
     }
 
+    /// Whether a status read is refused, and with which code. The refusal
+    /// carries the read's number, as the bridge reports a failed action.
+    pub fn script_status_refusal(&mut self, refusal: Option<AgentRefusal>) {
+        self.status_refusal = refusal;
+    }
+
+    /// The answer of the last restart left unanswered, as it would arrive
+    /// late: the runtime restarted and runs. `None` when no restart is held.
+    pub fn answer_held_restart(&mut self) -> Option<DomainEvent> {
+        let nonce = self.held_restart.take()?;
+        Some(self.runtime(AgentRuntimeAction::Restart, nonce))
+    }
+
     /// Adds a record, as the daemon would list it.
     pub fn insert_record(&mut self, record: AgentRecord) {
         self.records.insert(record.agent_anchor.clone(), record);
@@ -77,7 +98,16 @@ impl MockAgents {
     pub fn answer(&mut self, effect: &Effect) -> Option<Vec<DomainEvent>> {
         if let Effect::AgentRuntime { action, nonce, .. } = effect {
             if self.restart_unanswered && *action == AgentRuntimeAction::Restart {
+                self.held_restart = Some(*nonce);
                 return Some(Vec::new());
+            }
+            if let (AgentRuntimeAction::Status, Some(refusal)) = (action, &self.status_refusal) {
+                return Some(vec![DomainEvent::AgentHostUpdated(AgentHostStatus {
+                    refusal: Some(refusal.clone()),
+                    applied: false,
+                    nonce: *nonce,
+                    ..self.host.clone()
+                })]);
             }
             return Some(vec![self.runtime(*action, *nonce)]);
         }
@@ -301,6 +331,36 @@ mod tests {
         assert!(matches!(
             mock.answer(&effect(AgentRuntimeAction::Status)).expect("ours").as_slice(),
             [DomainEvent::AgentHostUpdated(status)] if status.nonce == 3
+        ));
+        // The held restart answers late, once: running, applied, its own number.
+        assert!(matches!(
+            mock.answer_held_restart(),
+            Some(DomainEvent::AgentHostUpdated(status)) if status.nonce == 3
+                && status.applied
+                && status.state == AgentHostState::Running
+                && status.state_dir.is_some()
+        ));
+        assert_eq!(mock.answer_held_restart(), None);
+    }
+
+    #[test]
+    fn a_scripted_refusal_answers_the_status_read_under_its_number() {
+        let mut mock = MockAgents::default();
+        mock.script_host_state(AgentHostState::Running);
+        mock.script_status_refusal(Some(AgentRefusal::PrxUnavailable));
+        let effect = Effect::AgentRuntime {
+            action: AgentRuntimeAction::Status,
+            provider: String::new(),
+            model: String::new(),
+            key: None,
+            nonce: 7,
+            confirmed_path: None,
+        };
+        assert!(matches!(
+            mock.answer(&effect).expect("ours").as_slice(),
+            [DomainEvent::AgentHostUpdated(status)] if status.nonce == 7
+                && status.refusal == Some(AgentRefusal::PrxUnavailable)
+                && !status.applied
         ));
     }
 

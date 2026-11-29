@@ -173,12 +173,12 @@ impl AgentsPanel {
 
     /// A restart the panel submitted got no answer within [`RESTART_WAIT`]:
     /// the wait ends, the status is read once, and the runtime shows as
-    /// unreachable until that read answers healthy.
+    /// unreachable until that read answers healthy. The restart's own answer
+    /// still adopts the runtime when it comes (see `late_restart`).
     fn restart_timed_out(&mut self, nonce: u64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.host_action.is_some_and(|action| action.starting() && action.nonce() == nonce) {
             return;
         }
-        self.host_action = None;
         if let Some(wait) = self.restart_wait.take() {
             wait.detach();
         }
@@ -363,6 +363,8 @@ impl AgentsPanel {
         let key = SecretInput::new(self.runtime_inputs.key.read(cx).value().trim().to_owned());
         self.runtime_inputs.key.update(cx, |input, cx| input.set_value("", window, cx));
         let nonce = self.next_host_nonce();
+        // A new install supersedes a restart still owed an answer.
+        self.late_restart = None;
         let kind = IntentKind::AgentRuntime {
             action: AgentRuntimeAction::Install,
             provider,
@@ -391,9 +393,18 @@ impl AgentsPanel {
             nonce,
             confirmed_path: None,
         };
+        let restart = action == AgentRuntimeAction::Restart;
+        if restart {
+            // A new restart supersedes one still owed an answer.
+            self.late_restart = None;
+        } else if let Some(running) = self.host_action.filter(|action| action.starting()) {
+            // A status read sent while a restart runs stops following the
+            // restart, but its answer still adopts the runtime.
+            self.late_restart = Some(running.nonce());
+        }
         self.stalled = None;
         self.restart_wait = None;
-        self.arm_host_action(nonce, false, action == AgentRuntimeAction::Restart);
+        self.arm_host_action(nonce, false, restart);
         self.submit_host(kind, window, cx);
         if self.starting() {
             self.start_restart_wait(nonce, window, cx);
