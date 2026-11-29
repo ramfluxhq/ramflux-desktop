@@ -660,6 +660,7 @@ mod tests {
             reason_code: Some("prx_spawn".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         for action in ["install", "restart", "stop", "uninstall"] {
             let refused = host_refusal(&error, action, 9);
