@@ -1239,12 +1239,18 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             object_id: ObjectId::new("o-1"),
             action: ObjectAction::Save { path: "/tmp/o".into() },
         },
-        UiEventKind::ObjectActionPressed { object_id: ObjectId::new("o-1"), action: ObjectAction::Pause },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Pause,
+        },
         UiEventKind::ObjectActionPressed {
             object_id: ObjectId::new("o-1"),
             action: ObjectAction::Resume,
         },
-        UiEventKind::ObjectActionPressed { object_id: ObjectId::new("o-1"), action: ObjectAction::Open },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Open,
+        },
         UiEventKind::GovernanceRequested {
             op: GovernanceOp::Kick { participant_id: ParticipantId::new("p-2") },
         },
