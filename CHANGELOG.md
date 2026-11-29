@@ -59,6 +59,8 @@ Versioning.
 
 ### Fixed
 
+- Card sessions released just before an account's source closes are always disposed. When the first event after the close could not be delivered, the account's scope stopped before reading the disposes the source had sent last, so the daemon kept those sessions; the scope now reads its remaining commands until the bridge detaches it and still sends every dispose among them.
+- Linux test suite: the PRX path tests build their folders under a base the trust rule accepts (on Linux `/tmp` is open to everyone, so the rule rightly refused everything below it; the rule itself is unchanged), the demo rehearsal scrolls a control into full view before clicking its centre (on Linux the window's title bar and border pushed the node card's "Trust" button below the window's edge), and the Linux test job builds the UI library tests before the bus alignment checker, whose per-command limit is for running a test, not for a cold build.
 - The account list is read in core's shape: `accounts` holds one row
   `{id, display_name, locked}` per account, and an account is open only when
   its row says `locked: false`. The desktop read the rows as plain ids, so it
