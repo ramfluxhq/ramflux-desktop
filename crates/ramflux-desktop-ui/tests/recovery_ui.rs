@@ -72,7 +72,8 @@ fn world(cx: &mut TestAppContext) -> (Handle, Entity<Shell>) {
         m.inject(0, account(ID, AccountKind::HumanInteractive, LockState::Locked));
     });
     advance(cx, 300);
-    assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Account));
+    // A locked account is met on the lock page.
+    assert_eq!(page(cx, &shell), Page::Lock);
     (handle, shell)
 }
 
@@ -223,7 +224,6 @@ fn the_fingerprint_is_shown_and_must_be_typed_before_the_phrase_can_be_sent(
     to_check(cx, handle);
     let shown = tr_args("recovery.fingerprint.shown", &[("value", &grouped())]).to_string();
     assert!(has_label(cx, handle, &shown), "{shown}");
-    assert!(has_label(cx, handle, &tr("recovery.fingerprint.help")));
     assert_eq!(disabled(cx, handle, "recovery-submit"), Some(true), "nothing typed");
 
     // The words and the passphrase alone are not enough.

@@ -36,7 +36,7 @@ use ramflux_desktop_core::{
     ContactAction, ContactLink, IdentityState, Moment, MomentKind, Participant, ParticipantId,
     RootSource, Scope, Store, UiEventKind, selectors,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use crate::bubble::EventSink;
@@ -114,7 +114,10 @@ pub fn action_label(action: ContactAction) -> SharedString {
     })
 }
 
-/// A request row with Accept and Reject.
+/// A request card in the Contacts page: who asks with the short id line,
+/// then Block (quiet), Decline, Reply (while the backend has no reply) and
+/// Accept, the primary action, rightmost. Block stops them for good and
+/// goes through the confirmation.
 pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement {
     let (row_id, from, accept, reject): (_, &Participant, AnyElement, AnyElement) = match request {
         Request::Moment(moment, from) => {
@@ -125,12 +128,12 @@ pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement 
             (
                 domain_id("contacts-request", &moment.id),
                 from,
-                answer_button("accept", true)
+                answer_button("accept", true, &from.display, cx)
                     .on_click(move |_, window, cx| {
                         scoped.emit(UiEventKind::ContactAnswered { accept: true }, window, cx);
                     })
                     .into_any_element(),
-                answer_button("reject", false)
+                answer_button("reject", false, &from.display, cx)
                     .on_click(move |_, window, cx| {
                         reject.emit(UiEventKind::ContactAnswered { accept: false }, window, cx);
                     })
@@ -140,38 +143,210 @@ pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement 
         Request::Link(from) => (
             domain_id("contacts-incoming", &from.id),
             from,
-            answer_button("accept", true)
+            answer_button("accept", true, &from.display, cx)
                 .on_click(action_handler(sink, &from.id, ContactAction::Accept))
                 .into_any_element(),
-            answer_button("reject", false)
+            answer_button("reject", false, &from.display, cx)
                 .on_click(action_handler(sink, &from.id, ContactAction::Reject))
                 .into_any_element(),
         ),
     };
+    let name = ramflux_desktop_navigation::row::list_text(&from.display);
+    let block = Button::new("block")
+        .small()
+        .design_quiet(cx)
+        .design_label(tr("dock.contacts.request.block"))
+        .accessibility_label(tr_args("dock.contacts.request.block_for", &[("name", &name)]))
+        .on_click(action_handler(sink, &from.id, ContactAction::Block));
+    request_card(
+        row_id,
+        RequestCard {
+            name,
+            id: from.id.as_str(),
+            participant: Some(from),
+            lines: Vec::new(),
+            actions: vec![block.into_any_element(), reject, reply_button(cx), accept],
+        },
+        cx,
+    )
+}
+
+/// What a request card shows: who asks, their id, extra lines (the note,
+/// the held messages) and the answers in order.
+pub struct RequestCard<'a> {
+    /// Who asks, as listed.
+    pub name: SharedString,
+    /// Their id, shown only as the short id line.
+    pub id: &'a str,
+    /// The participant record, when the store has one (kind, name warning).
+    pub participant: Option<&'a Participant>,
+    /// Lines under the id (note, held messages), already built.
+    pub lines: Vec<AnyElement>,
+    /// The answers, left to right; the primary one last.
+    pub actions: Vec<AnyElement>,
+}
+
+/// A request card: avatar, name, short id line, the extra lines and the
+/// answers on the row's end.
+pub fn request_card(row_id: gpui_kit::ElementId, card: RequestCard<'_>, cx: &App) -> AnyElement {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let RequestCard { name, id, participant, lines, actions } = card;
+    let marks = participant.map(|p| status_marks("request", p, cx)).unwrap_or_default();
     h_flex()
         .id(row_id)
         .test_support()
-        .gap(space(2.))
-        .px(space(3.))
-        .py(space(1.))
-        .child(Icon::new(IconName::CircleUser).small().text_color(cx.theme().warning))
-        .child(div().flex_1().min_w_0().text_size(text_secondary()).child(from.display.clone()))
-        .child(accept)
-        .child(reject)
+        .gap(space(4.))
+        .p(rem(20.0))
+        .rounded(rem(palette.radius_card))
+        .bg(palette.nav)
+        .child(avatar(
+            ramflux_desktop_navigation::row::initial(&name),
+            ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().text_size(rem(palette.size_body)).child(name))
+                .child(short_id_line("request-short-id", id, cx))
+                .when(!marks.is_empty(), |col| {
+                    col.child(h_flex().flex_wrap().gap_x(space(2.)).children(marks))
+                })
+                .children(lines),
+        )
+        .child(h_flex().flex_none().gap(space(2.)).children(actions))
         .into_any_element()
 }
 
-fn answer_button(id: &'static str, accept: bool) -> Button {
-    let button = Button::new(id).xsmall().label(tr(if accept {
-        "moment.contact.accept"
-    } else {
-        "moment.contact.reject"
-    }));
-    if accept { button.primary() } else { button.outline() }
+/// Reply on a request: shown as on the phones, disabled with the reason
+/// while the backend cannot reply without accepting.
+pub fn reply_button(cx: &App) -> AnyElement {
+    crate::gate::gated(
+        Button::new("reply")
+            .small()
+            .design_secondary(cx)
+            .design_label(tr("sections.strangers.reply")),
+        Some(crate::workspace::sections::directory::unavailable(
+            ramflux_desktop_sdk::business::ContractGap::StrangerActions,
+        )),
+        cx,
+    )
+    .into_any_element()
 }
 
-/// The actions menu of an accepted contact: Block and Remove.
-fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + use<> {
+fn answer_button(id: &'static str, accept: bool, name: &str, cx: &App) -> Button {
+    let (label, spoken) = if accept {
+        ("dock.contacts.request.accept", "dock.contacts.request.accept_for")
+    } else {
+        ("dock.contacts.request.decline", "dock.contacts.request.decline_for")
+    };
+    let button = Button::new(id)
+        .small()
+        .design_label(tr(label))
+        .accessibility_label(tr_args(spoken, &[("name", name)]));
+    if accept { button.design_primary(cx) } else { button.design_secondary(cx) }
+}
+
+/// The design's avatar of a directory row: a circle for a person, a
+/// rounded square for an agent.
+pub fn avatar(
+    initial: SharedString,
+    kind: ramflux_desktop_navigation::generated::catalog::AvatarKind,
+    cx: &App,
+) -> gpui_kit::Div {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let agent = matches!(kind, ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent);
+    div()
+        .flex_none()
+        .size(rem(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(if agent { rem(10.0) } else { rem(palette.radius_full) })
+        .bg(if agent { palette.agent_av } else { palette.avatar_person })
+        .text_color(if agent { palette.on_agent_av } else { palette.on_avatar_person })
+        .font_semibold()
+        .child(initial)
+}
+
+/// The short id line under a name: monospace, secondary colour, in the
+/// account picker's `xxxx xxxx` format. Never the full id, no copy.
+pub fn short_id_line(id: &'static str, principal: &str, cx: &App) -> AnyElement {
+    let short = SharedString::from(crate::ids::short_id(principal));
+    div()
+        .id(id)
+        .aria_label(short.clone())
+        .test_support()
+        .text_size(text_caption())
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_color(cx.theme().muted_foreground)
+        .text_ltr()
+        .child(short)
+        .into_any_element()
+}
+
+/// The quiet marks of a party on the Contacts page, each only when it
+/// says something: a name that could pass for another's (a short word; the
+/// short id line tells the two apart), the kind as far as it is proven, and
+/// the identity state when it is verified or changed. No status when the
+/// identity was pinned automatically.
+pub fn status_marks(prefix: &str, party: &Participant, cx: &App) -> Vec<AnyElement> {
+    let mut marks = Vec::new();
+    let warnings = &party.name_warnings;
+    if warnings.any() {
+        let word = tr(if warnings.confusable_with.is_none() {
+            "identity.name.author_mixed"
+        } else {
+            "identity.name.author_similar"
+        });
+        marks.push(
+            h_flex()
+                .id(SharedString::from(format!("{prefix}-name-warning")))
+                .aria_label(word.clone())
+                .test_support()
+                .gap(space(1.))
+                .text_size(text_caption())
+                .text_color(crate::tone::text(cx.theme().warning, cx))
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child(word)
+                .into_any_element(),
+        );
+    }
+    if let Some(mark) =
+        identity::kind_mark(SharedString::from(format!("{prefix}-kind")), party.kind_claim, cx)
+    {
+        marks.push(mark);
+    }
+    // No badge for an identity first seen on this device.
+    if party.identity != IdentityState::Tofu {
+        let label = i18n::identity_state(party.identity);
+        let color = match party.identity {
+            IdentityState::Verified => cx.theme().success,
+            _ => crate::tone::text(cx.theme().warning, cx),
+        };
+        marks.push(
+            div()
+                .id(SharedString::from(format!("{prefix}-identity")))
+                .role(gpui_kit::Role::Status)
+                .aria_label(label.clone())
+                .test_support()
+                .text_size(text_caption())
+                .text_color(color)
+                .child(label)
+                .into_any_element(),
+        );
+    }
+    marks
+}
+
+fn rem(px: f32) -> gpui_kit::Rems {
+    gpui_kit::rems(px / 15.0)
+}
+
+/// The actions menu of an accepted contact: Block and Remove (both through
+/// the confirmation).
+pub fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + use<> {
     let menu_sink = sink.clone();
     let id = contact.id.clone();
     Button::new("contact-actions")
@@ -181,8 +356,26 @@ fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + u
         .accessibility_label(tr_args("dock.contacts.actions_for", &[("name", &contact.display)]))
         .dropdown_menu(move |menu, _, _| {
             let item = |action: ContactAction| {
-                PopupMenuItem::new(action_label(action))
-                    .on_click(action_handler(&menu_sink, &id, action))
+                let handler = action_handler(&menu_sink, &id, action);
+                match action {
+                    // The entry point of a destructive action reads as one
+                    // (D-7): Remove in the danger colour, under the separator.
+                    ContactAction::Remove => {
+                        let label = tr("dock.contacts.remove_contact");
+                        PopupMenuItem::element(move |_, cx| {
+                            div()
+                                .id("contact-remove-item")
+                                // The kit gives a custom item no name of its
+                                // own: the label is carried here.
+                                .test_support()
+                                .aria_label(label.clone())
+                                .text_color(cx.theme().danger)
+                                .child(label.clone())
+                        })
+                        .on_click(handler)
+                    }
+                    other => PopupMenuItem::new(action_label(other)).on_click(handler),
+                }
             };
             menu.item(item(ContactAction::Block)).separator().item(item(ContactAction::Remove))
         })

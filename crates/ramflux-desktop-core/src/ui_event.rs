@@ -523,6 +523,9 @@ pub enum UiEventKind {
     ConfirmNodePressed {
         /// Node.
         node_id: NodeId,
+        /// The operator key typed under "Technical details", when one was.
+        #[serde(default)]
+        operator_key: Option<String>,
     },
     /// A settings action on a node.
     NodeActionPressed {
@@ -530,11 +533,6 @@ pub enum UiEventKind {
         node_id: NodeId,
         /// Action.
         action: NodeAction,
-    },
-    /// Lock pressed for an account.
-    LockPressed {
-        /// Account.
-        account_id: AccountId,
     },
     /// The app lock switch or timeout was changed for an account.
     AppLockConfigureRequested {
@@ -544,6 +542,11 @@ pub enum UiEventKind {
         enabled: bool,
         /// Timeout in milliseconds.
         timeout_ms: u64,
+    },
+    /// "Lock now" pressed in the app lock section.
+    AppLockNowPressed {
+        /// Account.
+        account_id: AccountId,
     },
     /// Revoke pressed on a device.
     RevokeDevicePressed {

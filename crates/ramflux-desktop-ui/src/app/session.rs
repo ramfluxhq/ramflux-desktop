@@ -1212,6 +1212,11 @@ impl AccountSession {
     }
 
     fn apply(&mut self, env: &EventEnvelope, applied: &mut Applied) {
+        if let DomainEvent::EffectFailed(failure) = &env.event {
+            // The one place a failure's text is logged (once per distinct
+            // text); the views that show it only map it to a sentence.
+            crate::i18n::log_unmapped(&failure.message);
+        }
         if let DomainEvent::Surface(_) = &env.event {
             // A surface change or resync lets a refused open be asked again.
             self.card_marks.borrow_mut().open_refused.clear();

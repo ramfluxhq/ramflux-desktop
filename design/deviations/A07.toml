@@ -215,27 +215,53 @@ w = 148
 h = 13
 
 [[deviation]]
-id = "r17"
+id = "r19"
 class = "extra"
-reason = "drawn by the app, not on the board at 477,687 55x33"
+reason = "drawn by the app, not on the board at 1002,548 11x9"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
-x = 477
+x = 1002
+y = 548
+w = 11
+h = 9
+
+[[deviation]]
+id = "r20"
+class = "extra"
+reason = "drawn by the app, not on the board at 1002,619 11x9"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1002
+y = 619
+w = 11
+h = 9
+
+[[deviation]]
+id = "r21"
+class = "extra"
+reason = "drawn by the app, not on the board at 912,687 52x33"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 912
 y = 687
-w = 55
+w = 52
 h = 33
 
 [[deviation]]
-id = "r18"
+id = "r22"
 class = "extra"
-reason = "drawn by the app, not on the board at 428,696 28x14"
+reason = "drawn by the app, not on the board at 984,697 28x14"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
-x = 428
-y = 696
+x = 984
+y = 697
 w = 28
 h = 14

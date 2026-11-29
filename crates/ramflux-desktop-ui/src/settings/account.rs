@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! Settings · Account: the active account, lock (returns to entry),
+//! Settings · Account: the active account, the app lock (with "Lock now"),
 //! passphrase rotation (two masked inputs handed to the root as
 //! secrets), and the username claim (a name and the recovery phrase that
 //! authorizes it, handed to the root as a secret). Masked inputs are cleared
@@ -31,6 +31,8 @@ pub struct AccountInputs {
     pub current: Entity<InputState>,
     /// New passphrase (rotation).
     pub next: Entity<InputState>,
+    /// The new passphrase typed a second time (rotation).
+    pub repeat: Entity<InputState>,
     /// The username to claim (or change to), typed with or without `@`.
     pub username: Entity<InputState>,
     /// The recovery phrase that authorizes the username change.
@@ -56,7 +58,9 @@ const REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(2);
 /// section, locking the account or switching accounts), the account code
 /// included.
 pub(super) fn clear_inputs(inputs: &AccountInputs, window: &mut Window, cx: &mut App) {
-    for input in [&inputs.current, &inputs.next, &inputs.username, &inputs.username_phrase] {
+    for input in
+        [&inputs.current, &inputs.next, &inputs.repeat, &inputs.username, &inputs.username_phrase]
+    {
         input.update(cx, |input, cx| input.set_value("", window, cx));
     }
     clear_code(&inputs.app_lock_code, window, cx);
@@ -128,11 +132,10 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
     let sink = context.sink(SettingsSection::Account);
     let username_configured = inputs.username_configured;
     // Design G01: the current account (its row with a "Current" chip, the
-    // default node and device, Lock) and the passphrase change, each a
-    // section of the 760 px column.
+    // default node and device) and the passphrase change, each a section of
+    // the 760 px column. The one manual lock is the app lock's Lock now.
     let current = {
         let account = account.clone();
-        let sink = sink.clone();
         let store = context.store.clone();
         SettingItem::render(move |_, _, cx: &mut App| {
             // The username the directory reports, or why it cannot be used
@@ -145,10 +148,10 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 Some(ramflux_desktop_core::UsernameStatus::Known(None)) => {
                     tr("settings.account.username_none")
                 }
-                Some(ramflux_desktop_core::UsernameStatus::Unavailable(reason)) => tr_args(
-                    "settings.account.username_unavailable",
-                    &[("reason", &i18n::backend_text(reason))],
-                ),
+                // Why is for the log; the line says it in one sentence.
+                Some(ramflux_desktop_core::UsernameStatus::Unavailable(_)) => {
+                    tr("settings.account.username_unavailable")
+                }
                 None => tr("settings.account.username_unknown"),
             };
             let section =
@@ -168,14 +171,14 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 .device_id
                 .clone()
                 .map_or_else(|| tr("settings.account.no_device"), SharedString::from);
-            let lock_id = a.id.clone();
-            let lock = sink.clone();
             // The username rides on the account's own line (no taller page).
             let named = tr_args("settings.account.username_line", &[("username", &username)]);
             section
                 .child(div().id("account-username").test_support().aria_label(username).child(
                     design::row(
-                        ramflux_desktop_navigation::row::list_text(&a.label),
+                        ramflux_desktop_navigation::row::list_text(&crate::entry::display_name(
+                            Some(&a),
+                        )),
                         i18n::join(&i18n::join(&i18n::account_kind(a.kind), &state), &named),
                         Some(design::chip(tr("settings.account.current_chip"), cx)),
                         cx,
@@ -190,56 +193,99 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                     None,
                     cx,
                 ))
-                .child(
-                    h_flex().child(
-                        crate::style::secondary_button("settings-lock", cx)
-                            .label(tr("settings.account.lock"))
-                            .on_click(move |_, window, cx| {
-                                lock.emit(
-                                    UiEventKind::LockPressed { account_id: lock_id.clone() },
-                                    window,
-                                    cx,
-                                )
-                            }),
-                    ),
-                )
                 .into_any_element()
         })
     };
     let rotation = {
         let current = inputs.current.clone();
         let next = inputs.next.clone();
+        let repeat = inputs.repeat.clone();
         let root = context.root.clone();
         let account = account.as_ref().map(|a| a.id.clone());
         SettingItem::render(move |_, _, cx: &mut App| {
-            let (current, next, root, account) =
-                (current.clone(), next.clone(), root.clone(), account.clone());
+            let (current, next, repeat, root, account) =
+                (current.clone(), next.clone(), repeat.clone(), root.clone(), account.clone());
+            // The two new codes must agree before anything is sent.
+            let (typed, again) =
+                (next.read(cx).value().to_string(), repeat.read(cx).value().to_string());
+            let mismatch = !again.is_empty() && typed != again;
+            // The same six-digit rule as at creation, said before anything is sent.
+            let problem = (!typed.is_empty())
+                .then(|| ramflux_desktop_core::check_account_code(&typed).err())
+                .flatten();
+            let ready = !typed.is_empty() && typed == again && problem.is_none();
             design::section("account-rotate", tr("settings.account.rotate_title"), cx)
                 .child(super::presentation::field(
                     tr("settings.account.current"),
-                    Input::new(&current)
-                        .id("rotate-current")
-                        .aria_label(tr("settings.account.current"))
-                        .mask_toggle()
-                        .large(),
+                    crate::secret_field::no_copy(
+                        Input::new(&current)
+                            .id("rotate-current")
+                            .aria_label(tr("settings.account.current"))
+                            .mask_toggle()
+                            .large(),
+                    ),
                     cx,
                 ))
                 .child(super::presentation::field(
                     tr("settings.account.next"),
-                    Input::new(&next)
-                        .id("rotate-next")
-                        .aria_label(tr("settings.account.next"))
-                        .mask_toggle()
-                        .large(),
+                    crate::secret_field::no_copy(
+                        Input::new(&next)
+                            .id("rotate-next")
+                            .aria_label(tr("settings.account.next"))
+                            .mask_toggle()
+                            .large(),
+                    ),
                     cx,
                 ))
+                .child(design::help(tr("settings.account.code_help"), cx))
+                .child(super::presentation::field(
+                    tr("settings.account.repeat"),
+                    crate::secret_field::no_copy(
+                        Input::new(&repeat)
+                            .id("rotate-repeat")
+                            .aria_label(tr("settings.account.repeat"))
+                            .mask_toggle()
+                            .large(),
+                    ),
+                    cx,
+                ))
+                .children(problem.map(|problem| {
+                    let key = match problem {
+                        ramflux_desktop_core::AccountCodeProblem::NotSixDigits => {
+                            "ceremony.code.not_six_digits"
+                        }
+                        ramflux_desktop_core::AccountCodeProblem::Trivial => {
+                            "ceremony.code.trivial"
+                        }
+                    };
+                    div()
+                        .id("rotate-code-problem")
+                        .role(gpui_kit::Role::Status)
+                        .text_size(gpui_kit::rems(
+                            ramflux_desktop_navigation::palette(cx).size_secondary / 15.0,
+                        ))
+                        .text_color(ramflux_desktop_navigation::palette(cx).warning)
+                        .child(tr(key))
+                }))
+                .children(mismatch.then(|| {
+                    div()
+                        .id("rotate-mismatch")
+                        .role(gpui_kit::Role::Status)
+                        .text_size(gpui_kit::rems(
+                            ramflux_desktop_navigation::palette(cx).size_secondary / 15.0,
+                        ))
+                        .text_color(ramflux_desktop_navigation::palette(cx).danger)
+                        .child(tr("settings.account.mismatch"))
+                }))
                 .child(
                     h_flex().child(
                         crate::style::primary_button("settings-rotate", cx)
                             .label(tr("settings.account.rotate"))
+                            .design_disabled(!ready, cx)
                             .on_click(move |_, window, cx| {
                                 let old = take(&current, window, cx);
                                 let new = take(&next, window, cx);
+                                let _ = take(&repeat, window, cx);
                                 let Some(account_id) = account.clone() else { return };
                                 let kind = IntentKind::RotatePassphrase {
                                     account_id,
@@ -298,11 +344,13 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
             ))
             .child(super::presentation::field(
                 tr("settings.account.username_phrase"),
-                Input::new(&phrase)
-                    .id("username-phrase")
-                    .aria_label(tr("settings.account.username_phrase"))
-                    .mask_toggle()
-                    .large(),
+                crate::secret_field::no_copy(
+                    Input::new(&phrase)
+                        .id("username-phrase")
+                        .aria_label(tr("settings.account.username_phrase"))
+                        .mask_toggle()
+                        .large(),
+                ),
                 cx,
             ))
             .children(status.as_ref().map(|(text, _)| design::help(text.clone(), cx)));
@@ -429,7 +477,9 @@ fn app_lock_item(
                 .failures()
                 .iter()
                 .rev()
-                .find(|f| f.method == methods::APP_LOCK_CONFIGURE)
+                .find(|f| {
+                    f.method == methods::APP_LOCK_CONFIGURE || f.method == methods::APP_LOCK_LOCK
+                })
                 .map(|f| f.message.clone());
             (
                 store.app_lock(&account_id).cloned(),
@@ -471,6 +521,7 @@ fn app_lock_item(
         let (enabled, current) = (lock.enabled, lock.timeout_ms);
         let switch_sink = sink.clone();
         let switch_id = account_id.clone();
+        let (now_sink, now_id) = (sink.clone(), account_id.clone());
         let timeouts = APP_LOCK_TIMEOUTS.iter().map(|&(ms, key, id)| {
             let (button_sink, button_id) = (sink.clone(), account_id.clone());
             let button = if ms == current {
@@ -518,6 +569,25 @@ fn app_lock_item(
             )
             .child(design::help(tr("settings.app_lock.help"), cx))
             .child(h_flex().gap(space(2.)).children(timeouts))
+            // The one manual lock: behind the app lock, only while it is on.
+            .child(
+                h_flex().child(
+                    crate::style::secondary_button("app-lock-now", cx)
+                        .label(tr("settings.app_lock.lock_now"))
+                        .design_disabled(!enabled, cx)
+                        .on_click(move |_, window, cx| {
+                            if !enabled {
+                                return;
+                            }
+                            now_sink.emit(
+                                UiEventKind::AppLockNowPressed { account_id: now_id.clone() },
+                                window,
+                                cx,
+                            )
+                        }),
+                ),
+            )
+            .children((!enabled).then(|| design::help(tr("settings.app_lock.lock_now_off"), cx)))
             .child(design::row(
                 tr("settings.app_lock.biometric"),
                 tr("settings.app_lock.biometric_unavailable"),
@@ -536,20 +606,20 @@ fn app_lock_item(
             )
             | None => None,
         };
-        let section = section.children(line.map(|line| design::help(line, cx)));
-        let section = section.children(failure.map(|message| {
-            design::help(tr_args("settings.app_lock.failed", &[("reason", &message)]), cx)
-        }));
-        let section = if exhausted {
-            section.child(design::help(tr("settings.app_lock.code_exhausted"), cx))
+        // One status line: the daemon's wait or exhaustion, else the code
+        // refusal, else the failure mapped to a sentence (never its text).
+        let status = if exhausted {
+            Some(tr("settings.app_lock.code_exhausted"))
         } else if waiting {
-            section.child(design::help(
-                tr_args("settings.app_lock.code_wait", &[("time", &countdown(wait_ms))]),
-                cx,
-            ))
+            Some(tr_args("settings.app_lock.code_wait", &[("time", &countdown(wait_ms))]))
+        } else if let Some(line) = line {
+            Some(line)
         } else {
-            section
+            failure.map(|message| {
+                tr_args("settings.app_lock.failed", &[("reason", &i18n::backend_text(&message))])
+            })
         };
+        let section = section.children(status.map(|text| design::help(text, cx)));
         section.into_any_element()
     })
 }
@@ -591,12 +661,12 @@ fn code_sheet(
     let (cancel_root, cancel_code, cancel_id) = (root.clone(), code.clone(), account_id.clone());
     design::section("account-app-lock-code", tr("settings.app_lock.code_title"), cx)
         .child(design::help(tr("settings.app_lock.code_body"), cx))
-        .child(
+        .child(crate::secret_field::no_copy(
             Input::new(code)
                 .id("app-lock-code")
                 .aria_label(tr("settings.app_lock.code"))
                 .mask_toggle(),
-        )
+        ))
         .child(
             h_flex()
                 .gap(space(2.))

@@ -7847,7 +7847,6 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "unicode-segmentation 1.13.3",
- "unicode-width",
 ]
 
 [[package]]

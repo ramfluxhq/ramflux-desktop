@@ -609,7 +609,7 @@ fn is_compact(kind: &MomentKind) -> bool {
 }
 
 /// What assistive technology announces for a row: its kind, author, time
-/// and lifecycle state, plus the risk of a decision. A row that shows no
+/// and lifecycle state. A row that shows no
 /// author (a membership record from a signed group state) is announced
 /// without one: the account it is filed under did not make the change.
 pub fn accessible_label(row: &MomentRow) -> SharedString {
@@ -633,12 +633,8 @@ pub fn accessible_label(row: &MomentRow) -> SharedString {
             ("state", &state_label(row).0),
         ],
     );
-    match &moment.kind {
-        MomentKind::Intervention(p) => {
-            i18n::tr_args("moment.a11y.with_risk", &[("row", &base), ("risk", &i18n::risk(p.risk))])
-        }
-        _ => base,
-    }
+    // No spoken risk level (D-7), as there is no risk badge on screen.
+    base
 }
 
 /// A day header: its rules share the row content's inset (`px_2`), so they
@@ -703,10 +699,27 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
     let moment = &row.moment;
     let (label, tone) = state_label(row);
     let marker = tone.map(|tone| (label, crate::tone::text(tone.color(cx), cx)));
+    // An agent's card says so beside its name, as its messages do.
+    let agent = row
+        .refs
+        .people
+        .get(&moment.origin)
+        .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
+    let author = if agent {
+        i18n::join(&row.author, &i18n::tr("message_ui.agent"))
+    } else {
+        row.author.clone()
+    };
     h_flex()
         .gap(space(2.))
         .text_size(text_caption())
-        .child(div().font_semibold().text_color(cx.theme().foreground).child(row.author.clone()))
+        .child(
+            div()
+                .id("moment-sender")
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(author),
+        )
         // A name that could pass for another's: a visible word, the full
         // id and an explanation, next to the name (never a mark on the
         // name itself).

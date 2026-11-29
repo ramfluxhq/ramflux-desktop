@@ -43,6 +43,8 @@ pub struct Row {
     /// Whether the row shows its avatar (the component board `List row /
     /// Conversation` draws none; every screen board does).
     pub avatar: bool,
+    /// The AI marker after an agent's name (D-8), localized by the host.
+    pub marker: Option<SharedString>,
 }
 
 impl Row {
@@ -59,6 +61,7 @@ impl Row {
             kind: AvatarKind::Person,
             glyph: None,
             avatar: true,
+            marker: None,
         }
     }
 
@@ -121,6 +124,19 @@ impl Row {
                                     .text_color(palette.text)
                                     .child(self.title),
                             )
+                            .when_some(self.marker, |line, marker| {
+                                line.child(
+                                    div()
+                                        .flex_none()
+                                        .px(rem(4.0))
+                                        .rounded(rem(palette.radius_xs))
+                                        .border_1()
+                                        .border_color(palette.line_strong)
+                                        .design_text(style::caption())
+                                        .text_color(palette.secondary)
+                                        .child(marker),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_none()

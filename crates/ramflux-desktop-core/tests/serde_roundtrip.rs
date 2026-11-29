@@ -221,6 +221,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::ExportDiagnostics { .. } => "ExportDiagnostics",
         IntentKind::AnswerAppLockCode { .. } => "AnswerAppLockCode",
         IntentKind::ConfigureAppLock { .. } => "ConfigureAppLock",
+        IntentKind::LockAppNow { .. } => "LockAppNow",
         IntentKind::AppLockLifecycle { .. } => "AppLockLifecycle",
         IntentKind::StartCall { .. } => "StartCall",
         IntentKind::AnswerContactRequest { .. } => "AnswerContactRequest",
@@ -287,7 +288,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 125;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 126;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -342,8 +343,8 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AddNodeRequested { .. } => "AddNodeRequested",
         UiEventKind::ConfirmNodePressed { .. } => "ConfirmNodePressed",
         UiEventKind::NodeActionPressed { .. } => "NodeActionPressed",
-        UiEventKind::LockPressed { .. } => "LockPressed",
         UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
+        UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",
         UiEventKind::DeviceSyncRequested { .. } => "DeviceSyncRequested",
         UiEventKind::DiagnosticsExportRequested { .. } => "DiagnosticsExportRequested",
@@ -497,6 +498,9 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             id: NodeId::new("n-1"),
             endpoints: vec!["quic://node.example.test:7443".to_owned()],
             fingerprint: Some("SHA256:0011".to_owned()),
+            public_key: None,
+            key_changed: false,
+            discovery_url: None,
             pin_source: PinSource::Invite,
             health: NodeHealth::Healthy,
             capabilities: vec!["relay".to_owned()],
@@ -1198,7 +1202,11 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
-        IntentKind::ConfirmNode { node_id: NodeId::new("n-1"), pin_source: PinSource::Manual },
+        IntentKind::ConfirmNode {
+            node_id: NodeId::new("n-1"),
+            pin_source: PinSource::Manual,
+            operator_key: None,
+        },
         IntentKind::LockAccount { account_id: AccountId::new("a-1") },
         IntentKind::RevokeDevice { device_id: DeviceId::new("dev-2") },
         IntentKind::SyncDevices { direction: SyncDirection::Export, path: "/tmp/s".into() },
@@ -1212,6 +1220,7 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             enabled: true,
             timeout_ms: 60_000,
         },
+        IntentKind::LockAppNow { account_id: AccountId::new("a-1") },
         IntentKind::AppLockLifecycle {
             account_id: AccountId::new("a-1"),
             phase: AppLockPhase::Background,
@@ -1386,17 +1395,17 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
             approved: true,
         },
         UiEventKind::AddNodeRequested { url: "https://node.example.test".into() },
-        UiEventKind::ConfirmNodePressed { node_id: NodeId::new("n-1") },
+        UiEventKind::ConfirmNodePressed { node_id: NodeId::new("n-1"), operator_key: None },
         UiEventKind::NodeActionPressed {
             node_id: NodeId::new("n-1"),
             action: NodeAction::SetEnabled(false),
         },
-        UiEventKind::LockPressed { account_id: AccountId::new("a-1") },
         UiEventKind::AppLockConfigureRequested {
             account_id: AccountId::new("a-1"),
             enabled: false,
             timeout_ms: 0,
         },
+        UiEventKind::AppLockNowPressed { account_id: AccountId::new("a-1") },
         UiEventKind::RevokeDevicePressed { device_id: DeviceId::new("dev-2") },
         UiEventKind::DeviceSyncRequested {
             direction: SyncDirection::Export,

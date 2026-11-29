@@ -152,7 +152,7 @@ h = 15
 [[deviation]]
 id = "r12"
 class = "layout"
-reason = "geometry differs (ink box board 415.5,413.5 168.5x33.0, app 416.5,428.0 168.0x53.5)"
+reason = "geometry differs (ink box board 415.5,413.5 168.5x33.0, app 416.0,414.5 608.0x79.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -176,66 +176,40 @@ w = 608
 h = 64
 
 [[deviation]]
-id = "r14"
+id = "r19"
 class = "extra"
-reason = "drawn by the app, not on the board at 416,586 79x32"
+reason = "drawn by the app, not on the board at 416,490 76x33"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
 x = 416
-y = 586
-w = 79
-h = 32
+y = 490
+w = 76
+h = 33
 
 [[deviation]]
-id = "r15"
+id = "r20"
 class = "extra"
-reason = "drawn by the app, not on the board at 503,586 51x32"
+reason = "drawn by the app, not on the board at 500,490 50x33"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
-x = 503
-y = 586
-w = 51
-h = 32
+x = 500
+y = 490
+w = 50
+h = 33
 
 [[deviation]]
-id = "r16"
+id = "r21"
 class = "extra"
-reason = "drawn by the app, not on the board at 416,632 504x13"
+reason = "drawn by the app, not on the board at 427,573 65x13"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
-x = 416
-y = 632
-w = 504
-h = 13
-
-[[deviation]]
-id = "r17"
-class = "extra"
-reason = "drawn by the app, not on the board at 416,654 376x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 416
-y = 654
-w = 376
-h = 13
-
-[[deviation]]
-id = "r18"
-class = "extra"
-reason = "drawn by the app, not on the board at 416,685 468x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 416
-y = 685
-w = 468
+x = 427
+y = 573
+w = 65
 h = 13

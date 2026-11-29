@@ -347,10 +347,16 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
     } else {
         match row.preview {
             Preview::Text(text) => ramflux_desktop_navigation::row::list_text(text),
-            Preview::Deleted => tr("moment.message.deleted"),
+            Preview::Deleted => tr(if row.receipt.is_some() {
+                "moment.message.deleted_own"
+            } else {
+                "moment.message.deleted"
+            }),
             Preview::Unavailable => tr("navigation.not_loaded"),
             Preview::Attachment => tr("moment.message.attachment"),
-            Preview::Activity => tr("navigation.activity"),
+            // No placeholder subtitle (D-8): a row whose latest message is
+            // not known shows its title and time only.
+            Preview::Activity => SharedString::default(),
             Preview::Empty => tr("navigation.empty_preview"),
         }
     };
@@ -382,7 +388,10 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
 }
 
 fn accessible_name(entry: &Entry) -> SharedString {
-    let mut text = vec![entry.title.to_string(), entry.preview.to_string()];
+    let mut text = vec![entry.title.to_string()];
+    if !entry.preview.is_empty() {
+        text.push(entry.preview.to_string());
+    }
     // The AI marker is the avatar's shape and color; said in words too.
     if entry.kind == AvatarKind::Agent {
         text.push(tr("message_ui.agent").to_string());
@@ -484,6 +493,9 @@ impl Render for ContextStack {
                         content.attention = entry.needs_me;
                         content.warning = entry.identity_changed;
                         content.kind = entry.kind;
+                        // The AI marker after an agent's name (D-8).
+                        content.marker =
+                            (entry.kind == AvatarKind::Agent).then(|| tr("stack.ai_marker"));
                         Some(
                             div()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
@@ -618,7 +630,8 @@ impl Render for ContextStack {
                 )
             })
             // The strangers entry belongs to the message list only (boards 02, E01).
-            .when(self.filter == ListFilter::Messages, |pane| {
+            // Shown only while someone waits for an answer.
+            .when(self.filter == ListFilter::Messages && request_count > 0, |pane| {
                 pane.child({
                     let mut row = Row::new(
                         tr("navigation.strangers"),

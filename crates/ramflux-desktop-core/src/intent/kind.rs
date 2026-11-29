@@ -564,8 +564,13 @@ pub enum IntentKind {
     ConfirmNode {
         /// Discovered node.
         node_id: NodeId,
-        /// Pin source the user is accepting; must match the discovery.
+        /// Pin source the user is accepting; must match the discovery, or
+        /// be `Operator` with `operator_key`.
         pin_source: PinSource,
+        /// The key the node's operator gave the user (`Operator` pins only):
+        /// it must equal the discovered key.
+        #[serde(default)]
+        operator_key: Option<String>,
     },
 
     // Settings.
@@ -857,6 +862,12 @@ pub enum IntentKind {
         enabled: bool,
         /// Background time before the lock, in milliseconds (0 is immediately).
         timeout_ms: u64,
+    },
+    /// Lock the app now, behind the account's app lock (which must be on).
+    /// Human only.
+    LockAppNow {
+        /// Account (must be open, its app lock on).
+        account_id: AccountId,
     },
     /// Report that the window went to the background or came to the front.
     AppLockLifecycle {

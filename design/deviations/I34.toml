@@ -87,7 +87,7 @@ h = 12
 [[deviation]]
 id = "r07"
 class = "layout"
-reason = "geometry differs (ink box board 1302.5,34.5 19.0x19.0, app 1303.0,38.5 12.0x11.0)"
+reason = "geometry differs (ink box board 1302.5,34.5 19.0x19.0, app 1313.5,38.5 8.5x11.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -113,7 +113,7 @@ h = 17
 [[deviation]]
 id = "r09"
 class = "layout"
-reason = "geometry differs (ink box board 1233.0,35.5 52.5x17.0, app 1250.0,38.5 37.0x11.0)"
+reason = "geometry differs (ink box board 1233.0,35.5 52.5x17.0, app 1251.0,37.5 36.0x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -126,7 +126,7 @@ h = 18
 [[deviation]]
 id = "r10"
 class = "layout"
-reason = "geometry differs (ink box board 1338.5,35.5 19.0x17.0, app 1329.5,38.0 38.5x12.0)"
+reason = "geometry differs (ink box board 1338.5,35.5 19.0x17.0, app 1330.0,37.5 25.0x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -138,10 +138,10 @@ h = 18
 
 [[deviation]]
 id = "r11"
-class = "layout"
-reason = "geometry differs (ink box board 1384.5,42.0 15.0x4.0, app 1391.5,43.0 10.0x2.0)"
-decision = "unreviewed"
-reviewer = ""
+class = "token"
+reason = "same geometry, colour differs (board bg #171716 ink #BDBDBC, capture bg #222221 ink #949494; ink box board 1384.5,42.0 15.0x4.0, app 1384.5,42.5 15.0x3.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1384
@@ -228,22 +228,9 @@ w = 1
 h = 27
 
 [[deviation]]
-id = "r18"
-class = "type"
-reason = "text height -2.0 px: type scale (ink box board 96.0,78.5 6.5x13.0, app 96.0,79.5 5.0x11.0)"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 96
-y = 78
-w = 7
-h = 14
-
-[[deviation]]
 id = "r19"
-class = "spacing"
-reason = "same element moved by +6.0,-1.0 px (ink box board 112.5,79.5 24.5x12.0, app 118.5,78.5 25.0x12.5)"
+class = "type"
+reason = "text height +1.5 px: type scale (ink box board 112.5,79.5 24.5x12.0, app 112.0,78.0 26.0x13.5)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -399,7 +386,7 @@ h = 22
 [[deviation]]
 id = "r31"
 class = "layout"
-reason = "geometry differs (ink box board 498.0,155.5 561.5x63.0, app 498.0,151.0 575.0x61.5)"
+reason = "geometry differs (ink box board 498.0,155.5 561.5x63.0, app 498.0,151.0 575.0x60.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -555,7 +542,7 @@ h = 10
 [[deviation]]
 id = "r43"
 class = "layout"
-reason = "geometry differs (ink box board 750.5,231.0 528.0x94.5, app 706.0,248.5 575.5x40.5)"
+reason = "geometry differs (ink box board 750.5,231.0 528.0x94.5, app 706.0,248.5 575.5x39.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -580,10 +567,10 @@ h = 8
 
 [[deviation]]
 id = "r45"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 16.5,252.0 34.5x11.5, app 16.5,252.5 34.5x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "type"
+reason = "text height -1.5 px: type scale (ink box board 16.5,252.0 34.5x11.5, app 17.5,252.0 33.0x10.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 16
@@ -980,3 +967,68 @@ x = 941
 y = 423
 w = 27
 h = 9
+
+[[deviation]]
+id = "r76"
+class = "extra"
+reason = "drawn by the app, not on the board at 1338,138 52x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1338
+y = 138
+w = 52
+h = 13
+
+[[deviation]]
+id = "r77"
+class = "extra"
+reason = "drawn by the app, not on the board at 1339,207 51x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1339
+y = 207
+w = 51
+h = 13
+
+[[deviation]]
+id = "r78"
+class = "extra"
+reason = "drawn by the app, not on the board at 1325,233 39x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1325
+y = 233
+w = 39
+h = 13
+
+[[deviation]]
+id = "r79"
+class = "extra"
+reason = "drawn by the app, not on the board at 1339,261 36x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1339
+y = 261
+w = 36
+h = 13
+
+[[deviation]]
+id = "r80"
+class = "extra"
+reason = "drawn by the app, not on the board at 1339,317 22x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1339
+y = 317
+w = 22
+h = 13

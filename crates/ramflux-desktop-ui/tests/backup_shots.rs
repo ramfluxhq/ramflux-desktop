@@ -126,9 +126,34 @@ mod shots {
             result
         }
 
+        /// Clicks `id`; a target that is not on screen fails the program.
         fn click(&mut self, id: &str) {
             let id = id.to_owned();
+            let probe = id.clone();
+            assert!(
+                self.window(move |w, _| w.try_find(probe).is_some()),
+                "click target {id} missing"
+            );
             self.window(move |window, cx| window.click(id, cx));
+        }
+
+        /// The lifecycle action the fake daemon models (a lock or an
+        /// unlock of the account): the daemon lists its accounts again
+        /// after it, as in `backup_ui`.
+        fn lifecycle(&mut self, open: bool) {
+            let account = ramflux_desktop_core::AccountId::new("acct-main");
+            let intent = if open {
+                ramflux_desktop_core::IntentKind::Unlock {
+                    account_id: account,
+                    secret: ramflux_desktop_core::SecretInput::new("fixture passphrase"),
+                }
+            } else {
+                ramflux_desktop_core::IntentKind::LockAccount { account_id: account }
+            };
+            let root = self.cx.update(|cx| self.shell.read(cx).root().clone());
+            self.window(move |window, cx| {
+                root.update(cx, |root, cx| root.submit_secret(intent, window, cx));
+            });
         }
 
         fn store<R>(&mut self, f: impl FnOnce(&Store) -> R) -> R {
@@ -329,17 +354,48 @@ mod shots {
         // The account locks and opens again, and its new session never
         // answers: past the bound the page says so and offers a way out.
         set_account(&state, "locked");
+        run.lifecycle(false);
         run.until("locked", |r| {
             r.store(|s| s.accounts().next().map(|a| a.lock_state) != Some(LockState::Unlocked))
         });
         let reads = state.lock().expect("state").account_reads.clone();
         reads.close();
         set_account(&state, "unlocked");
+        run.lifecycle(true);
         run.until("the session never loads", |r| {
             r.cx.update(|cx| r.shell.read(cx).entry().read(cx).session_failed(cx))
         });
         run.settle();
         run.shot("f22_14_session_failed");
+        // One account: "Add another account" leads to the create and
+        // restore choice, with the way back (lead decision 10.17 row 4).
+        assert!(run.window(|w, _| w.try_find("entry-session-add").is_some()), "the way out");
+        run.click("entry-session-add");
+        run.settle();
+        assert!(run.window(|w, _| w.try_find("account-add-choice").is_some()), "the add choice");
+        run.shot("f22_15_session_failed_add");
+        run.click("account-add-back");
+        assert!(run.window(|w, _| w.try_find("entry-session-failed").is_some()), "back");
+        // Two accounts listed: "Back to accounts" next to "Try again".
+        state.lock().expect("state").accounts = Some(serde_json::json!({
+            "accounts": ["acct-main"],
+            "account_details": [
+                { "id": "acct-main", "label": "Personal", "kind": "human", "state": "unlocked" },
+                { "id": "acct-work", "label": "Work", "kind": "human", "state": "locked" },
+            ],
+        }));
+        // An unlock answered by the fake daemon: it lists its accounts
+        // again after it.
+        run.lifecycle(true);
+        run.until("the second account listed", |r| {
+            r.window(|w, _| w.try_find("entry-session-accounts").is_some())
+        });
+        run.shot("f22_16_session_failed_several");
+        run.click("entry-session-accounts");
+        run.until("the closed account's lock page", |r| {
+            r.window(|w, _| w.try_find("lock-title").is_some() && w.try_find("lock-back").is_some())
+        });
+        run.shot("f22_17_lock_page_from_session_failed");
         reads.open();
         if let Ok(fake) = Arc::try_unwrap(fake) {
             fake.shutdown();

@@ -20,7 +20,7 @@ use gpui_kit::test::TestWindowExt as _;
 use ramflux_desktop_core::{
     ContextId, IdentityState, KindClaim, MomentKind, ParticipantId, PeerKind, SyncMode,
 };
-use ramflux_desktop_ui::i18n::tr_args;
+use ramflux_desktop_ui::i18n::{tr, tr_args};
 use ramflux_desktop_ui::identity::kind_text;
 use ramflux_desktop_ui::route::Page;
 
@@ -83,7 +83,7 @@ fn label_of(cx: &mut TestAppContext, world: &World, id: &'static str) -> Option<
 #[gpui_kit::test]
 fn contacts_say_how_far_a_kind_is_proven_and_warn_on_a_confusable_name(cx: &mut TestAppContext) {
     let world = open_profiles(cx, "ui-kind-contacts");
-    click(cx, world.handle, "rail-contacts");
+    click(cx, world.handle, "nav-contacts");
     wait(cx, "the contacts", |cx| exists(cx, world.handle, "contacts-principal-ana"));
     // A root-signed profile: the kind, verified; the mark belongs to the
     // kind, not to the name.
@@ -98,19 +98,13 @@ fn contacts_say_how_far_a_kind_is_proven_and_warn_on_a_confusable_name(cx: &mut 
         label_in(cx, &world, "contacts-principal-bo", "contact-kind").as_deref(),
         Some(claimed_ai.as_ref())
     );
-    // Ana's name looks like Cy's: the warning carries Ana's own id.
+    // Ana's name looks like Cy's: a short mark, no raw id on the row (the
+    // short id line tells the two apart).
     let warning = label_in(cx, &world, "contacts-principal-ana", "contact-name-warning");
-    let warning = warning.expect("a name warning");
-    assert!(warning.contains("principal-ana"), "{warning}");
-    assert!(
-        warning.contains(
-            tr_args(
-                "identity.name.confusable",
-                &[("other", &ParticipantId::new("principal-cy").short())]
-            )
-            .as_ref()
-        ),
-        "{warning}"
+    assert_eq!(warning.as_deref(), Some(tr("identity.name.author_similar").as_ref()));
+    assert_eq!(
+        label_in(cx, &world, "contacts-principal-ana", "contact-short-id").as_deref(),
+        Some("ana")
     );
     assert!(label_in(cx, &world, "contacts-principal-cy", "contact-name-warning").is_none());
     // Nothing reported about Zed: the safe default, no mark, no warning.
@@ -206,7 +200,7 @@ fn members_carry_their_kind_mark(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn two_long_ids_sharing_a_prefix_stay_apart_in_full(cx: &mut TestAppContext) {
+fn two_long_ids_sharing_a_prefix_are_flagged_as_similar_names(cx: &mut TestAppContext) {
     let (fake, state, path) = sdk_fake::start("ui-kind-long-ids");
     fake.enable_stream();
     let real = "principal-support-team-official-0001";
@@ -225,7 +219,7 @@ fn two_long_ids_sharing_a_prefix_stay_apart_in_full(cx: &mut TestAppContext) {
             s.participant(&ParticipantId::new(other_id)).is_some_and(|p| p.name_warnings.any())
         })
     });
-    click(cx, handle, "rail-contacts");
+    click(cx, handle, "nav-contacts");
     let row = format!("contacts-{other_id}");
     wait(cx, "the row", |cx| exists(cx, handle, &row));
     let text_of = |cx: &mut TestAppContext, scope: String, id: &'static str| {
@@ -233,14 +227,12 @@ fn two_long_ids_sharing_a_prefix_stay_apart_in_full(cx: &mut TestAppContext) {
             window.within(scope).try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
+    // The row that could pass for the other carries the warning mark; no
+    // raw id is shown on the Contacts page (the full ids are on the
+    // profiles).
     let warning = text_of(cx, row.clone(), "contact-name-warning").expect("the warning");
-    // Both ids in full: the one the name is mistaken for and its own.
-    assert!(warning.contains(real), "{warning}");
-    assert!(warning.contains(other_id), "{warning}");
-    // The visible id elements differ and are not shortened.
-    let shown = text_of(cx, row, "principal-id-text");
-    assert_eq!(shown.as_deref(), Some(other_id));
-    let other = text_of(cx, format!("contacts-{real}"), "principal-id-text");
-    assert_eq!(other.as_deref(), Some(real));
+    assert_eq!(warning, tr("identity.name.author_similar").as_ref());
+    assert!(text_of(cx, row, "principal-id-text").is_none());
+    assert!(text_of(cx, format!("contacts-{real}"), "principal-id-text").is_none());
     fake.shutdown();
 }

@@ -307,8 +307,8 @@ fn the_asked_words_complete_from_a_prefix_and_confirming_creates_the_account(
     // The first word as its first four letters.
     let prefix: String = a.chars().take(4).collect();
     type_words(cx, handle, [&prefix, b, c]);
-    let reads = tr_args("ceremony.confirm.reads", &[("word", a)]).to_string();
-    assert!(has_label(cx, handle, &reads), "the prefix is completed: {reads}");
+    // The completed word is never echoed beside its masked field.
+    assert!(!has_label(cx, handle, a), "the resolved word is not shown");
     assert_ne!(disabled(cx, handle, "ceremony-next"), Some(true));
 
     // The words alone send nothing: the passphrase comes next, and only

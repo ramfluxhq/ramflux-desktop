@@ -70,12 +70,18 @@ impl Translator {
     }
 
     /// The daemon refused a request because the app lock holds `account`
-    /// closed: the lock screen takes over, and no error is shown for it. A
-    /// refusal only comes from an account whose lock is on.
-    pub fn app_locked(&mut self, account: &AccountId) -> Vec<DomainEvent> {
+    /// closed, or announced that it closed it: the lock screen takes over,
+    /// and no error is shown for it. A refusal only comes from an account
+    /// whose lock is on. `reason` is the one the daemon's event carries
+    /// (a refusal carries none): it replaces the cached reason, so whether
+    /// the account is held never rests on an earlier read (R4-F6).
+    pub fn app_locked(&mut self, account: &AccountId, reason: Option<&str>) -> Vec<DomainEvent> {
         let mut lock = self.app_locks.get(account).cloned().unwrap_or_default();
         lock.enabled = true;
         lock.state = AppLockState::Locked;
+        if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
+            lock.reason = Some(reason.to_owned());
+        }
         self.set_app_lock(account, lock)
     }
 

@@ -107,6 +107,17 @@ mod shots {
             self.cx.run_until_parked();
         }
 
+        fn show_group(&mut self, context: &str) {
+            let id = ContextId::new(context);
+            let workspace = self.cx.update(|cx| self.shell.read(cx).workspace().clone());
+            self.cx
+                .update_window(self.handle.into(), |_, window, cx| {
+                    workspace.update(cx, |w, cx| w.show_group(id, window, cx));
+                })
+                .expect("window");
+            self.cx.run_until_parked();
+        }
+
         fn shot(&mut self, name: &str) {
             for (mode, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
                 self.cx.update(|cx| {
@@ -181,13 +192,13 @@ mod shots {
                     .is_some_and(|p| p.kind_claim == KindClaim::Verified(PeerKind::Human))
             })
         });
-        run.click("rail-contacts");
+        run.click("nav-contacts");
         run.settle();
         run.shot("f23_01_contacts_kinds");
 
         // The conversation with Ana: her kind mark and name warning in the
         // header and on her messages, then her authenticated rename.
-        run.click("rail-contacts");
+        run.click("nav-contacts");
         run.show("dm-ana");
         run.settle();
         run.shot("f23_02_conversation_header");
@@ -205,12 +216,14 @@ mod shots {
         run.shot("f23_03_rename_line");
 
         // The group's members with their kind marks.
-        run.show("thread-team");
-        run.click("rail-members");
+        // A chosen group shows its members tool beside the conversation
+        // (board C02); the rail no longer carries a members button.
+        run.show_group("thread-team");
         run.settle();
         run.shot("f23_04_members");
 
         // A call to Ana opens the identity change sheet.
+        run.click("nav-messages");
         run.show("dm-ana");
         run.click("conversation-call");
         run.settle();

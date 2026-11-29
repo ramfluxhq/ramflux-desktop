@@ -3,7 +3,15 @@
 
 //! Offscreen screenshots of the production shell at the design reference
 //! size (1440×900), one per reviewed design board, in Simplified Chinese
-//! and English, light and dark, with the developer panel closed.
+//! and English, light and dark, with the developer panel closed. UX-FIX-01
+//! round 3 adds an agent's chat row and cards (the "AI" chip and the
+//! "· Agent" sender line) and the confirmation of an agent's tool request;
+//! round 4 adds the agents roster while it loads and once loaded, two
+//! contacts with look-alike names told apart by their short id lines, and
+//! a contact row's "…" menu; round 5 adds the confirmation of a tool
+//! request without a preview (the tool named in the sentence), the tool line
+//! under a quoted preview, and the Contacts column's group invitation and
+//! blocked sections.
 //!
 //! Not part of `cargo test`; run explicitly:
 //!
@@ -31,7 +39,8 @@ mod shots {
         WindowHandle, WindowOptions, px, size,
     };
     use ramflux_desktop_core::{
-        ContactRequest, ContextId, DomainEvent, ParticipantId, RequestDirection, RequestState,
+        AgentAccess, AgentApproval, AgentLifecycle, AgentPersona, AgentRecord, ContactRequest,
+        ContextId, DomainEvent, ParticipantId, RequestDirection, RequestState,
     };
     use ramflux_desktop_test::load_fixture;
     use ramflux_desktop_ui::AppAssets as Assets;
@@ -149,6 +158,20 @@ mod shots {
                 .expect("window");
             self.cx.run_until_parked();
             result
+        }
+
+        /// Feeds the mock daemon events as its reads would report them.
+        fn inject(&mut self, events: Vec<DomainEvent>) {
+            let store = self.cx.update(|cx| self.shell.read(cx).store().clone());
+            self.cx.update(|cx| {
+                store.update(cx, |h, _| {
+                    let mock = h.mock_mut().expect("a mock source");
+                    for event in events {
+                        mock.inject(0, event);
+                    }
+                })
+            });
+            self.advance(100);
         }
 
         fn show(&mut self, context: &str) {
@@ -278,6 +301,34 @@ mod shots {
         scenario
     }
 
+    /// Two contacts named alike, each flagged as resembling the other.
+    fn look_alikes() -> Vec<DomainEvent> {
+        let a = ParticipantId::new("principal-7Hq2mK9xVbE1");
+        let b = ParticipantId::new("principal-7Hq2nR4yWcF2");
+        [(a.clone(), b.clone()), (b, a)]
+            .into_iter()
+            .map(|(id, other)| {
+                DomainEvent::ParticipantUpserted(ramflux_desktop_core::Participant {
+                    id,
+                    kind: ramflux_desktop_core::ParticipantKind::Human,
+                    display: "Mira Chen".to_owned(),
+                    identity: ramflux_desktop_core::IdentityState::Tofu,
+                    pending_change: None,
+                    ai_flag: false,
+                    contact: true,
+                    link: ramflux_desktop_core::ContactLink::Accepted,
+                    reachable: Some(true),
+                    kind_claim: ramflux_desktop_core::KindClaim::None,
+                    name_warnings: ramflux_desktop_core::NameWarnings {
+                        mixed_script: false,
+                        confusable_with: Some(other),
+                    },
+                    root_source: None,
+                })
+            })
+            .collect()
+    }
+
     pub fn run() {
         let out = std::env::var_os("RAMFLUX_SHOTS_DIR").map_or_else(
             || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("design-align-shots"),
@@ -314,20 +365,164 @@ mod shots {
         run.window(|window, cx| window.dispatch_action(Box::new(ClosePalette), cx));
         // Board 04: the Agents section, the private conversation with Orbit.
         run.route(WorkspaceRoute::Agents);
+        // UX-FIX-01 round 4 (P1-1): the roster still loading while Orbit is
+        // already listed shows no loading line above the list.
+        let loading = run.window(|window, _| window.try_find("agents-roster-loading").is_some());
+        assert!(!loading, "no loading line above a listed agent");
+        run.shot(
+            "r4_agents_roster_loading",
+            &["agent-roster", "agents-roster-groups", "agent-p-orbit"],
+        );
         run.window(|window, cx| window.click("agent-p-orbit", cx));
         // The board's task request: help line, "Ask Orbit", the placeholder.
         run.window(|window, cx| window.click("composer-mode", cx));
         run.shot(
             "04_agent_conversation",
-            &["agent-roster", "conversation-agent-profile", "composer-receiver"],
+            &["agent-roster", "conversation-title", "composer-receiver"],
         );
         run.window(|window, cx| window.click("composer-mode", cx));
+        // UX-FIX-01 round 3: the agent's chat row with its "AI" chip in the
+        // list, and its cards with the "· Agent" sender line.
+        run.route(WorkspaceRoute::Messages);
+        run.show("c-orbit");
+        run.shot("r3_agent_chat_row_and_cards", &["stack-c-orbit", "conversation-header"]);
+        // UX-FIX-01 round 3: allowing an agent's tool request is confirmed
+        // first, with the focus on Cancel (lead decision 10.9). The request
+        // and the owner's roster are fed as the daemon reports them.
+        run.inject(vec![
+            DomainEvent::AgentsListed {
+                records: vec![AgentRecord {
+                    agent_anchor: "agent-orbit".into(),
+                    custodian_anchor: "local".into(),
+                    persona: AgentPersona {
+                        name: "Orbit".into(),
+                        avatar: "preset:spark:teal".into(),
+                        responsibility: "Keeps the studio digest".into(),
+                    },
+                    lifecycle: AgentLifecycle::Active,
+                    access: AgentAccess::owner_only(),
+                    role: "named".into(),
+                    base: serde_json::json!({ "id": "base-orbit" }),
+                    runtime_name: "orbit".into(),
+                    settings: None,
+                }],
+                journal_cursor: String::new(),
+            },
+            DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+                approval_id: "ap-1".into(),
+                conversation_id: "c-orbit".into(),
+                agent: "orbit".into(),
+                tool: "files.delete".into(),
+                preview: "Delete last week's draft of the digest".into(),
+                status: "pending".into(),
+                expires_at: None,
+            }]),
+        ]);
+        run.window(|window, cx| window.click("rail-approvals", cx));
+        run.window(|window, cx| window.click("agent-approval-allow-ap-1", cx));
+        let focused = run.window(|window, _| window.find("confirm-cancel").focused());
+        assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
+        run.window(|window, cx| window.press("escape", cx));
+        // Round 5 (R4-M2): the agent's words are quoted apart, the tool the
+        // approval grants is our own line under them.
+        run.shot_with(
+            "r3_agent_tool_approval_confirm",
+            &[
+                "agent-approval-allow-ap-1",
+                "confirm-strip",
+                "confirm-cancel",
+                "confirm-quote",
+                "confirm-detail",
+            ],
+            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
+                window.click("agent-approval-allow-ap-1", cx);
+            }),
+        );
+        // Round 5: a request with no preview names its tool in the sentence.
+        run.inject(vec![DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+            approval_id: "ap-2".into(),
+            conversation_id: "c-orbit".into(),
+            agent: "orbit".into(),
+            tool: "calendar.write".into(),
+            preview: String::new(),
+            status: "pending".into(),
+            expires_at: None,
+        }])]);
+        run.window(|window, cx| window.click("agent-approval-allow-ap-2", cx));
+        let quoted = run.window(|window, _| window.try_find("confirm-quote").is_some());
+        assert!(!quoted, "no quote without a preview");
+        let focused = run.window(|window, _| window.find("confirm-cancel").focused());
+        assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
+        run.window(|window, cx| window.press("escape", cx));
+        run.shot_with(
+            "r5_agent_tool_approval_confirm_no_preview",
+            &["agent-approval-allow-ap-2", "confirm-strip", "confirm-cancel"],
+            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
+                window.click("agent-approval-allow-ap-2", cx);
+            }),
+        );
+        run.window(|window, cx| window.click("rail-approvals", cx));
+        // UX-FIX-01 round 4 (P1-1): the roster once the daemon listed it.
+        run.route(WorkspaceRoute::Agents);
+        run.shot("r4_agents_roster_loaded", &["agent-roster", "agents-group-agent-orbit"]);
         // Board 03 / C05: groups.
         run.route(WorkspaceRoute::Groups);
         run.shot("03_groups", &["groups-search-input"]);
-        // Board 07: contacts (people, strangers card, table).
+        // Board 07: contacts (people, strangers card, table). Two contacts
+        // share a name: their short id lines tell them apart.
+        run.inject(look_alikes());
         run.route(WorkspaceRoute::Contacts);
-        run.shot("07_contacts", &["contacts-people", "contacts-strangers-table", "contacts-table"]);
+        run.shot(
+            "07_contacts",
+            &[
+                "contacts-people",
+                "contacts-strangers-table",
+                "contacts-request-guzhou@node.example.org",
+                "contacts-table",
+                "contacts-principal-7Hq2mK9xVbE1",
+                "contacts-principal-7Hq2nR4yWcF2",
+            ],
+        );
+        // UX-FIX-01 round 4: a contact row's "…" menu (Block, Remove contact).
+        run.shot_with(
+            "r4_contacts_row_menu",
+            &["contacts-principal-7Hq2mK9xVbE1"],
+            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
+                window.within("contacts-principal-7Hq2mK9xVbE1").click("contact-actions", cx);
+            }),
+        );
+        // Round 5 (G3-2): the Contacts column's group invitation and blocked
+        // sections, with one of each.
+        run.inject(vec![
+            DomainEvent::ParticipantUpserted(ramflux_desktop_core::Participant {
+                id: ParticipantId::new("principal-Qz8vTn3wBlk1"),
+                kind: ramflux_desktop_core::ParticipantKind::Human,
+                display: "Ren Halvorsen".to_owned(),
+                identity: ramflux_desktop_core::IdentityState::Tofu,
+                pending_change: None,
+                ai_flag: false,
+                contact: false,
+                link: ramflux_desktop_core::ContactLink::Blocked,
+                reachable: None,
+                kind_claim: ramflux_desktop_core::KindClaim::None,
+                name_warnings: ramflux_desktop_core::NameWarnings::default(),
+                root_source: None,
+            }),
+            DomainEvent::GroupInvitationsListed(vec![ramflux_desktop_core::GroupInvitation {
+                group_id: "g-garden".into(),
+                name: Some("Garden club".into()),
+                inviter: None,
+                expires_at: None,
+            }]),
+        ]);
+        run.shot(
+            "r5_contacts_invitation_and_blocked",
+            &[
+                "dock-contacts",
+                "group-invitation-g-garden",
+                "contacts-blocked-principal-Qz8vTn3wBlk1",
+            ],
+        );
         // Board F17 / I26: strangers, one request chosen.
         run.route(WorkspaceRoute::Strangers);
         let workspace = run.cx.update(|cx| run.shell.read(cx).workspace().clone());
@@ -361,10 +556,16 @@ mod shots {
         nodes.settings(SettingsSection::Nodes);
         nodes.shot("g09_settings_nodes", &["settings-header"]);
         nodes.close_settings();
+        // UX-FIX-01 round 4 (P1-1): with no agent listed yet, the roster's
+        // loading line is the only content.
+        nodes.route(WorkspaceRoute::Agents);
+        nodes.shot("r4_agents_roster_loading_empty", &["agent-roster", "agents-roster-loading"]);
+        nodes.route(WorkspaceRoute::Messages);
         // Board B01: the identity popover, two accounts (Current / Switch).
+        // Round 5: every row carries its short id line, as the picker does.
         nodes.shot_with(
             "b01_account_menu",
-            &["identity-menu", "identity-switch-a-work"],
+            &["identity-menu", "identity-switch-a-work", "identity-short-a-work"],
             Some(&|window: &mut Window, cx: &mut gpui_kit::App| window.click("nav-account", cx)),
         );
 

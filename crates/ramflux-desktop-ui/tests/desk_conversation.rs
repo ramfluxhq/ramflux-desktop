@@ -344,8 +344,7 @@ fn drafts_are_isolated_between_contexts_and_erased_on_lock(cx: &mut TestAppConte
         "private Lena draft",
         "returning must restore the correct draft"
     );
-    in_window(cx, handle, |w, cx| w.press("secondary-,", cx));
-    click(cx, handle, "settings-lock");
+    lock_active_account(cx, handle, &shell);
     advance(cx, 500);
     assert!(
         cx.update(|cx| composer.read(cx).input().read(cx).value().is_empty()),

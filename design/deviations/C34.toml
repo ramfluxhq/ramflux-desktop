@@ -164,10 +164,10 @@ h = 8
 
 [[deviation]]
 id = "r13"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -369,3 +369,29 @@ x = 25
 y = 230
 w = 4
 h = 12
+
+[[deviation]]
+id = "r29"
+class = "extra"
+reason = "drawn by the app, not on the board at 182,172 51x15"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 182
+y = 172
+w = 51
+h = 15
+
+[[deviation]]
+id = "r30"
+class = "extra"
+reason = "drawn by the app, not on the board at 559,876 44x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 559
+y = 876
+w = 44
+h = 13

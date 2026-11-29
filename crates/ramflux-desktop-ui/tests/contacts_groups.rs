@@ -54,7 +54,7 @@ fn open_with_home(
     wait(cx, "the account", |cx| {
         with_store(cx, &shell, |s| s.context(&ContextId::new("dm-ana")).is_some())
     });
-    click(cx, handle, "rail-contacts");
+    click(cx, handle, "nav-contacts");
     (handle, shell, state, fake)
 }
 
@@ -156,7 +156,11 @@ fn a_principal_id_is_added_unverified_and_a_conversation_starts_at_once(cx: &mut
         label_in(cx, handle, "contacts-principal-kai", "contact-identity").is_none(),
         "an identity first seen on this device carries no badge"
     );
-    assert!(has_label(cx, handle, &tr("dock.contacts.reachable")));
+    // The row tells Kai apart by the short id line.
+    assert_eq!(
+        label_in(cx, handle, "contacts-principal-kai", "contact-short-id").as_deref(),
+        Some("kai")
+    );
     // A name lookup's kind is only claimed: the mark says so.
     let claimed_person = kind_text(KindClaim::Asserted(PeerKind::Human)).expect("a kind");
     assert_eq!(
@@ -316,7 +320,7 @@ fn a_new_group_is_created_with_its_members_named_and_renamed(cx: &mut TestAppCon
     });
     add(cx, handle, "principal-lu");
     wait(cx, "lu", |cx| contact(cx, &shell, "principal-lu").is_some());
-    click(cx, handle, "rail-contacts");
+    click(cx, handle, "nav-messages");
 
     click(cx, handle, "stack-new");
     click_label(cx, handle, &tr("stack.new_group"));
@@ -414,7 +418,7 @@ fn a_new_group_is_created_with_its_members_named_and_renamed(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn a_direct_conversation_has_no_rename_and_cancel_leaves_no_group(cx: &mut TestAppContext) {
     let (handle, shell, state, fake) = open(cx, "f14-cancel");
-    click(cx, handle, "rail-contacts");
+    click(cx, handle, "nav-messages");
     show_context(cx, handle, &shell, "dm-ana");
     click(cx, handle, "conversation-more");
     assert!(
@@ -483,9 +487,9 @@ fn a_looked_up_identity_is_provisional_until_a_card_replaces_it_after_confirmati
         adds.iter().filter(|b| b.get("replace_provisional_root").is_some()).count() == 1,
         "only the confirmed card names the root it replaces"
     );
-    wait(cx, "pinned label", |cx| {
-        label_in(cx, handle, "contacts-principal-kai", "contact-root").as_deref()
-            == Some(tr("dock.contacts.root.card").as_ref())
+    // A card's identity is no longer provisional: the row says nothing more.
+    wait(cx, "provisional label gone", |cx| {
+        label_in(cx, handle, "contacts-principal-kai", "contact-root").is_none()
     });
 
     fake.shutdown();

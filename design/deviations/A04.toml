@@ -176,27 +176,27 @@ w = 614
 h = 55
 
 [[deviation]]
-id = "r14"
+id = "r16"
 class = "extra"
-reason = "drawn by the app, not on the board at 416,523 53x33"
+reason = "drawn by the app, not on the board at 912,523 52x33"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
-x = 416
+x = 912
 y = 523
-w = 53
+w = 52
 h = 33
 
 [[deviation]]
-id = "r15"
+id = "r17"
 class = "extra"
-reason = "drawn by the app, not on the board at 477,523 55x33"
+reason = "drawn by the app, not on the board at 972,523 52x33"
 decision = "fix"
 reviewer = "rf-design classify"
 
 [deviation.region]
-x = 477
+x = 972
 y = 523
-w = 55
+w = 52
 h = 33

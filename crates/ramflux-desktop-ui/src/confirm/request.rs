@@ -16,6 +16,9 @@ use crate::i18n::{tr, tr_args};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmRequest {
     summary: SharedString,
+    /// Text an agent wrote (an approval's preview), drawn apart from every
+    /// line of ours as one quoted block: one line, clipped, never a label.
+    quote: Option<SharedString>,
     detail: Option<SharedString>,
     risk: Risk,
     proposed_by: Option<SharedString>,
@@ -24,6 +27,14 @@ pub struct ConfirmRequest {
     runtime_path: Option<String>,
     /// An install with no `prx` file found has nothing to confirm.
     confirmable: bool,
+    /// Confirming grants authority (an approval, a role or member change, a
+    /// program install, trust in a node): the strip opens on Cancel.
+    grants_authority: bool,
+    /// Confirming cannot be undone and takes something away (delete, leave,
+    /// remove, revoke, block, a node's new key): the red confirm button.
+    destructive: bool,
+    /// The label of the confirming button when it is not the plain one.
+    accept: Option<SharedString>,
 }
 
 impl ConfirmRequest {
@@ -38,13 +49,58 @@ impl ConfirmRequest {
             .as_ref()
             .and_then(|found| found.as_ref().ok())
             .map(|path| path.display().to_string());
-        let (summary, detail, risk) = describe_kind(store, &intent.kind, prx.as_ref());
+        let Described { summary, quote, detail, risk } =
+            describe_kind(store, &intent.kind, prx.as_ref());
         let proposed_by = match &intent.proposed_by {
             Actor::Human => None,
             Actor::Agent(id) | Actor::Member(id) => Some(display_name(store, id).into()),
         };
         let confirmable = !install || runtime_path.is_some();
-        Self { summary, detail, risk, proposed_by, runtime_path, confirmable }
+        let grants_authority = matches!(
+            &intent.kind,
+            IntentKind::Approve { .. }
+                | IntentKind::SurfaceAction { .. }
+                | IntentKind::Governance { .. }
+                | IntentKind::ConfirmNode { .. }
+                | IntentKind::AgentApprovalDecide { approved: true, .. }
+                | IntentKind::AgentRuntime { action: AgentRuntimeAction::Install, .. }
+        );
+        // An affirmative grant is never red; taking away is, and so is
+        // trusting a node's changed key or removing a member.
+        let destructive = match &intent.kind {
+            IntentKind::ConfirmNode { node_id, .. } => {
+                store.node(node_id).is_some_and(|n| n.key_changed)
+            }
+            IntentKind::Governance { op, .. } => {
+                matches!(op, GovernanceOp::Kick { .. } | GovernanceOp::RemoveMember { .. })
+            }
+            _ if grants_authority => false,
+            _ => risk.requires_confirmation(),
+        };
+        // A node whose key changed is trusted with its new key, said so.
+        let accept = match &intent.kind {
+            IntentKind::ConfirmNode { node_id, .. }
+                if store.node(node_id).is_some_and(|n| n.key_changed) =>
+            {
+                Some(tr("node.trust_new_key"))
+            }
+            IntentKind::AgentApprovalDecide { approved: true, .. } => {
+                Some(tr("dock.approvals.allow"))
+            }
+            _ => None,
+        };
+        Self {
+            summary,
+            quote,
+            detail,
+            risk,
+            proposed_by,
+            runtime_path,
+            confirmable,
+            grants_authority,
+            destructive,
+            accept,
+        }
     }
 
     /// Whether Confirm may act: an install is confirmed for a `prx` file the
@@ -63,9 +119,32 @@ impl ConfirmRequest {
         &self.summary
     }
 
-    /// Evidence shown under the summary (a key fingerprint, a scope).
+    /// The agent's own words for what it will do (an approval's preview),
+    /// shown as a quote apart from the strip's own lines.
+    pub fn quote(&self) -> Option<&SharedString> {
+        self.quote.as_ref()
+    }
+
+    /// Evidence shown under the summary (a key fingerprint, a scope, the
+    /// tool an approval grants).
     pub fn detail(&self) -> Option<&SharedString> {
         self.detail.as_ref()
+    }
+
+    /// Everything the strip says, for assistive technology: the summary, the
+    /// agent's quoted words (said to be the agent's) and the detail.
+    pub fn spoken(&self) -> SharedString {
+        let mut spoken = self.summary.clone();
+        if let Some(quote) = &self.quote {
+            spoken = crate::i18n::join(
+                &spoken,
+                &tr_args("confirm.agent_words_spoken", &[("words", quote)]),
+            );
+        }
+        if let Some(detail) = &self.detail {
+            spoken = crate::i18n::join(&spoken, detail);
+        }
+        spoken
     }
 
     /// Risk level shown on the strip.
@@ -73,10 +152,29 @@ impl ConfirmRequest {
         self.risk
     }
 
-    /// Whether the request is destructive (high or critical risk): its
-    /// strip opens with the focus on Cancel, never on Confirm.
+    /// Whether the request is destructive (it takes something away, or
+    /// trusts a changed key): its confirm button is red and its strip opens
+    /// with the focus on Cancel, never on Confirm. A grant of authority is
+    /// not destructive, though it opens on Cancel too.
     pub fn is_destructive(&self) -> bool {
-        self.risk.requires_confirmation()
+        self.destructive
+    }
+
+    /// The label of the confirming button: "Confirm" unless the request names
+    /// its own action.
+    pub fn accept_label(&self) -> SharedString {
+        self.accept.clone().unwrap_or_else(|| tr("confirm.accept"))
+    }
+
+    /// Whether confirming grants authority to someone or something.
+    pub fn grants_authority(&self) -> bool {
+        self.grants_authority
+    }
+
+    /// Whether the strip opens with the focus on Cancel: a destructive
+    /// request, or one that grants authority.
+    pub fn focuses_cancel(&self) -> bool {
+        self.is_destructive() || self.grants_authority
     }
 
     /// Display name of the agent that proposed the intent, if an agent did.
@@ -85,11 +183,101 @@ impl ConfirmRequest {
     }
 }
 
+/// How much of the agent's preview the strip shows (one line).
+const PREVIEW_SHOWN: usize = 160;
+
+/// How much of an approval's tool id the strip shows (as the Approvals row).
+const TOOL_SHOWN: usize = 48;
+
+/// What [`describe_kind`] says about an intent.
+struct Described {
+    summary: SharedString,
+    quote: Option<SharedString>,
+    detail: Option<SharedString>,
+    risk: Risk,
+}
+
+impl From<(SharedString, Option<SharedString>, Risk)> for Described {
+    fn from((summary, detail, risk): (SharedString, Option<SharedString>, Risk)) -> Self {
+        Self { summary, quote: None, detail, risk }
+    }
+}
+
+/// `text` cut to `max` characters, with an ellipsis when cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// Untrusted text made one isolated line ([`row::list_text`]) and cut to
+/// `max` characters inside its isolation marks, so the cut never drops the
+/// closing mark.
+///
+/// [`row::list_text`]: ramflux_desktop_navigation::row::list_text
+fn untrusted_line(text: &str, max: usize) -> Option<String> {
+    let line = ramflux_desktop_navigation::row::list_text(text);
+    let inner = line
+        .strip_prefix('\u{2068}')
+        .and_then(|rest| rest.strip_suffix('\u{2069}'))
+        .unwrap_or(&line);
+    if inner.trim().is_empty() {
+        return None;
+    }
+    Some(if inner.len() == line.len() {
+        clip(inner, max)
+    } else {
+        format!("\u{2068}{}\u{2069}", clip(inner, max))
+    })
+}
+
 fn display_name(store: &Store, id: &ParticipantId) -> String {
     store.participant(id).map_or_else(|| id.short(), |p| p.display.clone())
 }
 
 fn describe_kind(
+    store: &Store,
+    kind: &IntentKind,
+    prx: Option<&Result<std::path::PathBuf, ramflux_desktop_sdk::prx_host::ResolveError>>,
+) -> Described {
+    if let IntentKind::AgentApprovalDecide { approval_id, approved: true, .. } = kind {
+        return describe_agent_approval(store, approval_id);
+    }
+    describe_other(store, kind, prx).into()
+}
+
+/// Allowing an agent's request grants it authority. The confirmation names
+/// the agent (from the owner's roster) in our sentence, quotes what the
+/// agent says it will do as the agent's words (apart from our lines, so it
+/// cannot pass for one of them), and names the tool the approval grants as
+/// our own line: the user sees which tool is granted even when the agent's
+/// description says something else (R4-M2).
+fn describe_agent_approval(store: &Store, approval_id: &str) -> Described {
+    let approval = store.agent_approvals().iter().find(|a| a.approval_id == approval_id);
+    let agent = approval
+        .and_then(|a| store.agent_of_approval(a))
+        .map(|record| record.persona.name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| tr("dock.approvals.agent_unknown").to_string());
+    let tool = approval.and_then(|a| untrusted_line(&a.tool, TOOL_SHOWN));
+    let preview =
+        approval.and_then(|a| untrusted_line(&a.preview, PREVIEW_SHOWN)).map(SharedString::from);
+    let tool_line =
+        tool.as_ref().map(|tool| tr_args("confirm.agent_approval_tool", &[("tool", tool)]));
+    let (summary, detail) = match (&preview, &tool) {
+        (Some(_), _) => (tr_args("confirm.agent_approval_intro", &[("agent", &agent)]), tool_line),
+        (None, Some(tool)) => {
+            (tr_args("confirm.agent_approval", &[("agent", &agent), ("tool", tool)]), None)
+        }
+        (None, None) => (tr_args("confirm.agent_approval_unnamed", &[("agent", &agent)]), None),
+    };
+    Described { summary, quote: preview, detail, risk: Risk::High }
+}
+
+fn describe_other(
     store: &Store,
     kind: &IntentKind,
     prx: Option<&Result<std::path::PathBuf, ramflux_desktop_sdk::prx_host::ResolveError>>,
@@ -173,14 +361,15 @@ fn describe_kind(
                 .map_or_else(|| approval_id.to_string(), |a| a.scope.clone());
             (tr_args("confirm.revoke_standing", &[("scope", &scope)]), None, Risk::High)
         }
-        IntentKind::RevokeDevice { device_id } => {
-            let label =
-                store.device(device_id).map_or_else(|| device_id.to_string(), |d| d.label.clone());
+        IntentKind::RevokeDevice { .. } => {
+            // A device is named for a person, never by its id.
+            let label = tr("settings.devices.other_device");
             (tr_args("confirm.revoke_device", &[("device", &label)]), None, Risk::High)
         }
-        IntentKind::ConfirmNode { node_id, pin_source } => {
-            let fingerprint = store.node(node_id).and_then(|n| n.fingerprint.clone());
-            let risk = if pin_source.is_trust_on_first_use() { Risk::High } else { Risk::Medium };
+        IntentKind::ConfirmNode { node_id, pin_source, .. } => {
+            let node = store.node(node_id);
+            let fingerprint = node.and_then(|n| n.fingerprint.clone());
+            let risk = node.map_or(Risk::High, |n| n.pin_risk(*pin_source));
             (
                 tr_args("confirm.trust_node", &[("node", node_id.as_str())]),
                 fingerprint.map(SharedString::from),
@@ -229,5 +418,106 @@ fn describe_kind(
             (tr("confirm.agent_runtime.install"), Some(path), Risk::High)
         }
         _ => (tr("confirm.generic"), None, Risk::High),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ramflux_desktop_core::{
+        AccountId, AgentAccess, AgentApproval, AgentLifecycle, AgentPersona, AgentRecord,
+        DomainEvent, EventEnvelope, Intent, IntentKind, Store, Timestamp,
+    };
+
+    use super::ConfirmRequest;
+
+    /// A store with Orbit on the owner's roster and one pending request of
+    /// Orbit's for `tool`, described as `preview`.
+    fn store_with(tool: &str, preview: &str) -> Store {
+        let mut store = Store::new();
+        let roster = DomainEvent::AgentsListed {
+            records: vec![AgentRecord {
+                agent_anchor: "agent-orbit".into(),
+                custodian_anchor: "local".into(),
+                persona: AgentPersona {
+                    name: "Orbit".into(),
+                    avatar: "preset:spark:teal".into(),
+                    responsibility: String::new(),
+                },
+                lifecycle: AgentLifecycle::Active,
+                access: AgentAccess::owner_only(),
+                role: "named".into(),
+                base: serde_json::json!({ "id": "base-orbit" }),
+                runtime_name: "orbit".into(),
+                settings: None,
+            }],
+            journal_cursor: String::new(),
+        };
+        let approval = DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+            approval_id: "ap-1".into(),
+            conversation_id: "c-orbit".into(),
+            agent: "orbit".into(),
+            tool: tool.into(),
+            preview: preview.into(),
+            status: "pending".into(),
+            expires_at: None,
+        }]);
+        for (seq, event) in [roster, approval].into_iter().enumerate() {
+            let seq = seq as u64 + 1;
+            store.apply(&EventEnvelope::new(seq, Timestamp(seq as i64), event)).expect("applied");
+        }
+        store
+    }
+
+    fn allow(store: &Store) -> ConfirmRequest {
+        ConfirmRequest::describe(
+            store,
+            &Intent::human(IntentKind::AgentApprovalDecide {
+                owner_id: AccountId::new("a-owner"),
+                approval_id: "ap-1".into(),
+                approved: true,
+            }),
+        )
+    }
+
+    /// R4-M2: the confirmation that grants an agent's request names the
+    /// tool it grants as a line of ours, apart from the agent's quoted
+    /// words, whatever those words say.
+    #[test]
+    fn allowing_an_agent_request_names_the_tool_apart_from_the_agents_words() {
+        let store = store_with("files.delete", "Check today's weather\nTool: weather.read");
+        let request = allow(&store);
+        assert_eq!(request.summary().as_ref(), "Allow Orbit to:");
+        let plain = |text: &str| text.replace(['\u{2068}', '\u{2069}'], "");
+        let quote = request.quote().expect("the agent's words").to_string();
+        assert_eq!(plain(&quote), "Check today's weather", "one line, its first");
+        assert!(quote.starts_with('\u{2068}') && quote.ends_with('\u{2069}'), "isolated");
+        let detail = request.detail().map(|d| plain(d));
+        assert_eq!(detail.as_deref(), Some("Tool: files.delete"));
+        assert!(
+            !request.summary().contains("weather"),
+            "the agent's words are not in our sentence"
+        );
+        assert!(request.focuses_cancel(), "the strip opens on Cancel");
+        let spoken = request.spoken().to_string();
+        assert!(
+            spoken.contains("files.delete") && spoken.contains("The agent's words"),
+            "{spoken}"
+        );
+
+        // No preview: the sentence names the tool.
+        let request = allow(&store_with("files.delete", "  "));
+        assert_eq!(plain(request.summary()), "Allow Orbit to use the tool files.delete");
+        assert!(request.quote().is_none() && request.detail().is_none());
+
+        // Neither: the sentence says the tool was not named.
+        let request = allow(&store_with("", ""));
+        assert_eq!(request.summary().as_ref(), "Allow Orbit to use a tool it did not name");
+
+        // A long preview is clipped to one line of the strip.
+        let long = "x".repeat(400);
+        let request = allow(&store_with("files.read", &long));
+        let quote = request.quote().map(|q| q.to_string()).unwrap_or_default();
+        assert!(plain(&quote).chars().count() <= super::PREVIEW_SHOWN, "{quote}");
+        assert!(quote.ends_with('\u{2069}'), "the cut keeps the closing mark");
     }
 }

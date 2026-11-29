@@ -273,9 +273,15 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
             }
         }
         UiEventKind::AddNodeRequested { url } => IntentKind::AddNode { url: url.clone() },
-        UiEventKind::ConfirmNodePressed { node_id } => IntentKind::ConfirmNode {
+        UiEventKind::ConfirmNodePressed { node_id, operator_key } => IntentKind::ConfirmNode {
             node_id: node_id.clone(),
-            pin_source: store.node(node_id)?.pin_source,
+            // A key typed under "Technical details" is an operator pin.
+            pin_source: if operator_key.is_some() {
+                ramflux_desktop_core::PinSource::Operator
+            } else {
+                store.node(node_id)?.pin_source
+            },
+            operator_key: operator_key.clone(),
         },
         UiEventKind::NodeActionPressed { node_id, action } => {
             let node_id = node_id.clone();
@@ -288,15 +294,15 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 }
             }
         }
-        UiEventKind::LockPressed { account_id } => {
-            IntentKind::LockAccount { account_id: account_id.clone() }
-        }
         UiEventKind::AppLockConfigureRequested { account_id, enabled, timeout_ms } => {
             IntentKind::ConfigureAppLock {
                 account_id: account_id.clone(),
                 enabled: *enabled,
                 timeout_ms: *timeout_ms,
             }
+        }
+        UiEventKind::AppLockNowPressed { account_id } => {
+            IntentKind::LockAppNow { account_id: account_id.clone() }
         }
         UiEventKind::RevokeDevicePressed { device_id } => {
             IntentKind::RevokeDevice { device_id: device_id.clone() }
@@ -563,7 +569,7 @@ mod tests {
         let s01 = player("s01_first_launch", 3_000);
         let event = UiEvent::new(
             Scope::Panel("entry".into()),
-            UiEventKind::ConfirmNodePressed { node_id: "n-harbor".into() },
+            UiEventKind::ConfirmNodePressed { node_id: "n-harbor".into(), operator_key: None },
         )
         .within(Scope::Workspace);
         assert!(matches!(
@@ -573,5 +579,80 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// One lock concept (D-6, lead decision 10.12): the manual lock the user
+    /// is offered is the app lock's "Lock now" (`account.app_lock.lock`).
+    #[test]
+    fn the_manual_lock_is_the_app_lock() {
+        let s09 = player("s09_multi_account_day", 1_000);
+        let account = ramflux_desktop_core::AccountId::new("a-personal");
+        let event = UiEvent::new(
+            Scope::Panel("settings".into()),
+            UiEventKind::AppLockNowPressed { account_id: account.clone() },
+        )
+        .within(Scope::Workspace);
+        assert!(matches!(
+            intent_for(&event, s09.store()),
+            Some(IntentKind::LockAppNow { account_id }) if account_id == account
+        ));
+    }
+
+    /// A tripwire, not a proof (R3-F2): no source file of the UI or of the
+    /// core model names the session lock (`account.lock`) by its intent
+    /// variant, in any form (a path, an import, a glob match or an alias all
+    /// carry the bare `LockAccount` token, and its serde name
+    /// `lock_account`), except the variant's own definition and policy, the
+    /// inspector's name table and the dispatcher's routing of an intent a
+    /// test helper submits. The structural guard is that no `UiEventKind`
+    /// maps to it (`LockPressed` is deleted) and that no source deserialises
+    /// an `IntentKind`; this scan only catches a new reference early.
+    #[test]
+    fn no_user_path_builds_the_session_lock() {
+        let needles = [["Lock", "Account"].concat(), ["lock", "_account"].concat()];
+        let allowed = [
+            "ramflux-desktop-ui/src/app/names.rs",
+            "ramflux-desktop-ui/src/app/live.rs",
+            "ramflux-desktop-ui/src/root/intent_map.rs",
+            "ramflux-desktop-core/src/intent/kind.rs",
+            "ramflux-desktop-core/src/policy/accounts.rs",
+        ];
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut stack = vec![
+            crates.join("ramflux-desktop-ui").join("src"),
+            crates.join("ramflux-desktop-core").join("src"),
+        ];
+        let mut offenders = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("source dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let relative = path.strip_prefix(&crates).expect("under crates");
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                if path.extension().is_some_and(|e| e == "rs")
+                    && !allowed.contains(&relative.as_str())
+                {
+                    let text = std::fs::read_to_string(&path).expect("source");
+                    // A word match: `LockAccount` but not `AppLockAccount…`.
+                    let named = needles.iter().any(|needle| {
+                        text.match_indices(needle.as_str()).any(|(at, _)| {
+                            let before = text[..at].chars().next_back();
+                            let after = text[at + needle.len()..].chars().next();
+                            let word = |c: Option<char>| {
+                                c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                            };
+                            !word(before) && !word(after)
+                        })
+                    });
+                    if named {
+                        offenders.push(relative);
+                    }
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "session lock built by {offenders:?}");
     }
 }

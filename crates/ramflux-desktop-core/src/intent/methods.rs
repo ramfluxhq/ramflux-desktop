@@ -221,6 +221,9 @@ pub const ACCOUNT_REMOVE_LOCAL: &str = "account.remove_local";
 pub const APP_LOCK_STATE: &str = "account.app_lock.state";
 /// Turn the app lock on or off and set its timeout (the account must be open).
 pub const APP_LOCK_CONFIGURE: &str = "account.app_lock.configure";
+/// Lock the app now (the app lock must be on; the daemon refuses with
+/// `app_lock_disabled` otherwise).
+pub const APP_LOCK_LOCK: &str = "account.app_lock.lock";
 /// Answer the account code sheet of an app lock change (carries a secret;
 /// handled by the source, never sent to the daemon).
 pub const APP_LOCK_CODE_ANSWER: &str = "app_lock.code.answer";

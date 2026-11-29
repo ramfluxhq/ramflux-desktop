@@ -21,10 +21,10 @@ h = 26
 
 [[deviation]]
 id = "r02"
-class = "spacing"
-reason = "same element moved by +12.0,-0.5 px (ink box board 364.0,35.5 280.5x22.5, app 376.0,35.0 281.0x22.5)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 364.0,35.5 280.5x22.5, app 364.0,35.0 281.0x22.5)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 364
@@ -581,7 +581,7 @@ h = 25
 [[deviation]]
 id = "r45"
 class = "layout"
-reason = "geometry differs (ink box board 506.0,704.5 258.5x61.0, app 506.0,715.0 247.0x62.5)"
+reason = "geometry differs (ink box board 506.0,704.5 258.5x61.0, app 506.0,715.0 243.0x62.5)"
 decision = "unreviewed"
 reviewer = ""
 

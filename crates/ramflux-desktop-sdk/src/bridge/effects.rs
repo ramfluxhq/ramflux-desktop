@@ -352,6 +352,7 @@ impl Task {
                     method,
                     ramflux_desktop_core::methods::APP_LOCK_STATE
                         | ramflux_desktop_core::methods::APP_LOCK_CONFIGURE
+                        | ramflux_desktop_core::methods::APP_LOCK_LOCK
                         | ramflux_desktop_core::methods::APP_LOCK_LIFECYCLE
                 ) && let Some(id) = body["account_id"].as_str()
                 {

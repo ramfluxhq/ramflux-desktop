@@ -65,7 +65,10 @@ fn the_window_on_a_real_daemon_shows_the_empty_node_list_and_follows_a_restart(
     cx: &mut TestAppContext,
 ) {
     if !live_daemon::enabled() {
-        println!("skipped: set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV);
+        live_daemon::report_skip(
+            "rfd_live::the_window_on_a_real_daemon_shows_the_empty_node_list_and_follows_a_restart",
+            &format!("set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV),
+        );
         return;
     }
     let mut daemon = LiveDaemon::start("ui").unwrap_or_else(|e| panic!("daemon: {e}"));
@@ -76,6 +79,9 @@ fn the_window_on_a_real_daemon_shows_the_empty_node_list_and_follows_a_restart(
         })
     });
     assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Node));
+    // The socket is a technical detail: one click on "Technical details" away.
+    assert!(!exists(cx, handle, "entry-daemon-info"), "the details are collapsed");
+    click(cx, handle, "entry-node-details-toggle");
     assert!(exists(cx, handle, "entry-daemon-info"), "the daemon's socket and accounts show");
     let empty = in_window(cx, handle, |window, _| {
         window.try_find("entry-node-empty").and_then(|e| e.label().map(str::to_owned))
@@ -110,7 +116,10 @@ fn a_daemon_started_from_the_app_is_stopped_gracefully(cx: &mut TestAppContext) 
     use ramflux_desktop_sdk::local::{LaunchSettings, LaunchStore, OwnedDaemonFile};
     use ramflux_desktop_ui::launch::{LaunchOptions, LaunchState};
     if !live_daemon::enabled() {
-        println!("skipped: set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV);
+        live_daemon::report_skip(
+            "rfd_live::a_daemon_started_from_the_app_is_stopped_gracefully",
+            &format!("set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV),
+        );
         return;
     }
     let rf = live_daemon::rf_binary().unwrap_or_else(|e| panic!("rf: {e}"));
@@ -158,12 +167,22 @@ fn a_daemon_started_from_the_app_is_stopped_gracefully(cx: &mut TestAppContext) 
 /// A daemon on a copy of the prepared data root (an account the daemon opens
 /// by itself); `None` when live tests or the template are not switched on.
 fn prepared_daemon(tag: &str) -> Option<LiveDaemon> {
+    let test = format!("rfd_live::{tag}");
     if !live_daemon::enabled() {
-        println!("skipped: set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV);
+        live_daemon::report_skip(
+            &test,
+            &format!("set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV),
+        );
         return None;
     }
     let Some(template) = std::env::var_os(live_daemon::TEMPLATE_ENV) else {
-        println!("skipped: set {} to a prepared data root", live_daemon::TEMPLATE_ENV);
+        live_daemon::report_skip(
+            &test,
+            &format!(
+                "set {} to a prepared data root (one person account the daemon opens by itself, app lock off)",
+                live_daemon::TEMPLATE_ENV
+            ),
+        );
         return None;
     };
     let daemon = LiveDaemon::start_from(tag, std::path::Path::new(&template))

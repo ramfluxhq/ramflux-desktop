@@ -283,9 +283,20 @@ fn map(
                 Some(PinSource::Manual) => "tofu",
                 Some(PinSource::Invite) => "invitation",
                 Some(PinSource::Bootstrap) => "builtin",
+                Some(PinSource::Operator) => "operator",
                 None => return refuse_invalid("unknown pin source"),
             };
-            let request = json!({ "node_id": text(body, "node_id"), "pin_source": pin });
+            let mut request = json!({ "node_id": text(body, "node_id"), "pin_source": pin });
+            if pin == "tofu" || pin == "operator" {
+                // First use pins the key the user was shown; an operator pin
+                // the key the operator gave: either is sent back as the
+                // expected key, so a different one is refused.
+                let key = text(body, if pin == "tofu" { "public_key" } else { "operator_key" });
+                if key.is_empty() {
+                    return refuse_invalid("no node key to trust");
+                }
+                request["expected_public_key"] = json!(key);
+            }
             call(BusRequest::new(None, "node", "node.confirm", request))
         }
         methods::NODE_PROBE => call(BusRequest::new(None, "node", "node.probe", node())),
@@ -335,6 +346,12 @@ fn map(
             "account",
             "account.app_lock.configure",
             json!({ "enabled": body["enabled"], "timeout_ms": body["timeout_ms"] }),
+        )),
+        methods::APP_LOCK_LOCK => call(BusRequest::new(
+            Some(text(body, "account_id")),
+            "account",
+            "account.app_lock.lock",
+            json!({}),
         )),
         methods::APP_LOCK_LIFECYCLE => call(BusRequest::new(
             Some(text(body, "account_id")),

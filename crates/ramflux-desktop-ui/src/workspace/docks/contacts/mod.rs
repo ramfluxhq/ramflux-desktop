@@ -2,20 +2,20 @@
 // Copyright (c) 2026 Span Brain
 
 //! The contacts dock: the add-contact form (a contact card, a link to one,
-//! or a principal id), this account's own contact card to share, open
-//! contact requests (answer in place), every contact with its identity
-//! state, reachability and kind, a Review action while an identity change
-//! waits, Message (reported to the workspace as
-//! [`ContactsDockEvent::MessageRequested`]) and a Block / Remove menu, then
-//! blocked participants (Unblock, Remove). Key changes stay visible here
-//! until verified.
+//! or a user id), this account's own contact card to share, group
+//! invitations, then blocked participants (Unblock, Remove). Requests and
+//! contacts are listed once, on the Contacts page
+//! ([`crate::workspace::sections::contacts`]), which uses the request cards
+//! and rows built here. The conversation's Profile panel shows its peer's
+//! row ([`ContactsDock::peer_section`]), with Message (reported to the
+//! workspace as [`ContactsDockEvent::MessageRequested`]).
 //!
 //! - [`add_form`]: the add-contact form and its view-local state.
 //! - [`my_card`]: this account's contact card (QR code, text, copy).
-//! - [`rows`]: request, contact and blocked rows.
+//! - [`rows`]: request cards, contact and blocked rows.
 //! - [`requests`]: pending contact requests from the daemon (note, held
-//!   messages, Accept / Decline / Block), the
-//!   auto-accept setting, and this account's own requests on its contacts.
+//!   messages, Block / Decline / Reply / Accept), the auto-accept setting,
+//!   and this account's own requests on its contacts.
 
 pub mod add_form;
 pub mod my_card;
@@ -23,15 +23,13 @@ pub mod requests;
 pub mod rows;
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div};
+use gpui_kit::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window};
 use ramflux_desktop_core::{
-    Listing, LockState, Participant, ParticipantId, Store, UiEventKind, methods, selectors,
+    LockState, Participant, ParticipantId, Store, UiEventKind, methods, selectors,
 };
-use ramflux_desktop_navigation::scale::{space, text_caption};
 
 use super::section;
 use crate::app::{StoreEvent, StoreHandle};
@@ -335,18 +333,33 @@ impl ContactsDock {
     }
 }
 
+impl ContactsDock {
+    /// The one contact the Profile panel shows: its row with the identity
+    /// state, Review while a change waits, Message and the actions menu.
+    /// Opened from a conversation, the panel is about that peer only; the
+    /// global contact tools live in the Contacts section.
+    pub fn peer_section(
+        &mut self,
+        peer: &ParticipantId,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let handle = self.store.read(cx);
+        let store: &Store = handle.store();
+        let contact = store.participant(peer)?.clone();
+        let request = requests::outgoing(store, &contact);
+        let id = contact.id.clone();
+        let on_message = cx.listener(move |_, _, _, cx| {
+            cx.emit(ContactsDockEvent::MessageRequested(id.clone()));
+        });
+        Some(rows::contact_row(&contact, &self.sink, on_message, request, cx))
+    }
+}
+
 impl Render for ContactsDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = (!self.adding).then(|| self.add_form_element(false, cx).0);
         let handle = self.store.read(cx);
         let store: &Store = handle.store();
-        // Answers to incoming links are local when requests cannot travel.
-        let local_answers = crate::gate::reason(store, methods::CONTACT_REQUEST).is_some();
-        let requests = rows::requests(store);
-        let pending = selectors::pending_contact_requests(store);
-        let request_reason = requests::reason(store);
-        let has_link_requests = requests.iter().any(|r| matches!(r, rows::Request::Link(_)));
-        let contacts: Vec<Participant> = selectors::contacts(store).into_iter().cloned().collect();
         let blocked: Vec<Participant> =
             selectors::blocked_contacts(store).into_iter().cloned().collect();
         let this = cx.weak_entity();
@@ -372,9 +385,12 @@ impl Render for ContactsDock {
             },
             cx,
         );
-        let muted = cx.theme().muted_foreground;
+        // Requests and contacts are listed once, on the Contacts page; this
+        // column adds contacts, shares this account's card, and keeps the
+        // group invitations and the blocked participants.
         v_flex()
             .id("dock-contacts")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .when_some(form, |col, form| {
@@ -382,44 +398,6 @@ impl Render for ContactsDock {
             })
             .child(section("dock.contacts.card.title", cx))
             .child(card)
-            // The heading stays once the setting is known, so the switch
-            // reads as part of Requests, not of the card above.
-            .when(
-                !requests.is_empty()
-                    || !pending.is_empty()
-                    || store.request_policy().is_some()
-                    || store.contact_requests_read_error().is_some(),
-                |col| col.child(section("dock.contacts.requests", cx)),
-            )
-            .children(requests::read_error(store, cx))
-            .children(requests::floors_notice(store, &self.sink, cx))
-            .when(!requests.is_empty() || !pending.is_empty(), |col| {
-                col.children(pending.iter().map(|r| {
-                    requests::pending_row(
-                        r,
-                        store.participant(&r.peer),
-                        &self.sink,
-                        request_reason.as_ref(),
-                        cx,
-                    )
-                }))
-                .children(requests.iter().map(|r| rows::request_row(r, &self.sink, cx)))
-                .when(has_link_requests && local_answers, |col| {
-                    col.child(
-                        div()
-                            .id("contacts-requests-local")
-                            .test_support()
-                            .px(space(3.))
-                            .pb(space(1.))
-                            .text_size(text_caption())
-                            .text_color(muted)
-                            .child(crate::i18n::tr("dock.contacts.requests_local")),
-                    )
-                })
-            })
-            .when(store.request_policy().is_some(), |col| {
-                col.child(requests::policy_switch(store, &self.sink, cx))
-            })
             .when(!store.group_invitations().is_empty(), |col| {
                 col.child(section("dock.contacts.invitations", cx)).children(
                     store
@@ -428,21 +406,6 @@ impl Render for ContactsDock {
                         .map(|invitation| requests::invitation_row(invitation, &self.sink, cx)),
                 )
             })
-            .child(section("dock.contacts.list", cx))
-            .children(crate::list_state::placeholder(
-                "contacts-list-state",
-                crate::list_state::of(store, Listing::Contacts, contacts.is_empty()),
-                "dock.contacts.empty",
-                cx,
-            ))
-            .children(contacts.iter().map(|c| {
-                let id = c.id.clone();
-                let on_message = cx.listener(move |_, _, _, cx| {
-                    cx.emit(ContactsDockEvent::MessageRequested(id.clone()));
-                });
-                let request = requests::outgoing(store, c);
-                rows::contact_row(c, &self.sink, on_message, request, cx)
-            }))
             .when(!blocked.is_empty(), |col| {
                 col.child(section("dock.contacts.blocked", cx))
                     .children(blocked.iter().map(|c| rows::blocked_row(c, &self.sink, cx)))

@@ -94,9 +94,15 @@ impl CommandPalette {
     /// Rebuilds the entries from the store.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let handle = self.store.read(cx);
+        // Accounts by their display name ("Account" when they have none),
+        // never by their id (D-1).
         let accounts: Vec<(AccountId, String)> = handle
             .accounts()
-            .filter_map(|id| handle.account_label(id).map(|label| (id.clone(), label)))
+            .filter_map(|id| {
+                let store = handle.account_store(id)?;
+                let record = store.account(id).or_else(|| store.accounts().next())?;
+                Some((id.clone(), crate::entry::display_name(Some(record)).to_string()))
+            })
             .collect();
         self.groups = entries::groups(
             handle.store(),

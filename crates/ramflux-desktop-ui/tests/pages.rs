@@ -9,7 +9,10 @@ mod common;
 use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
-use ramflux_desktop_core::{DeviceId, NodeId, methods};
+use ramflux_desktop_core::{
+    Account, AccountId, AccountKind, AppLock, AppLockState, DeviceId, DomainEvent, LockState,
+    Networking, NodeId, SecureSessions, methods,
+};
 use ramflux_desktop_ui::Shell;
 use ramflux_desktop_ui::route::{EntryStep, Page};
 use ramflux_desktop_ui::settings::SettingsSection;
@@ -57,7 +60,7 @@ fn settings(
 }
 
 #[gpui_kit::test]
-fn entry_adds_a_tofu_node_with_confirmation(cx: &mut TestAppContext) {
+fn entry_adds_a_tofu_node_and_one_press_trusts_it(cx: &mut TestAppContext) {
     let (handle, shell) = harbor_confirmed(cx);
     click(cx, handle, "entry-review-nodes");
     type_into(cx, handle, "node-url", "https://studio.example.org");
@@ -65,23 +68,8 @@ fn entry_adds_a_tofu_node_with_confirmation(cx: &mut TestAppContext) {
     assert_eq!(last_body(cx, &shell, methods::NODE_ADD)["url"], "https://studio.example.org");
     advance(cx, 400);
     assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Node));
-    let confirms = |cx: &mut TestAppContext| {
-        effects(cx, &shell).iter().filter(|l| *l == methods::NODE_CONFIRM).count()
-    };
-    let before = confirms(cx);
     click_in(cx, handle, "node-n-studio", "node-confirm");
-    assert!(strip_open(cx, &shell), "trusting a key on first use needs the confirmation");
-    let (page_bounds, footer, strip) = in_window(cx, handle, |window, _| {
-        let page = window.find("entry").bounds();
-        (page, window.find("entry-confirm-footer").bounds(), window.find("confirm-accept").bounds())
-    });
-    assert!(
-        page_bounds.bottom() <= footer.top() && footer.top() < strip.top(),
-        "the confirm strip is a footer below the scrolling entry content, never over it: \
-         {page_bounds:?} {footer:?} {strip:?}"
-    );
-    assert_eq!(confirms(cx), before, "nothing is pinned before the confirmation");
-    tap_confirm(cx, handle);
+    assert!(!strip_open(cx, &shell), "the press of Trust this node is the confirmation");
     let body = last_body(cx, &shell, methods::NODE_CONFIRM);
     assert_eq!(body["node_id"], "n-studio");
     assert_eq!(body["fingerprint"], "SHA256:e21f 9c07 3b5a 0d88 41e6 f2c9 7a13 5d06");
@@ -104,21 +92,144 @@ fn entry_offers_only_the_full_restore(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_lock_returns_to_entry_and_unlock_sends_the_secret(cx: &mut TestAppContext) {
+fn an_account_lock_shows_the_lock_page_and_unlock_sends_the_secret(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s09_multi_account_day");
     advance(cx, 1_000);
     assert_eq!(page(cx, &shell), Page::Workspace);
     settings(cx, handle, &shell, SettingsSection::Account);
-    click(cx, handle, "settings-lock");
+    // Settings offers no session lock beside the app lock (one lock concept).
+    assert!(!exists(cx, handle, "settings-lock"));
+    lock_active_account(cx, handle, &shell);
     assert!(last_body(cx, &shell, methods::ACCOUNT_LOCK)["account_id"].is_string());
     advance(cx, 100);
-    assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Account), "locking returns to entry");
+    assert_eq!(page(cx, &shell), Page::Lock, "locking shows the lock page, not the entry steps");
     assert!(!cx.update(|cx| shell.read(cx).is_settings_open()));
 
     type_into(cx, handle, "passphrase", "river stone lantern");
     in_window(cx, handle, |window, cx| window.press("enter", cx));
     assert_eq!(effects(cx, &shell).last().map(String::as_str), Some(methods::ACCOUNT_UNLOCK));
     assert!(secrets_cleared(cx, &shell));
+}
+
+/// Feeds the rendered account's store (the mock daemon) a second account
+/// and app lock states, as the daemon's listing and app lock reads would.
+fn inject(cx: &mut TestAppContext, shell: &gpui_kit::Entity<Shell>, events: Vec<DomainEvent>) {
+    let store = store_handle(cx, shell);
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("test: a mock source");
+            for event in events {
+                mock.inject(0, event);
+            }
+        })
+    });
+    advance(cx, 100);
+}
+
+fn lock_title(cx: &mut TestAppContext, handle: Handle) -> Option<String> {
+    in_window(cx, handle, |window, _| {
+        window.try_find("lock-title").and_then(|e| e.label().map(str::to_owned))
+    })
+}
+
+fn person(id: &str, label: &str, lock_state: LockState) -> DomainEvent {
+    DomainEvent::AccountUpdated(Account {
+        id: AccountId::new(id),
+        label: label.to_owned(),
+        kind: AccountKind::HumanInteractive,
+        node_id: None,
+        device_id: None,
+        lock_state,
+        self_participant_id: None,
+        secure_sessions: SecureSessions::Ready,
+        networking_session: None,
+        networking_custody: None,
+        authority_blocked: false,
+        networking_failure: None,
+        networking_reason: None,
+        networking: Networking::Live,
+    })
+}
+
+fn app_lock(id: &str, state: AppLockState) -> DomainEvent {
+    DomainEvent::AppLockChanged {
+        account_id: AccountId::new(id),
+        lock: AppLock { enabled: true, timeout_ms: 0, state, ..AppLock::default() },
+    }
+}
+
+/// A closed account with app lock on that the daemon never opened since it
+/// started (reason `cold_start`): merely closed, never held (10.17).
+fn cold_lock(id: &str) -> DomainEvent {
+    DomainEvent::AppLockChanged {
+        account_id: AccountId::new(id),
+        lock: AppLock {
+            enabled: true,
+            timeout_ms: 0,
+            state: AppLockState::Locked,
+            reason: Some("cold_start".to_owned()),
+            ..AppLock::default()
+        },
+    }
+}
+
+/// R2-M2: the app lock holds the open account "Personal" while another
+/// account, "Archive", is session-locked and sorts first by id. The lock page
+/// is bound to Personal: its code goes to Personal, never to Archive, and no
+/// picker or "Back to accounts" leads elsewhere.
+#[gpui_kit::test]
+fn an_engaged_app_lock_binds_the_lock_page_to_its_own_account(cx: &mut TestAppContext) {
+    let (handle, shell) = open(cx, "s09_multi_account_day");
+    advance(cx, 1_000);
+    assert_eq!(page(cx, &shell), Page::Workspace);
+    inject(
+        cx,
+        &shell,
+        vec![
+            person("a-0-archive", "Archive", LockState::Locked),
+            app_lock("a-personal", AppLockState::Locked),
+        ],
+    );
+    assert_eq!(page(cx, &shell), Page::Lock);
+    assert!(!exists(cx, handle, "account-picker"), "no picker while the app lock holds");
+    assert!(!exists(cx, handle, "lock-back"), "no way to another account's page");
+    assert_eq!(lock_title(cx, handle).as_deref(), Some("Personal"), "named by its account");
+    type_into(cx, handle, "passphrase", "246810");
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    assert_eq!(
+        last_body(cx, &shell, methods::ACCOUNT_UNLOCK)["account_id"],
+        "a-personal",
+        "the code goes to the account the app lock holds"
+    );
+    assert!(secrets_cleared(cx, &shell));
+}
+
+/// The second case of R2-M2: two session-locked accounts with their app
+/// locks on are account locks, so the picker is offered (D-6).
+#[gpui_kit::test]
+fn session_locked_accounts_with_their_app_lock_on_start_at_the_picker(cx: &mut TestAppContext) {
+    let (handle, shell) = open(cx, "s09_multi_account_day");
+    advance(cx, 1_000);
+    inject(
+        cx,
+        &shell,
+        vec![
+            person("a-0-archive", "Archive", LockState::Locked),
+            person("a-personal", "Personal", LockState::Locked),
+            cold_lock("a-0-archive"),
+            cold_lock("a-personal"),
+        ],
+    );
+    assert_eq!(page(cx, &shell), Page::Lock);
+    assert!(exists(cx, handle, "account-picker"), "several locked accounts: the picker");
+    click(cx, handle, "account-a-personal");
+    assert_eq!(lock_title(cx, handle).as_deref(), Some("Personal"));
+    assert!(exists(cx, handle, "lock-back"), "the way back to the picker");
+    type_into(cx, handle, "passphrase", "246810");
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    assert_eq!(last_body(cx, &shell, methods::ACCOUNT_UNLOCK)["account_id"], "a-personal");
+    click(cx, handle, "lock-back");
+    assert!(exists(cx, handle, "account-picker"));
 }
 
 #[gpui_kit::test]
@@ -185,17 +296,18 @@ fn settings_rotate_passphrase_and_export_diagnostics(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s09_multi_account_day");
     advance(cx, 1_000);
     settings(cx, handle, &shell, SettingsSection::Account);
-    type_into(cx, handle, "rotate-current", "old words here");
-    type_into(cx, handle, "rotate-next", "new words here");
+    type_into(cx, handle, "rotate-current", "135792");
+    type_into(cx, handle, "rotate-next", "864213");
+    type_into(cx, handle, "rotate-repeat", "864213");
     click(cx, handle, "settings-rotate");
     let body = last_body(cx, &shell, methods::ACCOUNT_ROTATE_PASSPHRASE);
     assert_eq!(body["account_id"], "a-personal");
-    assert!(!body.to_string().contains("words"));
+    assert!(!body.to_string().contains("864213") && !body.to_string().contains("135792"));
     let page = cx.update(|cx| shell.read(cx).settings().clone());
     let cleared =
         cx.update(|cx| page.read(cx).rotate_inputs().iter().all(|i| i.read(cx).value().is_empty()));
     assert!(cleared, "both passphrases leave their inputs");
-    assert!(!inspector_text(cx, &shell).contains("words"));
+    assert!(!inspector_text(cx, &shell).contains("864213"));
 
     settings(cx, handle, &shell, SettingsSection::Diagnostics);
     assert!(exists(cx, handle, "diagnostics-preview"));

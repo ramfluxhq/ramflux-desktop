@@ -8,10 +8,10 @@ reference_sha256 = "b89127faa2a48fad03c7c4f2dce1f7329b4a032ccf7d4e6b2851ecf23cca
 
 [[deviation]]
 id = "r01"
-class = "spacing"
-reason = "same element moved by +12.0,-2.5 px (ink box board 364.5,34.0 47.0x23.0, app 376.5,31.5 47.0x23.5)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 364.5,34.0 47.0x23.0, app 364.5,33.0 47.5x23.5)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 364
@@ -61,7 +61,7 @@ h = 18
 [[deviation]]
 id = "r05"
 class = "layout"
-reason = "geometry differs (ink box board 100.5,89.5 28.5x14.0, app 92.5,92.5 25.5x12.5)"
+reason = "geometry differs (ink box board 100.5,89.5 28.5x14.0, app 92.5,92.5 24.5x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -100,7 +100,7 @@ h = 28
 [[deviation]]
 id = "r08"
 class = "layout"
-reason = "geometry differs (ink box board 1170.0,112.0 96.0x32.0, app 1188.5,112.5 64.5x12.5)"
+reason = "geometry differs (ink box board 1170.0,112.0 96.0x32.0, app 1189.5,112.5 64.5x12.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -229,10 +229,10 @@ h = 15
 
 [[deviation]]
 id = "r19"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,252.5 33.0x11.5)"
-decision = "accepted"
-reviewer = "lead"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 18
@@ -278,32 +278,6 @@ x = 92
 y = 297
 w = 38
 h = 28
-
-[[deviation]]
-id = "r23"
-class = "extra"
-reason = "drawn by the app, not on the board at 506,307 147x14"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 506
-y = 307
-w = 147
-h = 14
-
-[[deviation]]
-id = "r24"
-class = "extra"
-reason = "drawn by the app, not on the board at 662,307 174x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 662
-y = 307
-w = 174
-h = 13
 
 [[deviation]]
 id = "r25"
@@ -423,19 +397,6 @@ w = 21
 h = 29
 
 [[deviation]]
-id = "r36"
-class = "extra"
-reason = "drawn by the app, not on the board at 507,222 135x17"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 507
-y = 222
-w = 135
-h = 17
-
-[[deviation]]
 id = "r37"
 class = "extra"
 reason = "drawn by the app, not on the board at 506,260 147x14"
@@ -447,19 +408,6 @@ x = 506
 y = 260
 w = 147
 h = 14
-
-[[deviation]]
-id = "r38"
-class = "extra"
-reason = "drawn by the app, not on the board at 662,260 174x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 662
-y = 260
-w = 174
-h = 13
 
 [[deviation]]
 id = "r39"
@@ -499,3 +447,81 @@ x = 25
 y = 230
 w = 4
 h = 12
+
+[[deviation]]
+id = "r42"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 506,151 122x13"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 506
+y = 151
+w = 122
+h = 13
+
+[[deviation]]
+id = "r43"
+class = "extra"
+reason = "drawn by the app, not on the board at 519,190 14x14"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 519
+y = 190
+w = 14
+h = 14
+
+[[deviation]]
+id = "r44"
+class = "extra"
+reason = "drawn by the app, not on the board at 542,191 83x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 542
+y = 191
+w = 83
+h = 13
+
+[[deviation]]
+id = "r45"
+class = "extra"
+reason = "drawn by the app, not on the board at 633,191 148x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 633
+y = 191
+w = 148
+h = 13
+
+[[deviation]]
+id = "r46"
+class = "extra"
+reason = "drawn by the app, not on the board at 662,293 174x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 662
+y = 293
+w = 174
+h = 13
+
+[[deviation]]
+id = "r47"
+class = "extra"
+reason = "drawn by the app, not on the board at 506,322 94x33"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 506
+y = 322
+w = 94
+h = 33

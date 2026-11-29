@@ -16,7 +16,6 @@ mod rows;
 mod selection;
 mod view_state;
 
-use ramflux_desktop_navigation::direction::DirectionalExt as _;
 use ramflux_desktop_navigation::scale::{space, text_secondary};
 use std::rc::Rc;
 
@@ -778,23 +777,21 @@ impl Render for Conversation {
         };
         let in_form = self.context_id.is_none() && self.draft.is_some();
         let open_tool = self.open_tool;
-        let switcher = || {
+        // No conversation chosen: no header rail, no composer, only the
+        // empty state.
+        let no_selection = self.context_id.is_none() && self.draft.is_none();
+        let rail = crate::workspace::DockTool::rail(store, context);
+        let switcher = |tools: Vec<crate::workspace::DockTool>| {
             crate::workspace::DockRail::new(open_tool, |tool, window, cx| {
                 window.dispatch_action(tool.toggle_action(), cx)
             })
+            .tools(tools)
             .into_any_element()
         };
         // Board H01: the header keeps its tools while a panel is open.
-        let tools = (!in_form).then(switcher);
-        // A new conversation or group form has no header: the switcher sits
-        // in a row of its own above it.
-        let tools_row = (self.open_tool.is_none() && in_form).then(|| {
-            ramflux_desktop_navigation::direction::h_flex()
-                .justify_row_end()
-                .px(gpui_kit::rems(32.0 / 15.0))
-                .pt(space(3.))
-                .child(switcher())
-        });
+        let tools = (!in_form && !no_selection && !rail.is_empty()).then(|| switcher(rail));
+        // A new conversation or group form has no header: no tools apply
+        // to it yet, so no switcher row is drawn.
         let mls_group = context
             .filter(|c| c.kind == ramflux_desktop_core::ContextKind::MlsGroup)
             .and_then(|c| ramflux_desktop_core::mls_group::group_of(&c.id))
@@ -983,7 +980,8 @@ impl Render for Conversation {
         let mls_quota = mls_group.as_deref().filter(|_| mls_banner.is_none()).and_then(|g| {
             super::mls_group::chrome::quota_strip(self.store.read(cx).store(), g, now, cx)
         });
-        let composer = (mls_banner.is_none() && rate_tip.is_none()).then(|| self.composer.clone());
+        let composer = (!no_selection && mls_banner.is_none() && rate_tip.is_none())
+            .then(|| self.composer.clone());
         let status = self.status.clone();
         v_flex()
             .id("conversation")
@@ -992,7 +990,8 @@ impl Render for Conversation {
             .min_w_0()
             .bg(cx.theme().background)
             .map(|field| match draft {
-                Some(draft) => field.children(tools_row).child(draft),
+                Some(draft) => field.child(draft),
+                None if no_selection => field.children(status).child(body),
                 None => field.child(header).children(status).children(mls_banners).child(body),
             })
             .children(strip)

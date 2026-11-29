@@ -8,10 +8,10 @@ reference_sha256 = "e9b64eebe61099752f8fbbcf56e2978c1f92deb401ef47a91fb925f9f42f
 
 [[deviation]]
 id = "r01"
-class = "spacing"
-reason = "same element moved by +12.0,-2.5 px (ink box board 364.5,26.5 32.5x16.0, app 376.5,24.0 32.5x16.5)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 364.5,26.5 32.5x16.0, app 364.5,27.0 32.5x16.0)"
+decision = "accepted"
+reviewer = "lead"
 
 [deviation.region]
 x = 364
@@ -47,10 +47,10 @@ h = 13
 
 [[deviation]]
 id = "r04"
-class = "layout"
-reason = "geometry differs (ink box board 1326.5,38.0 69.0x13.5, app 1335.0,37.0 65.0x12.5)"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1326,37 74x15"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1326
@@ -61,7 +61,7 @@ h = 15
 [[deviation]]
 id = "r05"
 class = "spacing"
-reason = "same element moved by +12.0,-1.5 px (ink box board 365.5,52.0 102.0x12.0, app 377.5,50.5 102.0x12.5)"
+reason = "same element moved by +0.0,-1.5 px (ink box board 365.5,52.0 102.0x12.0, app 365.5,50.5 102.0x12.0)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -86,8 +86,8 @@ h = 18
 
 [[deviation]]
 id = "r07"
-class = "type"
-reason = "text height -2.0 px: type scale (ink box board 89.5,78.5 13.0x13.0, app 90.0,84.0 11.0x11.0)"
+class = "spacing"
+reason = "same element moved by +1.0,+4.5 px (ink box board 89.5,78.5 13.0x13.0, app 90.5,83.0 12.5x12.0)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -99,10 +99,10 @@ h = 17
 
 [[deviation]]
 id = "r08"
-class = "spacing"
-reason = "same element moved by +6.0,+3.5 px (ink box board 112.5,79.5 24.5x12.0, app 118.5,83.0 24.5x12.5)"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "geometry differs (ink box board 112.5,79.5 24.5x12.0, app 112.0,83.0 26.0x13.0)"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 112
@@ -178,7 +178,7 @@ h = 11
 [[deviation]]
 id = "r14"
 class = "layout"
-reason = "geometry differs (ink box board 440.5,194.5 390.5x40.0, app 440.5,184.5 358.5x37.5)"
+reason = "geometry differs (ink box board 440.5,194.5 390.5x40.0, app 440.5,184.5 390.5x37.5)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -191,7 +191,7 @@ h = 51
 [[deviation]]
 id = "r15"
 class = "spacing"
-reason = "same element moved by +1.0,-9.0 px (ink box board 1336.0,195.0 52.0x32.0, app 1337.0,186.0 51.0x32.0)"
+reason = "same element moved by +0.0,-9.0 px (ink box board 1336.0,195.0 52.0x32.0, app 1336.0,186.0 52.0x31.0)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -217,7 +217,7 @@ h = 10
 [[deviation]]
 id = "r17"
 class = "layout"
-reason = "geometry differs (ink box board 1267.5,194.5 53.0x33.0, app 1280.0,196.0 26.5x13.0)"
+reason = "geometry differs (ink box board 1267.5,194.5 53.0x33.0, app 1283.0,194.0 38.0x23.0)"
 decision = "unreviewed"
 reviewer = ""
 
@@ -243,7 +243,7 @@ h = 24
 [[deviation]]
 id = "r19"
 class = "layout"
-reason = "geometry differs (ink box board 1195.0,205.0 40.5x13.0, app 1198.5,196.0 38.5x12.5)"
+reason = "element moved further than its region (ink within 24 px) at 1194,196 43x23"
 decision = "unreviewed"
 reviewer = ""
 
@@ -268,10 +268,10 @@ h = 41
 
 [[deviation]]
 id = "r21"
-class = "rasterisation"
-reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 21.0,253.0 29.5x10.0, app 21.0,253.0 30.0x10.0)"
-decision = "accepted"
-reviewer = "lead"
+class = "token"
+reason = "same geometry, colour differs (board bg #A5A5A2 ink #2D2D2D, capture bg #A5A5A2 ink #2D2D2D; ink box board 21.0,253.0 29.5x10.0, app 21.0,253.0 29.5x9.0)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 21
@@ -319,19 +319,6 @@ w = 51
 h = 33
 
 [[deviation]]
-id = "r25"
-class = "extra"
-reason = "drawn by the app, not on the board at 1198,293 39x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 1198
-y = 293
-w = 39
-h = 13
-
-[[deviation]]
 id = "r26"
 class = "extra"
 reason = "drawn by the app, not on the board at 1280,293 27x14"
@@ -359,10 +346,10 @@ h = 37
 
 [[deviation]]
 id = "r28"
-class = "layout"
-reason = "element moved further than its region (ink within 24 px) at 1336,359 56x14"
-decision = "unreviewed"
-reviewer = ""
+class = "missing"
+reason = "drawn on the board, absent in the app at 1336,359 56x14"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1336
@@ -385,10 +372,10 @@ h = 16
 
 [[deviation]]
 id = "r30"
-class = "extra"
-reason = "drawn by the app, not on the board at 1337,381 51x32"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 1337,381 51x32"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 1337
@@ -423,19 +410,6 @@ w = 39
 h = 13
 
 [[deviation]]
-id = "r33"
-class = "extra"
-reason = "drawn by the app, not on the board at 1280,391 27x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 1280
-y = 391
-w = 27
-h = 13
-
-[[deviation]]
 id = "r34"
 class = "token"
 reason = "same geometry, colour differs (board bg #A5A5A2 ink #282828, capture bg #A5A5A2 ink #30302F; ink box board 31.0,401.0 12.0x9.5, app 31.0,401.0 12.0x10.0)"
@@ -450,10 +424,10 @@ h = 10
 
 [[deviation]]
 id = "r35"
-class = "missing"
-reason = "drawn on the board, absent in the app at 1336,461 56x14"
-decision = "fix"
-reviewer = "rf-design classify"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 1336,461 56x14"
+decision = "unreviewed"
+reviewer = ""
 
 [deviation.region]
 x = 1336
@@ -463,10 +437,10 @@ h = 14
 
 [[deviation]]
 id = "r36"
-class = "layout"
-reason = "geometry differs (ink box board 1336.5,563.0 55.0x13.0, app 1340.0,544.0 51.5x12.5)"
-decision = "unreviewed"
-reviewer = ""
+class = "type"
+reason = "text height +2.5 px: type scale (ink box board 1336.5,563.0 55.0x13.0, app 1336.0,561.5 56.0x15.5)"
+decision = "fix"
+reviewer = "rf-design classify"
 
 [deviation.region]
 x = 1336
@@ -475,22 +449,9 @@ w = 56
 h = 33
 
 [[deviation]]
-id = "r37"
-class = "extra"
-reason = "drawn by the app, not on the board at 1340,630 52x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 1340
-y = 630
-w = 52
-h = 13
-
-[[deviation]]
 id = "r38"
-class = "missing"
-reason = "drawn on the board, absent in the app at 1336,665 56x14"
+class = "token"
+reason = "same geometry, colour differs (board bg #ABAAA8 ink #2D2D2D, capture bg #B0AFAE ink #1F1F1F; ink box board 1336.5,665.0 55.0x13.0, app 1336.0,665.0 56.0x13.0)"
 decision = "fix"
 reviewer = "rf-design classify"
 
@@ -525,19 +486,6 @@ x = 386
 y = 717
 w = 12
 h = 12
-
-[[deviation]]
-id = "r41"
-class = "extra"
-reason = "drawn by the app, not on the board at 1340,717 52x13"
-decision = "fix"
-reviewer = "rf-design classify"
-
-[deviation.region]
-x = 1340
-y = 717
-w = 52
-h = 13
 
 [[deviation]]
 id = "r42"
@@ -681,3 +629,913 @@ x = 1340
 y = 890
 w = 52
 h = 10
+
+[[deviation]]
+id = "r53"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,15 76x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 15
+w = 76
+h = 12
+
+[[deviation]]
+id = "r54"
+class = "extra"
+reason = "drawn by the app, not on the board at 935,37 65x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 935
+y = 37
+w = 65
+h = 13
+
+[[deviation]]
+id = "r55"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,37 247x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 37
+w = 247
+h = 12
+
+[[deviation]]
+id = "r56"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,60 125x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 60
+w = 125
+h = 32
+
+[[deviation]]
+id = "r57"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,115 22x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 115
+w = 22
+h = 12
+
+[[deviation]]
+id = "r58"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,142 13x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 142
+w = 13
+h = 13
+
+[[deviation]]
+id = "r59"
+class = "extra"
+reason = "drawn by the app, not on the board at 1074,142 133x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1074
+y = 142
+w = 133
+h = 13
+
+[[deviation]]
+id = "r60"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,165 102x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 165
+w = 102
+h = 12
+
+[[deviation]]
+id = "r61"
+class = "extra"
+reason = "drawn by the app, not on the board at 1163,165 110x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1163
+y = 165
+w = 110
+h = 11
+
+[[deviation]]
+id = "r62"
+class = "layout"
+reason = "geometry differs (ink box board 1267.5,194.5 120.5x33.0, app 1283.0,185.0 145.0x32.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1267
+y = 185
+w = 161
+h = 43
+
+[[deviation]]
+id = "r63"
+class = "extra"
+reason = "drawn by the app, not on the board at 938,186 50x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 938
+y = 186
+w = 50
+h = 32
+
+[[deviation]]
+id = "r64"
+class = "extra"
+reason = "drawn by the app, not on the board at 883,196 27x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 883
+y = 196
+w = 27
+h = 13
+
+[[deviation]]
+id = "r65"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,229 13x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 229
+w = 13
+h = 13
+
+[[deviation]]
+id = "r66"
+class = "extra"
+reason = "drawn by the app, not on the board at 1074,229 133x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1074
+y = 229
+w = 133
+h = 13
+
+[[deviation]]
+id = "r67"
+class = "extra"
+reason = "drawn by the app, not on the board at 1054,253 122x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1054
+y = 253
+w = 122
+h = 11
+
+[[deviation]]
+id = "r68"
+class = "extra"
+reason = "drawn by the app, not on the board at 1183,253 25x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1183
+y = 253
+w = 25
+h = 12
+
+[[deviation]]
+id = "r69"
+class = "extra"
+reason = "drawn by the app, not on the board at 1216,254 88x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1216
+y = 254
+w = 88
+h = 10
+
+[[deviation]]
+id = "r70"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,274 102x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 274
+w = 102
+h = 12
+
+[[deviation]]
+id = "r71"
+class = "extra"
+reason = "drawn by the app, not on the board at 1163,274 110x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1163
+y = 274
+w = 110
+h = 11
+
+[[deviation]]
+id = "r72"
+class = "extra"
+reason = "drawn by the app, not on the board at 1317,294 57x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1317
+y = 294
+w = 57
+h = 32
+
+[[deviation]]
+id = "r73"
+class = "extra"
+reason = "drawn by the app, not on the board at 1382,294 46x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1382
+y = 294
+w = 46
+h = 32
+
+[[deviation]]
+id = "r74"
+class = "extra"
+reason = "drawn by the app, not on the board at 1283,304 22x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1283
+y = 304
+w = 22
+h = 12
+
+[[deviation]]
+id = "r75"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,338 13x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 338
+w = 13
+h = 13
+
+[[deviation]]
+id = "r76"
+class = "extra"
+reason = "drawn by the app, not on the board at 1074,338 133x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1074
+y = 338
+w = 133
+h = 13
+
+[[deviation]]
+id = "r77"
+class = "extra"
+reason = "drawn by the app, not on the board at 1054,362 122x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1054
+y = 362
+w = 122
+h = 11
+
+[[deviation]]
+id = "r78"
+class = "extra"
+reason = "drawn by the app, not on the board at 1183,363 110x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1183
+y = 363
+w = 110
+h = 11
+
+[[deviation]]
+id = "r79"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,383 171x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 383
+w = 171
+h = 11
+
+[[deviation]]
+id = "r80"
+class = "extra"
+reason = "drawn by the app, not on the board at 1317,403 57x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1317
+y = 403
+w = 57
+h = 32
+
+[[deviation]]
+id = "r81"
+class = "extra"
+reason = "drawn by the app, not on the board at 1382,403 46x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1382
+y = 403
+w = 46
+h = 32
+
+[[deviation]]
+id = "r82"
+class = "extra"
+reason = "drawn by the app, not on the board at 1283,413 22x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1283
+y = 413
+w = 22
+h = 12
+
+[[deviation]]
+id = "r83"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,454 33x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 454
+w = 33
+h = 12
+
+[[deviation]]
+id = "r84"
+class = "layout"
+reason = "geometry differs (ink box board 1336.5,461.0 55.0x13.0, app 1335.5,477.0 66.0x32.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1335
+y = 461
+w = 67
+h = 48
+
+[[deviation]]
+id = "r85"
+class = "extra"
+reason = "drawn by the app, not on the board at 1290,487 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1290
+y = 487
+w = 33
+h = 11
+
+[[deviation]]
+id = "r86"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,488 29x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 488
+w = 29
+h = 10
+
+[[deviation]]
+id = "r87"
+class = "extra"
+reason = "drawn by the app, not on the board at 1414,492 9x2"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1414
+y = 492
+w = 9
+h = 2
+
+[[deviation]]
+id = "r88"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,517 33x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 517
+w = 33
+h = 10
+
+[[deviation]]
+id = "r89"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,539 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 539
+w = 33
+h = 11
+
+[[deviation]]
+id = "r90"
+class = "extra"
+reason = "drawn by the app, not on the board at 1095,539 10x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1095
+y = 539
+w = 10
+h = 10
+
+[[deviation]]
+id = "r91"
+class = "layout"
+reason = "geometry differs (ink box board 1336.5,563.0 55.0x13.0, app 1335.5,561.5 66.0x32.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1335
+y = 561
+w = 67
+h = 33
+
+[[deviation]]
+id = "r92"
+class = "extra"
+reason = "drawn by the app, not on the board at 1054,572 25x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1054
+y = 572
+w = 25
+h = 10
+
+[[deviation]]
+id = "r93"
+class = "extra"
+reason = "drawn by the app, not on the board at 1290,572 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1290
+y = 572
+w = 33
+h = 11
+
+[[deviation]]
+id = "r94"
+class = "extra"
+reason = "drawn by the app, not on the board at 1414,576 9x3"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1414
+y = 576
+w = 9
+h = 3
+
+[[deviation]]
+id = "r95"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,601 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 601
+w = 33
+h = 11
+
+[[deviation]]
+id = "r96"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,623 31x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 623
+w = 31
+h = 11
+
+[[deviation]]
+id = "r97"
+class = "extra"
+reason = "drawn by the app, not on the board at 1093,623 10x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1093
+y = 623
+w = 10
+h = 11
+
+[[deviation]]
+id = "r98"
+class = "layout"
+reason = "geometry differs (ink box board 1336.5,665.0 55.0x13.0, app 1335.5,646.0 66.0x32.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1335
+y = 646
+w = 67
+h = 33
+
+[[deviation]]
+id = "r99"
+class = "extra"
+reason = "drawn by the app, not on the board at 1290,656 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1290
+y = 656
+w = 33
+h = 11
+
+[[deviation]]
+id = "r100"
+class = "extra"
+reason = "drawn by the app, not on the board at 1054,657 59x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1054
+y = 657
+w = 59
+h = 10
+
+[[deviation]]
+id = "r101"
+class = "extra"
+reason = "drawn by the app, not on the board at 1414,661 9x2"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1414
+y = 661
+w = 9
+h = 2
+
+[[deviation]]
+id = "r102"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,686 33x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 686
+w = 33
+h = 10
+
+[[deviation]]
+id = "r103"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,708 58x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 708
+w = 58
+h = 11
+
+[[deviation]]
+id = "r104"
+class = "extra"
+reason = "drawn by the app, not on the board at 1120,708 10x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1120
+y = 708
+w = 10
+h = 10
+
+[[deviation]]
+id = "r105"
+class = "extra"
+reason = "drawn by the app, not on the board at 940,717 52x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 940
+y = 717
+w = 52
+h = 13
+
+[[deviation]]
+id = "r106"
+class = "extra"
+reason = "drawn by the app, not on the board at 1335,730 67x33"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1335
+y = 730
+w = 67
+h = 33
+
+[[deviation]]
+id = "r107"
+class = "extra"
+reason = "drawn by the app, not on the board at 1054,741 29x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1054
+y = 741
+w = 29
+h = 10
+
+[[deviation]]
+id = "r108"
+class = "extra"
+reason = "drawn by the app, not on the board at 1290,741 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1290
+y = 741
+w = 33
+h = 11
+
+[[deviation]]
+id = "r109"
+class = "extra"
+reason = "drawn by the app, not on the board at 1414,745 9x3"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1414
+y = 745
+w = 9
+h = 3
+
+[[deviation]]
+id = "r110"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,770 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 770
+w = 33
+h = 11
+
+[[deviation]]
+id = "r111"
+class = "extra"
+reason = "drawn by the app, not on the board at 1095,792 10x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1095
+y = 792
+w = 10
+h = 11
+
+[[deviation]]
+id = "r112"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,794 34x9"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 794
+w = 34
+h = 9
+
+[[deviation]]
+id = "r113"
+class = "extra"
+reason = "drawn by the app, not on the board at 940,803 52x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 940
+y = 803
+w = 52
+h = 13
+
+[[deviation]]
+id = "r114"
+class = "extra"
+reason = "drawn by the app, not on the board at 1335,815 67x32"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1335
+y = 815
+w = 67
+h = 32
+
+[[deviation]]
+id = "r115"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,824 26x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 824
+w = 26
+h = 13
+
+[[deviation]]
+id = "r116"
+class = "extra"
+reason = "drawn by the app, not on the board at 1290,825 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1290
+y = 825
+w = 33
+h = 11
+
+[[deviation]]
+id = "r117"
+class = "extra"
+reason = "drawn by the app, not on the board at 1414,830 9x2"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1414
+y = 830
+w = 9
+h = 2
+
+[[deviation]]
+id = "r118"
+class = "extra"
+reason = "drawn by the app, not on the board at 1054,854 32x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1054
+y = 854
+w = 32
+h = 11
+
+[[deviation]]
+id = "r119"
+class = "extra"
+reason = "drawn by the app, not on the board at 1053,877 33x11"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1053
+y = 877
+w = 33
+h = 11
+
+[[deviation]]
+id = "r120"
+class = "extra"
+reason = "drawn by the app, not on the board at 1095,877 10x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1095
+y = 877
+w = 10
+h = 10
+
+[[deviation]]
+id = "r121"
+class = "extra"
+reason = "drawn by the app, not on the board at 940,890 52x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 940
+y = 890
+w = 52
+h = 10
+
+[[deviation]]
+id = "r122"
+class = "extra"
+reason = "drawn by the app, not on the board at 1337,899 63x1"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1337
+y = 899
+w = 63
+h = 1

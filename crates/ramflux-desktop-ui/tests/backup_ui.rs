@@ -28,7 +28,7 @@ use ramflux_desktop_core::{
 use ramflux_desktop_test::fake_backup::{Archive, Counts, FakeBackup};
 use ramflux_desktop_test::fake_bus::FakeBus;
 use ramflux_desktop_ui::Shell;
-use ramflux_desktop_ui::i18n::tr_args;
+use ramflux_desktop_ui::i18n::{tr, tr_args};
 use ramflux_desktop_ui::route::{EntryStep, Page};
 use ramflux_desktop_ui::settings::SettingsSection;
 use ramflux_desktop_ui::settings::backup::{BackupPanel, Form};
@@ -493,7 +493,8 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     advance(cx, 50);
     assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Account));
     assert!(exists(cx, handle, "backup-result"), "the result stays in view");
-    assert!(exists(cx, handle, "passphrase"), "and the account can be unlocked");
+    // The account is on the picker; its row opens its lock page.
+    assert!(exists(cx, handle, &format!("account-{ACCOUNT}")), "and the account can be unlocked");
     if let Ok(fake) = Arc::try_unwrap(fake) {
         fake.shutdown();
     }
@@ -699,7 +700,7 @@ fn a_daemon_that_goes_away_during_the_hold_releases_it(cx: &mut TestAppContext) 
         cx.update(|cx| shell.read(cx).entry().read(cx).step(cx)) == EntryStep::Daemon
     });
     assert!(!cx.update(|cx| shell.read(cx).entry().read(cx).awaits_restore_listing(cx)));
-    assert!(exists(cx, handle, "entry-daemon-socket"), "the daemon step is rendered");
+    assert!(exists(cx, handle, "entry-daemon-state"), "the daemon step is rendered");
     // Only now let the held listing go (its answer has nowhere to arrive).
     account_jobs.open();
 }
@@ -773,7 +774,7 @@ fn a_freshly_unlocked_account_shows_a_loading_line_not_the_daemon_step(cx: &mut 
     // daemon step (the daemon is there).
     assert_eq!(world.step(cx), EntryStep::Account);
     assert!(exists(cx, world.handle, "entry-session-loading"));
-    assert!(!exists(cx, world.handle, "entry-daemon-socket"), "no daemon step is rendered");
+    assert!(!exists(cx, world.handle, "entry-daemon-state"), "no daemon step is rendered");
     // The page value agrees with the rendered step, and the title bar
     // reads the daemon's own status, not the empty session's.
     assert_eq!(page(cx, &world.shell), Page::Entry(EntryStep::Account));
@@ -795,20 +796,18 @@ fn a_freshly_unlocked_account_shows_a_loading_line_not_the_daemon_step(cx: &mut 
 /// (past the bound) the error. Returns the latch holding the answers.
 fn never_loading(cx: &mut TestAppContext, world: &Restoring) -> Arc<sdk_fake::Latch> {
     let account_reads = never_loading_as(cx, world, "Personal");
-    // Both name the account by its label.
+    // The error names the account by its label.
     let named = |cx: &mut TestAppContext, id: &'static str| {
         in_window(cx, world.handle, move |window, _| {
             window.try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
-    let failed = tr_args("entry.account.load_failed", &[("name", "Personal")]);
-    let lock = tr_args("entry.account.lock", &[("name", "Personal")]);
+    let failed = tr_args("entry.account.load_failed_single", &[("name", "Personal")]);
     assert_eq!(
         named(cx, "entry-session-failed-text"),
         Some(failed.to_string()),
         "the error names it"
     );
-    assert_eq!(named(cx, "entry-session-lock"), Some(lock.to_string()), "the button names it");
     account_reads
 }
 
@@ -840,7 +839,11 @@ fn never_loading_as(
     advance(cx, 10_500);
     assert!(exists(cx, world.handle, "entry-session-failed"));
     assert!(exists(cx, world.handle, "entry-session-retry"));
-    assert!(exists(cx, world.handle, "entry-session-lock"));
+    // One account: the way out is "Add another account" (10.17 row 4).
+    assert!(exists(cx, world.handle, "entry-session-add"));
+    assert!(!exists(cx, world.handle, "entry-session-accounts"));
+    // One lock concept (D-6): the error offers no session lock.
+    assert!(!exists(cx, world.handle, "entry-session-lock"));
     assert!(!exists(cx, world.handle, "entry-session-loading"));
     assert_eq!(world.step(cx), EntryStep::Account);
     account_reads
@@ -870,26 +873,25 @@ fn an_account_that_never_loads_says_so_and_try_again_opens_it_anew(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn an_account_without_a_label_is_named_by_its_id_in_the_error(cx: &mut TestAppContext) {
+fn an_account_without_a_label_is_never_named_by_its_id_in_the_error(cx: &mut TestAppContext) {
     let world = restoring(cx, "ui-backup-entry-never-id");
-    // The daemon lists the account with a blank label: its id names it.
+    // The daemon lists the account with a blank label: "Account" names it,
+    // never its id (D-1).
     let account_reads = never_loading_as(cx, &world, "  ");
     let named = |cx: &mut TestAppContext, id: &'static str| {
         in_window(cx, world.handle, move |window, _| {
             window.try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
-    let failed = tr_args("entry.account.load_failed", &[("name", ACCOUNT)]);
+    let fallback = tr("entry.account.fallback");
+    let failed = tr_args("entry.account.load_failed_single", &[("name", &fallback)]);
     assert_eq!(named(cx, "entry-session-failed-text"), Some(failed.to_string()));
     account_reads.open();
     world.finish();
 }
 
-/// The Lock button is named by the whole account label whatever it shows;
-/// the error above it names the account whole too. (What the button shows and
-/// its tooltip are pinned on `LockLabel` in the unit tests: the rendered text
-/// is not part of the accessibility tree.)
-fn lock_names_the_whole_account(cx: &mut TestAppContext, name: &str, label: &str) {
+/// The error names the account by its whole label, however long.
+fn error_names_the_whole_account(cx: &mut TestAppContext, name: &str, label: &str) {
     let world = restoring(cx, name);
     let account_reads = never_loading_as(cx, &world, label);
     let named = |cx: &mut TestAppContext, id: &'static str| {
@@ -897,13 +899,7 @@ fn lock_names_the_whole_account(cx: &mut TestAppContext, name: &str, label: &str
             window.try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
-    let lock = tr_args("entry.account.lock", &[("name", label)]);
-    assert_eq!(
-        named(cx, "entry-session-lock"),
-        Some(lock.to_string()),
-        "the button is named whole"
-    );
-    let failed = tr_args("entry.account.load_failed", &[("name", label)]);
+    let failed = tr_args("entry.account.load_failed_single", &[("name", label)]);
     assert_eq!(
         named(cx, "entry-session-failed-text"),
         Some(failed.to_string()),
@@ -914,31 +910,36 @@ fn lock_names_the_whole_account(cx: &mut TestAppContext, name: &str, label: &str
 }
 
 #[gpui_kit::test]
-fn a_long_latin_account_label_is_clipped_on_the_lock_button_only(cx: &mut TestAppContext) {
+fn a_long_latin_account_label_is_named_whole_in_the_error(cx: &mut TestAppContext) {
     let label = "Quarterly planning and archive account of the operations team";
-    lock_names_the_whole_account(cx, "ui-backup-entry-never-long", label);
+    error_names_the_whole_account(cx, "ui-backup-entry-never-long", label);
 }
 
 #[gpui_kit::test]
-fn a_long_cjk_account_label_is_clipped_on_the_lock_button_only(cx: &mut TestAppContext) {
+fn a_long_cjk_account_label_is_named_whole_in_the_error(cx: &mut TestAppContext) {
     let label = "\u{7b2c}\u{56db}\u{5b63}\u{5ea6}\u{8fd0}\u{8425}\u{56e2}\u{961f}\u{7684}\u{89c4}\u{5212}\u{4e0e}\u{5f52}\u{6863}\u{8d26}\u{6237}\u{7b2c}\u{56db}\u{5b63}\u{5ea6}\u{8fd0}\u{8425}\u{56e2}\u{961f}";
-    lock_names_the_whole_account(cx, "ui-backup-entry-never-cjk", label);
+    error_names_the_whole_account(cx, "ui-backup-entry-never-cjk", label);
 }
 
 #[gpui_kit::test]
-fn an_account_label_of_marks_and_emoji_is_clipped_on_the_lock_button_only(cx: &mut TestAppContext) {
+fn an_account_label_of_marks_and_emoji_is_named_whole_in_the_error(cx: &mut TestAppContext) {
     let label = "Cafe\u{301} team 👨\u{200d}👩\u{200d}👧\u{200d}👦 archive 🚀 account 🚀 of ops";
-    lock_names_the_whole_account(cx, "ui-backup-entry-never-emoji", label);
+    error_names_the_whole_account(cx, "ui-backup-entry-never-emoji", label);
 }
 
+/// One lock concept (D-6, lead decision 10.12): the error of an account that
+/// never loads offers Try again only; nothing on it sends `account.lock`.
 #[gpui_kit::test]
-fn an_account_that_never_loads_can_be_locked_from_the_error(cx: &mut TestAppContext) {
+fn an_account_that_never_loads_offers_no_session_lock(cx: &mut TestAppContext) {
     let world = restoring(cx, "ui-backup-entry-never-lock");
     let account_reads = never_loading(cx, &world);
-    click(cx, world.handle, "entry-session-lock");
-    wait(cx, "the daemon asked to lock it", |_| {
-        world.fake.seen().iter().any(|s| s.method == "account.lock")
-    });
+    assert!(!exists(cx, world.handle, "entry-session-lock"));
+    let locks =
+        |world: &Restoring| world.fake.seen().iter().filter(|s| s.method == "account.lock").count();
+    let before = locks(&world);
+    click(cx, world.handle, "entry-session-retry");
+    advance(cx, 300);
+    assert_eq!(locks(&world), before, "Try again never locks the account");
     account_reads.open();
     world.finish();
 }

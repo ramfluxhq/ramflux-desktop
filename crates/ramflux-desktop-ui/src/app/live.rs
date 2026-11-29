@@ -61,6 +61,9 @@ impl StoreHandle {
         }));
         self.sessions.clear();
         self.active = None;
+        // P is chosen afresh on every attach (memory only, lead decision 10.17).
+        self.presented = None;
+        self.prefer = None;
         self.inspector.clear();
         let executor = cx.background_executor().clone();
         let daemon = AccountSession::live_with_clock(
@@ -93,6 +96,7 @@ impl StoreHandle {
         // and the credential exports are the daemon session's, also while
         // an account is open (its settings show them).
         let daemon_part = applied.changes.daemon_part();
+        let refused = self.unlock_refused(&applied.changes);
         if let (Some(part), Some(_)) = (daemon_part, self.active.as_ref()) {
             cx.emit(StoreEvent::Changed(std::rc::Rc::new(part)));
         }
@@ -117,7 +121,7 @@ impl StoreHandle {
             cx.emit(super::StoreEvent::Changed(std::rc::Rc::new(set)));
         }
         self.daemon_status = Some(status);
-        self.reconcile_live(cx);
+        self.reconcile_live(refused, cx);
         self.refresh_bus_trace(cx);
     }
 
@@ -143,21 +147,30 @@ impl StoreHandle {
         self.emit_reset(cx);
     }
 
-    fn reconcile_live(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.active.clone()
-            && self.sessions.contains_key(&id)
-        {
-            self.remembered = Some(id);
-        }
+    /// Whether the daemon refused the unlock that set the preference: a typed
+    /// refusal of that account's code in `changes`, or an unlock failure
+    /// recorded since the preference was set.
+    fn unlock_refused(&self, changes: &super::ChangeSet) -> bool {
+        let (Some(link), Some(id)) = (self.live.as_ref(), self.prefer.as_ref()) else {
+            return false;
+        };
+        let daemon = link.daemon.store();
+        let typed =
+            changes.domain().app_lock_codes.contains(id) && daemon.app_lock_refusal(id).is_some();
+        typed
+            || daemon
+                .failures_since(self.prefer_failures)
+                .iter()
+                .any(|failure| failure.method == methods::ACCOUNT_UNLOCK)
+    }
+
+    /// Follows the daemon's accounts: a session per open person account, then
+    /// the rendered and presented accounts of lead decision 10.17, decided by
+    /// [`crate::route::next_presentation`].
+    fn reconcile_live(&mut self, refused: bool, cx: &mut Context<Self>) {
         let Some(link) = self.live.as_ref() else { return };
-        // An account the daemon no longer lists (removed from this device)
-        // is not remembered as the lock page's target.
-        if self.remembered.as_ref().is_some_and(|id| link.daemon.store().account(id).is_none()) {
-            self.remembered = None;
-        }
-        let unlocked: Vec<AccountId> = link
-            .daemon
-            .store()
+        let daemon = link.daemon.store();
+        let unlocked: Vec<AccountId> = daemon
             .accounts()
             // An AI participant is started by the agent host: the daemon may
             // list it unlocked (it opens the account it just created), but
@@ -170,9 +183,7 @@ impl StoreHandle {
             self.sessions.keys().filter(|id| !unlocked.contains(id)).cloned().collect();
         let fresh: Vec<AccountId> =
             unlocked.iter().filter(|id| !self.sessions.contains_key(*id)).cloned().collect();
-        if stale.is_empty() && fresh.is_empty() {
-            return;
-        }
+        let sessions_changed = !stale.is_empty() || !fresh.is_empty();
         for id in stale {
             // The account locked, signed out or was removed: the daemon
             // dropped its card sessions, so nothing is disposed here; the
@@ -190,11 +201,20 @@ impl StoreHandle {
             session.bind_account(id.clone());
             self.sessions.insert(id.clone(), session);
         }
-        let active_gone = self.active.as_ref().is_some_and(|id| !self.sessions.contains_key(id));
-        if self.active.is_none() || active_gone {
-            self.active = self.sessions.keys().next().cloned();
+        let was = crate::route::Presentation {
+            presented: self.presented.clone(),
+            active: self.active.clone(),
+            prefer: self.prefer.clone(),
+        };
+        let open: std::collections::BTreeSet<AccountId> = self.sessions.keys().cloned().collect();
+        let next = crate::route::next_presentation(link.daemon.store(), &open, &was, refused);
+        let moved = next.presented != was.presented || next.active != was.active;
+        self.presented = next.presented;
+        self.active = next.active;
+        self.prefer = next.prefer;
+        if sessions_changed || moved {
+            self.emit_reset(cx);
         }
-        self.emit_reset(cx);
     }
 
     pub(super) fn dispatch_live(
@@ -273,6 +293,7 @@ fn runs_on_daemon(kind: &IntentKind) -> bool {
         || matches!(
             kind,
             IntentKind::ConfigureAppLock { .. }
+                | IntentKind::LockAppNow { .. }
                 | IntentKind::AnswerAppLockCode { .. }
                 | IntentKind::AppLockLifecycle { .. }
                 | IntentKind::Unlock { .. }
