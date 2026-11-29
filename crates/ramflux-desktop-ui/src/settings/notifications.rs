@@ -6,9 +6,13 @@
 //! or the source. The choice applies at once and is saved on this device
 //! (see [`crate::notify`]). Whatever the level, nothing is shown while an
 //! account's app lock is engaged. When the system does not let the app show
-//! notifications, the page says so and what to do.
+//! notifications, the page says so and what to do: on macOS with a button
+//! to the system's notification settings, on Linux when no notification
+//! service answers.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
@@ -20,6 +24,27 @@ use ramflux_desktop_sdk::local::PreviewLevel;
 use crate::controls::{RadioChoice, radio_list};
 use crate::i18n::{tr, tr_args};
 use crate::notify::{self, Permission};
+use crate::style::DesignButton as _;
+
+/// System Settings › Notifications, at this app (macOS).
+const NOTIFICATION_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.ramflux.desktop";
+
+/// The warning a permission calls for: its id and text key, or none.
+pub(crate) fn permission_warning(permission: Permission) -> Option<(&'static str, &'static str)> {
+    match permission {
+        Permission::Denied => Some(("notifications-denied", "settings.notifications.denied")),
+        // Linux has no per-app permission: unavailable means that no
+        // notification service answers.
+        Permission::Unavailable if cfg!(target_os = "linux") => {
+            Some(("notifications-no-server", "settings.notifications.no_server"))
+        }
+        Permission::Unavailable => {
+            Some(("notifications-unavailable", "settings.notifications.unavailable"))
+        }
+        Permission::Unknown | Permission::Granted => None,
+    }
+}
 
 /// The key of a level's name (`settings.notifications.level.<key>`).
 pub(crate) const fn level_key(level: PreviewLevel) -> &'static str {
@@ -106,13 +131,17 @@ fn body(window: &mut Window, cx: &mut App) -> impl IntoElement {
     .border_1()
     .border_color(palette.line_strong)
     .bg(palette.surface_white);
-    let permission = match notify::permission(cx) {
-        Permission::Denied => Some(("notifications-denied", "settings.notifications.denied")),
-        Permission::Unavailable => {
-            Some(("notifications-unavailable", "settings.notifications.unavailable"))
-        }
-        Permission::Unknown | Permission::Granted => None,
-    };
+    let permission = notify::permission(cx);
+    let warning = permission_warning(permission);
+    // On macOS a refusal comes with the way to the system's settings.
+    let open = (cfg!(target_os = "macos") && permission == Permission::Denied).then(|| {
+        Button::new("notifications-open-settings")
+            .small()
+            .flex_none()
+            .design_secondary(cx)
+            .design_label(tr("settings.notifications.open_system_settings"))
+            .on_click(|_, _, cx| cx.open_url(NOTIFICATION_SETTINGS))
+    });
     v_flex()
         .id("notifications")
         .w_full()
@@ -123,9 +152,10 @@ fn body(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .text_color(palette.secondary)
                 .child(tr("settings.notifications.local_only")),
         )
-        .when_some(permission, |page, (id, key)| {
+        .when_some(warning, |page, (id, key)| {
             page.child(
                 crate::status::tip_bar(crate::status::Tone::Warning, None, tr(key), cx)
+                    .when_some(open, |bar, open| bar.child(open))
                     .id(id)
                     .test_support(),
             )
@@ -147,4 +177,26 @@ fn body(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child(tr("settings.notifications.preview_help")),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_refusal_names_its_own_text() {
+        assert_eq!(permission_warning(Permission::Granted), None);
+        assert_eq!(permission_warning(Permission::Unknown), None);
+        assert_eq!(
+            permission_warning(Permission::Denied),
+            Some(("notifications-denied", "settings.notifications.denied"))
+        );
+        let unavailable = permission_warning(Permission::Unavailable).map(|(_, key)| key);
+        if cfg!(target_os = "linux") {
+            assert_eq!(unavailable, Some("settings.notifications.no_server"));
+        } else {
+            assert_eq!(unavailable, Some("settings.notifications.unavailable"));
+        }
+        assert!(NOTIFICATION_SETTINGS.ends_with(ramflux_desktop_sdk::local::identity::APP_ID));
+    }
 }
