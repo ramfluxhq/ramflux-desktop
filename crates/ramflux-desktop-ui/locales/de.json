@@ -158,6 +158,7 @@
   "object.expired": null,
   "object.removed": null,
   "object.not_on_device": null,
+  "object.waiting": null,
   "object.deleting": null,
   "object.not_deleted": null,
   "object.not_deleted_undecided": null,

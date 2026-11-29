@@ -158,6 +158,7 @@
   "object.expired": "No longer available",
   "object.removed": "Removed by sender",
   "object.not_on_device": "Not available on this device",
+  "object.waiting": "Waiting",
   "object.deleting": "Deleting for everyone",
   "object.not_deleted": "Not deleted for everyone.",
   "object.not_deleted_undecided": "Not deleted for everyone. It may have reached the chat.",

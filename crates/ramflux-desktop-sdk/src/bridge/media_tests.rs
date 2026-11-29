@@ -2352,3 +2352,44 @@ async fn entry_turn_is_released_when_the_account_seals() {
     assert_eq!(w.calls("attachment.prepare.cancel").len(), 1);
     w.end();
 }
+
+#[tokio::test]
+async fn a_fourth_download_waits_for_its_turn() {
+    let mut w = World::new("d2");
+    w.core().download = b"bytes".to_vec();
+    let job = |n: usize| crate::plan::media::ImportJob {
+        object: ObjectId::new(format!("m-in#{n}")),
+        message_id: "m-in".to_owned(),
+        index: n as u64,
+        expires_at: None,
+        save_to: None,
+    };
+    for n in 0..4 {
+        w.task.translator.know_inbound_for_tests(&ObjectId::new(format!("m-in#{n}")));
+    }
+    for _ in 0..3 {
+        w.fake.hold_next_answer("attachment.import.begin");
+    }
+    for n in 0..4 {
+        w.task.media(Job::Import(job(n)));
+    }
+    let state = |w: &World, n: usize| {
+        w.task.translator.transfer_of(&ObjectId::new(format!("m-in#{n}"))).cloned()
+    };
+    assert_eq!(state(&w, 3), Some(TransferState::Waiting), "three run, the fourth waits");
+    assert!(matches!(state(&w, 0), Some(TransferState::Transferring { .. })));
+    // Cancel while waiting: it leaves the queue and is never begun.
+    w.task.media(Job::Cancel { object: ObjectId::new("m-in#3") });
+    assert_eq!(state(&w, 3), Some(TransferState::Queued));
+    w.task.media(Job::Import(job(3)));
+    assert_eq!(state(&w, 3), Some(TransferState::Waiting));
+    for _ in 0..3 {
+        w.fake.release_held_answer();
+    }
+    w.until("all downloaded", |w| {
+        (0..4).all(|n| matches!(state(w, n), Some(TransferState::Complete)))
+    })
+    .await;
+    assert_eq!(w.calls("attachment.import.begin").len(), 4, "the cancelled wait never began");
+    w.end();
+}

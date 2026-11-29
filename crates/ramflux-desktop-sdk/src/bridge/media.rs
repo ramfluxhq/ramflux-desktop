@@ -483,9 +483,10 @@ impl Task {
                 {
                     return;
                 }
-                let events = self.translator.media_progress(&job.object, 0);
-                self.emit(events);
                 if self.media_jobs.imports.len() >= MAX_IMPORTS {
+                    // Its turn comes when one of the running three ends.
+                    let events = self.translator.media_import_waiting(&job.object);
+                    self.emit(events);
                     self.media_jobs.waiting_imports.push_back(job);
                     return;
                 }
@@ -1279,6 +1280,9 @@ impl Task {
             self.media_jobs.stopped_imports.push(job);
             return;
         };
+        // Started: "Downloading" until its first share arrives.
+        let events = self.translator.media_progress(&job.object, 0);
+        self.emit(events);
         let handle = Arc::new(Mutex::new(None));
         let (internal, held) = (self.internal.clone(), handle.clone());
         let object = job.object.clone();

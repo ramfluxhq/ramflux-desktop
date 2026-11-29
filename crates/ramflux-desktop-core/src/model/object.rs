@@ -84,6 +84,9 @@ pub enum TransferState {
         /// of the file).
         transferred: u64,
     },
+    /// A download waiting for its turn: at most three run at once for an
+    /// account, the others wait (it can be cancelled meanwhile).
+    Waiting,
     /// Paused by the user: held at the share it had.
     Paused {
         /// The share moved before the pause.
@@ -131,7 +134,13 @@ impl TransferState {
     /// Whether a transfer is under way (staging, moving or paused): the
     /// states a cancel applies to.
     pub fn is_under_way(&self) -> bool {
-        matches!(self, Self::Preparing { .. } | Self::Transferring { .. } | Self::Paused { .. })
+        matches!(
+            self,
+            Self::Preparing { .. }
+                | Self::Transferring { .. }
+                | Self::Paused { .. }
+                | Self::Waiting
+        )
     }
 }
 
@@ -224,6 +233,7 @@ impl Object {
             | TransferState::Expired
             | TransferState::Removed
             | TransferState::NotOnThisDevice
+            | TransferState::Waiting
             | TransferState::Deleting
             | TransferState::NotDeleted { .. }
             | TransferState::SendStopped => 0.0,

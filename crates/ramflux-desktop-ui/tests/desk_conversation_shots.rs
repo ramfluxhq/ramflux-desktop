@@ -277,6 +277,8 @@ mod media {
                 )],
                 "",
             ),
+            // A download waiting for its turn (three run at once).
+            ("d2_waiting", "p-lena", vec![file_item(TransferState::Waiting, Inbound)], ""),
             (
                 "d5_paused",
                 "p-lena",
@@ -852,7 +854,7 @@ mod clean {
     /// en and zh-CN; the starred states and the notices in ar. (Every
     /// refusal is measured either way.)
     fn kept(name: &str, locale: &str) -> bool {
-        const LTR: [&str; 7] = [
+        const LTR: [&str; 8] = [
             "notice_not_cleaned",
             "notice_send_as_file",
             "own_refused",
@@ -860,6 +862,7 @@ mod clean {
             "video_d1",
             "video_d6",
             "open_confirm",
+            "open_confirm_keyboard",
         ];
         const RTL: [&str; 4] = ["album_send_preview", "album_7", "video_d3", "notice_not_cleaned"];
         if locale == "ar" { RTL.contains(&name) } else { LTR.contains(&name) }
@@ -1019,6 +1022,27 @@ mod clean {
                 })
                 .map_err(|e| e.to_string())?;
                 shoot(&mut cx, "open_confirm")?;
+                // The same confirmation from the keyboard: Enter on the
+                // focused message with the downloaded video.
+                cx.update_window(handle, |_, window, cx| {
+                    window.press("escape", cx);
+                    let field = workspace.read(cx).conversation().clone();
+                    field.update(cx, |field, cx| {
+                        field.focus_moment(&MomentId::new("media-video_d6"), cx)
+                    });
+                    window.render_frame(cx);
+                    window.press("enter", cx);
+                })
+                .map_err(|e| e.to_string())?;
+                let strip = cx
+                    .update_window(handle, |_, window, _| {
+                        window.find_all("confirm-strip").into_iter().any(|e| e.visible())
+                    })
+                    .map_err(|e| e.to_string())?;
+                if !strip {
+                    return Err("Enter on the focused video did not ask to open it".into());
+                }
+                shoot(&mut cx, "open_confirm_keyboard")?;
                 // The send preview with its notices, then one original
                 // chosen as a file.
                 let paths = picks(&files);

@@ -539,6 +539,37 @@ fn visual_box(
         .when(kind == Visual::Animated, |el| el.child(chip(tr("moment.message.media.gif_badge"))))
 }
 
+/// The video Enter opens on a focused message: its one received,
+/// downloaded video that may be opened (none when it has no such video or
+/// more than one).
+pub(super) fn open_target(
+    payload: &ramflux_desktop_core::MessagePayload,
+    refs: &super::RowRefs,
+) -> Option<ObjectId> {
+    let mut openable = payload
+        .media
+        .iter()
+        .filter_map(|row| refs.objects.get(&row.object_id))
+        .filter(|object| object.openable() && object.is_video());
+    let first = openable.next()?;
+    openable.next().is_none().then(|| first.id.clone())
+}
+
+/// Opens `object` in another app (through the same confirmation as its
+/// Open button and its poster).
+pub(super) fn emit_open(
+    object_id: ObjectId,
+    sink: &EventSink,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) {
+    sink.scoped(Scope::Block(BlockId::new("object-actions"))).emit(
+        UiEventKind::ObjectActionPressed { object_id, action: ObjectAction::Open },
+        window,
+        cx,
+    );
+}
+
 /// A click on the box of a received, downloaded video opens it in another
 /// app, through the same confirmation as its Open button.
 fn open_on_click(
@@ -547,18 +578,11 @@ fn open_on_click(
     sink: &EventSink,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let Some(object) = object.filter(|o| o.openable()) else { return target };
-    let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
+    let sink = sink.clone();
     let object_id = object.id.clone();
-    target.cursor_pointer().on_click(move |_, window, cx| {
-        sink.emit(
-            UiEventKind::ObjectActionPressed {
-                object_id: object_id.clone(),
-                action: ObjectAction::Open,
-            },
-            window,
-            cx,
-        );
-    })
+    target
+        .cursor_pointer()
+        .on_click(move |_, window, cx| emit_open(object_id.clone(), &sink, window, cx))
 }
 
 /// The colour of a failure line: the bubble's own text colour on an
@@ -787,7 +811,10 @@ fn transfer_actions(
                     .on_click(emit(ObjectAction::Pull)),
             );
         }
-        TransferState::Transferring { .. } | TransferState::Preparing { .. } => {
+        // A download waiting for its turn can only be cancelled.
+        TransferState::Transferring { .. }
+        | TransferState::Preparing { .. }
+        | TransferState::Waiting => {
             // A send pauses while it uploads; a download once the local
             // service has the download form of the pause.
             if (outbound || download_pause)
@@ -1191,6 +1218,42 @@ mod tests {
         image_format(bytes)
             .map(|format| gpui_kit::Image::from_bytes(format, bytes.to_vec()))
             .is_some_and(|image| image.to_image_data(renderer).is_ok())
+    }
+
+    /// Enter opens the one received, downloaded video that checked out;
+    /// none when it is not openable or when there are two.
+    #[test]
+    fn enter_opens_only_a_single_openable_video() {
+        let video = |id: &str, playable: bool| Object {
+            id: ObjectId::new(id),
+            name: Some("clip.mp4".to_owned()),
+            size: Some(10),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("video/mp4".to_owned()),
+            local_path: Some(format!("/media/{id}")),
+            playable,
+        };
+        let row = |id: &str| MediaView {
+            object_id: ObjectId::new(id),
+            name: "clip.mp4".to_owned(),
+            mime: "video/mp4".to_owned(),
+            size: 10,
+            state: MediaState::Available,
+            thumbnail: None,
+            facts: ramflux_desktop_core::MediaFacts::default(),
+        };
+        let mut refs = super::super::RowRefs::default();
+        refs.objects.insert(ObjectId::new("v1"), video("v1", true));
+        refs.objects.insert(ObjectId::new("v2"), video("v2", false));
+        let one = MessagePayload { media: vec![row("v1"), row("v2")], ..MessagePayload::default() };
+        assert_eq!(open_target(&one, &refs), Some(ObjectId::new("v1")));
+        let unchecked = MessagePayload { media: vec![row("v2")], ..MessagePayload::default() };
+        assert_eq!(open_target(&unchecked, &refs), None, "content did not check out");
+        refs.objects.insert(ObjectId::new("v2"), video("v2", true));
+        assert_eq!(open_target(&one, &refs), None, "two videos: Enter does not choose");
     }
 
     #[test]

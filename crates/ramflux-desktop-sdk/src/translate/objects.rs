@@ -767,6 +767,11 @@ impl Translator {
         objects.iter().flat_map(|o| self.set_transfer(o, TransferState::Removed)).collect()
     }
 
+    /// A download waits for its turn (three run at once).
+    pub fn media_import_waiting(&mut self, object: &ObjectId) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Waiting)
+    }
+
     /// A download failed with `reason`.
     pub fn media_import_failed(&mut self, object: &ObjectId, reason: &str) -> Vec<DomainEvent> {
         self.set_transfer(object, TransferState::Failed { reason: reason.to_owned() })
@@ -842,6 +847,23 @@ impl Translator {
     }
 
     /// Emits the object when it differs from what was reported.
+    /// Knows a received file that is not downloaded (a test seam).
+    #[cfg(test)]
+    pub(crate) fn know_inbound_for_tests(&mut self, id: &ObjectId) {
+        self.put_object(Object {
+            id: id.clone(),
+            name: None,
+            size: Some(5),
+            direction: Direction::Inbound,
+            transfer: TransferState::Queued,
+            saved_to: None,
+            preview: None,
+            mime: Some("application/octet-stream".to_owned()),
+            local_path: None,
+            playable: false,
+        });
+    }
+
     pub(super) fn put_object(&mut self, object: Object) -> Vec<DomainEvent> {
         if self.objects.get(&object.id) == Some(&object) {
             return Vec::new();
