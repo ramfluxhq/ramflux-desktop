@@ -537,6 +537,7 @@ mod shots {
             ("g01_settings_account", SettingsSection::Account, "account-current"),
             ("g13_settings_appearance", SettingsSection::Appearance, "appearance-mode"),
             ("d01_settings_agents", SettingsSection::Agents, "settings-header"),
+            ("g14_settings_notifications", SettingsSection::Notifications, "notifications-levels"),
         ] {
             run.settings(section);
             run.shot(name, &["settings-header", landmark]);

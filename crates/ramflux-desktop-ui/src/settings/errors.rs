@@ -27,6 +27,7 @@ pub(crate) const fn prefixes(section: SettingsSection) -> &'static [&'static str
         SettingsSection::Agents => &["agent.", "identity."],
         SettingsSection::Integrations
         | SettingsSection::Diagnostics
+        | SettingsSection::Notifications
         | SettingsSection::Appearance => &[],
     }
 }
