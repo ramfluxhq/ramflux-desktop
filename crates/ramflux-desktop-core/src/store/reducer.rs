@@ -732,6 +732,7 @@ impl Store {
         self.track_surface(&moment.id, &stored.kind);
         self.index.add_moment(&stored, since);
         changes.moments.insert(moment.id.clone());
+        changes.added_moments.insert(moment.id.clone());
         self.moments.insert(moment.id.clone(), stored);
         Ok(())
     }

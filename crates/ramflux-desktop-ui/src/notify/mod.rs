@@ -17,18 +17,25 @@
 //!   (critical for calls), one replaceable notification per conversation and
 //!   kind, and a `default` action: clicking the notification brings the
 //!   window forward and opens the conversation.
-//! - **Elsewhere**: a no-op for now (macOS may get its own sender later).
+//! - **macOS** ([`macos`]): `NSUserNotificationCenter` through the same
+//!   `notify-rust` crate; a click on the banner opens the conversation.
+//!   There is no replacement of a live notification and no withdrawal.
+//! - **Elsewhere**: a no-op.
 //!
 //! GPUI Kit's own notification API (`gpui-pre-linux`,
 //! `system_notifications.rs`) sets only the application name and actions,
-//! so it cannot carry these hints; the Linux sender uses `notify-rust`, the
+//! so it cannot carry these hints; the senders use `notify-rust`, the
 //! crate GPUI itself sends through (already in the dependency graph).
 //!
-//! What raises a notice (focus, mute, which events) is wired in a later
-//! step; this module is the sending half and the click-through.
+//! What raises a notice is [`incoming`]: a message in a direct or group
+//! conversation that arrives while the window is not the active one, never
+//! from an account whose app lock is engaged. Calls are not raised yet.
 
+pub mod incoming;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 
 use std::sync::mpsc;
 
@@ -254,7 +261,11 @@ pub fn platform_notifier(sink: ActivationSink) -> Box<dyn Notifier> {
     {
         Box::new(linux::LinuxNotifier::new(sink))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacNotifier::new(sink))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         drop(sink);
         Box::new(NoopNotifier)
@@ -331,14 +342,16 @@ fn open(
 /// Shows `notice` as the device's preview level allows. Does nothing before
 /// [`install`].
 ///
-/// While `locked` (the app lock holds an account closed) the notice shows no
-/// sender and no text, whatever the preview level. A caller must pass
-/// `store.app_locked(account)` of the account the notice is for, never a
-/// guess: a notice posted with `false` shows what the preview level allows.
+/// While `locked` (the app lock holds an account closed) nothing is shown at
+/// all: not even a generic line says that something arrived. A caller must
+/// pass `store.app_locked(account)` of the account the notice is for, never
+/// a guess: a notice posted with `false` shows what the preview level allows.
 pub fn post(notice: &Notice, locked: bool, cx: &App) {
+    if locked {
+        return;
+    }
     if let Some(service) = cx.try_global::<Notifications>() {
-        let level = if locked { PreviewLevel::Nothing } else { service.preview() };
-        service.notifier.show(&compose(notice, level));
+        service.notifier.show(&compose(notice, service.preview()));
     }
 }
 
@@ -360,6 +373,12 @@ pub fn set_preview(level: PreviewLevel, cx: &mut App) {
     if let Err(error) = service.store.save(&service.settings) {
         app_log::warn(&format!("cannot save the notification choice: {error}"));
     }
+    cx.refresh_windows();
+}
+
+/// The preview level in force (the default before [`install`]).
+pub fn preview_level(cx: &App) -> PreviewLevel {
+    cx.try_global::<Notifications>().map(Notifications::preview).unwrap_or_default()
 }
 
 #[cfg(test)]

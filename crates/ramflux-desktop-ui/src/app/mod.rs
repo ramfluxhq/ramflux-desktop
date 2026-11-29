@@ -550,13 +550,22 @@ impl StoreHandle {
         let active = self.active.clone();
         let mut background = Vec::new();
         let mut foreground = None;
+        let mut arrivals = Vec::new();
         for (account, session) in &mut self.sessions {
             let applied = session.advance(ms);
+            let added = &applied.changes.domain().added_moments;
+            if !added.is_empty() {
+                arrivals.push((account.clone(), added.clone()));
+            }
             if Some(account) == active.as_ref() {
                 foreground = Some(applied);
             } else if !applied.changes.is_domain_empty() {
                 background.push(account.clone());
             }
+        }
+        // Messages that arrived while the window is not the active one.
+        for (account, added) in &arrivals {
+            crate::notify::incoming::raise(self, account, added, cx);
         }
         if let Some(applied) = foreground {
             self.publish(applied, cx);

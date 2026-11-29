@@ -44,10 +44,17 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # QR code of the user's own contact card (MIT, no dependencies).
 qrcodegen = "1.8"
 
-# Operating-system notifications with the freedesktop hints GPUI's own
-# sender lacks (desktop-entry, transient, urgency, replacement). The same
+# Operating-system notifications. On Linux: the freedesktop hints GPUI's own
+# sender lacks (desktop-entry, transient, urgency, replacement), through the
 # crate and version GPUI's Linux platform already depends on.
 [target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = "4.18"
+parking_lot.workspace = true
+
+# The same crate on macOS, through its NSUserNotificationCenter backend
+# (MIT or Apache-2.0; the Objective-C bridge lives inside the dependency,
+# this crate keeps `unsafe_code` denied).
+[target.'cfg(target_os = "macos")'.dependencies]
 notify-rust = "4.18"
 parking_lot.workspace = true
 
