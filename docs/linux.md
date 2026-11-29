@@ -136,7 +136,9 @@ is a question for the daemon owners (see below).
 
 Operating-system notifications go through the freedesktop notifications
 interface (`crates/ramflux-desktop-ui/src/notify/`), which Omarchy's shell,
-mako, dunst, GNOME and KDE implement:
+mako, dunst, GNOME and KDE implement. One connection to the session bus,
+owned by one long-lived task, shows, replaces and closes every notification
+and listens for clicks and closes; nothing is started per notification.
 
 - `desktop-entry` hint `org.ramflux.desktop`, so the server shows the app's
   icon and groups its cards;
@@ -144,10 +146,9 @@ mako, dunst, GNOME and KDE implement:
   that keep a history on disk (Omarchy keeps a day of cards in
   `history.json`) never store such a card;
 - urgency `critical` for incoming calls, `normal` otherwise;
-- one card per conversation and kind: a newer message replaces the card of
-  the older one;
+- one card per conversation: a newer message replaces the card in place;
 - a `default` action: clicking the card brings the window forward and opens
-  the conversation.
+  the conversation (the lock page first when that account is locked).
 
 **Preview privacy** is a per-device setting kept in the settings file
 (`notifications.preview`):
@@ -155,24 +156,38 @@ mako, dunst, GNOME and KDE implement:
 | Level | Shows | Transient |
 |---|---|---|
 | `sender_and_text` | the sender and up to 160 characters of text | yes |
-| `sender_only` (default) | the sender and "New message" | yes |
-| `nothing` | "New message" | no |
+| `sender_only` | the sender and "New message" | yes |
+| `generic` (default) | "New message" | no |
 
-The default is `sender_only`: knowing who wrote is enough to decide whether
-to look, and no encrypted text ever reaches the notification server. Text
-previews are cleaned of control characters, and escaped when the server
-interprets markup.
+The default is `generic`, as on the phones: no name and no text reaches the
+notification server. At the two levels that show the sender, a message from
+an agent carries "(AI)" after the name and a group message names the group
+("Mira in Night shift"). Names are cut to 48 characters and text to 160;
+both are cleaned of control and text-direction characters, and escaped when
+the server interprets markup.
 
-A notification is raised for a message that arrives in a direct or group
-conversation while the window is not the active one (muted conversations,
-your own messages, deleted messages and history read when a conversation
-opens stay silent), and never for an account whose app lock is engaged: not
-even a generic card. The level is chosen in Settings › Notifications.
+**When a notification is raised**: for a message in a direct or group
+conversation that this app has not seen before, while the window is not the
+active one. History, a restart, a reconnect and a reload of an
+account stay silent, whatever time a message carries; messages
+that arrived while the computer slept give one card per conversation (the
+newest). Muted conversations, Spaces, your own messages and deleted messages
+stay silent. Nothing at all is shown for an account whose app lock is
+engaged or whose lock state is not known yet.
 
-Not done yet: approvals and calls raise no notification (calls are on hold),
-and a card is not taken back when its conversation is read. macOS shows
-cards through its notification centre (no replacement of a live card); Windows
-shows nothing.
+**Limits**: one card per conversation, at most one new card per
+conversation every 15 seconds (later messages are shown as one, the newest,
+when the 15 seconds are over), at most 8 cards per minute across all
+conversations, and at most 24 cards kept at once.
+
+**Taken back** (`CloseNotification`): everything of an account when its app
+lock engages, when it signs out or when it is removed; a conversation's card
+when the conversation is opened or read on any device; everything when the
+preview level is lowered.
+
+Not done yet: approvals and calls raise no notification (calls are on hold).
+A card left on screen by an earlier run of the app is not known to the next
+one. Windows shows nothing.
 
 ## Window chrome on tiling compositors
 
@@ -236,8 +251,10 @@ the owner's release-key decision; the workflow marks the place.
 
 - Not built or run on Linux by the author of this support: everything in
   [linux-verification.md](linux-verification.md) is open.
-- Notifications for approvals and calls are not raised; a card is not taken
-  back when its conversation is read.
+- Notifications for approvals and calls are not raised. The notification
+  sender is compiled and unit-tested only on macOS so far: showing,
+  replacing, taking back and clicking cards on a real Linux notification
+  server are open in [linux-verification.md](linux-verification.md).
 - Clicking a notification on Wayland relies on the compositor accepting the
   window activation; GPUI requests it without the server's activation token.
 - No tray icon (by design), no autostart entry, no systemd user unit yet.

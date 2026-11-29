@@ -104,6 +104,14 @@ removes the directory afterwards.
 development build). `docs/demo.md` is a getting-started guide for running on a real
 daemon and node.
 
+System notifications on macOS come only from the app bundle (registered as
+`org.ramflux.desktop`); a binary started with `cargo run` shows none, and
+Settings › Notifications says so. The first message that would be shown asks
+for permission once; if it is refused, Settings › Notifications says where to
+turn notifications on. What notifications show, when they are raised and
+when they are taken back is described in [docs/linux.md](docs/linux.md#notifications)
+and holds for both platforms.
+
 ## Keyboard
 
 Everything works from the keyboard; `secondary` is Command on macOS and
