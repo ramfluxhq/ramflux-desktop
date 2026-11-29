@@ -8,29 +8,57 @@
 //!
 //! A send goes through three stages, each shown on its files:
 //!
-//! 1. Preparing (S1): the importer re-encodes still images and reads the
-//!    facts and thumbnails (off this task, cancellable); each file is staged
-//!    with `attachment.prepare.begin`, `.chunk` and `.finish`, the share the
+//! 1. Preparing: the importer re-encodes still images and reads the facts
+//!    and thumbnails (off this task, cancellable); each file is staged with
+//!    `attachment.prepare.begin`, `.chunk` and `.finish`, the share the
 //!    daemon accepted shown as it goes.
-//! 2. Sending (S2, S3 when paused): one `conversation.send` names every
-//!    prepare under the send's durable operation id. The daemon uploads and
-//!    publishes `attachment.transfer.changed` snapshots on the account
-//!    stream: their uploaded share is shown, never going back within a
-//!    generation. Pause and resume are `attachment.transfer.pause`/`.resume`
-//!    for each prepare; the upload stops before its next slice and the send
-//!    waits (its budget is the daemon's own, 24 h).
-//! 3. Sent (S4), not sent (S5, with the reason) or cancelled (S6).
+//! 2. Sending (paused when the user paused it): one `conversation.send`
+//!    names every prepare under the send's durable operation id. The daemon
+//!    uploads and publishes `attachment.transfer.changed` snapshots on the
+//!    account stream: their uploaded share is shown, never going back
+//!    within a generation. Pause and resume are `attachment.transfer.pause`
+//!    and `.resume` for each prepare; the upload stops before its next
+//!    slice and the send waits (its budget is the daemon's own, 24 h).
+//! 3. Sent, not sent (with the reason) or cancelled.
 //!
-//! Every send keeps an outbox entry in the account's private media folder
-//! (owner only): what it sends, the re-encoded copies, its prepares and
-//! whether the user paused it. When the daemon goes away mid-send, the send
-//! waits and is sent again under the same operation once the stream is back
-//! (the daemon resumes from its slice journal); when the desktop restarts,
-//! the outbox entries are read when the account's stream opens and each
-//! send continues the same way, or shows as paused if the user paused it.
-//! A cancel once the upload began deletes the message for everyone (the
-//! daemon retires the grants of a cancelled prepare); before that it only
-//! stops the staging.
+//! Only the user's own pause holds a send: a pause the daemon reports for
+//! a send the user did not pause (a lock or a daemon restart drained it) is
+//! resumed. A send that loses the daemon or the account (the daemon went
+//! away or is draining, the account locked) waits and goes again under the
+//! same operation once the account's stream opens; one that finds a copy
+//! of itself still running in the daemon resumes that copy's prepares and
+//! asks again, with a bounded backoff, before it shows as not sent.
+//!
+//! The caption, the conversation, the thumbnails and the names of a send
+//! stay in memory, with the exact body the message send went with (every
+//! replay sends that object). The account's private media folder keeps an
+//! outbox entry per send (owner only, see `bridge::outbox`) with no message
+//! content: its operation, prepares, the copies and whether the user paused
+//! or deleted it; the prepares are written before the message send is
+//! issued. When the desktop restarts, a send it left cannot be sent again
+//! (its body is gone) and has no conversation to be shown in. Once the
+//! account opens, each entry is settled from the states after the cancel
+//! only (a prepare already cancelled is not cancelled again): a `fenced`
+//! prepare proves it never reached anyone, so the entry is erased (the user
+//! is told it was not sent, unless they had deleted it); otherwise nothing
+//! decides it, and its files are listed in Files as not deleted for
+//! everyone, with Retry and Remove from this device, behind one notice. An
+//! entry whose result stays unknown is settled again at the next open.
+//!
+//! Cancel before the message send was issued only stops the staging. Once
+//! it was issued, Cancel is Delete for everyone (`bridge::media_delete`):
+//! the send's own call is left to answer, and the message is deleted for
+//! everyone with the daemon's own id, removed when the daemon proves it was
+//! never delivered, or shown as not deleted when nothing decides it (with
+//! Retry and Remove from this device).
+//!
+//! Everything here acts for the account only while it is open (see
+//! `bridge::media_gate`): each automatic step checks the gate before every
+//! call and after every await. When the account opens, one pass runs per
+//! open: what was learned while it was closed is applied, the entries of an
+//! earlier run are settled, paused uploads the user did not pause are
+//! resumed, deletes continue, waiting sends go again and stopped downloads
+//! start again.
 //!
 //! Prepare and import requests carry no retry key: the daemon makes them
 //! idempotent by their own ids (`operation_id` in the body), and a replayed
@@ -54,9 +82,11 @@ use parking_lot::Mutex;
 use ramflux_desktop_core::{DomainEvent, Fraction, ObjectId};
 use serde_json::{Value, json};
 
+use super::media_delete::{self, DeleteInput, Gated, Outcome, closed, reconciling, transient};
+use super::media_gate::{self, MediaGate};
 use super::now;
-use super::outbox::{self, Manifest};
-use super::scope::{Internal, Task};
+use super::outbox::{self, Entry};
+use super::scope::{Internal, Link, Task};
 use crate::bus::client::BusClient;
 use crate::bus::{BusError, BusRequest};
 use crate::importer::{self, Prepared};
@@ -67,11 +97,94 @@ use crate::translate::reason::key;
 /// Downloads that run at once per account; more wait their turn.
 pub(super) const MAX_IMPORTS: usize = 3;
 
+/// The waits between replays of a send whose operation the daemon still
+/// runs (at most five minutes in all), before it shows as not sent.
+const RECONCILE_WAITS: [Duration; 9] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(32),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(58),
+];
+
+/// How long a send refused for a missing attachment authority waits before
+/// its one automatic retry while the account is connected.
+const AUTHORITY_RETRY: Duration = Duration::from_secs(5);
+
+/// The waits the engine uses (tests shorten them).
+#[derive(Debug, Clone)]
+pub(super) struct Timing {
+    /// Between replays of a send whose operation the daemon still runs.
+    pub(super) reconcile: Vec<Duration>,
+    /// Between the delete's replays refused for the same reason.
+    pub(super) replay: Vec<Duration>,
+    /// Before the one retry of a send refused for a missing authority.
+    pub(super) authority: Duration,
+    /// Pauses the user did not make are resumed (a test switches it off to
+    /// check the fake never resumes by itself).
+    pub(super) auto_resume: bool,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            reconcile: RECONCILE_WAITS.to_vec(),
+            replay: media_delete::REPLAY_WAITS.to_vec(),
+            authority: AUTHORITY_RETRY,
+            auto_resume: true,
+        }
+    }
+}
+
 /// A prepare the daemon holds for one file of a send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Prepare {
     pub(super) id: String,
     pub(super) generation: u64,
+}
+
+/// Whether the message send of a run may still be issued, and whether it
+/// was (both under one lock: a cancel and the send task decide in turn).
+#[derive(Debug, Default)]
+struct Issue {
+    /// No `conversation.send` may be issued any more.
+    stopped: bool,
+    /// A `conversation.send` was issued under the current operation.
+    issued: bool,
+}
+
+/// The one automatic retry of a send refused for a missing authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Authority {
+    #[default]
+    Untried,
+    /// Refused once; it goes again once.
+    Waiting,
+    /// Its one retry was spent.
+    Retried,
+}
+
+/// A delete for everyone of a send that has not finished.
+struct DeleteRun {
+    task: Option<tokio::task::AbortHandle>,
+    /// The message id, once the daemon gave it.
+    message_id: Option<String>,
+    /// What the user sees.
+    shown: Shown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Working, or waiting for the account to open.
+    Working,
+    /// Nothing decides whether it reached the chat.
+    Undecided,
+    /// The id is known; the delete was refused.
+    NotDeleted,
 }
 
 /// A send the manager holds: running, paused or waiting for the daemon.
@@ -81,32 +194,117 @@ struct SendRun {
     cancel: Arc<AtomicBool>,
     /// The prepare of each file, once begun.
     prepares: Arc<Mutex<Vec<Option<Prepare>>>>,
-    /// Whether `conversation.send` was sent (the upload stage).
-    uploading: Arc<AtomicBool>,
+    /// The prepared files (names, facts, thumbnails), in memory only.
+    prepared: Arc<Mutex<Option<Vec<Prepared>>>>,
+    issue: Arc<Mutex<Issue>>,
+    /// The exact body the message send went with (in memory only): every
+    /// replay sends this object, never one built again.
+    body: Arc<Mutex<Option<Value>>>,
     /// Paused by the user.
-    paused: bool,
-    /// Lost the daemon; sent again when the stream is back.
+    user_paused: Arc<AtomicBool>,
+    /// Lost the daemon or the account; sent again when the account opens.
     waiting: bool,
     /// One more attempt was spent on a refusal that allows one.
     retried: bool,
+    authority: Authority,
+    /// Deleting for everyone.
+    delete: Option<DeleteRun>,
+    /// Stopped by the engine itself (the user did not delete it) with
+    /// nothing proving it never left: shown as stopped; never sent again
+    /// under a new operation.
+    stopped: bool,
+    /// A stop whose decision is not known yet (decided at the next open).
+    stopping: Option<StopKind>,
+}
+
+/// Why the engine stopped a send it had issued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopKind {
+    /// The daemon refused it `cancelled`.
+    Cancelled,
+    /// Its prepares ran past their deadline (`expired`).
+    Expired,
+}
+
+impl SendRun {
+    fn new(job: Box<SendJob>) -> Self {
+        let slots = vec![None; job.items.len()];
+        Self {
+            job,
+            task: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            prepares: Arc::new(Mutex::new(slots)),
+            prepared: Arc::new(Mutex::new(None)),
+            issue: Arc::new(Mutex::new(Issue::default())),
+            body: Arc::new(Mutex::new(None)),
+            user_paused: Arc::new(AtomicBool::new(false)),
+            waiting: false,
+            retried: false,
+            authority: Authority::Untried,
+            delete: None,
+            stopped: false,
+            stopping: None,
+        }
+    }
+
+    fn issued(&self) -> bool {
+        self.issue.lock().issued
+    }
+
+    fn known_prepares(&self) -> Vec<Prepare> {
+        self.prepares.lock().iter().flatten().cloned().collect()
+    }
 }
 
 /// A download that is running.
 struct ImportRun {
+    job: ImportJob,
     task: tokio::task::AbortHandle,
-    handle: Arc<Mutex<Option<String>>>,
+    /// The daemon's import handle and its generation, once begun.
+    handle: Arc<Mutex<Option<(String, u64)>>>,
+    /// Paused by the user.
+    paused: bool,
 }
 
 /// The attachment jobs of a scope.
 #[derive(Default)]
 pub(super) struct MediaJobs {
+    /// When the engine may act for the account.
+    gate: Arc<MediaGate>,
     sends: BTreeMap<String, SendRun>,
     imports: BTreeMap<ObjectId, ImportRun>,
     waiting_imports: VecDeque<ImportJob>,
+    /// Downloads stopped when the account closed; they start again at the
+    /// next open.
+    stopped_imports: Vec<ImportJob>,
     /// The object each prepare id stands for (transfer events name prepares).
     prepares: BTreeMap<String, ObjectId>,
-    /// Whether the outbox was read since the scope started.
-    outbox_read: bool,
+    /// The epoch whose open pass ran.
+    passed: Option<u64>,
+    /// The entries an earlier run left that nothing decided: shown as files
+    /// not deleted for everyone (no conversation is known for them), by
+    /// operation, with their outbox folder.
+    restored: BTreeMap<String, (PathBuf, Entry)>,
+    /// Entries being settled now (by operation).
+    settling: std::collections::BTreeSet<String>,
+    /// Messages deleted for everyone whose revoke reported a retirement
+    /// still pending; asked again at the next open.
+    revokes: Vec<String>,
+    /// Local hides (conversation, message id, operation) of sends removed
+    /// from this device while the account was closed.
+    hides: Vec<(String, String, String)>,
+    /// What running jobs reported while the account was closed, applied at
+    /// the next open (in memory only).
+    deferred: Vec<Note>,
+    /// Short calls in flight (pause, resume, cancel), stopped with the
+    /// account.
+    aux: Vec<tokio::task::AbortHandle>,
+    /// The account's node connection is live.
+    node_live: bool,
+    /// The waits the engine uses.
+    pub(super) timing: Timing,
+    /// Removals waiting for their media to be erased first.
+    removals: BTreeMap<String, (String, Value, crate::plan::Plan)>,
 }
 
 impl MediaJobs {
@@ -143,12 +341,64 @@ pub(super) enum Note {
         message: String,
         result: Result<(), BusError>,
     },
-    /// The daemon's transfer listing, for sends restored paused.
-    Listed(Value),
+    /// A delete for everyone ended where it ended.
+    Deleted {
+        message: String,
+        outcome: Outcome,
+    },
+    /// A send refused for a missing authority goes once more.
+    Retry {
+        message: String,
+    },
+    /// What a stop of an issued send came to (decided from the states
+    /// after the engine's own cancel).
+    StopDecided {
+        message: String,
+        kind: StopKind,
+        outcome: Outcome,
+    },
+
+    /// The daemon's transfer listing, read by the open pass of `epoch`.
+    Listed {
+        epoch: u64,
+        answer: Value,
+    },
+    /// Entries an earlier run left were settled.
+    Settled(Vec<(PathBuf, Entry, Settled)>),
+    /// A pending revoke was asked again (`done`: nothing is left pending).
+    Revoked {
+        message_id: String,
+        done: bool,
+    },
+    /// An account's media was erased before its removal (`key` names the
+    /// removal waiting for it).
+    Erased {
+        key: String,
+    },
     Progress(ObjectId, u64),
     Imported(ObjectId, Result<(PathBuf, Option<String>), BusError>),
     Copied(ObjectId, Result<String, String>),
     Opened(Result<(), String>),
+}
+
+impl Note {
+    /// Whether this note is a result to keep while the account is closed.
+    fn keeps(&self) -> bool {
+        matches!(
+            self,
+            Self::Sent { .. }
+                | Self::Deleted { .. }
+                | Self::Prepared { .. }
+                | Self::Settled(_)
+                | Self::StopDecided { .. }
+        )
+    }
+
+    /// Whether this note may be applied while the account is closed (local
+    /// file results only).
+    fn local(&self) -> bool {
+        matches!(self, Self::Copied(..) | Self::Opened(_) | Self::Erased { .. })
+    }
 }
 
 impl Task {
@@ -157,37 +407,50 @@ impl Task {
         let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) else { return };
         match job {
             Job::Send(job) => {
-                if self.media_jobs.sends.get(&job.message).is_some_and(|run| run.task.is_some()) {
+                if self.media_jobs.sends.get(&job.message).is_some_and(|run| {
+                    run.task.is_some()
+                        || run.delete.is_some()
+                        || run.stopped
+                        || run.stopping.is_some()
+                }) {
                     return;
                 }
-                let events = self.translator.media_sending(&job, now());
+                let issued = self
+                    .media_jobs
+                    .sends
+                    .get(&job.message)
+                    .is_some_and(|run| run.job.operation == job.operation && run.issued());
+                let mut events = self.translator.media_sending(&job, now());
+                if issued {
+                    // It may have been sent already: it never shows a
+                    // plain (local) Cancel again, only Delete for everyone.
+                    events.extend(self.translator.media_waiting(&job));
+                }
                 self.emit(events);
-                let mut run =
-                    self.media_jobs.sends.remove(&job.message).unwrap_or_else(|| SendRun {
-                        job: job.clone(),
-                        task: None,
-                        cancel: Arc::new(AtomicBool::new(false)),
-                        prepares: Arc::new(Mutex::new(vec![None; job.items.len()])),
-                        uploading: Arc::new(AtomicBool::new(false)),
-                        paused: false,
-                        waiting: false,
-                        retried: false,
-                    });
+                let mut run = self
+                    .media_jobs
+                    .sends
+                    .remove(&job.message)
+                    .unwrap_or_else(|| SendRun::new(job.clone()));
                 if run.job.operation != job.operation {
                     // A new operation (after a cancel or an expired prepare):
                     // nothing of the old prepares is used again.
                     *run.prepares.lock() = vec![None; job.items.len()];
+                    *run.issue.lock() = Issue::default();
+                    *run.body.lock() = None;
                 }
                 run.job = job;
-                run.paused = false;
+                run.user_paused.store(false, Ordering::SeqCst);
                 run.retried = false;
-                self.persist_send(&account, &run, None);
+                run.authority = Authority::Untried;
+                run.issue.lock().stopped = false;
+                self.persist_send(&account, &run);
                 self.spawn_send(&account, &mut run);
                 let message = run.job.message.clone();
                 self.media_jobs.sends.insert(message, run);
             }
-            Job::Pause { object } => self.pause_send(&account, &object),
-            Job::Resume { object } => self.resume_send(&account, &object),
+            Job::Pause { object } => self.pause_media(&account, &object),
+            Job::Resume { object } => self.resume_media_job(&account, &object),
             Job::Import(job) => {
                 if self.media_jobs.imports.contains_key(&job.object)
                     || self.media_jobs.waiting_imports.iter().any(|j| j.object == job.object)
@@ -219,10 +482,24 @@ impl Task {
                 });
             }
             Job::Cancel { object } => self.cancel_media(&account, &object),
+            Job::RetryDelete { object } => self.retry_delete(&account, &object),
+            Job::RemoveLocally { object } => self.remove_locally(&account, &object),
         }
     }
 
-    /// Runs the send task of `run`.
+    /// The account's calls under the epoch it is open in, if it is open.
+    fn gated(&self, account: &str) -> Option<Gated> {
+        let epoch = self.media_jobs.gate.epoch(account)?;
+        Some(Gated {
+            client: self.client.clone(),
+            gate: self.media_jobs.gate.clone(),
+            account: account.to_owned(),
+            epoch,
+        })
+    }
+
+    /// Runs the send task of `run`. With the account closed it waits for
+    /// the next open.
     fn spawn_send(&mut self, account: &str, run: &mut SendRun) {
         let Some(folder) = self.media_folder(account) else {
             let reason = crate::translate::reason::keyed(
@@ -233,17 +510,24 @@ impl Task {
             self.emit(events);
             return;
         };
+        let Some(gated) = self.gated(account) else {
+            run.waiting = true;
+            return;
+        };
         run.waiting = false;
         run.cancel.store(false, Ordering::SeqCst);
         let outbox = outbox::folder(&folder, &run.job.operation);
         let context = SendContext {
-            client: self.client.clone(),
+            gated,
             internal: self.internal.clone(),
-            account: account.to_owned(),
             outbox,
             cancel: run.cancel.clone(),
             prepares: run.prepares.clone(),
-            uploading: run.uploading.clone(),
+            prepared: run.prepared.clone(),
+            issue: run.issue.clone(),
+            body: run.body.clone(),
+            user_paused: run.user_paused.clone(),
+            waits: self.media_jobs.timing.reconcile.clone(),
         };
         let job = run.job.clone();
         let task = tokio::spawn(async move {
@@ -254,102 +538,316 @@ impl Task {
         run.task = Some(task.abort_handle());
     }
 
-    /// Writes the outbox entry of `run` (with the prepared files when they
-    /// are given, else keeping those it has).
-    fn persist_send(&self, account: &str, run: &SendRun, prepared: Option<&[Prepared]>) {
+    /// Writes the outbox entry of `run` (keeping what the entry holds).
+    fn persist_send(&self, account: &str, run: &SendRun) {
+        // Nothing of a closed account is written.
+        if self.media_jobs.gate.epoch(account).is_none() {
+            return;
+        }
         let Some(folder) = self.media_folder(account) else { return };
         let dir = outbox::folder(&folder, &run.job.operation);
         let prepares = run.prepares.lock().clone();
-        let mut manifest =
-            outbox::load(&dir).unwrap_or_else(|| Manifest::of(&run.job, &prepares, run.paused));
-        manifest.update(&run.job, &prepares, run.paused);
-        if let Some(prepared) = prepared {
-            manifest.set_prepared(prepared);
+        let mut entry = outbox::load(&dir).unwrap_or_else(|| Entry::of(&run.job, &prepares));
+        entry.update(&run.job, &prepares);
+        entry.user_paused = run.user_paused.load(Ordering::SeqCst);
+        entry.deleting = run.delete.is_some();
+        if let Some(prepared) = run.prepared.lock().as_deref() {
+            entry.set_prepared(&dir, prepared);
         }
-        if outbox::save(&dir, &manifest).is_err() {
+        if outbox::save(&dir, &entry).is_err() {
             crate::local::app_log::warn("attachment outbox entry not written");
         }
     }
 
-    fn pause_send(&mut self, account: &str, object: &ObjectId) {
-        let Some(message) = self.media_jobs.send_of(object).cloned() else { return };
-        let Some(run) = self.media_jobs.sends.get_mut(&message) else { return };
-        if !run.uploading.load(Ordering::SeqCst) {
+    /// Runs `calls` for the account while it is open (short calls whose
+    /// answers change nothing here).
+    fn spawn_aux<F>(&mut self, account: &str, calls: impl FnOnce(Gated) -> F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let Some(gated) = self.gated(account) else { return };
+        let task = tokio::spawn(calls(gated));
+        self.media_jobs.aux.retain(|t| !t.is_finished());
+        self.media_jobs.aux.push(task.abort_handle());
+    }
+
+    fn pause_media(&mut self, account: &str, object: &ObjectId) {
+        if let Some(run) = self.media_jobs.imports.get_mut(object) {
+            // A download pauses through the daemon's download form.
+            let Some((id, generation)) = run.handle.lock().clone() else { return };
+            run.paused = true;
+            self.spawn_aux(account, move |gated| async move {
+                let body = json!({ "import_id": id, "generation": generation });
+                if let Err(error) =
+                    gated.call(&gated.request("attachment.transfer.pause", body)).await
+                {
+                    tracing_code(&error);
+                }
+            });
+            let fraction = self.translator.transfer_fraction(object);
+            let events = self.translator.media_paused_at_share(object, fraction);
+            self.emit(events);
             return;
         }
-        run.paused = true;
-        let prepares: Vec<Prepare> = run.prepares.lock().iter().flatten().cloned().collect();
+        let Some(message) = self.media_jobs.send_of(object).cloned() else { return };
+        let Some(run) = self.media_jobs.sends.get_mut(&message) else { return };
+        if !run.issued() || run.delete.is_some() {
+            return;
+        }
+        run.user_paused.store(true, Ordering::SeqCst);
+        let prepares = run.known_prepares();
         let job = run.job.clone();
-        let client = self.client.clone();
-        let account_owned = account.to_owned();
-        tokio::spawn(async move {
+        self.spawn_aux(account, move |gated| async move {
             for prepare in prepares {
                 let body = json!({ "prepare_id": prepare.id });
-                let request = request(&account_owned, "attachment.transfer.pause", body);
-                if let Err(error) = client.call(&request).await {
+                if let Err(error) =
+                    gated.call(&gated.request("attachment.transfer.pause", body)).await
+                {
                     tracing_code(&error);
                 }
             }
         });
         if let Some(run) = self.media_jobs.sends.get(&message) {
-            self.persist_send(account, run, None);
+            self.persist_send(account, run);
         }
         let events = self.translator.media_paused(&job);
         self.emit(events);
     }
 
-    fn resume_send(&mut self, account: &str, object: &ObjectId) {
+    fn resume_media_job(&mut self, account: &str, object: &ObjectId) {
+        if let Some(run) = self.media_jobs.imports.get_mut(object) {
+            let Some((id, generation)) = run.handle.lock().clone() else { return };
+            run.paused = false;
+            self.spawn_aux(account, move |gated| async move {
+                let body = json!({ "import_id": id, "generation": generation });
+                if let Err(error) =
+                    gated.call(&gated.request("attachment.transfer.resume", body)).await
+                {
+                    tracing_code(&error);
+                }
+            });
+            let events = self.translator.media_resumed_object(object);
+            self.emit(events);
+            return;
+        }
         let Some(message) = self.media_jobs.send_of(object).cloned() else {
-            // A paused send not held here (restored without its outbox):
-            // send it again from what the translator knows.
+            // A paused send not held here: send it again from what the
+            // translator knows.
             if let Some(job) = self.translator_media(object) {
                 self.media(Job::Send(job));
             }
             return;
         };
         let Some(mut run) = self.media_jobs.sends.remove(&message) else { return };
-        run.paused = false;
-        self.persist_send(account, &run, None);
+        if run.delete.is_some() {
+            self.media_jobs.sends.insert(message, run);
+            return;
+        }
+        run.user_paused.store(false, Ordering::SeqCst);
+        self.persist_send(account, &run);
         let events = self.translator.media_resumed(&run.job);
         self.emit(events);
-        let running = run.task.is_some() && run.uploading.load(Ordering::SeqCst);
-        if running {
-            let prepares: Vec<Prepare> = run.prepares.lock().iter().flatten().cloned().collect();
-            let (client, internal) = (self.client.clone(), self.internal.clone());
-            let account_owned = account.to_owned();
-            let message = message.clone();
-            tokio::spawn(async move {
+        if run.issued() {
+            // The daemon may hold the upload paused (running, or drained and
+            // started paused again): resume it first; a send with no upload
+            // running goes again on `not_ready`.
+            let prepares = run.known_prepares();
+            let internal = self.internal.clone();
+            let resumed = message.clone();
+            self.spawn_aux(account, move |gated| async move {
                 let mut result = Ok(());
                 for prepare in prepares {
                     let body = json!({ "prepare_id": prepare.id });
-                    let request = request(&account_owned, "attachment.transfer.resume", body);
-                    if let Err(error) = client.call(&request).await {
+                    if let Err(error) =
+                        gated.call(&gated.request("attachment.transfer.resume", body)).await
+                    {
                         result = Err(error);
                     }
                 }
-                let _ = internal.send(Internal::Media(Note::Resumed { message, result }));
+                let _ = internal.send(Internal::Media(Note::Resumed { message: resumed, result }));
             });
-        } else {
-            if let Some(task) = run.task.take() {
-                task.abort();
+            if run.task.is_none() && !run.waiting {
+                run.waiting = true;
             }
+        } else if run.task.is_none() {
             self.spawn_send(account, &mut run);
         }
         self.media_jobs.sends.insert(message, run);
     }
 
-    /// Sends waiting for the daemon, and the outbox entries of an earlier
-    /// run of the desktop, continue: called when the account's stream opens.
+    /// The account's stream opened: the account is open (a new epoch) and
+    /// the open pass runs once for it.
     pub(super) fn resume_media(&mut self) {
         let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) else { return };
-        if !std::mem::replace(&mut self.media_jobs.outbox_read, true) {
-            self.restore_outbox(&account);
+        let folder = self.media_folder(&account);
+        let epoch = match self.media_jobs.gate.epoch(&account) {
+            Some(epoch) => epoch,
+            None => {
+                if let Some(folder) = &folder {
+                    // An account opened again lifts the mark of a removal
+                    // that happened, and its seal.
+                    media_gate::reopened(folder);
+                    media_gate::unseal(folder);
+                }
+                self.media_jobs.gate.open(&account, folder.clone())
+            }
+        };
+        if self.media_jobs.passed == Some(epoch) {
+            return;
         }
+        self.media_jobs.passed = Some(epoch);
+        // 1. What was learned while the account was closed.
+        for note in std::mem::take(&mut self.media_jobs.deferred) {
+            self.on_media(note);
+        }
+        // 2. Pending revokes, then the entries an earlier run of the
+        // desktop left.
+        for message_id in self.media_jobs.revokes.clone() {
+            let internal = self.internal.clone();
+            self.spawn_aux(&account, move |gated| async move {
+                let done = media_delete::revoke(&gated, &message_id).await;
+                let _ = internal.send(Internal::Media(Note::Revoked { message_id, done }));
+            });
+        }
+        for (conversation, id, operation) in std::mem::take(&mut self.media_jobs.hides) {
+            self.spawn_aux(&account, move |gated| async move {
+                let request = BusRequest::new(
+                    Some(&gated.account),
+                    "message",
+                    "conversation.delete",
+                    json!({ "conversation_id": conversation, "message_id": id, "scope": "local" }),
+                )
+                .with_operation_id(format!("remove:{operation}"));
+                if let Err(error) = gated.call(&request).await {
+                    tracing_code(&error);
+                }
+            });
+        }
+        self.settle_entries(&account, None);
+        // 3, 4. The daemon's transfers: paused uploads the user did not
+        // pause are resumed.
+        let internal = self.internal.clone();
+        self.spawn_aux(&account, move |gated| async move {
+            let listed = gated
+                .call(&gated.request("attachment.transfer.list", json!({ "limit": 128 })))
+                .await;
+            if let Ok(answer) = listed {
+                let _ = internal.send(Internal::Media(Note::Listed { epoch: gated.epoch, answer }));
+            }
+        });
+        // 5. Deletes continue.
+        let deleting: Vec<String> = self
+            .media_jobs
+            .sends
+            .iter()
+            .filter(|(_, run)| {
+                run.delete.as_ref().is_some_and(|d| d.task.is_none() && d.shown == Shown::Working)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for message in deleting {
+            self.spawn_delete(&account, &message);
+        }
+        // Stops whose decision was not known yet are decided again.
+        let stopping: Vec<(String, StopKind)> = self
+            .media_jobs
+            .sends
+            .iter()
+            .filter_map(|(id, run)| run.stopping.map(|kind| (id.clone(), kind)))
+            .collect();
+        for (message, kind) in stopping {
+            self.spawn_stop(&account, &message, kind);
+        }
+        // 6. Waiting sends go again (not those the user paused).
         let waiting: Vec<String> = self
             .media_jobs
             .sends
             .iter()
-            .filter(|(_, run)| run.waiting && !run.paused && run.task.is_none())
+            .filter(|(_, run)| {
+                run.waiting
+                    && run.task.is_none()
+                    && run.delete.is_none()
+                    && !run.user_paused.load(Ordering::SeqCst)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for message in waiting {
+            if let Some(mut run) = self.media_jobs.sends.remove(&message) {
+                self.spawn_send(&account, &mut run);
+                self.media_jobs.sends.insert(message, run);
+            }
+        }
+        // 7. Stopped downloads start again.
+        for job in std::mem::take(&mut self.media_jobs.stopped_imports) {
+            self.media(Job::Import(job));
+        }
+    }
+
+    /// The account left the open set (locked, timed out, its stream says it
+    /// is not open, the daemon went away, its scope ended): its epoch ends
+    /// at once, and its running jobs stop. Sends wait for the next open,
+    /// deletes continue then, downloads start again then.
+    pub(super) fn close_media(&mut self) {
+        if let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) {
+            self.media_jobs.gate.close(&account);
+            // Its outbox and private folder are neither read nor written
+            // until it opens again.
+            if let Some(folder) = self.media_folder(&account) {
+                media_gate::seal(&folder);
+            }
+        }
+        for run in self.media_jobs.sends.values_mut() {
+            if let Some(task) = run.task.take() {
+                task.abort();
+                run.cancel.store(true, Ordering::SeqCst);
+                run.waiting = true;
+            }
+            if let Some(delete) = &mut run.delete
+                && let Some(task) = delete.task.take()
+            {
+                task.abort();
+            }
+        }
+        let imports = std::mem::take(&mut self.media_jobs.imports);
+        for (_, run) in imports {
+            run.task.abort();
+            self.media_jobs.stopped_imports.push(run.job);
+        }
+        self.media_jobs.stopped_imports.extend(self.media_jobs.waiting_imports.drain(..));
+        for task in self.media_jobs.aux.drain(..) {
+            task.abort();
+        }
+    }
+
+    /// The node connection changed: a send refused for a missing authority
+    /// goes once more when it is live.
+    pub(super) fn media_networking(&mut self, live: bool) {
+        self.media_jobs.node_live = live;
+        if !live {
+            return;
+        }
+        let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) else { return };
+        let retry: Vec<String> = self
+            .media_jobs
+            .sends
+            .iter()
+            .filter(|(_, run)| run.authority == Authority::Waiting && run.task.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for message in retry {
+            self.retry_authority(&account, &message);
+        }
+        // Sends that waited for the relay go again too.
+        let waiting: Vec<String> = self
+            .media_jobs
+            .sends
+            .iter()
+            .filter(|(_, run)| {
+                run.waiting
+                    && run.task.is_none()
+                    && run.delete.is_none()
+                    && !run.user_paused.load(Ordering::SeqCst)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for message in waiting {
@@ -360,127 +858,310 @@ impl Task {
         }
     }
 
-    fn restore_outbox(&mut self, account: &str) {
-        let Some(folder) = self.media_folder(account) else { return };
-        let mut paused_any = false;
-        for manifest in outbox::list(&folder) {
-            let Some(job) = manifest.job() else { continue };
-            if self.media_jobs.sends.contains_key(&job.message) {
-                continue;
-            }
-            let events = self.translator.media_sending(&job, now());
-            self.emit(events);
-            let prepares = manifest.prepares();
-            for (index, prepare) in prepares.iter().enumerate() {
-                if let (Some(prepare), Some(item)) = (prepare, job.items.get(index)) {
-                    self.media_jobs.prepares.insert(prepare.id.clone(), item.object.clone());
-                }
-            }
-            let staged = prepares.iter().all(Option::is_some);
-            let mut run = SendRun {
-                job: Box::new(job),
-                task: None,
-                cancel: Arc::new(AtomicBool::new(false)),
-                prepares: Arc::new(Mutex::new(prepares)),
-                uploading: Arc::new(AtomicBool::new(false)),
-                paused: manifest.paused,
-                waiting: false,
-                retried: false,
-            };
-            if manifest.paused && staged {
-                paused_any = true;
-                run.uploading.store(true, Ordering::SeqCst);
-                let events = self.translator.media_paused(&run.job);
-                self.emit(events);
-            } else {
-                run.paused = false;
-                self.spawn_send(account, &mut run);
-            }
-            let message = run.job.message.clone();
-            self.media_jobs.sends.insert(message, run);
-        }
-        if paused_any {
-            // The share each paused upload reached, from the daemon's journal.
-            let (client, internal) = (self.client.clone(), self.internal.clone());
-            let account = account.to_owned();
-            tokio::spawn(async move {
-                let listed = client
-                    .call(&request(&account, "attachment.transfer.list", json!({ "limit": 128 })))
-                    .await;
-                if let Ok(answer) = listed {
-                    let _ = internal.send(Internal::Media(Note::Listed(answer)));
-                }
-            });
-        }
+    /// Whether the account is connected: the stream is live and its node
+    /// connection is too.
+    fn connected(&self) -> bool {
+        self.link == Link::Live && !self.transport_disconnected && self.media_jobs.node_live
     }
 
-    /// Stops the running jobs when the account locks: the daemon fences its
-    /// transfers; sends wait and continue once the stream opens again.
-    pub(super) fn suspend_media(&mut self) {
-        for run in self.media_jobs.sends.values_mut() {
-            if let Some(task) = run.task.take() {
-                task.abort();
-                run.cancel.store(true, Ordering::SeqCst);
-                run.waiting = true;
+    fn retry_authority(&mut self, account: &str, message: &str) {
+        let Some(mut run) = self.media_jobs.sends.remove(message) else { return };
+        if run.authority == Authority::Waiting && run.task.is_none() && run.delete.is_none() {
+            run.authority = Authority::Retried;
+            self.spawn_send(account, &mut run);
+        }
+        self.media_jobs.sends.insert(message.to_owned(), run);
+    }
+
+    /// Settles the entries an earlier run of the desktop left (all those
+    /// not held or shown, or only `only`), by cancelling what is not
+    /// cancelled yet and reading the states after the cancel; an entry
+    /// whose result stays unknown is settled again at the next open.
+    fn settle_entries(&mut self, account: &str, only: Option<&str>) {
+        let Some(folder) = self.media_folder(account) else { return };
+        let held: Vec<String> =
+            self.media_jobs.sends.values().map(|run| run.job.operation.clone()).collect();
+        let entries: Vec<(PathBuf, Entry)> = outbox::list(&folder)
+            .into_iter()
+            .filter(|(_, entry)| match only {
+                Some(operation) => entry.operation == operation,
+                None => !self.media_jobs.restored.contains_key(&entry.operation),
+            })
+            .filter(|(_, entry)| {
+                !held.contains(&entry.operation)
+                    && !self.media_jobs.settling.contains(&entry.operation)
+            })
+            .collect();
+        if entries.is_empty() || self.media_jobs.gate.epoch(account).is_none() {
+            return;
+        }
+        for (_, entry) in &entries {
+            self.media_jobs.settling.insert(entry.operation.clone());
+        }
+        let internal = self.internal.clone();
+        self.spawn_aux(account, move |gated| async move {
+            let mut settled = Vec::with_capacity(entries.len());
+            for (dir, entry) in entries {
+                let result =
+                    if gated.open() { settle(&gated, &entry).await } else { Settled::Unknown };
+                settled.push((dir, entry, result));
+            }
+            let _ = internal.send(Internal::Media(Note::Settled(settled)));
+        });
+    }
+
+    /// Applies what settling the entries of an earlier run came to: a send
+    /// proven never delivered is erased (with a notice that it was not
+    /// sent, unless the user had deleted it); one nothing decides is shown
+    /// as not deleted for everyone, with Retry and Remove from this device.
+    fn settled(&mut self, settled: Vec<(PathBuf, Entry, Settled)>) -> Vec<DomainEvent> {
+        let (mut lost, mut undecided, mut stopped) = (false, false, false);
+        let mut events = Vec::new();
+        for (dir, entry, result) in settled {
+            self.media_jobs.settling.remove(&entry.operation);
+            match result {
+                Settled::Silent | Settled::Lost => {
+                    lost |= matches!(result, Settled::Lost);
+                    outbox::erase(&dir);
+                    if self.media_jobs.restored.remove(&entry.operation).is_some() {
+                        events.extend(self.translator.media_restored_removed(&entry.objects()));
+                    }
+                }
+                Settled::Undecided => {
+                    let fresh = !self.media_jobs.restored.contains_key(&entry.operation);
+                    if entry.deleting {
+                        undecided |= fresh;
+                    } else {
+                        stopped |= fresh;
+                    }
+                    events.extend(self.translator.media_restored(&entry.files(), entry.deleting));
+                    self.media_jobs.restored.insert(entry.operation.clone(), (dir, entry));
+                }
+                Settled::Unknown => {
+                    if self.media_jobs.restored.contains_key(&entry.operation) {
+                        events
+                            .extend(self.translator.media_restored(&entry.files(), entry.deleting));
+                    }
+                }
             }
         }
-        self.media_jobs.outbox_read = false;
+        if lost {
+            events.push(media_notice(key::MEDIA_RESTART_UNFINISHED));
+        }
+        if undecided {
+            events.push(media_notice(key::MEDIA_RESTART_UNDECIDED));
+        }
+        if stopped {
+            events.push(media_notice(key::MEDIA_RESTART_STOPPED));
+        }
+        events
+    }
+
+    /// The restored entry `object` belongs to, by operation.
+    fn restored_of(&self, object: &ObjectId) -> Option<String> {
+        self.media_jobs
+            .restored
+            .iter()
+            .find(|(_, (_, entry))| entry.objects().contains(object))
+            .map(|(operation, _)| operation.clone())
     }
 
     fn cancel_media(&mut self, account: &str, object: &ObjectId) {
-        if let Some(message) = self.media_jobs.send_of(object).cloned() {
-            let Some(run) = self.media_jobs.sends.remove(&message) else { return };
-            if let Some(task) = &run.task {
-                task.abort();
+        if let Some(operation) = self.restored_of(object) {
+            // Delete for everyone on a send an earlier run left: no body, so
+            // it can only end deleted (never delivered) or undecided.
+            if self.media_jobs.settling.contains(&operation) {
+                return;
             }
-            run.cancel.store(true, Ordering::SeqCst);
-            let sending = run.uploading.load(Ordering::SeqCst);
-            let prepares: Vec<Prepare> = run.prepares.lock().iter().flatten().cloned().collect();
-            for prepare in &prepares {
-                self.media_jobs.prepares.remove(&prepare.id);
-            }
-            let client = self.client.clone();
-            let account_owned = account.to_owned();
-            tokio::spawn(async move {
-                for prepare in prepares {
-                    let body =
-                        json!({ "prepare_id": prepare.id, "generation": prepare.generation });
-                    let request = request(&account_owned, "attachment.prepare.cancel", body);
-                    if let Err(error) = client.call(&request).await {
-                        tracing_code(&error);
-                    }
+            if let Some((dir, entry)) = self.media_jobs.restored.get_mut(&operation) {
+                entry.deleting = true;
+                if self.media_jobs.gate.epoch(account).is_some()
+                    && outbox::save(dir, entry).is_err()
+                {
+                    crate::local::app_log::warn("attachment outbox entry not written");
                 }
-            });
-            if let Some(folder) = self.media_folder(account) {
-                outbox::erase(&outbox::folder(&folder, &run.job.operation));
+                let objects = entry.objects();
+                let events = self.translator.media_restored_deleting(&objects);
+                self.emit(events);
             }
-            let events = if sending {
-                // In the daemon already: cancelled prepares retire their
-                // grants, so the message is gone for everyone.
-                self.translator.media_send_deleted(&run.job)
-            } else {
-                let fresh = crate::plan::message::fresh_id("desk-media-").ok();
-                self.translator.media_send_cancelled(&run.job, fresh, now())
-            };
-            self.emit(events);
+            self.settle_entries(account, Some(&operation));
+            return;
+        }
+        if let Some(message) = self.media_jobs.send_of(object).cloned() {
+            self.cancel_send(account, &message);
             return;
         }
         self.media_jobs.waiting_imports.retain(|job| &job.object != object);
         let held = self.media_jobs.imports.remove(object);
         if let Some(run) = &held {
             run.task.abort();
-            if let Some(id) = run.handle.lock().clone() {
-                let request =
-                    request(account, "attachment.import.cancel", json!({ "import_id": id }));
-                let client = self.client.clone();
-                tokio::spawn(async move {
-                    let _ = client.call(&request).await;
+            if let Some((id, _)) = run.handle.lock().clone() {
+                if let Some(folder) = self.media_folder(account) {
+                    media_gate::forget_import(&folder, &id);
+                }
+                self.spawn_aux(account, move |gated| async move {
+                    let request =
+                        gated.request("attachment.import.cancel", json!({ "import_id": id }));
+                    let _ = gated.call(&request).await;
                 });
             }
         }
         let events = self.translator.media_import_cancelled(object);
         self.emit(events);
         self.next_import(account);
+    }
+
+    /// Cancel of a send: before its message send was issued it only stops
+    /// the staging; afterwards it is Delete for everyone.
+    fn cancel_send(&mut self, account: &str, message: &str) {
+        let Some(run) = self.media_jobs.sends.get_mut(message) else { return };
+        if run.delete.is_some() {
+            return;
+        }
+        // It may have been issued once a prepare is recorded or the message
+        // send went: then Cancel is Delete for everyone.
+        let issued = {
+            let mut issue = run.issue.lock();
+            issue.stopped = true;
+            issue.issued
+        } || !run.known_prepares().is_empty();
+        run.cancel.store(true, Ordering::SeqCst);
+        if issued {
+            // Record the intent first; the send's own call is left to answer.
+            run.delete = Some(DeleteRun { task: None, message_id: None, shown: Shown::Working });
+            let job = run.job.clone();
+            if let Some(run) = self.media_jobs.sends.get(message) {
+                self.persist_send(account, run);
+            }
+            let events = self.translator.media_deleting(&job);
+            self.emit(events);
+            // One cancel sequence per send at a time: a stop being decided
+            // hands over to the delete when it ends.
+            if self.media_jobs.sends.get(message).is_some_and(|r| r.stopping.is_none()) {
+                self.spawn_delete(account, message);
+            }
+            return;
+        }
+        // Nothing may have been issued yet (no prepare recorded, no message
+        // send): the staging stops and the row leaves; nothing goes to the
+        // daemon.
+        let Some(run) = self.media_jobs.sends.remove(message) else { return };
+        if let Some(task) = &run.task {
+            task.abort();
+        }
+        if let Some(folder) = self.media_folder(account) {
+            outbox::erase(&outbox::folder(&folder, &run.job.operation));
+        }
+        let events = self.translator.media_send_deleted(&run.job);
+        self.emit(events);
+    }
+
+    /// Runs the delete of `message` (with the account open; otherwise it
+    /// waits for the next open).
+    fn spawn_delete(&mut self, account: &str, message: &str) {
+        let Some(gated) = self.gated(account) else { return };
+        let Some(run) = self.media_jobs.sends.get_mut(message) else { return };
+        let Some(delete) = &mut run.delete else { return };
+        if let Some(task) = delete.task.take() {
+            task.abort();
+        }
+        let input = DeleteInput {
+            operation: run.job.operation.clone(),
+            body: run.body.lock().clone(),
+            prepares: run.prepares.lock().iter().flatten().cloned().collect(),
+            message_id: delete.message_id.clone(),
+            waits: self.media_jobs.timing.replay.clone(),
+        };
+        let internal = self.internal.clone();
+        let message = message.to_owned();
+        let task = tokio::spawn(async move {
+            let outcome = media_delete::resolve(&gated, &input).await;
+            if let Some(body) = input.body {
+                crate::bus::wipe(body);
+            }
+            let _ = internal.send(Internal::Media(Note::Deleted { message, outcome }));
+        });
+        delete.task = Some(task.abort_handle());
+    }
+
+    /// Retry of a delete that did not finish: the procedure runs again (a
+    /// prepare already cancelled is never cancelled again).
+    fn retry_delete(&mut self, account: &str, object: &ObjectId) {
+        if let Some(operation) = self.restored_of(object) {
+            if let Some((_, entry)) = self.media_jobs.restored.get(&operation) {
+                let events = self.translator.media_restored_deleting(&entry.objects());
+                self.emit(events);
+            }
+            self.settle_entries(account, Some(&operation));
+            return;
+        }
+        let Some(message) = self.media_jobs.send_of(object).cloned() else { return };
+        let Some(run) = self.media_jobs.sends.get_mut(&message) else { return };
+        let Some(delete) = &mut run.delete else { return };
+        if delete.shown == Shown::Working {
+            return;
+        }
+        delete.shown = Shown::Working;
+        let job = run.job.clone();
+        let events = self.translator.media_deleting(&job);
+        self.emit(events);
+        self.spawn_delete(account, &message);
+    }
+
+    /// Remove from this device of a delete that did not finish: the entry
+    /// and its copies go and the row leaves; with the message id known the
+    /// message is also deleted on this account's devices only.
+    fn remove_locally(&mut self, account: &str, object: &ObjectId) {
+        if let Some(operation) = self.restored_of(object) {
+            if self.media_jobs.settling.contains(&operation) {
+                return;
+            }
+            if let Some((dir, entry)) = self.media_jobs.restored.remove(&operation) {
+                outbox::erase(&dir);
+                let events = self.translator.media_restored_removed(&entry.objects());
+                self.emit(events);
+            }
+            return;
+        }
+        let Some(message) = self.media_jobs.send_of(object).cloned() else { return };
+        let decided = self.media_jobs.sends.get(&message).is_some_and(|run| match &run.delete {
+            Some(d) => matches!(d.shown, Shown::Undecided | Shown::NotDeleted) && d.task.is_none(),
+            None => run.stopped,
+        });
+        if !decided {
+            return;
+        }
+        let Some(run) = self.media_jobs.sends.remove(&message) else { return };
+        if let Some(task) = &run.task {
+            task.abort();
+        }
+        if let Some(id) = run.delete.as_ref().and_then(|d| d.message_id.clone()) {
+            let conversation = run.job.context.to_string();
+            let operation = run.job.operation.clone();
+            if self.gated(account).is_none() {
+                // Closed: the local hide waits in memory for the next open.
+                self.media_jobs.hides.push((conversation, id, operation));
+                self.forget_send(account, &run);
+                let events = self.translator.media_send_deleted(&run.job);
+                self.emit(events);
+                return;
+            }
+            self.spawn_aux(account, move |gated| async move {
+                let request = BusRequest::new(
+                    Some(&gated.account),
+                    "message",
+                    "conversation.delete",
+                    json!({ "conversation_id": conversation, "message_id": id, "scope": "local" }),
+                )
+                .with_operation_id(format!("remove:{operation}"));
+                if let Err(error) = gated.call(&request).await {
+                    tracing_code(&error);
+                }
+            });
+        }
+        self.forget_send(account, &run);
+        let events = self.translator.media_send_deleted(&run.job);
+        self.emit(events);
     }
 
     fn start_import(&mut self, account: &str, job: ImportJob) {
@@ -493,15 +1174,22 @@ impl Task {
             self.emit(events);
             return;
         };
+        let Some(gated) = self.gated(account) else {
+            self.media_jobs.stopped_imports.push(job);
+            return;
+        };
         let handle = Arc::new(Mutex::new(None));
-        let (client, internal, held) = (self.client.clone(), self.internal.clone(), handle.clone());
+        let (internal, held) = (self.internal.clone(), handle.clone());
         let object = job.object.clone();
-        let account = account.to_owned();
+        let running = job.clone();
         let task = tokio::spawn(async move {
-            let result = import(&client, &account, &job, &folder, &held, &internal).await;
+            let result = import(&gated, &job, &folder, &held, &internal).await;
             let _ = internal.send(Internal::Media(Note::Imported(job.object, result)));
         });
-        self.media_jobs.imports.insert(object, ImportRun { task: task.abort_handle(), handle });
+        self.media_jobs.imports.insert(
+            object,
+            ImportRun { job: running, task: task.abort_handle(), handle, paused: false },
+        );
     }
 
     fn next_import(&mut self, account: &str) {
@@ -518,7 +1206,8 @@ impl Task {
         }
     }
 
-    /// An `attachment.transfer.changed` snapshot from the account stream.
+    /// An `attachment.transfer.changed` snapshot from the account stream. A
+    /// pause the user did not make is resumed (with the account open).
     pub(super) fn transfer_changed(&mut self, body: &Value) {
         if body["direction"].as_str() != Some("upload") {
             return;
@@ -530,18 +1219,45 @@ impl Task {
         else {
             return;
         };
-        let paused = self
-            .media_jobs
-            .send_of(&object)
-            .and_then(|message| self.media_jobs.sends.get(message))
-            .is_some_and(|run| run.paused);
-        let events = self.translator.media_upload_changed(&object, body, paused);
+        let Some(message) = self.media_jobs.send_of(&object).cloned() else { return };
+        let Some(run) = self.media_jobs.sends.get(&message) else { return };
+        if run.delete.is_some() {
+            return;
+        }
+        let user_paused = run.user_paused.load(Ordering::SeqCst);
+        if body["phase"].as_str() == Some("paused")
+            && !user_paused
+            && self.media_jobs.timing.auto_resume
+        {
+            let prepares = run.known_prepares();
+            let flag = run.user_paused.clone();
+            if let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) {
+                self.spawn_aux(&account, move |gated| system_resume(gated, prepares, flag));
+            }
+        }
+        let events = self.translator.media_upload_changed(&object, body, user_paused);
         self.emit(events);
     }
 
-    /// Applies what a running job reported.
+    /// Applies what a running job reported. A result that arrives while the
+    /// account is closed is kept and applied at the next open.
     pub(super) fn on_media(&mut self, note: Note) {
+        if let Note::Erased { key } = note {
+            self.erased(&key);
+            return;
+        }
         let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) else { return };
+        if self.media_jobs.gate.epoch(&account).is_none() {
+            // Closed: no late continuation acts for the account. Results
+            // are kept in memory for the next open; the rest is dropped.
+            if note.keeps() {
+                self.media_jobs.deferred.push(note);
+                return;
+            }
+            if !note.local() {
+                return;
+            }
+        }
         let events: Vec<DomainEvent> = match note {
             Note::Staged { message, index, fraction } => {
                 let Some(object) = self.send_object(&message, index) else { return };
@@ -550,13 +1266,18 @@ impl Task {
             Note::Prepared { message, index, prepare } => {
                 let Some(object) = self.send_object(&message, index) else { return };
                 self.media_jobs.prepares.insert(prepare.id.clone(), object);
-                if let Some(run) = self.media_jobs.sends.get(&message) {
-                    self.persist_send(&account, run, None);
+                if let Some(run) = self.media_jobs.sends.get(&message)
+                    && run.delete.is_none()
+                {
+                    self.persist_send(&account, run);
                 }
                 return;
             }
             Note::Uploading { message } => {
                 let Some(run) = self.media_jobs.sends.get(&message) else { return };
+                if run.delete.is_some() || run.user_paused.load(Ordering::SeqCst) {
+                    return;
+                }
                 self.translator.media_uploading(&run.job)
             }
             Note::Sent { message, result } => self.send_answered(&account, &message, result),
@@ -566,32 +1287,38 @@ impl Task {
                     && media_code(&error).as_deref() == Some("not_ready")
                     && let Some(mut run) = self.media_jobs.sends.remove(&message)
                 {
-                    if let Some(task) = run.task.take() {
-                        task.abort();
+                    if run.task.is_none() && run.delete.is_none() {
+                        self.spawn_send(&account, &mut run);
                     }
-                    self.spawn_send(&account, &mut run);
                     self.media_jobs.sends.insert(message, run);
                 }
                 return;
             }
-            Note::Listed(answer) => {
-                let mut events = Vec::new();
-                for row in answer["transfers"].as_array().into_iter().flatten() {
-                    let Some(object) =
-                        row["prepare_id"].as_str().and_then(|p| self.media_jobs.prepares.get(p))
-                    else {
-                        continue;
-                    };
-                    let total = row["total_bytes"].as_u64().unwrap_or(0);
-                    let done = row["unique_bytes"].as_u64().unwrap_or(0);
-                    events.extend(
-                        self.translator.media_paused_at(&object.clone(), Fraction::of(done, total)),
-                    );
-                }
-                events
+            Note::Deleted { message, outcome } => self.delete_ended(&account, &message, outcome),
+            Note::Retry { message } => {
+                self.retry_authority(&account, &message);
+                return;
             }
+            Note::StopDecided { message, kind, outcome } => {
+                self.stop_decided(&account, &message, kind, outcome)
+            }
+
+            Note::Listed { epoch, answer } => {
+                if !self.media_jobs.gate.is_open(&account, epoch) {
+                    return;
+                }
+                self.listed(&account, &answer)
+            }
+            Note::Settled(settled) => self.settled(settled),
+            Note::Revoked { message_id, done } => {
+                if done {
+                    self.media_jobs.revokes.retain(|id| *id != message_id);
+                }
+                return;
+            }
+            Note::Erased { .. } => return,
             Note::Progress(object, done) => {
-                if !self.media_jobs.imports.contains_key(&object) {
+                if !self.media_jobs.imports.get(&object).is_some_and(|run| !run.paused) {
                     return;
                 }
                 self.translator.media_progress(&object, done)
@@ -626,6 +1353,37 @@ impl Task {
         self.emit(events);
     }
 
+    /// The open pass's transfer listing: the share of the uploads the user
+    /// paused, and a resume of those paused that the user did not pause.
+    fn listed(&mut self, account: &str, answer: &Value) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for row in answer["transfers"].as_array().into_iter().flatten() {
+            let Some(object) =
+                row["prepare_id"].as_str().and_then(|p| self.media_jobs.prepares.get(p)).cloned()
+            else {
+                continue;
+            };
+            let Some(run) =
+                self.media_jobs.send_of(&object).and_then(|m| self.media_jobs.sends.get(m))
+            else {
+                continue;
+            };
+            if run.delete.is_some() {
+                continue;
+            }
+            let total = row["total_bytes"].as_u64().unwrap_or(0);
+            let done = row["unique_bytes"].as_u64().unwrap_or(0);
+            if run.user_paused.load(Ordering::SeqCst) {
+                events.extend(self.translator.media_paused_at(&object, Fraction::of(done, total)));
+            } else if row["paused"].as_bool() == Some(true) && self.media_jobs.timing.auto_resume {
+                let prepares = run.known_prepares();
+                let flag = run.user_paused.clone();
+                self.spawn_aux(account, move |gated| system_resume(gated, prepares, flag));
+            }
+        }
+        events
+    }
+
     fn send_object(&self, message: &str, index: usize) -> Option<ObjectId> {
         self.media_jobs.sends.get(message)?.job.items.get(index).map(|item| item.object.clone())
     }
@@ -639,6 +1397,24 @@ impl Task {
     ) -> Vec<DomainEvent> {
         let Some(mut run) = self.media_jobs.sends.remove(message) else { return Vec::new() };
         run.task = None;
+        if let Some(delete) = &mut run.delete {
+            // Deleting: the send's own success carries the id to delete;
+            // anything else it says is no proof of anything.
+            if let Ok(answer) = &result
+                && let Some(id) = answer["message_id"].as_str().filter(|id| !id.is_empty())
+                && delete.message_id.is_none()
+            {
+                delete.message_id = Some(id.to_owned());
+                delete.shown = Shown::Working;
+                let job = run.job.clone();
+                self.media_jobs.sends.insert(message.to_owned(), run);
+                let events = self.translator.media_deleting(&job);
+                self.spawn_delete(account, message);
+                return events;
+            }
+            self.media_jobs.sends.insert(message.to_owned(), run);
+            return Vec::new();
+        }
         let job = run.job.clone();
         match result {
             Ok(answer) => {
@@ -655,49 +1431,224 @@ impl Task {
             Err(error) => {
                 let code = media_code(&error);
                 tracing_code(&error);
-                if run.paused {
+                if run.user_paused.load(Ordering::SeqCst) {
                     // Paused: it stays paused until the user resumes it.
-                    self.media_jobs.sends.insert(message.to_owned(), run);
-                    return Vec::new();
-                }
-                if waits_for_daemon(&error, code.as_deref()) {
-                    // The daemon went away (or the account locked): sent
-                    // again under the same operation when the stream is back.
                     run.waiting = true;
                     self.media_jobs.sends.insert(message.to_owned(), run);
                     return Vec::new();
                 }
-                let once_more = !run.retried
-                    && matches!(code.as_deref(), Some("large_attachments" | "expired"));
-                if once_more {
+                if waits_for_daemon(&error, code.as_deref()) {
+                    // The daemon or the account went away: sent again under
+                    // the same operation once the account opens.
+                    run.waiting = true;
+                    self.media_jobs.sends.insert(message.to_owned(), run);
+                    return Vec::new();
+                }
+                if code.as_deref() == Some("authority_unavailable") {
+                    return self.authority_refused(message, run);
+                }
+                if !run.retried && code.as_deref() == Some("large_attachments") {
                     run.retried = true;
-                    if code.as_deref() == Some("expired") {
-                        // The prepares ran past their deadline: staged again
-                        // from the outbox under a new operation.
-                        if let Ok(fresh) = crate::plan::message::fresh_id("desk-media-") {
-                            if let Some(folder) = self.media_folder(account) {
-                                outbox::rename(&folder, &run.job.operation, &fresh);
-                            }
-                            run.job.operation = fresh;
-                            *run.prepares.lock() = vec![None; run.job.items.len()];
-                            run.uploading.store(false, Ordering::SeqCst);
-                            self.translator.media_reoperated(&run.job);
-                        }
-                    }
                     self.spawn_send(account, &mut run);
                     self.media_jobs.sends.insert(message.to_owned(), run);
                     return Vec::new();
                 }
-                let events = if code.as_deref() == Some("cancelled") {
-                    let fresh = crate::plan::message::fresh_id("desk-media-").ok();
-                    self.translator.media_send_cancelled(&job, fresh, now())
-                } else {
-                    self.translator.media_send_failed(&job, &media_reason(&error), now())
+                let stop = match code.as_deref() {
+                    Some("expired") => Some(StopKind::Expired),
+                    Some("cancelled") => Some(StopKind::Cancelled),
+                    _ => None,
                 };
-                run.uploading.store(false, Ordering::SeqCst);
+                if let Some(kind) = stop {
+                    // Issued already: a new operation may go only once the
+                    // engine's own cancel proves the old one cannot leave.
+                    run.stopping = Some(kind);
+                    self.media_jobs.sends.insert(message.to_owned(), run);
+                    self.spawn_stop(account, message, kind);
+                    return Vec::new();
+                }
+                let events = self.translator.media_send_failed(&job, &media_reason(&error), now());
                 self.media_jobs.sends.insert(message.to_owned(), run);
                 self.refresh_send(&job);
                 events
+            }
+        }
+    }
+
+    /// A send refused for a missing attachment authority: it waits for the
+    /// connection and goes once more; refused again while connected, it
+    /// says to exchange contact cards.
+    fn authority_refused(&mut self, message: &str, mut run: SendRun) -> Vec<DomainEvent> {
+        let job = run.job.clone();
+        if run.authority == Authority::Retried && self.connected() {
+            run.authority = Authority::Untried;
+            self.media_jobs.sends.insert(message.to_owned(), run);
+            return self.translator.media_send_failed(&job, key::MEDIA_NO_HOME, now());
+        }
+        run.authority = Authority::Waiting;
+        run.waiting = false;
+        self.media_jobs.sends.insert(message.to_owned(), run);
+        if self.connected()
+            && let Some(account) = self.scope.account().map(|a| a.as_str().to_owned())
+        {
+            let internal = self.internal.clone();
+            let message = message.to_owned();
+            let wait = self.media_jobs.timing.authority;
+            self.spawn_aux(&account, move |gated| async move {
+                if gated.sleep(wait).await {
+                    let _ = internal.send(Internal::Media(Note::Retry { message }));
+                }
+            });
+        }
+        self.translator.media_waiting(&job)
+    }
+
+    /// Decides a stop of an issued send from the states after the engine's
+    /// own cancel (a prepare already cancelled is not cancelled again).
+    fn spawn_stop(&mut self, account: &str, message: &str, kind: StopKind) {
+        let Some(run) = self.media_jobs.sends.get(message) else { return };
+        let input = DeleteInput {
+            operation: run.job.operation.clone(),
+            body: None,
+            prepares: run.known_prepares(),
+            message_id: None,
+            waits: Vec::new(),
+        };
+        let internal = self.internal.clone();
+        let message = message.to_owned();
+        self.spawn_aux(account, move |gated| async move {
+            let outcome = if input.prepares.is_empty() {
+                Outcome::Undecided
+            } else {
+                media_delete::resolve(&gated, &input).await
+            };
+            let _ = internal.send(Internal::Media(Note::StopDecided { message, kind, outcome }));
+        });
+    }
+
+    /// A stop of an issued send was decided: proven never delivered, it goes
+    /// again under a new operation (expired) or shows as cancelled with a
+    /// Retry under a new one; otherwise it shows as stopped (Delete for
+    /// everyone, or Remove from this device), under its old operation.
+    fn stop_decided(
+        &mut self,
+        account: &str,
+        message: &str,
+        kind: StopKind,
+        outcome: Outcome,
+    ) -> Vec<DomainEvent> {
+        let Some(mut run) = self.media_jobs.sends.remove(message) else { return Vec::new() };
+        if run.stopping != Some(kind) {
+            self.media_jobs.sends.insert(message.to_owned(), run);
+            return Vec::new();
+        }
+        if run.delete.is_some() {
+            // The user asked for Delete for everyone meanwhile: it runs now
+            // (its cancel skips what this stop already cancelled).
+            run.stopping = None;
+            self.media_jobs.sends.insert(message.to_owned(), run);
+            self.spawn_delete(account, message);
+            return Vec::new();
+        }
+        let job = run.job.clone();
+        match outcome {
+            Outcome::NeverDelivered => {
+                run.stopping = None;
+                let Ok(fresh) = crate::plan::message::fresh_id("desk-media-") else {
+                    self.media_jobs.sends.insert(message.to_owned(), run);
+                    return Vec::new();
+                };
+                match kind {
+                    // Proven never delivered: staged again from the outbox
+                    // under a new operation (once).
+                    StopKind::Expired | StopKind::Cancelled if !run.retried => {
+                        run.retried = true;
+                        if let Some(folder) = self.media_folder(account) {
+                            outbox::rename(&folder, &run.job.operation, &fresh);
+                        }
+                        for prepare in run.prepares.lock().iter().flatten() {
+                            self.media_jobs.prepares.remove(&prepare.id);
+                        }
+                        run.job.operation = fresh;
+                        *run.prepares.lock() = vec![None; run.job.items.len()];
+                        *run.issue.lock() = Issue::default();
+                        *run.body.lock() = None;
+                        self.translator.media_reoperated(&run.job);
+                        self.spawn_send(account, &mut run);
+                        self.media_jobs.sends.insert(message.to_owned(), run);
+                        Vec::new()
+                    }
+                    _ => {
+                        let _ = fresh;
+                        self.media_jobs.sends.insert(message.to_owned(), run);
+                        self.translator.media_send_failed(&job, key::MEDIA_SEND_FAILED, now())
+                    }
+                }
+            }
+            Outcome::Stopped { .. } => {
+                // Unknown: decided again at the next open.
+                self.media_jobs.sends.insert(message.to_owned(), run);
+                Vec::new()
+            }
+            _ => {
+                run.stopping = None;
+                run.stopped = true;
+                self.media_jobs.sends.insert(message.to_owned(), run);
+                self.translator.media_send_stopped(&job)
+            }
+        }
+    }
+
+    /// A delete ended: deleted or never delivered removes the message;
+    /// undecided or refused shows it with Retry and Remove; unknown keeps
+    /// it deleting until the next open.
+    fn delete_ended(&mut self, account: &str, message: &str, outcome: Outcome) -> Vec<DomainEvent> {
+        let Some(mut run) = self.media_jobs.sends.remove(message) else { return Vec::new() };
+        let Some(delete) = &mut run.delete else {
+            self.media_jobs.sends.insert(message.to_owned(), run);
+            return Vec::new();
+        };
+        delete.task = None;
+        let job = run.job.clone();
+        match outcome {
+            Outcome::Deleted { message_id, revoke_pending } => {
+                if revoke_pending && !self.media_jobs.revokes.contains(&message_id) {
+                    self.media_jobs.revokes.push(message_id);
+                }
+                if let Some(task) = &run.task {
+                    task.abort();
+                }
+                self.forget_send(account, &run);
+                let events = self.translator.media_send_deleted(&job);
+                self.refresh_send(&job);
+                events
+            }
+            Outcome::NeverDelivered => {
+                if let Some(task) = &run.task {
+                    task.abort();
+                }
+                self.forget_send(account, &run);
+                let events = self.translator.media_send_deleted(&job);
+                self.refresh_send(&job);
+                events
+            }
+            Outcome::Undecided => {
+                delete.shown = Shown::Undecided;
+                self.media_jobs.sends.insert(message.to_owned(), run);
+                self.translator.media_not_deleted(&job, true)
+            }
+            Outcome::NotDeleted { message_id } => {
+                delete.message_id = Some(message_id);
+                delete.shown = Shown::NotDeleted;
+                self.media_jobs.sends.insert(message.to_owned(), run);
+                self.translator.media_not_deleted(&job, false)
+            }
+            Outcome::Stopped { message_id } => {
+                if message_id.is_some() {
+                    delete.message_id = message_id;
+                }
+                delete.shown = Shown::Working;
+                self.media_jobs.sends.insert(message.to_owned(), run);
+                Vec::new()
             }
         }
     }
@@ -723,20 +1674,182 @@ impl Task {
         media_folder(&self.config, account)
     }
 
+    /// The account `account` is about to be removed (`method` with `body`,
+    /// planned as `plan`): its media is erased first. Its downloads and the
+    /// prepares its outbox holds are cancelled, the folder is marked so
+    /// nothing writes into it, and it is deleted; then the removal goes.
+    pub(super) fn remove_after_erasing(
+        &mut self,
+        account: &str,
+        method: String,
+        body: Value,
+        plan: crate::plan::Plan,
+    ) {
+        let Some(folder) = self.media_folder(account) else {
+            self.spawn_removal(method, body, plan);
+            return;
+        };
+        media_gate::begin_erasure(&folder);
+        let key = format!("{account}:{}", self.media_jobs.removals.len());
+        self.media_jobs.removals.insert(key.clone(), (method, body, plan));
+        let (client, internal, account) =
+            (self.client.clone(), self.internal.clone(), account.to_owned());
+        tokio::spawn(async move {
+            erase_account_media(&client, &account, &folder).await;
+            let _ = internal.send(Internal::Media(Note::Erased { key }));
+        });
+    }
+
+    fn erased(&mut self, key: &str) {
+        if let Some((method, body, plan)) = self.media_jobs.removals.remove(key) {
+            self.spawn_removal(method, body, plan);
+        }
+    }
+
+    /// The removal of an account ended: when it did not happen, its media
+    /// folder may be written again.
+    pub(super) fn removal_ended(&mut self, account: &str, removed: bool) {
+        let Some(folder) = self.media_folder(account) else { return };
+        if removed {
+            media_gate::finish_erasure(&folder);
+        } else {
+            media_gate::end_erasure(&folder);
+        }
+    }
+
     /// How many sends wait for the daemon (a test probe).
     #[cfg(test)]
     pub(super) fn sends_waiting(&self) -> usize {
         self.media_jobs.sends.values().filter(|run| run.waiting).count()
     }
+
+    /// The media gate (a test probe).
+    #[cfg(test)]
+    pub(super) fn media_gate(&self) -> Arc<MediaGate> {
+        self.media_jobs.gate.clone()
+    }
 }
 
-/// Whether a send that failed with `error` waits for the daemon (and goes
-/// again on its own) instead of being shown as not sent.
+/// A user-facing notice about the account's media.
+fn media_notice(reason: &str) -> DomainEvent {
+    DomainEvent::EffectFailed(ramflux_desktop_core::EffectFailure {
+        method: ramflux_desktop_core::methods::ATTACH_OBJECT.to_owned(),
+        code: ramflux_desktop_core::FailureCode::Daemon("media_restart".to_owned()),
+        message: reason.to_owned(),
+    })
+}
+
+/// Resumes the prepares of a send the daemon paused without the user;
+/// when the user paused it meanwhile, it is paused again.
+async fn system_resume(gated: Gated, prepares: Vec<Prepare>, user_paused: Arc<AtomicBool>) {
+    for prepare in prepares {
+        if user_paused.load(Ordering::SeqCst) {
+            return;
+        }
+        let body = json!({ "prepare_id": prepare.id });
+        if let Err(error) =
+            gated.call(&gated.request("attachment.transfer.resume", body.clone())).await
+        {
+            tracing_code(&error);
+            continue;
+        }
+        if user_paused.load(Ordering::SeqCst)
+            && let Err(error) = gated.call(&gated.request("attachment.transfer.pause", body)).await
+        {
+            tracing_code(&error);
+        }
+    }
+}
+
+/// How an entry of an earlier run settled.
+pub(super) enum Settled {
+    /// Proven never delivered, and the user had deleted it: erased.
+    Silent,
+    /// Proven never delivered: erased; the user is told it was not sent.
+    Lost,
+    /// Nothing decides whether it reached the chat.
+    Undecided,
+    /// A result is unknown: settled again at the next open.
+    Unknown,
+}
+
+/// Settles one entry of an earlier run. Its caption and conversation are
+/// gone, so it is never sent or replayed: it is decided only from the
+/// states after the cancel (what is cancelled already is not cancelled
+/// again).
+async fn settle(gated: &Gated, entry: &Entry) -> Settled {
+    let prepares: Vec<Prepare> = entry.prepares().into_iter().flatten().collect();
+    if prepares.is_empty() {
+        return Settled::Undecided;
+    }
+    let input = DeleteInput {
+        operation: entry.operation.clone(),
+        body: None,
+        prepares,
+        message_id: None,
+        waits: Vec::new(),
+    };
+    match media_delete::resolve(gated, &input).await {
+        Outcome::NeverDelivered if entry.deleting => Settled::Silent,
+        Outcome::NeverDelivered => Settled::Lost,
+        Outcome::Stopped { .. } => Settled::Unknown,
+        Outcome::Undecided | Outcome::NotDeleted { .. } | Outcome::Deleted { .. } => {
+            Settled::Undecided
+        }
+    }
+}
+
+/// Cancels the downloads and prepares of an account being removed, then
+/// deletes its media folder (only these three calls are made for it).
+async fn erase_account_media(client: &BusClient, account: &str, folder: &Path) {
+    for id in media_gate::imports(folder) {
+        let request = request(account, "attachment.import.cancel", json!({ "import_id": id }));
+        let _ = client.call(&request).await;
+        media_gate::forget_import(folder, &id);
+    }
+    for (_, entry) in outbox::list_for_erasure(folder) {
+        for prepare in entry.prepares().into_iter().flatten() {
+            let body = json!({ "prepare_id": prepare.id, "generation": prepare.generation });
+            let _ = client.call(&request(account, "attachment.prepare.cancel", body)).await;
+        }
+    }
+    if let Ok(listed) =
+        client.call(&request(account, "attachment.transfer.list", json!({ "limit": 128 }))).await
+    {
+        for row in listed["transfers"].as_array().into_iter().flatten() {
+            if let Some(id) = row["import_id"].as_str() {
+                let request =
+                    request(account, "attachment.import.cancel", json!({ "import_id": id }));
+                let _ = client.call(&request).await;
+            }
+        }
+    }
+    if let Err(error) = std::fs::remove_dir_all(folder)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::local::app_log::warn("media folder of a removed account not erased");
+    }
+}
+
+/// Whether a send that failed with `error` waits for the daemon or the
+/// account (and goes again on its own) instead of being shown as not sent.
 fn waits_for_daemon(error: &BusError, code: Option<&str>) -> bool {
-    matches!(error, BusError::Transport(_) | BusError::Timeout)
-        || error.is_connection_lost()
-        || matches!(code, Some("stream_closed" | "not_ready"))
-        || error.message().contains("account not open")
+    transient(error) || matches!(code, Some("stream_closed" | "not_ready"))
+}
+
+/// The exact body of the message send of `job` with `prepares`.
+fn send_body(job: &SendJob, prepares: &[Option<Prepare>]) -> Value {
+    let prepares: Vec<Value> =
+        prepares.iter().flatten().map(|prepare| json!({ "prepare_id": prepare.id })).collect();
+    let mut body = json!({
+        "conversation_id": job.context,
+        "text": job.caption,
+        "prepares": prepares,
+    });
+    if let Some(group) = &job.group {
+        body["group_id"] = json!(group);
+    }
+    body
 }
 
 fn file_failure(method: &str, reason: &str) -> DomainEvent {
@@ -776,7 +1889,10 @@ pub(super) fn media_folder(config: &crate::config::SdkConfig, account: &str) -> 
 /// Records why a transfer failed in the application log: the refusal code
 /// only (no name, id or path).
 fn tracing_code(error: &BusError) {
-    let code = media_code(error).unwrap_or_else(|| "untyped".to_owned());
+    let code = media_code(error).unwrap_or_else(|| match error {
+        BusError::Daemon { code, .. } => code.clone(),
+        _ => "untyped".to_owned(),
+    });
     crate::local::app_log::warn(&format!("attachment transfer failed: {code}"));
 }
 
@@ -796,8 +1912,8 @@ fn request(account: &str, method: &str, body: Value) -> BusRequest {
 
 /// Pins the account's attachment authority from its node, once; a pin
 /// already made answers `duplicate_operation`.
-async fn enable(client: &BusClient, account: &str) -> Result<(), BusError> {
-    match client.call(&request(account, "attachment.enable", json!({ "from_node": true }))).await {
+async fn enable(gated: &Gated) -> Result<(), BusError> {
+    match gated.call(&gated.request("attachment.enable", json!({ "from_node": true }))).await {
         Ok(_) => Ok(()),
         Err(error) if error.message().contains("duplicate_operation") => Ok(()),
         Err(error @ BusError::Daemon { .. })
@@ -822,25 +1938,42 @@ fn hex(bytes: &[u8]) -> String {
 
 /// What a send task works with.
 struct SendContext {
-    client: BusClient,
+    gated: Gated,
     internal: tokio::sync::mpsc::UnboundedSender<Internal>,
-    account: String,
     outbox: PathBuf,
     cancel: Arc<AtomicBool>,
     prepares: Arc<Mutex<Vec<Option<Prepare>>>>,
-    uploading: Arc<AtomicBool>,
+    prepared: Arc<Mutex<Option<Vec<Prepared>>>>,
+    issue: Arc<Mutex<Issue>>,
+    body: Arc<Mutex<Option<Value>>>,
+    user_paused: Arc<AtomicBool>,
+    waits: Vec<Duration>,
 }
 
 impl SendContext {
     fn note(&self, note: Note) {
         let _ = self.internal.send(Internal::Media(note));
     }
+
+    /// Writes the prepares into the outbox entry (before the message send
+    /// is issued, so a restart finds them).
+    fn keep_prepares(&self, job: &SendJob) {
+        let prepares = self.prepares.lock().clone();
+        let mut entry = outbox::load(&self.outbox).unwrap_or_else(|| Entry::of(job, &prepares));
+        entry.update(job, &prepares);
+        if let Some(prepared) = self.prepared.lock().as_deref() {
+            entry.set_prepared(&self.outbox, prepared);
+        }
+        if outbox::save(&self.outbox, &entry).is_err() {
+            crate::local::app_log::warn("attachment outbox entry not written");
+        }
+    }
 }
 
 /// Prepares every file of `job` and sends the message.
 async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
-    let (client, account) = (&context.client, context.account.as_str());
-    enable(client, account).await?;
+    let gated = &context.gated;
+    enable(gated).await?;
     let prepared = prepared_items(context, job).await?;
     for (index, item) in prepared.iter().enumerate() {
         let known = context.prepares.lock().get(index).cloned().flatten();
@@ -850,42 +1983,75 @@ async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
         }
         context.note(Note::Prepared { message: job.message.clone(), index, prepare });
     }
-    let prepares: Vec<Value> = context
-        .prepares
-        .lock()
-        .iter()
-        .flatten()
-        .map(|prepare| json!({ "prepare_id": prepare.id }))
-        .collect();
-    let mut body = json!({
-        "conversation_id": job.context,
-        "text": job.caption,
-        "prepares": prepares,
-    });
-    if let Some(group) = &job.group {
-        body["group_id"] = json!(group);
-    }
-    context.uploading.store(true, Ordering::SeqCst);
-    context.note(Note::Uploading { message: job.message.clone() });
-    // The same key on every attempt: the daemon resumes the upload of this
-    // operation from its journal instead of starting a second one.
-    let send = BusRequest::new(Some(account), "conversation", "conversation.send", body)
+    context.keep_prepares(job);
+    // The body is made once per operation and kept as it went.
+    let body = {
+        let mut kept = context.body.lock();
+        kept.get_or_insert_with(|| send_body(job, &context.prepares.lock())).clone()
+    };
+    let mut waits = context.waits.iter();
+    let answer = loop {
+        {
+            // A cancel decides before this point or after it, never between.
+            let mut issue = context.issue.lock();
+            if issue.stopped {
+                break Err(BusError::daemon("cancelled", "the send was stopped"));
+            }
+            issue.issued = true;
+        }
+        context.note(Note::Uploading { message: job.message.clone() });
+        // The same key on every attempt: the daemon resumes the upload of
+        // this operation from its journal instead of starting a second one.
+        let send = BusRequest::new(
+            Some(&gated.account),
+            "conversation",
+            "conversation.send",
+            body.clone(),
+        )
         .with_operation_id(format!("{}:send", job.operation));
-    let answer = client.call(&send).await;
-    crate::bus::wipe(send.body);
+        let answer = gated.call_keeping(&send).await;
+        crate::bus::wipe(send.body);
+        match answer {
+            Err(error) if reconciling(&error) => {
+                // A copy of the operation still runs in the daemon: its
+                // prepares are resumed (unless the user paused them), and
+                // the send asks again until the copy ends.
+                if !context.user_paused.load(Ordering::SeqCst) {
+                    let prepares: Vec<Prepare> =
+                        context.prepares.lock().iter().flatten().cloned().collect();
+                    for prepare in prepares {
+                        let body = json!({ "prepare_id": prepare.id });
+                        let _ =
+                            gated.call(&gated.request("attachment.transfer.resume", body)).await;
+                    }
+                }
+                match waits.next() {
+                    Some(wait) if gated.sleep(*wait).await => {}
+                    Some(_) => break Err(closed()),
+                    None => break Err(error),
+                }
+            }
+            other => break other,
+        }
+    };
+    crate::bus::wipe(body);
     answer
 }
 
-/// The files as they go to the daemon: from the outbox entry when an
-/// earlier attempt prepared them, else from the importer (off this task).
+/// The files as they go to the daemon: the ones prepared before (their
+/// outbox copies rebuilt from the folder and checked), else from the
+/// importer (off this task).
 async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prepared>, BusError> {
-    if let Some(prepared) = outbox::load(&context.outbox).and_then(|m| m.prepared(job)) {
+    if let Some(prepared) = kept_prepared(context) {
         return Ok(prepared);
     }
     let stem = importer::generated_stem();
     let (items, outbox, cancel) =
         (job.items.clone(), context.outbox.clone(), context.cancel.clone());
     let (as_media, caption) = (job.as_media, job.caption.clone());
+    if media_gate::erasing(&outbox) {
+        return Err(closed());
+    }
     let prepared = tokio::task::spawn_blocking(move || {
         let mut prepared = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
@@ -902,13 +2068,27 @@ async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prep
         importer::ImportError::Cancelled => BusError::daemon("cancelled", "cancelled"),
         importer::ImportError::Io(error) => io_error(&error),
     })?;
-    let mut manifest = outbox::load(&context.outbox)
-        .unwrap_or_else(|| Manifest::of(job, &context.prepares.lock(), false));
-    manifest.set_prepared(&prepared);
-    if outbox::save(&context.outbox, &manifest).is_err() {
-        crate::local::app_log::warn("attachment outbox entry not written");
-    }
+    *context.prepared.lock() = Some(prepared.clone());
+    context.keep_prepares(job);
     Ok(prepared)
+}
+
+/// The files prepared by an earlier attempt, when each still has its
+/// bytes: an outbox copy is found again by its rebuilt path (a regular
+/// file of the same size), any other file by its size.
+fn kept_prepared(context: &SendContext) -> Option<Vec<Prepared>> {
+    let kept = context.prepared.lock().clone()?;
+    kept.into_iter()
+        .enumerate()
+        .map(|(index, mut item)| {
+            if item.path.starts_with(&context.outbox) {
+                let ext = item.path.extension()?.to_str()?.to_owned();
+                item.path = outbox::copy(&context.outbox, index, &ext)?;
+            }
+            let size = std::fs::metadata(&item.path).ok()?.len();
+            (size == item.size).then_some(item)
+        })
+        .collect()
 }
 
 /// Stages one file: begins its prepare (or finds the one the daemon holds
@@ -921,7 +2101,11 @@ async fn stage(
     item: &Prepared,
     known: Option<Prepare>,
 ) -> Result<Prepare, BusError> {
-    let (client, account) = (&context.client, context.account.as_str());
+    let gated = &context.gated;
+    if context.cancel.load(Ordering::Relaxed) {
+        // Cancelled: no further prepare is begun.
+        return Err(BusError::daemon("cancelled", "cancelled"));
+    }
     let mut begin = json!({
         "operation_id": format!("{}:{index}", job.operation),
         "file_name": item.name,
@@ -937,7 +2121,7 @@ async fn stage(
             begin["peer"] = json!(job.context);
         }
     }
-    let begun = client.call(&request(account, "attachment.prepare.begin", begin)).await?;
+    let begun = gated.call(&gated.request("attachment.prepare.begin", begin)).await?;
     let id = begun["prepare_id"].as_str().unwrap_or_default().to_owned();
     if id.is_empty() {
         return Err(BusError::daemon("layout_invalid", "the prepare has no id"));
@@ -980,8 +2164,8 @@ async fn stage(
                 "offset": start,
                 "data_base64": ramflux_protocol::encode_base64url(&bytes[skip..]),
             });
-            let chunk_request = request(account, "attachment.prepare.chunk", body);
-            let result = client.call(&chunk_request).await;
+            let chunk_request = gated.request("attachment.prepare.chunk", body);
+            let result = gated.call(&chunk_request).await;
             crate::bus::wipe(chunk_request.body);
             result?;
         }
@@ -1016,7 +2200,7 @@ async fn stage(
             "encoded_image_base64": ramflux_protocol::encode_base64url(&thumbnail.bytes),
         });
     }
-    client.call(&request(account, "attachment.prepare.finish", finish)).await?;
+    gated.call(&gated.request("attachment.prepare.finish", finish)).await?;
     Ok(prepare)
 }
 
@@ -1026,24 +2210,28 @@ async fn stage(
 /// import's one-hour lease ran out: the download starts once more under a
 /// new operation (a second one is a failure).
 async fn import(
-    client: &BusClient,
-    account: &str,
+    gated: &Gated,
     job: &ImportJob,
     folder: &Path,
-    handle: &Mutex<Option<String>>,
+    handle: &Mutex<Option<(String, u64)>>,
     internal: &tokio::sync::mpsc::UnboundedSender<Internal>,
 ) -> Result<(PathBuf, Option<String>), BusError> {
-    enable(client, account).await?;
-    match import_once(client, account, job, folder, handle, internal).await {
+    enable(gated).await?;
+    let first = import_once(gated, job, folder, handle, internal).await;
+    let result = match first {
         Err(error)
             if media_code(&error).as_deref() == Some("expired")
                 && job.expires_at.is_some_and(|at| at > now_seconds()) =>
         {
             let _ = internal.send(Internal::Media(Note::Progress(job.object.clone(), 0)));
-            import_once(client, account, job, folder, handle, internal).await
+            import_once(gated, job, folder, handle, internal).await
         }
         other => other,
+    };
+    if let Some((id, _)) = handle.lock().clone() {
+        media_gate::forget_import(folder, &id);
     }
+    result
 }
 
 fn now_seconds() -> u64 {
@@ -1051,18 +2239,16 @@ fn now_seconds() -> u64 {
 }
 
 async fn import_once(
-    client: &BusClient,
-    account: &str,
+    gated: &Gated,
     job: &ImportJob,
     folder: &Path,
-    handle: &Mutex<Option<String>>,
+    handle: &Mutex<Option<(String, u64)>>,
     internal: &tokio::sync::mpsc::UnboundedSender<Internal>,
 ) -> Result<(PathBuf, Option<String>), BusError> {
     let operation = crate::plan::message::fresh_id("desk-import-")
         .map_err(|e| BusError::daemon("random", e))?;
-    let begun = client
-        .call(&request(
-            account,
+    let begun = gated
+        .call(&gated.request(
             "attachment.import.begin",
             json!({ "message_id": job.message_id, "index": job.index, "operation_id": operation }),
         ))
@@ -1071,26 +2257,32 @@ async fn import_once(
     if id.is_empty() {
         return Err(BusError::daemon("layout_invalid", "the import has no id"));
     }
-    *handle.lock() = Some(id.clone());
     let mut generation = begun["generation"].as_u64().unwrap_or(1);
+    *handle.lock() = Some((id.clone(), generation));
+    media_gate::note_import(folder, &id);
     let mut length = begun["plaintext_length"].as_u64();
     let mut state = begun["state"].as_str().unwrap_or_default().to_owned();
     let mut delay = Duration::from_millis(100);
     while state != "ready" {
-        tokio::time::sleep(delay).await;
+        if !gated.sleep(delay).await {
+            return Err(closed());
+        }
         delay = (delay * 2).min(Duration::from_secs(1));
-        let status = client
-            .call(&request(account, "attachment.import.status", json!({ "import_id": id })))
+        let status = gated
+            .call(&gated.request("attachment.import.status", json!({ "import_id": id })))
             .await?;
         generation = status["generation"].as_u64().unwrap_or(generation);
+        *handle.lock() = Some((id.clone(), generation));
         length = status["plaintext_length"].as_u64().or(length);
         state = status["state"].as_str().unwrap_or_default().to_owned();
+    }
+    if !gated.open() {
+        return Err(closed());
     }
     importer::private_folder(folder).map_err(|e| io_error(&e))?;
     let target = folder.join(file_safe(job.object.as_str()));
     let partial = folder.join(format!("{}.part", file_safe(job.object.as_str())));
-    let written =
-        copy_out(client, account, (&id, generation), &partial, &job.object, internal).await;
+    let written = copy_out(gated, (&id, generation), &partial, &job.object, internal).await;
     let total = match written {
         Ok(total) => total,
         Err(error) => {
@@ -1102,10 +2294,14 @@ async fn import_once(
         let _ = std::fs::remove_file(&partial);
         return Err(BusError::daemon("layout_invalid", "the download is not the file's length"));
     }
+    if !gated.open() {
+        // Closed or being erased meanwhile: nothing stays behind.
+        let _ = std::fs::remove_file(&partial);
+        return Err(closed());
+    }
     std::fs::rename(&partial, &target).map_err(|e| io_error(&e))?;
-    let _ = client
-        .call(&request(account, "attachment.import.finish", json!({ "import_id": id })))
-        .await;
+    let _ =
+        gated.call(&gated.request("attachment.import.finish", json!({ "import_id": id }))).await;
     let saved = match &job.save_to {
         Some(to) => {
             std::fs::copy(&target, to).map_err(|e| io_error(&e))?;
@@ -1119,8 +2315,7 @@ async fn import_once(
 /// Reads an import handle into `partial`; answers the bytes written. (The
 /// daemon revision the desktop pins has no export of a ready file yet.)
 async fn copy_out(
-    client: &BusClient,
-    account: &str,
+    gated: &Gated,
     (id, generation): (&str, u64),
     partial: &Path,
     object: &ObjectId,
@@ -1130,9 +2325,8 @@ async fn copy_out(
     restrict(partial, 0o600);
     let mut offset = 0_u64;
     loop {
-        let read = client
-            .call(&request(
-                account,
+        let read = gated
+            .call(&gated.request(
                 "attachment.import.read",
                 json!({ "import_id": id, "generation": generation, "offset": offset, "max_bytes": CHUNK }),
             ))
@@ -1155,3 +2349,7 @@ async fn copy_out(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "media_tests.rs"]
+mod tests;

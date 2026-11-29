@@ -157,6 +157,38 @@ fn store() -> Store {
             TransferState::Paused { fraction: ramflux_desktop_core::Fraction::of(6, 10) },
         )),
     );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-downloading",
+            Direction::Inbound,
+            TransferState::Transferring { transferred: 4 },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-deleting",
+            Direction::Outbound,
+            TransferState::Deleting,
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-undecided",
+            Direction::Outbound,
+            TransferState::NotDeleted { undecided: true },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-stopped",
+            Direction::Outbound,
+            TransferState::SendStopped,
+        )),
+    );
     let mut downloaded = object("o-local", Direction::Inbound, TransferState::Complete);
     downloaded.local_path = Some("/private/media/o-local".to_owned());
     feed.ok(9, DomainEvent::ObjectUpserted(downloaded));
@@ -221,17 +253,67 @@ fn object_actions_follow_the_transfer_state() {
     let resume = |id: &str| IntentKind::ResumeTransfer { object_id: ObjectId::new(id) };
     assert_eq!(method(resume("o-paused")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
     assert!(matches!(method(resume("o-sending")), Err(IntentError::TransferState { .. })));
-    // Cancelling while staging is immediate; once uploading it deletes the
-    // message for everyone, so it is confirmed first.
+    // Cancelling a send is Delete for everyone, confirmed first, in every
+    // phase.
     let cancel = |id: &str| IntentKind::CancelTransfer { object_id: ObjectId::new(id) };
-    assert_eq!(method(cancel("o-preparing")), Ok(Some(methods::OBJECT_CANCEL.to_owned())));
+    // A send preparing may have been issued already: Delete for everyone,
+    // confirmed first.
+    assert!(needs_confirmation(&store, cancel("o-preparing")));
     assert!(needs_confirmation(&store, cancel("o-sending")));
     assert!(needs_confirmation(&store, cancel("o-paused")));
     assert!(matches!(method(cancel("o-done")), Err(IntentError::TransferState { .. })));
+    // A delete for everyone at work cannot be cancelled again; one that did
+    // not finish is retried, or removed from this device after a confirm.
+    assert!(matches!(method(cancel("o-deleting")), Err(IntentError::TransferState { .. })));
+    assert_eq!(method(retry("o-undecided")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
+    assert!(matches!(method(retry("o-deleting")), Err(IntentError::TransferState { .. })));
+    let remove = |id: &str| IntentKind::RemoveTransferLocally { object_id: ObjectId::new(id) };
+    assert!(needs_confirmation(&store, remove("o-undecided")));
+    assert!(matches!(method(remove("o-sending")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(remove("o-deleting")), Err(IntentError::TransferState { .. })));
+    // A send the client stopped itself: Delete for everyone (confirmed) or
+    // Remove from this device; never retried under a new operation.
+    assert!(needs_confirmation(&store, cancel("o-stopped")));
+    assert!(needs_confirmation(&store, remove("o-stopped")));
+    assert!(matches!(method(retry("o-stopped")), Err(IntentError::TransferState { .. })));
     // Opening a downloaded file in the system's application is confirmed.
     let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
     assert!(needs_confirmation(&store, open("o-local")));
     assert!(matches!(method(open("o-done")), Err(IntentError::TransferState { .. })));
+}
+
+/// A download pauses only while the daemon has the download form of the
+/// pause: declared unsupported, the pause is refused; once it is not, the
+/// running download pauses.
+#[test]
+fn a_download_pauses_only_behind_the_daemon_download_pause() {
+    let pause = || IntentKind::PauseTransfer { object_id: ObjectId::new("o-downloading") };
+    let mut feed = Feed::new();
+    feed.store = store();
+    feed.seq = 10_000;
+    let open = decide(&feed.store, Intent::human(pause())).map(|e| e.method().map(str::to_owned));
+    assert_eq!(open, Ok(Some(methods::OBJECT_PAUSE.to_owned())), "gate open: the download pauses");
+    let unsupported =
+        [(methods::OBJECT_PAUSE_DOWNLOAD.to_owned(), "backend.gap.download_pause".to_owned())]
+            .into_iter()
+            .collect();
+    feed.ok(
+        10,
+        DomainEvent::CapabilitiesUpdated(ramflux_desktop_core::Capabilities {
+            unsupported,
+            ..ramflux_desktop_core::Capabilities::default()
+        }),
+    );
+    assert!(matches!(
+        decide(&feed.store, Intent::human(pause())),
+        Err(IntentError::TransferState { .. })
+    ));
+    // A send still pauses.
+    let send = IntentKind::PauseTransfer { object_id: ObjectId::new("o-sending") };
+    assert_eq!(
+        decide(&feed.store, Intent::human(send)).map(|e| e.method().map(str::to_owned)),
+        Ok(Some(methods::OBJECT_PAUSE.to_owned()))
+    );
 }
 
 #[test]

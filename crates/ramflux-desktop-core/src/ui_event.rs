@@ -60,6 +60,9 @@ pub enum ObjectAction {
     /// Hand a downloaded file to the system's own application (a video to
     /// the system player).
     Open,
+    /// Remove a send whose delete for everyone did not finish from this
+    /// device.
+    Remove,
 }
 
 /// A settings action on a node.

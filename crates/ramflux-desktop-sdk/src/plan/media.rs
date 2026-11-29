@@ -27,9 +27,17 @@
 //! - `object.transfer.resume` `{object_id}`: a paused send continues; a
 //!   failed send is sent again from its outbox under the same operation (the
 //!   daemon resumes the prepares it holds); a failed download starts again.
-//! - `object.transfer.cancel` `{object_id}`: the running job stops and the
-//!   daemon's prepares or import handle are cancelled (after the upload
-//!   began, that retires the grants: the message is deleted for everyone).
+//! - `object.transfer.pause` `{object_id}` on a download: the daemon's
+//!   download form of `attachment.transfer.pause` (declared unsupported
+//!   until the daemon has it).
+//! - `object.transfer.cancel` `{object_id}`: before the message send was
+//!   issued, the staging stops and the daemon's prepares are cancelled; once
+//!   it was issued, the message is deleted for everyone (see
+//!   `bridge::media_delete`). A download's import handle is cancelled.
+//! - `object.transfer.resume` `{object_id}` on a delete for everyone that
+//!   did not finish: the delete tries again.
+//! - `object.remove_local` `{object_id}`: such a send is removed from this
+//!   device only.
 //! - `object.open` `{object_id}`: the downloaded copy is handed to the
 //!   system's own application (a video to the system player).
 //!
@@ -173,6 +181,18 @@ pub enum Job {
         /// The private copy.
         path: PathBuf,
     },
+    /// Try again a delete for everyone of the send `object` belongs to that
+    /// did not finish.
+    RetryDelete {
+        /// The object.
+        object: ObjectId,
+    },
+    /// Remove the send `object` belongs to, whose delete for everyone did
+    /// not finish, from this device.
+    RemoveLocally {
+        /// The object.
+        object: ObjectId,
+    },
 }
 
 /// The object id of file `index` of message `message`.
@@ -269,7 +289,8 @@ fn item(path: &Path, object: ObjectId, as_media: bool) -> Result<SendItem, Strin
 }
 
 /// Plans `object.get`, `object.save`, `object.transfer.pause`,
-/// `object.transfer.resume`, `object.transfer.cancel` and `object.open`.
+/// `object.transfer.resume`, `object.transfer.cancel`, `object.remove_local`
+/// and `object.open`.
 pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Plan {
     let object = ObjectId::new(text(body, "object_id"));
     if object.as_str().is_empty() {
@@ -278,6 +299,7 @@ pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Pla
     match method {
         methods::OBJECT_CANCEL => return Plan::Media(Job::Cancel { object }),
         methods::OBJECT_PAUSE => return Plan::Media(Job::Pause { object }),
+        methods::OBJECT_REMOVE_LOCAL => return Plan::Media(Job::RemoveLocally { object }),
         methods::OBJECT_OPEN => {
             return match known.media_file(&object) {
                 Some(path) => Plan::Media(Job::Open { object, path: path.to_path_buf() }),
@@ -286,10 +308,14 @@ pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Pla
         }
         _ => {}
     }
-    if method == methods::OBJECT_RETRY
-        && matches!(known.transfer_state(&object), Some(TransferState::Paused { .. }))
-    {
-        return Plan::Media(Job::Resume { object });
+    if method == methods::OBJECT_RETRY {
+        match known.transfer_state(&object) {
+            Some(TransferState::Paused { .. }) => return Plan::Media(Job::Resume { object }),
+            Some(TransferState::NotDeleted { .. }) => {
+                return Plan::Media(Job::RetryDelete { object });
+            }
+            _ => {}
+        }
     }
     let save_to = (method == methods::OBJECT_SAVE).then(|| PathBuf::from(text(body, "path")));
     if save_to.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {

@@ -70,6 +70,17 @@ pub mod key {
     pub const MEDIA_TOO_MANY: &str = "backend.media.too_many";
     /// A file chosen for an album is not a picture or a video (`name`).
     pub const MEDIA_NOT_MEDIA: &str = "backend.media.not_media";
+    /// A media send left unfinished when the desktop closed could not be
+    /// finished.
+    pub const MEDIA_RESTART_UNFINISHED: &str = "backend.media.restart_unfinished";
+    /// A media send left unfinished when the desktop closed was not deleted
+    /// for everyone, and may have reached the chat (it is listed in Files,
+    /// with Retry and Remove from this device).
+    pub const MEDIA_RESTART_UNDECIDED: &str = "backend.media.restart_undecided";
+    /// A media send left unfinished when the desktop closed was stopped,
+    /// and may have reached the chat (listed in Files, with Delete for
+    /// everyone and Remove from this device).
+    pub const MEDIA_RESTART_STOPPED: &str = "backend.media.restart_stopped";
     /// The file could not be read or written (`reason`).
     pub const FILE: &str = "backend.failure.file";
     /// A group send reached no one: `members` could not be resolved.
@@ -244,7 +255,7 @@ pub mod key {
     pub const VAULT_MODE_MISMATCH: &str = "backend.failure.vault_mode_mismatch";
 
     /// Every key above (each needs a translation).
-    pub const ALL: [&str; 95] = [
+    pub const ALL: [&str; 98] = [
         VAULT_MISSING,
         VAULT_INIT_PENDING,
         VAULT_IMPORT_PENDING,
@@ -282,6 +293,9 @@ pub mod key {
         MEDIA_DOWNLOAD_FAILED,
         MEDIA_TOO_MANY,
         MEDIA_NOT_MEDIA,
+        MEDIA_RESTART_UNFINISHED,
+        MEDIA_RESTART_UNDECIDED,
+        MEDIA_RESTART_STOPPED,
         FILE,
         GROUP_ROUTES_UNRESOLVED,
         MESSAGE_EDIT_CONFLICT,

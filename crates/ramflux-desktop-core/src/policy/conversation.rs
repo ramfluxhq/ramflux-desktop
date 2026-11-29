@@ -160,10 +160,44 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             ))
         }),
         IntentKind::RetryTransfer { object_id } => object(p, object_id).and_then(|object| {
-            let failed = matches!(object.transfer, TransferState::Failed { .. });
-            transfer(failed, object_id, "be retried", methods::OBJECT_RETRY)
+            // A failed transfer goes again; a delete for everyone that did
+            // not finish tries again.
+            let retryable = matches!(
+                object.transfer,
+                TransferState::Failed { .. } | TransferState::NotDeleted { .. }
+            );
+            transfer(retryable, object_id, "be retried", methods::OBJECT_RETRY)
         }),
+        IntentKind::RemoveTransferLocally { object_id } => {
+            object(p, object_id).and_then(|object| {
+                if !matches!(
+                    object.transfer,
+                    TransferState::NotDeleted { .. } | TransferState::SendStopped
+                ) {
+                    return Err(IntentError::TransferState {
+                        object: object_id.clone(),
+                        action: "be removed from this device",
+                    });
+                }
+                // It gives up the later retry, so it is confirmed first.
+                Ok(p.gated(
+                    crate::model::Risk::High,
+                    methods::OBJECT_REMOVE_LOCAL,
+                    json!({ "object_id": object_id }),
+                ))
+            })
+        }
         IntentKind::CancelTransfer { object_id } => object(p, object_id).and_then(|object| {
+            // A send the client stopped itself is deleted for everyone only.
+            if object.direction == Direction::Outbound
+                && matches!(object.transfer, TransferState::SendStopped)
+            {
+                return Ok(p.gated(
+                    crate::model::Risk::High,
+                    methods::OBJECT_CANCEL,
+                    json!({ "object_id": object_id }),
+                ));
+            }
             if !object.transfer.is_under_way() {
                 return Err(IntentError::TransferState {
                     object: object_id.clone(),
@@ -179,6 +213,13 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                     TransferState::Transferring { .. } | TransferState::Paused { .. }
                 );
             let body = json!({ "object_id": object_id });
+            // A send still preparing may have been issued already (a
+            // prepare recorded): every cancel of a send is Delete for
+            // everyone, confirmed first; the bridge cancels locally when
+            // nothing was issued.
+            let sending = sending
+                || (object.direction == Direction::Outbound
+                    && matches!(object.transfer, TransferState::Preparing { .. }));
             Ok(if sending {
                 p.gated(crate::model::Risk::High, methods::OBJECT_CANCEL, body)
             } else {
@@ -186,9 +227,12 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             })
         }),
         IntentKind::PauseTransfer { object_id } => object(p, object_id).and_then(|object| {
-            // Only a send pauses at this daemon revision (the upload gate).
-            let pausable = object.direction == Direction::Outbound
-                && matches!(object.transfer, TransferState::Transferring { .. });
+            // A send pauses while it uploads; a download only once the
+            // daemon has the download form of the pause.
+            let moving = matches!(object.transfer, TransferState::Transferring { .. });
+            let pausable = moving
+                && (object.direction == Direction::Outbound
+                    || p.store.unsupported_reason(methods::OBJECT_PAUSE_DOWNLOAD).is_none());
             transfer(pausable, object_id, "be paused", methods::OBJECT_PAUSE)
         }),
         IntentKind::ResumeTransfer { object_id } => object(p, object_id).and_then(|object| {

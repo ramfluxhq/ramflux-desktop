@@ -259,6 +259,7 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 ObjectAction::Pause => IntentKind::PauseTransfer { object_id },
                 ObjectAction::Resume => IntentKind::ResumeTransfer { object_id },
                 ObjectAction::Open => IntentKind::OpenObject { object_id },
+                ObjectAction::Remove => IntentKind::RemoveTransferLocally { object_id },
             }
         }
         UiEventKind::RevokeGrantPressed { grant_id } => {

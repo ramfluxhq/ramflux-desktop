@@ -252,6 +252,10 @@ pub fn transfer(state: &TransferState) -> SharedString {
         TransferState::Expired => "object.expired",
         TransferState::Removed => "object.removed",
         TransferState::NotOnThisDevice => "object.not_on_device",
+        TransferState::Deleting => "object.deleting",
+        TransferState::NotDeleted { undecided: true } => "object.not_deleted_undecided",
+        TransferState::NotDeleted { undecided: false } => "object.not_deleted",
+        TransferState::SendStopped => "object.send_stopped",
     })
 }
 

@@ -29,6 +29,11 @@ pub const OBJECT_RETRY: &str = "object.transfer.resume";
 pub const OBJECT_CANCEL: &str = "object.transfer.cancel";
 /// Pause a transfer that is on its way.
 pub const OBJECT_PAUSE: &str = "object.transfer.pause";
+/// Pause a download that is on its way (needs the daemon's download form of
+/// `attachment.transfer.pause`; declared unsupported until the daemon has it).
+pub const OBJECT_PAUSE_DOWNLOAD: &str = "object.transfer.pause.download";
+/// Remove a send whose delete for everyone did not finish from this device.
+pub const OBJECT_REMOVE_LOCAL: &str = "object.remove_local";
 /// Hand a downloaded file to the system's own application.
 pub const OBJECT_OPEN: &str = "object.open";
 /// Invoke a surface action.

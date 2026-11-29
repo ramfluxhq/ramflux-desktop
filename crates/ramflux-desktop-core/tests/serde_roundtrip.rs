@@ -172,6 +172,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SaveObject { .. } => "SaveObject",
         IntentKind::RetryTransfer { .. } => "RetryTransfer",
         IntentKind::CancelTransfer { .. } => "CancelTransfer",
+        IntentKind::RemoveTransferLocally { .. } => "RemoveTransferLocally",
         IntentKind::PauseTransfer { .. } => "PauseTransfer",
         IntentKind::ResumeTransfer { .. } => "ResumeTransfer",
         IntentKind::OpenObject { .. } => "OpenObject",

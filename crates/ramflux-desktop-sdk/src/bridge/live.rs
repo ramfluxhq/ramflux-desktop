@@ -230,6 +230,7 @@ impl Task {
         let events = self.translator.networking_changed(body);
         let live = events.iter().any(|event| matches!(event, DomainEvent::AccountUpdated(a) if a.networking == ramflux_desktop_core::Networking::Live));
         self.emit(events);
+        self.media_networking(live);
         if live {
             self.retry_sends(true);
         }
@@ -342,6 +343,7 @@ impl Task {
                 // over (nothing here is an error to show). The stream is
                 // tried again with growing backoff (up to a cap), so it
                 // resumes once the account code opens the account.
+                self.close_media();
                 self.sync.stop();
                 self.sync.failures = 0;
                 let wait = super::app_lock::stream_backoff(

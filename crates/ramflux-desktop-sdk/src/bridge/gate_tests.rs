@@ -1703,7 +1703,11 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         // import steps, the cancels, and the transfer pause, resume and
         // listing; each an object- or message-class request gated at the
         // client.
-        ("media.rs", 14, 0, 0),
+        ("media.rs", 23, 0, 0),
+        // The delete for everyone of an unfinished send: the state reads,
+        // the cancels, the replay, the delete and the revoke, all through
+        // the account's media gate.
+        ("media_delete.rs", 5, 0, 0),
         ("mod.rs", 1, 0, 0),
         ("scope.rs", 3, 1, 2),
         ("sends.rs", 1, 0, 0),

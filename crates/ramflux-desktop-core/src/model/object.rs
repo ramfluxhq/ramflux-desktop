@@ -67,13 +67,13 @@ impl Fraction {
     }
 }
 
-/// Object transfer state (the media transfer states of the clients: S1-S6
-/// for a send, D1-D10 for a download).
+/// Object transfer state (the media transfer states the clients share, for
+/// a send and for a download).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransferState {
     /// Waiting to start (inbound objects wait for a pull).
     Queued,
-    /// A send is being staged into the daemon (S1): the share accepted so far.
+    /// A send is being staged into the daemon: the share accepted so far.
     Preparing {
         /// The share of the file the daemon accepted.
         fraction: Fraction,
@@ -84,7 +84,7 @@ pub enum TransferState {
         /// of the file).
         transferred: u64,
     },
-    /// Paused by the user (S3, D5): held at the share it had.
+    /// Paused by the user: held at the share it had.
     Paused {
         /// The share moved before the pause.
         fraction: Fraction,
@@ -96,12 +96,29 @@ pub enum TransferState {
         /// Failure reason.
         reason: String,
     },
-    /// The attachment's own availability window has passed (D8).
+    /// The attachment's own availability window has passed.
     Expired,
-    /// The sender removed it for everyone (D9).
+    /// The sender removed it for everyone.
     Removed,
-    /// It was not shared with this device (D10).
+    /// It was not shared with this device.
     NotOnThisDevice,
+    /// A send the user deleted for everyone while it was unfinished: the
+    /// delete is working, or waits for the account to open or the daemon to
+    /// come back (it continues by itself).
+    Deleting,
+    /// A send the user deleted for everyone could not be deleted. With
+    /// `undecided`, the daemon cannot tell whether it reached the chat;
+    /// otherwise the message id is known and the delete itself failed.
+    /// Retry tries again; the user may also remove it from this device.
+    NotDeleted {
+        /// Whether it may have reached the chat (nothing proves either way).
+        undecided: bool,
+    },
+    /// A send the client had to stop itself (the user did not delete it),
+    /// and nothing proves it never reached the chat. It is not sent again
+    /// under a new operation; the user may delete it for everyone or remove
+    /// it from this device.
+    SendStopped,
 }
 
 impl TransferState {
@@ -191,7 +208,10 @@ impl Object {
             | TransferState::Failed { .. }
             | TransferState::Expired
             | TransferState::Removed
-            | TransferState::NotOnThisDevice => 0.0,
+            | TransferState::NotOnThisDevice
+            | TransferState::Deleting
+            | TransferState::NotDeleted { .. }
+            | TransferState::SendStopped => 0.0,
             TransferState::Complete => 1.0,
             TransferState::Preparing { fraction } | TransferState::Paused { fraction } => {
                 fraction.ratio()

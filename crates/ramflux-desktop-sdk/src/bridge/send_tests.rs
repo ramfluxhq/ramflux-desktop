@@ -386,6 +386,8 @@ fn media_task(
     );
     task.link = Link::Live;
     task.open_gate_for_tests();
+    // The account's stream is open: the media engine may act for it.
+    task.resume_media();
     (task, inbox, rx)
 }
 
@@ -501,8 +503,9 @@ async fn an_album_sends_once_with_facts_follows_transfer_events_and_pauses() {
     task.media(crate::plan::media::Job::Pause { object: object.clone() });
     assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Paused { .. })));
     let outbox = dir.join("media").join("a").join("outbox").join("op");
-    let manifest = std::fs::read_to_string(outbox.join("send.json")).expect("outbox entry");
-    assert!(manifest.contains("\"paused\":true"));
+    let entry = std::fs::read_to_string(outbox.join("entry.json")).expect("outbox entry");
+    assert!(entry.contains("\"user_paused\":true"));
+    assert!(!entry.contains("two"), "the caption stays in memory");
     for _ in 0..200 {
         if fake.seen().iter().filter(|s| s.method == "attachment.transfer.pause").count() == 2 {
             break;
@@ -548,8 +551,8 @@ async fn a_send_that_lost_the_daemon_continues_under_the_same_operation() {
         state_of(&task, "desk-msg-album#0"),
         Some(TransferState::Transferring { .. })
     ));
-    // The stream is back: the same operation, the same prepares, no restage.
-    task.resume_media();
+    // The relay is back: the same operation, the same prepares, no restage.
+    task.networking_event(&json!({"account_id":"a","state":"live","session":{"state":"live"}}));
     media_until(&mut task, &mut inbox, |t| {
         matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Complete))
     })
@@ -563,49 +566,5 @@ async fn a_send_that_lost_the_daemon_continues_under_the_same_operation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn a_paused_send_survives_a_restart_and_resumes_from_its_outbox() {
-    use ramflux_desktop_core::{Fraction, TransferState};
-    let dir = media_dir("restart");
-    let (fake, path) = media_daemon("media-restart", |_| {
-        Reply::Ok(json!({ "message_id": "m-restart", "delivery_state": "submitted" }))
-    });
-    fake.hold_next_answer("conversation.send");
-    {
-        let (mut task, mut inbox, _rx) = media_task(path.clone(), &dir);
-        let mut job = album_job(&dir);
-        job.items.truncate(1);
-        task.media(crate::plan::media::Job::Send(Box::new(job)));
-        media_until(&mut task, &mut inbox, |t| {
-            matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Transferring { .. }))
-        })
-        .await;
-        let object = ramflux_desktop_core::ObjectId::new("desk-msg-album#0");
-        task.media(crate::plan::media::Job::Pause { object });
-        // The desktop goes away here (the daemon keeps the held send).
-    }
-    fake.release_held_answer();
-    let (mut task, mut inbox, _rx) = media_task(path, &dir);
-    task.resume_media();
-    assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Paused { .. })));
-    // The share comes from the daemon's journal.
-    media_until(&mut task, &mut inbox, |t| {
-        matches!(
-            state_of(t, "desk-msg-album#0"),
-            Some(TransferState::Paused { fraction }) if fraction == Fraction::of(400, 1_000)
-        )
-    })
-    .await;
-    let sends_before = fake.seen().iter().filter(|s| s.method == "conversation.send").count();
-    let object = ramflux_desktop_core::ObjectId::new("desk-msg-album#0");
-    task.media(crate::plan::media::Job::Resume { object });
-    media_until(&mut task, &mut inbox, |t| {
-        matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Complete))
-    })
-    .await;
-    let sends: Vec<_> =
-        fake.seen().into_iter().filter(|s| s.method == "conversation.send").collect();
-    assert_eq!(sends.len(), sends_before + 1, "nothing was sent while paused");
-    assert_eq!(sends.last().and_then(|s| s.operation_id.clone()).as_deref(), Some("op:send"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
+// The restart of the desktop with a paused send is in `bridge::media`'s
+// tests, against a fake that follows core.

@@ -35,6 +35,9 @@ pub mod reason {
     pub const CONTACT_REQUESTS: &str = "backend.gap.contact_requests";
     /// Full backup and restore need the daemon's job API (BACKUP-01).
     pub const FULL_BACKUP: &str = "backend.gap.full_backup";
+    /// Pausing a download needs the daemon's download form of the transfer
+    /// pause, which the pinned daemon revision does not have.
+    pub const DOWNLOAD_PAUSE: &str = "backend.gap.download_pause";
 }
 
 /// The contact request methods, which need the daemon's request API
@@ -86,6 +89,7 @@ pub fn unsupported() -> BTreeMap<String, &'static str> {
         (methods::PRIVACY_REVEAL, reason::REVEAL),
         (methods::CONTACT_REQUEST, reason::CONTACT_ROUTE),
         (methods::DEVICE_SYNC_EXPORT, reason::DEVICE_SYNC),
+        (methods::OBJECT_PAUSE_DOWNLOAD, reason::DOWNLOAD_PAUSE),
     ]
     .into_iter()
     .map(|(method, why)| (method.to_owned(), why))

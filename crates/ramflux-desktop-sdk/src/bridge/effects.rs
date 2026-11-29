@@ -244,16 +244,14 @@ impl Task {
                     self.card_calls.busy = true;
                 }
                 // The account's media (downloads, the outbox) is erased before
-                // the daemon closes and removes the account; whatever is
-                // written meanwhile goes after a removal succeeds.
+                // the daemon closes and removes the account: its downloads and
+                // prepares are cancelled and its folder is marked so nothing
+                // writes into it; it is erased again after a removal succeeds.
                 if method == methods::ACCOUNT_REMOVE_LOCAL
-                    && let Some(folder) = body["account_id"]
-                        .as_str()
-                        .and_then(|id| super::media::media_folder(&self.config, id))
-                    && let Err(error) = std::fs::remove_dir_all(&folder)
-                    && error.kind() != std::io::ErrorKind::NotFound
+                    && let Some(id) = body["account_id"].as_str().map(str::to_owned)
                 {
-                    crate::local::app_log::warn("media folder of a removed account not erased");
+                    self.remove_after_erasing(&id, method, body, other);
+                    return;
                 }
                 self.spawn_operation(method, body, other);
             }
@@ -297,6 +295,13 @@ impl Task {
         }
         if method == methods::AGENT_OPERATION_GET {
             self.operations_in_flight.finish(text(body, "operation_id"));
+        }
+        // A removal that failed leaves the account's media folder writable.
+        if method == methods::ACCOUNT_REMOVE_LOCAL
+            && result.is_err()
+            && let Some(id) = body["account_id"].as_str()
+        {
+            self.removal_ended(id, false);
         }
         if matches!(
             method,
@@ -357,10 +362,13 @@ impl Task {
                 }
                 events.extend(Self::creation_ended(method, body));
                 if method == ramflux_desktop_core::methods::ACCOUNT_REMOVE_LOCAL
-                    && answer["removed"].as_bool() == Some(true)
                     && let Some(id) = body["account_id"].as_str()
                 {
-                    self.account_removed(id);
+                    let removed = answer["removed"].as_bool() == Some(true);
+                    if removed {
+                        self.account_removed(id);
+                    }
+                    self.removal_ended(id, removed);
                 }
                 self.emit(events);
                 self.spawn_fetches(refresh);
@@ -743,6 +751,11 @@ impl Task {
 impl Task {
     /// Runs one planned call off the bridge task; its answer comes back as
     /// `EffectDone`.
+    /// Starts a removal whose account's media was erased first.
+    pub(super) fn spawn_removal(&mut self, method: String, body: Value, other: Plan) {
+        self.spawn_operation(method, body, other);
+    }
+
     fn spawn_operation(
         &mut self,
         method: String,

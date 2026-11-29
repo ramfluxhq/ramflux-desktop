@@ -36,9 +36,12 @@
 //! message (receipt "sending") carries its media rows, and each object
 //! counts the share staged into the daemon, then the share uploaded (from
 //! the daemon's `attachment.transfer.changed` snapshots, never going back
-//! within a generation). A refusal marks them not sent with the daemon's
-//! reason (a missing home node of the contact says to exchange contact
-//! cards).
+//! within a generation). A refusal marks them not sent with a fixed reason
+//! (never the daemon's own text); a missing attachment authority waits for
+//! the connection first, and only a second refusal while connected says to
+//! exchange contact cards. A send the user deleted for everyone shows as
+//! deleting, then leaves the conversation, or shows as not deleted (with
+//! Retry and Remove from this device) when nothing decides it.
 
 use std::path::PathBuf;
 
@@ -114,18 +117,22 @@ pub fn media_code(error: &BusError) -> Option<String> {
     candidates.into_iter().flatten().find(|c| KNOWN_CODES.contains(c)).map(str::to_owned)
 }
 
-/// The reason shown for a send that failed with `error`.
+/// The reason shown for a send that failed with `error`: a fixed text for
+/// its code; an unknown code says the send failed (the code goes to the
+/// diagnostic log only, never the daemon's own words).
 pub fn media_reason(error: &BusError) -> String {
     match media_code(error).as_deref() {
         Some(code) => send_reason(code),
-        None => error.message(),
+        None => key::MEDIA_SEND_FAILED.to_owned(),
     }
 }
 
 /// The reason shown for a send the daemon refused with `code`.
 pub fn send_reason(code: &str) -> String {
     match code {
-        "authority_unavailable" => key::MEDIA_NO_HOME.to_owned(),
+        // Mostly transient (no gateway connection yet): the bridge waits
+        // and retries, and says to exchange cards only when it repeats.
+        "authority_unavailable" => key::MEDIA_WAITING.to_owned(),
         "expired" => key::MEDIA_EXPIRED.to_owned(),
         "attachment_deleted" | "retirement_pending" => key::MEDIA_DELETED.to_owned(),
         "cancelled" => key::MEDIA_CANCELLED.to_owned(),
@@ -488,12 +495,13 @@ impl Translator {
             _ => reported,
         };
         self.upload_marks.insert(object.clone(), (generation, fraction));
+        // Only the user's pause shows as paused: a pause the daemon made
+        // (a drain) is resumed by the bridge, and the upload shows as moving.
         match phase {
-            "paused" => self.set_transfer(object, TransferState::Paused { fraction }),
-            "uploading" | "uploaded" if user_paused => {
+            "paused" | "uploading" | "uploaded" if user_paused => {
                 self.set_transfer(object, TransferState::Paused { fraction })
             }
-            "uploading" | "uploaded" => {
+            "paused" | "uploading" | "uploaded" => {
                 let bytes = self.bytes_of(object, fraction);
                 self.set_transfer(object, TransferState::Transferring { transferred: bytes })
             }
@@ -624,8 +632,9 @@ impl Translator {
         }
     }
 
-    /// A send was cancelled while uploading: it is deleted for everyone, so
-    /// its message leaves the conversation and its files show as removed.
+    /// A send deleted for everyone (or proven never delivered, or removed
+    /// from this device): its message leaves the conversation and its files
+    /// show as removed.
     pub fn media_send_deleted(&mut self, job: &SendJob) -> Vec<DomainEvent> {
         self.sending.remove(&job.message);
         let mut events = Vec::new();
@@ -641,6 +650,114 @@ impl Translator {
             events.push(DomainEvent::MomentRemoved { moment_id });
         }
         events
+    }
+
+    /// The user confirmed Delete for everyone on an unfinished send: its
+    /// files show the delete at work.
+    pub fn media_deleting(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        self.sending.remove(&job.message);
+        let mut events = Vec::new();
+        for object in job.objects() {
+            self.upload_marks.remove(object);
+            events.extend(self.set_transfer(object, TransferState::Deleting));
+        }
+        events
+    }
+
+    /// A delete for everyone did not finish: `undecided` when nothing tells
+    /// whether the message reached the chat.
+    pub fn media_not_deleted(&mut self, job: &SendJob, undecided: bool) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            events.extend(self.set_transfer(object, TransferState::NotDeleted { undecided }));
+        }
+        events
+    }
+
+    /// The engine stopped a send it had issued, and nothing proves it never
+    /// reached the chat: its files show as stopped.
+    pub fn media_send_stopped(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        self.sending.remove(&job.message);
+        let mut events = Vec::new();
+        for object in job.objects() {
+            self.upload_marks.remove(object);
+            events.extend(self.set_transfer(object, TransferState::SendStopped));
+        }
+        events
+    }
+
+    /// A send waits for the connection: its files show as moving, at the
+    /// share they had.
+    pub fn media_waiting(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            let bytes = self.bytes_of(object, self.shown_share(object));
+            events.extend(
+                self.set_transfer(object, TransferState::Transferring { transferred: bytes }),
+            );
+        }
+        events
+    }
+
+    /// The share a transfer shows now.
+    pub fn transfer_fraction(&self, object: &ObjectId) -> Fraction {
+        self.shown_share(object)
+    }
+
+    /// The user paused a transfer of one file: it holds at `fraction`.
+    pub fn media_paused_at_share(
+        &mut self,
+        object: &ObjectId,
+        fraction: Fraction,
+    ) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Paused { fraction })
+    }
+
+    /// The user resumed the transfer of one file: it moves again from its
+    /// share.
+    pub fn media_resumed_object(&mut self, object: &ObjectId) -> Vec<DomainEvent> {
+        let bytes = self.bytes_of(object, self.shown_share(object));
+        self.set_transfer(object, TransferState::Transferring { transferred: bytes })
+    }
+
+    /// Files of a send an earlier run of the desktop left, which nothing
+    /// decides: shown in Files (no conversation is known for them) as not
+    /// deleted for everyone (the user had deleted it) or as stopped.
+    pub fn media_restored(
+        &mut self,
+        files: &[(ObjectId, String, u64)],
+        deleting: bool,
+    ) -> Vec<DomainEvent> {
+        let transfer = if deleting {
+            TransferState::NotDeleted { undecided: true }
+        } else {
+            TransferState::SendStopped
+        };
+        let mut events = Vec::new();
+        for (id, mime, size) in files {
+            events.extend(self.put_object(Object {
+                id: id.clone(),
+                name: None,
+                size: Some(*size),
+                direction: Direction::Outbound,
+                transfer: transfer.clone(),
+                saved_to: None,
+                preview: None,
+                mime: Some(mime.clone()),
+                local_path: None,
+            }));
+        }
+        events
+    }
+
+    /// Such files are being settled again.
+    pub fn media_restored_deleting(&mut self, objects: &[ObjectId]) -> Vec<DomainEvent> {
+        objects.iter().flat_map(|o| self.set_transfer(o, TransferState::Deleting)).collect()
+    }
+
+    /// Such files are gone (settled, or removed from this device).
+    pub fn media_restored_removed(&mut self, objects: &[ObjectId]) -> Vec<DomainEvent> {
+        objects.iter().flat_map(|o| self.set_transfer(o, TransferState::Removed)).collect()
     }
 
     /// A download failed with `reason`.
@@ -806,7 +923,10 @@ mod tests {
         // A lower count in the same generation does not move it back.
         t.media_upload_changed(object, &snapshot(1, "uploading", 500, 1_000), false);
         assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
+        // A pause the daemon made (not the user's) keeps showing the upload.
         t.media_upload_changed(object, &snapshot(1, "paused", 600, 1_000), false);
+        assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
+        t.media_upload_changed(object, &snapshot(1, "paused", 600, 1_000), true);
         assert_eq!(state(&t, object), TransferState::Paused { fraction: Fraction::of(6, 10) });
         t.media_resumed(&job);
         assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
@@ -856,6 +976,17 @@ mod tests {
         assert_eq!(download_state(Some("cancelled"), None), TransferState::Queued);
         let unknown = BusError::daemon("weird", "weird");
         assert_eq!(media_code(&unknown), None);
+        // An unknown code never shows the daemon's own words.
+        let raw = BusError::daemon("Unavailable", "transport: shutdown draining");
+        assert_eq!(media_reason(&raw), key::MEDIA_SEND_FAILED);
+        let locked = BusError::daemon("app_locked", "the app lock holds the account closed");
+        assert_eq!(media_reason(&locked), key::MEDIA_SEND_FAILED);
+        // A missing authority is mostly transient: it reads as waiting.
+        assert_eq!(reason("authority_unavailable"), key::MEDIA_WAITING);
+        assert_eq!(
+            media_reason(&BusError::daemon("ValidationFailed", "authority_unavailable: none")),
+            key::MEDIA_WAITING
+        );
         let typed = BusError::daemon("InvalidArgument", "quota_exceeded: the relay is full");
         assert_eq!(media_code(&typed).as_deref(), Some("quota_exceeded"));
     }
@@ -879,6 +1010,20 @@ mod tests {
             state(&t, &job.items[0].object),
             TransferState::Failed { reason: key::MEDIA_CANCELLED.to_owned() }
         );
+    }
+
+    #[test]
+    fn a_delete_for_everyone_shows_deleting_then_not_deleted() {
+        let mut t = translator();
+        let job = job(2);
+        t.media_sending(&job, Timestamp(1));
+        t.media_uploading(&job);
+        t.media_deleting(&job);
+        assert_eq!(state(&t, &job.items[1].object), TransferState::Deleting);
+        t.media_not_deleted(&job, true);
+        assert_eq!(state(&t, &job.items[0].object), TransferState::NotDeleted { undecided: true });
+        t.media_not_deleted(&job, false);
+        assert_eq!(state(&t, &job.items[0].object), TransferState::NotDeleted { undecided: false });
     }
 
     #[test]

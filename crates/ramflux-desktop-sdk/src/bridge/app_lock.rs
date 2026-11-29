@@ -163,6 +163,11 @@ impl Task {
         }
         let account = AccountId::new(named);
         if body["state"].as_str() == Some("locked") {
+            // The app lock closed the account (now, or on its timeout):
+            // nothing more is done for it until it opens again.
+            if own.is_some() {
+                self.close_media();
+            }
             let mut closed = self.translator.app_locked(&account, body["reason"].as_str());
             closed.extend(self.app_lock_code.dismiss(&account));
             self.emit(closed);

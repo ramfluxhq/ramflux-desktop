@@ -470,6 +470,7 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         | methods::OBJECT_RETRY
         | methods::OBJECT_CANCEL
         | methods::OBJECT_PAUSE
+        | methods::OBJECT_REMOVE_LOCAL
         | methods::OBJECT_OPEN => media::object_call(method, body, known),
         methods::GROUP_KICK
         | methods::GROUP_REMOVE_MEMBER

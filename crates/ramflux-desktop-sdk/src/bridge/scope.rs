@@ -529,6 +529,8 @@ pub(crate) async fn run(
 
 impl Drop for Task {
     fn drop(&mut self) {
+        // The account's scope ends: its media jobs stop with it.
+        self.close_media();
         self.cancel_reads();
         // The claim job is not left running past its account's scope, and
         // the username state it showed is cleared with the scope.
@@ -1067,6 +1069,9 @@ impl Task {
             self.emit(vec![DomainEvent::SourceStatusChanged(SourceStatus::Disconnected)]);
         }
         self.link = Link::Lost;
+        // The daemon went away (it drained the account's sends): the media
+        // engine stops until the account's stream opens again.
+        self.close_media();
         self.sync.stop();
         if self.sync.mode == ramflux_desktop_core::SyncMode::Stream {
             self.sync.mode = ramflux_desktop_core::SyncMode::Connecting;
@@ -1077,7 +1082,7 @@ impl Task {
 
     pub(super) fn locked(&mut self) {
         self.sends.clear();
-        self.suspend_media();
+        self.close_media();
         self.cancel_reads();
         self.cancel_username_claim();
         self.gate_retry_at = None;

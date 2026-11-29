@@ -503,6 +503,13 @@ pub enum IntentKind {
         /// Object.
         object_id: ObjectId,
     },
+    /// Remove a send whose delete for everyone did not finish from this
+    /// device only (confirmed first): anyone who already received it keeps
+    /// it.
+    RemoveTransferLocally {
+        /// Object.
+        object_id: ObjectId,
+    },
     /// Pause a transfer on its way.
     PauseTransfer {
         /// Object.
