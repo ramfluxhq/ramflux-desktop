@@ -474,17 +474,20 @@ fn visual_box(
         (None, None) => None,
     };
     let placeholder = picture.is_none();
+    // The chip sits in the bottom trailing corner: a direction-aware row
+    // pushes it to the end, so it mirrors in a right-to-left interface.
     let chip = |text: SharedString| {
-        div()
-            .absolute()
-            .bottom(gpui_kit::px(6.))
-            .right(gpui_kit::px(6.))
-            .px(gpui_kit::px(6.))
-            .rounded(gpui_kit::px(4.))
-            .bg(gpui_kit::black().opacity(0.6))
-            .text_color(gpui_kit::white())
-            .text_size(text_caption())
-            .child(text)
+        v_flex().absolute().inset_0().p(gpui_kit::px(6.)).child(div().flex_1()).child(
+            h_flex().child(div().flex_1()).child(
+                div()
+                    .px(gpui_kit::px(6.))
+                    .rounded(gpui_kit::px(4.))
+                    .bg(gpui_kit::black().opacity(0.6))
+                    .text_color(gpui_kit::white())
+                    .text_size(text_caption())
+                    .child(text),
+            ),
+        )
     };
     div()
         .id(id)
@@ -557,16 +560,18 @@ fn album_grid(
                 TransferState::Queued if !outbound => i18n::size(o.size).into(),
                 _ => o.fraction().map_or_else(|| state_text(o, outbound), share_text),
             };
-            div()
-                .absolute()
-                .top(gpui_kit::px(4.))
-                .left(gpui_kit::px(4.))
-                .px(gpui_kit::px(4.))
-                .rounded(gpui_kit::px(4.))
-                .bg(gpui_kit::black().opacity(0.6))
-                .text_color(gpui_kit::white())
-                .text_size(text_caption())
-                .child(text)
+            // Top leading corner, mirrored with the interface direction.
+            div().absolute().inset_0().p(gpui_kit::px(4.)).child(
+                h_flex().child(
+                    div()
+                        .px(gpui_kit::px(4.))
+                        .rounded(gpui_kit::px(4.))
+                        .bg(gpui_kit::black().opacity(0.6))
+                        .text_color(gpui_kit::white())
+                        .text_size(text_caption())
+                        .child(text),
+                ),
+            )
         });
         let name = row.name.clone();
         let mut tile_box = visual_box(
