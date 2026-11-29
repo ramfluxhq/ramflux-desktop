@@ -93,6 +93,9 @@ pub mod key {
     /// A request to `host` on the local network failed without a reason
     /// the daemon passed on; Local Network access may be missing.
     pub const LOCAL_NETWORK_MAYBE: &str = "backend.failure.local_network_maybe";
+    /// A restore from a backup was refused because another account on this
+    /// device is locked.
+    pub const OTHER_ACCOUNT_LOCKED: &str = "backend.backup.other_account_locked";
     /// A multi-step effect stopped (`done` of `total` applied, `reason`).
     pub const PARTIAL: &str = "backend.failure.partial";
     /// A new conversation: the identity directory does not list the

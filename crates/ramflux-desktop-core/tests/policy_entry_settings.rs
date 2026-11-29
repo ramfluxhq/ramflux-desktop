@@ -112,6 +112,8 @@ fn store() -> Store {
                 id: DeviceId::new(id),
                 account_id: AccountId::new("a-1"),
                 label: id.to_owned(),
+                platform: None,
+                linked_at: None,
                 this_device,
                 revoked: false,
                 last_seen: None,

@@ -392,6 +392,13 @@ pub enum UiEventKind {
         /// Device.
         device_id: DeviceId,
     },
+    /// A new name saved for a device.
+    RenameDevicePressed {
+        /// Device.
+        device_id: DeviceId,
+        /// The name typed.
+        label: String,
+    },
     /// Own-device sync requested.
     DeviceSyncRequested {
         /// Direction.

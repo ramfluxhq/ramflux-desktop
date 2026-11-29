@@ -660,6 +660,7 @@ mod tests {
             reason_code: Some("card_session_refused".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         });
         let events = outcome(CARD_SUBMIT, &body(), &refused);
         assert!(matches!(events.as_slice(), [DomainEvent::Card(CardEvent::Refused { .. })]));

@@ -60,6 +60,16 @@ pub struct AppLock {
     /// restored from its recovery phrase.
     #[serde(default)]
     pub code_attempts_exhausted: bool,
+    /// Wrong account codes the daemon still accepts before the attempts are
+    /// used up (`code_attempts_before_exhausted`); `None` when it did not say.
+    #[serde(default)]
+    pub code_attempts_left: Option<u32>,
+    /// Whether the app lock closed the account after it was opened in this
+    /// daemon run (`engaged`), rather than the account never having been
+    /// opened since the daemon started. `None` when not known (a refusal, an
+    /// unreadable lock): that counts as engaged, so nothing is left open.
+    #[serde(default)]
+    pub engaged: Option<bool>,
 }
 
 /// Why the daemon refused an account code for the app lock or an unlock.
@@ -288,15 +298,23 @@ pub struct Device {
     pub id: DeviceId,
     /// Owning account.
     pub account_id: AccountId,
-    /// Display label.
+    /// The private name the account gave the device; empty when it has none.
     pub label: String,
+    /// The platform the device declared when it was linked (`macos`, `ios`,
+    /// ...), when it declared one.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// When the device was linked to the account.
+    #[serde(default)]
+    pub linked_at: Option<Timestamp>,
     /// The device running this client.
     #[serde(default)]
     pub this_device: bool,
     /// Revoked; kept for the record.
     #[serde(default)]
     pub revoked: bool,
-    /// Last time the device was seen by the node.
+    /// The day this device last saw the device active (the start of that
+    /// UTC day): a day, not a time.
     #[serde(default)]
     pub last_seen: Option<Timestamp>,
 }

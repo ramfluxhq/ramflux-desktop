@@ -157,6 +157,8 @@ pub(super) enum Internal {
     EffectDone {
         method: String,
         body: Value,
+        /// The account the request's header named, if it named one.
+        named: Option<ramflux_desktop_core::AccountId>,
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
         /// The attended gate a configure held; released once the answer is handled.
@@ -520,6 +522,18 @@ pub(crate) async fn run(
                 }
             }
             () = tokio::time::sleep_until(wake) => task.tick(),
+        }
+    }
+    // A delivery that failed (the source is gone) ends the loop above before
+    // the commands the source sent last may have been read, or even
+    // forwarded: the bridge forwards them in order, before the detach that
+    // closes this channel. The card disposes among them are still sent;
+    // everything else is dropped with the scope.
+    while let Some(command) = commands.recv().await {
+        if let ScopeCommand::Effect(effect) = command
+            && effect.method() == Some(ramflux_desktop_core::methods::CARD_SESSION_DISPOSE)
+        {
+            task.effect(*effect);
         }
     }
     // The account's card sessions released just before the source went
@@ -1299,8 +1313,8 @@ impl Task {
                 self.read_ended(&fetch, finished);
                 self.rerun_fetch(&fetch);
             }
-            Internal::EffectDone { method, body, result, refresh, code_arm } => {
-                self.on_effect_done(&method, &body, result, refresh);
+            Internal::EffectDone { method, body, named, result, refresh, code_arm } => {
+                self.on_effect_done(&method, &body, named.as_ref(), result, refresh);
                 // The configure's record is reset: the gate is free for the next one.
                 drop(code_arm);
             }

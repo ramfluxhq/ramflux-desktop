@@ -830,6 +830,13 @@ pub enum IntentKind {
         /// Device.
         device_id: DeviceId,
     },
+    /// Give one of the account's devices a private name.
+    RenameDevice {
+        /// Device.
+        device_id: DeviceId,
+        /// The new name.
+        label: String,
+    },
     /// Export or import own-device sync data.
     SyncDevices {
         /// Direction.

@@ -453,6 +453,15 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
             ),
             refresh: vec![Fetch::DeviceList],
         },
+        methods::DEVICE_RENAME => Plan::Call {
+            request: BusRequest::new(
+                acct,
+                "device",
+                "device.rename",
+                json!({ "device_id": text(body, "device_id"), "label": text(body, "label") }),
+            ),
+            refresh: vec![Fetch::DeviceList],
+        },
         methods::SEND_MESSAGE => message::send(acct, body, known),
         methods::MESSAGE_REPLY | methods::MESSAGE_EDIT | methods::MESSAGE_DELETE => {
             message::mutate(acct, method, body, known)

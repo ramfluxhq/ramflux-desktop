@@ -182,6 +182,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::ConfirmNode { .. } => "ConfirmNode",
         IntentKind::LockAccount { .. } => "LockAccount",
         IntentKind::RevokeDevice { .. } => "RevokeDevice",
+        IntentKind::RenameDevice { .. } => "RenameDevice",
         IntentKind::SyncDevices { .. } => "SyncDevices",
         IntentKind::ProbeNode { .. } => "ProbeNode",
         IntentKind::RemoveNode { .. } => "RemoveNode",
@@ -232,7 +233,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 103;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 104;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -290,6 +291,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
         UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",
+        UiEventKind::RenameDevicePressed { .. } => "RenameDevicePressed",
         UiEventKind::DeviceSyncRequested { .. } => "DeviceSyncRequested",
         UiEventKind::DiagnosticsExportRequested { .. } => "DiagnosticsExportRequested",
         UiEventKind::FieldChanged { .. } => "FieldChanged",
@@ -572,6 +574,8 @@ fn all_domain_events() -> Vec<DomainEvent> {
                 armed: false,
                 code_retry_after_ms: None,
                 code_attempts_exhausted: false,
+                code_attempts_left: Some(7),
+                engaged: Some(true),
             },
         },
         DomainEvent::AppLockLifecycleAnswered {
@@ -596,6 +600,8 @@ fn all_domain_events() -> Vec<DomainEvent> {
             id: DeviceId::new("dev-1"),
             account_id: AccountId::new("a-1"),
             label: "Laptop".to_owned(),
+            platform: None,
+            linked_at: None,
             this_device: true,
             revoked: false,
             last_seen: Some(Timestamp(4)),
@@ -1075,6 +1081,7 @@ fn all_intent_kinds() -> Vec<IntentKind> {
         },
         IntentKind::LockAccount { account_id: AccountId::new("a-1") },
         IntentKind::RevokeDevice { device_id: DeviceId::new("dev-2") },
+        IntentKind::RenameDevice { device_id: DeviceId::new("dev-2"), label: "Laptop".into() },
         IntentKind::SyncDevices { direction: SyncDirection::Export, path: "/tmp/s".into() },
         IntentKind::ProbeNode { node_id: NodeId::new("n-1") },
         IntentKind::RemoveNode { node_id: NodeId::new("n-1") },
@@ -1276,6 +1283,10 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
         },
         UiEventKind::AppLockNowPressed { account_id: AccountId::new("a-1") },
         UiEventKind::RevokeDevicePressed { device_id: DeviceId::new("dev-2") },
+        UiEventKind::RenameDevicePressed {
+            device_id: DeviceId::new("dev-2"),
+            label: "Laptop".into(),
+        },
         UiEventKind::DeviceSyncRequested {
             direction: SyncDirection::Export,
             path: "/tmp/s".into(),

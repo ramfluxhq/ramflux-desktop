@@ -147,6 +147,12 @@ pub struct Translator {
     nodes: BTreeMap<NodeId, ramflux_desktop_core::Node>,
     accounts: BTreeMap<AccountId, Account>,
     app_locks: BTreeMap<AccountId, ramflux_desktop_core::AppLock>,
+    /// Per account held closed, the lowest lock `generation` an answer must
+    /// carry to open it (see [`Translator::app_lock_answer`]).
+    app_lock_floors: BTreeMap<AccountId, u64>,
+    /// Accounts held closed whose display name was asked for already
+    /// ([`Fetch::AccountName`]), so a nameless one is not asked on every list.
+    names_asked: std::collections::BTreeSet<AccountId>,
     node_relays: BTreeMap<NodeId, String>,
     self_device: Option<String>,
     /// Whether `self_device` came from `account.status.device_id` (which
@@ -280,6 +286,8 @@ impl Translator {
             nodes: BTreeMap::new(),
             accounts: BTreeMap::new(),
             app_locks: BTreeMap::new(),
+            app_lock_floors: BTreeMap::new(),
+            names_asked: std::collections::BTreeSet::new(),
             node_relays: BTreeMap::new(),
             self_device: None,
             status_device: false,
@@ -477,6 +485,7 @@ impl Translator {
             Fetch::SchemaStatus(_) => Translated::default(),
             Fetch::NodeList => Translated::events(self.node_list(value)),
             Fetch::AccountList => self.account_list(value),
+            Fetch::AccountName(id) => Translated::events(self.account_name(id, value)),
             Fetch::AccountStatus(id) => Translated::events(self.account_status(id, value)),
             Fetch::AppLock(id) => Translated::events(self.app_lock_answer(id, value)),
             Fetch::DeviceList => Translated::events(self.device_list(value)),

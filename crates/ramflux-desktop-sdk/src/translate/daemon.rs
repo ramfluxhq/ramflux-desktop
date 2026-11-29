@@ -254,12 +254,22 @@ impl Translator {
                 account.kind = kind;
             }
             apply_networking(&mut account, detail);
+            // A row the app lock holds is listed without its name; a request
+            // that names the account reads it, once per account (a name is kept).
+            if app_lock_redacted(detail)
+                && account.label == id.as_str()
+                && self.names_asked.insert(id.clone())
+            {
+                out.follow.push(Fetch::AccountName(id.clone()));
+            }
             out.events.extend(self.put_account(account));
             // The app lock is read for every listed account, open or held
             // closed: the daemon's store is where the lock screen is decided.
             out.follow.push(Fetch::AppLock(id.clone()));
         }
         for id in open {
+            // Held closed again later, it is asked again.
+            self.names_asked.remove(&id);
             let unknown = self.accounts.get(&id).is_none_or(|a| a.node_id.is_none());
             out.events.extend(self.set_lock(&id, LockState::Unlocked));
             if unknown {
@@ -267,6 +277,25 @@ impl Translator {
             }
         }
         out
+    }
+
+    /// `account.list` asked as `id`: only that account's display name is
+    /// read from it. Everything else in it is the plain list's to report.
+    pub(super) fn account_name(&mut self, id: &AccountId, value: &Value) -> Vec<DomainEvent> {
+        let named = |rows: &[Value]| {
+            rows.iter()
+                .find(|row| field(row, "id").as_deref() == Some(id.as_str()))
+                .and_then(|row| field(row, "display_name"))
+                .filter(|name| !name.trim().is_empty())
+        };
+        let Some(name) =
+            named(list(value, "account_details")).or_else(|| named(list(value, "accounts")))
+        else {
+            return Vec::new();
+        };
+        let Some(mut account) = self.accounts.get(id).cloned() else { return Vec::new() };
+        account.label = name;
+        self.put_account(account)
     }
 
     /// The account record as known so far. The id stands in for a label the
@@ -323,6 +352,12 @@ impl Translator {
             },
         }
     }
+}
+
+/// Whether an `account.list` row is one the app lock holds closed, which
+/// the daemon lists with its lock state only (`engaged` marks it).
+fn app_lock_redacted(row: &Value) -> bool {
+    row.get("engaged").is_some() && field(row, "display_name").is_none()
 }
 
 #[cfg(test)]

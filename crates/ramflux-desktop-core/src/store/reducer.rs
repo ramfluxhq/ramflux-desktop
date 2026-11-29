@@ -110,6 +110,13 @@ impl Store {
             DomainEvent::AppLockCodeRefused { account_id, refusal } => {
                 self.app_lock_refusals.insert(account_id.clone(), *refusal);
                 changes.app_lock_codes.insert(account_id.clone());
+                // The count read before this attempt is one too high: it is
+                // left unsaid until the lock is read again.
+                if let Some(lock) = self.app_locks.get_mut(account_id)
+                    && lock.code_attempts_left.take().is_some()
+                {
+                    changes.app_locks.insert(account_id.clone());
+                }
             }
             DomainEvent::NodeUpserted(node) => {
                 changes.nodes.insert(node.id.clone());

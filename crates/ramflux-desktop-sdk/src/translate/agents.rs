@@ -600,6 +600,7 @@ mod tests {
             reason_code: Some("stale_base".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(refusal_of(&error), AgentRefusal::StaleBase);
         assert_eq!(refusal_key(&refusal_of(&error)), "backend.agent.stale_base");
@@ -615,6 +616,7 @@ mod tests {
             reason_code: Some("prx_unconfigured".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(
             failure_key(methods::AGENT_CREATE, &error),
@@ -679,6 +681,7 @@ mod tests {
             reason_code: Some("prx_rejected".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(
             failure_key(methods::AGENT_CREATE, &prx),
@@ -707,6 +710,7 @@ mod tests {
             reason_code: Some("journal_cursor_invalid".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert!(is_stale_cursor(methods::AGENT_WATCH, &invalid));
         assert!(!is_stale_cursor(methods::AGENT_JOB_LIST, &invalid));

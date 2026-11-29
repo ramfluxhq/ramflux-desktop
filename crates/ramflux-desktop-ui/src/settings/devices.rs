@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! Settings · Devices: the account's devices (this device, last seen,
-//! revoked), revocation through the confirm strip, and own-device sync export
-//! and import.
+//! Settings · Devices: the account's devices (their private names, platform,
+//! last active day, revoked), renaming, revocation through the confirm strip,
+//! and own-device sync export and import.
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::prelude::*;
@@ -42,8 +43,6 @@ pub(crate) fn page(
     // Listed per account: one account's answer never ends another's loading.
     let listed = errors.devices_listed(rendered.as_ref()) && store.is_listed(Listing::Devices);
     let offline = store.source_status() == SourceStatus::Disconnected;
-    // Relative times ("5 minutes ago") are read against the session clock.
-    let now = context.store.read(cx).session().map(crate::app::AccountSession::now);
     // Only a directory failure newer than the last success, switch or
     // reconnect for this account explains an empty list.
     let failure = errors
@@ -55,6 +54,7 @@ pub(crate) fn page(
         )
         .map(|failure| i18n::backend_text(&failure.message));
     let revoke_reason = crate::gate::reason(store, ramflux_desktop_core::methods::DEVICE_REVOKE);
+    let rename_reason = crate::gate::reason(store, ramflux_desktop_core::methods::DEVICE_RENAME);
     let sink = context.sink(SettingsSection::Devices);
     let list_sink = sink.clone();
     let export_reason = crate::gate::reason(
@@ -66,6 +66,13 @@ pub(crate) fn page(
         let open_details = window.use_keyed_state("settings-devices-details", cx, |_, _| {
             std::collections::BTreeSet::<String>::new()
         });
+        // The device being renamed and its name field (view-local).
+        let renaming =
+            window.use_keyed_state("settings-devices-renaming", cx, |_, _| None::<Renaming>);
+        let rename_input =
+            window.use_keyed_state("settings-devices-rename-input", cx, |window, cx| {
+                InputState::new(window, cx).placeholder(tr("settings.devices.rename_placeholder"))
+            });
         if devices.is_empty() {
             let (title, description, kind) = if let Some(reason) = failure.as_ref() {
                 (tr("settings_ui.devices_error"), reason.clone(), catalog::StateKind::Error)
@@ -95,23 +102,7 @@ pub(crate) fn page(
             .test_support()
             .min_w_0()
             .children(devices.iter().map(|device| {
-                let detail = if device.revoked {
-                    tr("settings.devices.revoked")
-                } else if device.this_device {
-                    // The title and the chip already say it.
-                    SharedString::default()
-                } else {
-                    device.last_seen.map_or_else(
-                        || tr("settings.devices.never"),
-                        |at| {
-                            let time = now.map_or_else(
-                                || i18n::date_time(at),
-                                |now| i18n::relative(at, now).to_string(),
-                            );
-                            tr_args("settings.devices.last_seen", &[("time", &time)])
-                        },
-                    )
-                };
+                let detail = device_detail(device);
                 let revoke = (!device.revoked && !device.this_device).then(|| {
                     let sink = list_sink.clone();
                     let device_id = device.id.clone();
@@ -135,9 +126,39 @@ pub(crate) fn page(
                 } else {
                     None
                 };
-                let action = h_flex().gap(space(2.)).children(chip).children(
-                    revoke.map(|button| crate::gate::gated(button, revoke_reason.clone(), cx)),
-                );
+                let editing = renaming
+                    .read(cx)
+                    .as_ref()
+                    .is_some_and(|open| open.device == device.id.as_str());
+                let rename = (!device.revoked && !editing).then(|| {
+                    let renaming = renaming.clone();
+                    let input = rename_input.clone();
+                    let key = device.id.to_string();
+                    let label = plain_label(&device.label);
+                    Button::new(domain_id("device-rename", &device.id))
+                        .design_secondary(cx)
+                        .design_label(tr("settings.devices.rename"))
+                        .on_click(move |_, window, cx| {
+                            input.update(cx, |input, cx| {
+                                input.set_value(label.clone(), window, cx);
+                                input.focus(window, cx);
+                            });
+                            renaming.update(cx, |open, cx| {
+                                *open = Some(Renaming { device: key.clone(), problem: None });
+                                cx.notify();
+                            });
+                            window.refresh();
+                        })
+                });
+                let action = h_flex()
+                    .gap(space(2.))
+                    .children(chip)
+                    .children(
+                        rename.map(|button| crate::gate::gated(button, rename_reason.clone(), cx)),
+                    )
+                    .children(
+                        revoke.map(|button| crate::gate::gated(button, revoke_reason.clone(), cx)),
+                    );
                 // This SDK version provides no authenticated platform/origin
                 // facts. Never infer native custody from a label or local flag.
                 let trust = ramflux_desktop_core::projection::devices::trust(device, None);
@@ -146,17 +167,17 @@ pub(crate) fn page(
                     .test_support()
                     .min_w_0()
                     .child(super::design::row(
-                        // A person's name for the device; its id is only in the
+                        // The name the account gave the device, else a
+                        // person's word for it; its id is only in the
                         // disclosure below.
-                        tr(if device.this_device {
-                            "settings.devices.this_device"
-                        } else {
-                            "settings.devices.other_device"
-                        }),
+                        device_title(device),
                         detail,
                         Some(action.into_any_element()),
                         cx,
                     ))
+                    .when(editing, |row| {
+                        row.child(rename_form(&device.id, &rename_input, &renaming, &list_sink, cx))
+                    })
                     .child({
                         let key = device.id.to_string();
                         let open = open_details.read(cx).contains(&key);
@@ -204,7 +225,8 @@ pub(crate) fn page(
                     .when(
                         trust == ramflux_desktop_core::projection::devices::DeviceTrust::Unverified
                             && !device.revoked
-                            && !device.this_device,
+                            && !device.this_device
+                            && device.platform.is_none(),
                         |row| {
                             // The daemon lists no platform or origin facts yet:
                             // another device says so in one neutral line.
@@ -295,4 +317,161 @@ pub(crate) fn page(
     });
     SettingPage::new(tr("settings.section.devices"))
         .group(SettingGroup::new().item(linked).item(sync))
+}
+
+/// A device's title: the name the account gave it, else "This device" or
+/// "Other device".
+fn device_title(device: &Device) -> SharedString {
+    let label = plain_label(&device.label);
+    if label.is_empty() {
+        tr(if device.this_device {
+            "settings.devices.this_device"
+        } else {
+            "settings.devices.other_device"
+        })
+    } else {
+        // A name another device of the account set: it never reorders the
+        // text around it.
+        SharedString::from(crate::i18n::bidi::isolate(&label))
+    }
+}
+
+/// A device name as it is shown and edited: without directional controls
+/// and without line or paragraph separators (a name is one line).
+fn plain_label(label: &str) -> String {
+    crate::i18n::bidi::strip_controls(label)
+        .chars()
+        .filter(|c| !matches!(c, '\u{2028}' | '\u{2029}'))
+        .collect()
+}
+
+/// The platform's name for a platform the device declared (`None` for one
+/// this client does not know).
+fn platform_name(platform: &str) -> Option<SharedString> {
+    let key = match platform {
+        "ios" => "settings.devices.platform.ios",
+        "android" => "settings.devices.platform.android",
+        "macos" => "settings.devices.platform.macos",
+        "linux" => "settings.devices.platform.linux",
+        "windows" => "settings.devices.platform.windows",
+        "cli" => "settings.devices.platform.cli",
+        _ => return None,
+    };
+    Some(tr(key))
+}
+
+/// The line under a device's title: revoked; else its platform and, for
+/// another device, the day it was last active ("Never seen" before any).
+/// This device says nothing more than its platform: the chip says the rest.
+fn device_detail(device: &Device) -> SharedString {
+    if device.revoked {
+        return tr("settings.devices.revoked");
+    }
+    let platform = device.platform.as_deref().and_then(platform_name);
+    let activity = (!device.this_device).then(|| {
+        device.last_seen.map_or_else(
+            || tr("settings.devices.never"),
+            |day| tr_args("settings.devices.last_active", &[("date", &i18n::format::date(day))]),
+        )
+    });
+    match (platform, activity) {
+        (Some(platform), Some(activity)) => {
+            tr_args("settings.devices.detail", &[("platform", &platform), ("activity", &activity)])
+        }
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => SharedString::default(),
+    }
+}
+
+/// The device whose name field is open, and why its last Save was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Renaming {
+    device: String,
+    problem: Option<&'static str>,
+}
+
+/// Why a typed device name cannot be saved: the key of its sentence.
+fn label_problem(label: &str) -> Option<&'static str> {
+    if label.is_empty() {
+        Some("settings.devices.rename_empty")
+    } else if label.len() > ramflux_desktop_core::policy::DEVICE_LABEL_MAX_BYTES {
+        Some("settings.devices.rename_too_long")
+    } else {
+        None
+    }
+}
+
+/// The name field under a device being renamed, with Cancel and Save. Save
+/// sends a name of one to 64 bytes (the daemon normalises it); otherwise it
+/// says why under the field and keeps the field open.
+fn rename_form(
+    device_id: &ramflux_desktop_core::DeviceId,
+    input: &gpui_kit::Entity<InputState>,
+    renaming: &gpui_kit::Entity<Option<Renaming>>,
+    sink: &crate::bubble::EventSink,
+    cx: &App,
+) -> gpui_kit::AnyElement {
+    let problem = renaming.read(cx).as_ref().and_then(|open| open.problem);
+    let cancel = {
+        let renaming = renaming.clone();
+        Button::new("device-rename-cancel")
+            .design_secondary(cx)
+            .design_label(tr("settings.devices.rename_cancel"))
+            .on_click(move |_, window, cx| {
+                renaming.update(cx, |open, cx| {
+                    *open = None;
+                    cx.notify();
+                });
+                window.refresh();
+            })
+    };
+    let save = {
+        let renaming = renaming.clone();
+        let input = input.clone();
+        let sink = sink.clone();
+        let device_id = device_id.clone();
+        crate::style::primary_button("device-rename-save", cx)
+            .label(tr("settings.devices.rename_save"))
+            .on_click(move |_, window, cx| {
+                let label = input.read(cx).value().trim().to_owned();
+                let problem = label_problem(&label);
+                if problem.is_none() {
+                    sink.emit(
+                        UiEventKind::RenameDevicePressed { device_id: device_id.clone(), label },
+                        window,
+                        cx,
+                    );
+                }
+                renaming.update(cx, |open, cx| {
+                    *open = problem.map(|problem| Renaming {
+                        device: device_id.to_string(),
+                        problem: Some(problem),
+                    });
+                    cx.notify();
+                });
+                window.refresh();
+            })
+    };
+    v_flex()
+        .id(domain_id("device-rename-form", device_id))
+        .test_support()
+        .gap(space(2.))
+        .pb(space(3.))
+        .child(
+            Input::new(input)
+                .id("device-rename-input")
+                .aria_label(tr("settings.devices.rename_label")),
+        )
+        .children(problem.map(|key| {
+            div()
+                .id("device-rename-problem")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .text_size(gpui_kit::rems(palette(cx).size_secondary / 15.0))
+                .text_color(palette(cx).danger)
+                .child(tr(key))
+        }))
+        // The buttons sit at the row's end in either direction.
+        .child(h_flex().gap(space(2.)).child(div().flex_1()).child(cancel).child(save))
+        .into_any_element()
 }

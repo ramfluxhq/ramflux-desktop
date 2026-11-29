@@ -71,6 +71,7 @@ pub async fn run(
         reason_code: None,
         details: None,
         cause: None,
+        code_attempts: None,
     })
 }
 
@@ -192,6 +193,7 @@ fn path_changed() -> BusError {
         reason_code: Some("prx_path_changed".to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
@@ -207,6 +209,7 @@ fn resolve_error(error: ResolveError) -> BusError {
         reason_code: Some(code.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
@@ -253,6 +256,7 @@ fn bus_error(error: SdkError) -> BusError {
         reason_code: Some(code),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
@@ -292,10 +296,32 @@ mod tests {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("mode");
         }
 
+        /// A private folder for one test, under a base whose folders are all
+        /// trusted by the rule under test, so only what the test sets decides.
+        /// The shared temporary folder is that base where it is per user (macOS);
+        /// where it is open to everyone (`/tmp` on Linux, mode 1777) the rule
+        /// rightly refuses everything below it, and the folder of the test
+        /// program is used instead.
         fn scratch(tag: &str) -> PathBuf {
-            let dir = std::env::temp_dir().join(format!("rfd-prx-{tag}-{}", std::process::id()));
+            let trusted = trusted_owners();
+            let mut bases = vec![std::env::temp_dir()];
+            if let Some(deps) =
+                std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf))
+            {
+                bases.push(deps);
+            }
+            let base = bases
+                .iter()
+                .filter_map(|base| std::fs::canonicalize(base).ok())
+                .find(|base| base.ancestors().all(|dir| trusted_dir(dir, &trusted)))
+                .unwrap_or_else(|| {
+                    panic!("no fixture base with trusted folders among {bases:?}; point TMPDIR at a private folder")
+                });
+            let dir = base.join(format!("rfd-prx-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("scratch");
+            // Whatever the umask, the scratch folder itself is private.
+            dir_mode(&dir, 0o700);
             dir
         }
 

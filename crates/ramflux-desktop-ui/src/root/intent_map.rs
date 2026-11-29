@@ -310,6 +310,9 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::RevokeDevicePressed { device_id } => {
             IntentKind::RevokeDevice { device_id: device_id.clone() }
         }
+        UiEventKind::RenameDevicePressed { device_id, label } => {
+            IntentKind::RenameDevice { device_id: device_id.clone(), label: label.clone() }
+        }
         UiEventKind::DeviceSyncRequested { direction, path } => {
             IntentKind::SyncDevices { direction: *direction, path: path.clone() }
         }

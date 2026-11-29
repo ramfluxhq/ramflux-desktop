@@ -171,8 +171,11 @@ impl Desk {
     }
 
     /// Scrolls the nearest visible container of `id` until `id` is drawn
-    /// inside the window, as a person scrolls to a button below the fold
-    /// (a real node's card is taller than the window).
+    /// whole inside the window, as a person scrolls to a button below the
+    /// fold (a real node's card is taller than the window). A control with
+    /// only its top edge in the window counts as visible to the test window,
+    /// but the click goes to its centre, below the window's edge (on Linux
+    /// the window's own title bar and border push the page down that far).
     fn scroll_into_view(
         &self,
         host: &mut impl Host,
@@ -191,10 +194,15 @@ impl Desk {
                     }
                     None => window.try_find(id.clone()),
                 };
-                let target = target.filter(|t| !t.visible())?;
+                let viewport = window.viewport_size();
+                let target =
+                    target.filter(|t| !t.visible() || !drawn_whole(t.bounds(), viewport))?;
+                // The scroll goes to the container's centre: it must be in the window.
                 let container = target.path().iter().rev().skip(1).find(|ancestor| {
                     matches!(ancestor, gpui_kit::ElementId::Name(_))
-                        && window.try_find((*ancestor).clone()).is_some_and(|a| a.visible())
+                        && window.try_find((*ancestor).clone()).is_some_and(|a| {
+                            a.visible() && drawn_whole(centre(a.bounds()), viewport)
+                        })
                 })?;
                 let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                     gpui_kit::px(0.),
@@ -453,4 +461,21 @@ impl Desk {
         host.advance(10);
         Ok(written)
     }
+}
+
+/// Whether `bounds` lie wholly inside a window of size `viewport`.
+fn drawn_whole(
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
+) -> bool {
+    let zero = gpui_kit::px(0.);
+    bounds.origin.x >= zero
+        && bounds.origin.y >= zero
+        && bounds.origin.x + bounds.size.width <= viewport.width
+        && bounds.origin.y + bounds.size.height <= viewport.height
+}
+
+/// The centre of `bounds`, as an empty rectangle (where a scroll or click lands).
+fn centre(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    gpui_kit::Bounds { origin: bounds.center(), size: gpui_kit::Size::default() }
 }

@@ -383,3 +383,160 @@ async fn an_account_not_open_answer_refreshes_the_daemon() {
         .await;
     assert!(matches!(notices.try_recv(), Ok(crate::bridge::DaemonNotice::Refresh)));
 }
+
+/// Runs the bridge until it delivered an event `done` accepts; returns every
+/// event delivered by then.
+async fn events_until(
+    task: &mut Task,
+    inbox: &mut Inbox,
+    delivered: &std_mpsc::Receiver<Delivery>,
+    done: impl Fn(&DomainEvent) -> bool,
+) -> Vec<DomainEvent> {
+    let events = std::cell::RefCell::new(Vec::new());
+    pump(task, inbox, |_| {
+        events.borrow_mut().extend(delivered.try_iter().map(|d| d.event));
+        events.borrow().iter().any(&done)
+    })
+    .await;
+    events.into_inner()
+}
+
+/// A wrong account code shows the attempts left its refusal carried (core
+/// puts the counters in the error frame's body), at once: the count read
+/// before the attempt is never shown after it, and nothing waits for a lock
+/// read.
+#[tokio::test]
+async fn a_wrong_code_shows_the_attempts_left_its_refusal_carried() {
+    let path = socket_path("app-lock-wrong-count");
+    let fake = FakeBus::start(&path, |method, _, _| match method {
+        "account.app_lock.state" => Reply::Ok(json!({
+            "enabled": true, "state": "locked", "reason": "timeout", "generation": 3,
+            "code_attempts_before_exhausted": 9,
+        })),
+        "account.unlock" => Reply::ErrorWithBody(
+            json!({"code": "wrong_passphrase", "message": "the account code is wrong",
+                   "reason_code": "wrong_passphrase", "retry_after_ms": null}),
+            json!({"reason_code": "wrong_passphrase", "code_attempts_before_wait": 3,
+                   "code_attempts_before_exhausted": 8}),
+        ),
+        _ => Reply::Ok(json!({})),
+    });
+    let (mut task, mut inbox, delivered) = task(&path, Scope::Daemon);
+    let account = AccountId::new("acct-main");
+    task.spawn_fetches(vec![Fetch::AppLock(account.clone())]);
+    let read = events_until(&mut task, &mut inbox, &delivered, |e| {
+        matches!(e, DomainEvent::AppLockChanged { .. })
+    })
+    .await;
+    assert!(read.iter().any(|e| matches!(
+        e,
+        DomainEvent::AppLockChanged { lock, .. } if lock.code_attempts_left == Some(9)
+    )));
+    let reads = lock_reads(&fake);
+    task.effect(Effect::SecretCall {
+        method: methods::ACCOUNT_UNLOCK.to_owned(),
+        body: json!({"account_id": "acct-main"}),
+        secrets: vec![ramflux_desktop_core::SecretInput::new("wrong code")],
+    });
+    let events = events_until(&mut task, &mut inbox, &delivered, |e| {
+        matches!(e, DomainEvent::AppLockChanged { .. })
+    })
+    .await;
+    let refused = events.iter().position(|e| {
+        matches!(
+            e,
+            DomainEvent::AppLockCodeRefused {
+                refusal: ramflux_desktop_core::AppLockCodeRefusal::Wrong,
+                ..
+            }
+        )
+    });
+    let counted = events.iter().position(|e| {
+        matches!(
+            e,
+            DomainEvent::AppLockChanged { account_id, lock }
+                if *account_id == account && lock.code_attempts_left == Some(8)
+                    && lock.state == AppLockState::Locked
+        )
+    });
+    assert!(refused.is_some() && counted > refused, "the count follows the refusal: {events:?}");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            DomainEvent::AppLockChanged { lock, .. } if lock.code_attempts_left == Some(9)
+        )),
+        "the count read before the attempt is not shown again"
+    );
+    assert_eq!(lock_reads(&fake), reads, "shown before any lock read answered");
+}
+
+fn refused(code: &str) -> Result<serde_json::Value, BusError> {
+    Err(BusError::Daemon {
+        retry_after_ms: None,
+        code: code.to_owned(),
+        message: "account app lock is closed".to_owned(),
+        reason_code: Some(code.to_owned()),
+        details: None,
+        cause: None,
+        code_attempts: None,
+    })
+}
+
+/// A restore names no account; the daemon refuses it while another account
+/// on this device is locked. In an open account's window that is a failure
+/// shown under the restore form, and the open account is not marked locked.
+#[tokio::test]
+async fn a_restore_refused_for_another_locked_account_fails_and_leaves_this_one_open() {
+    let path = socket_path("app-lock-restore");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    let (tx, _notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    for method in [methods::RESTORE_VERIFY, methods::RESTORE_INSTALL] {
+        task.on_effect_done(
+            method,
+            &json!({"path": "/b/good", "job_id": "job-1"}),
+            None,
+            refused("app_locked"),
+            Vec::new(),
+        );
+        let events: Vec<_> = delivered.try_iter().map(|d| d.event).collect();
+        assert!(
+            !events.iter().any(|e| matches!(e, DomainEvent::AppLockChanged { .. })),
+            "{method}: the open account is not marked locked: {events:?}"
+        );
+        let failure = events.iter().find_map(|e| match e {
+            DomainEvent::EffectFailed(failure) => Some(failure),
+            _ => None,
+        });
+        let failure = failure.unwrap_or_else(|| panic!("{method}: a failure is raised"));
+        assert_eq!(failure.method, method);
+        assert_eq!(failure.message, "backend.backup.other_account_locked");
+    }
+}
+
+/// A refusal of a request that named its account still locks that account,
+/// in an account's window as in the daemon session.
+#[tokio::test]
+async fn an_app_locked_refusal_of_a_named_request_still_locks_its_account() {
+    let path = socket_path("app-lock-named");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let account = AccountId::new("acct-main");
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(account.clone()));
+    let (tx, _notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    task.on_effect_done(
+        methods::MESSAGE_EDIT,
+        &json!({}),
+        Some(&account),
+        refused("app_locked"),
+        Vec::new(),
+    );
+    let events: Vec<_> = delivered.try_iter().map(|d| d.event).collect();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DomainEvent::AppLockChanged { account_id, lock }
+            if *account_id == account && lock.state == AppLockState::Locked
+    )));
+    assert!(!events.iter().any(|e| matches!(e, DomainEvent::EffectFailed(_))), "{events:?}");
+}
