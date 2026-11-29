@@ -160,7 +160,7 @@ impl Render for ConfirmStrip {
         let confirmable = request.is_confirmable();
         let focused = self.focus_handle.is_focused(window);
         let cancel_focused = self.cancel_focus.is_focused(window);
-        let cancel_label = tr("common.cancel");
+        let cancel_label = request.dismiss_label();
         h_flex()
             .id("confirm-strip")
             .role(Role::Alert)

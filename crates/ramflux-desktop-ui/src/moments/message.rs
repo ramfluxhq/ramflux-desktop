@@ -339,7 +339,10 @@ fn media_section(
             continue;
         }
         col = col.child(match refs.objects.get(&media.object_id) {
-            Some(object) => media_file(index, media, object, outbound, sink, cx).into_any_element(),
+            Some(object) => {
+                media_file(index, media, object, (outbound, refs.download_pause), sink, cx)
+                    .into_any_element()
+            }
             None => media_row(index, media, cx).into_any_element(),
         });
     }
@@ -352,7 +355,7 @@ fn share_text(fraction: ramflux_desktop_core::Fraction) -> SharedString {
 }
 
 /// The state line of a file: what its transfer is doing, in the user's
-/// words (rule table S1-S6, D1-D10).
+/// words (the media transfer states the clients share).
 fn state_text(object: &Object, outbound: bool) -> SharedString {
     let fraction = object.fraction();
     match &object.transfer {
@@ -657,7 +660,7 @@ fn album_grid(
                     .test_support(),
             )
             .child(if queued.is_empty() {
-                transfer_actions("album", object, outbound, sink, cx)
+                transfer_actions("album", object, (outbound, refs.download_pause), sink, cx)
             } else {
                 download_all(&queued, sink, cx)
             })
@@ -707,7 +710,7 @@ fn download_all(objects: &[ObjectId], sink: &EventSink, cx: &App) -> gpui_kit::D
 fn transfer_actions(
     scope: &str,
     object: &Object,
-    outbound: bool,
+    (outbound, download_pause): (bool, bool),
     sink: &EventSink,
     cx: &App,
 ) -> gpui_kit::Div {
@@ -744,7 +747,11 @@ fn transfer_actions(
             );
         }
         TransferState::Transferring { .. } | TransferState::Preparing { .. } => {
-            if outbound && matches!(object.transfer, TransferState::Transferring { .. }) {
+            // A send pauses while it uploads; a download once the local
+            // service has the download form of the pause.
+            if (outbound || download_pause)
+                && matches!(object.transfer, TransferState::Transferring { .. })
+            {
                 actions = actions.child(
                     Button::new(id("pause"))
                         .xsmall()
@@ -807,6 +814,45 @@ fn transfer_actions(
                     .on_click(emit(ObjectAction::Retry)),
             );
         }
+        // A delete for everyone that did not finish: Retry, or remove it
+        // from this device (confirmed first).
+        TransferState::NotDeleted { .. } => {
+            actions = actions
+                .child(
+                    Button::new(id("retry"))
+                        .xsmall()
+                        .design_secondary(cx)
+                        .icon(IconName::RotateCw)
+                        .design_label(tr("moment.object.retry"))
+                        .on_click(emit(ObjectAction::Retry)),
+                )
+                .child(
+                    Button::new(id("remove"))
+                        .xsmall()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.remove_local"))
+                        .on_click(emit(ObjectAction::Remove)),
+                );
+        }
+        // A send the client stopped itself: Delete for everyone (confirmed
+        // first) or remove it from this device; no Retry.
+        TransferState::SendStopped => {
+            actions = actions
+                .child(
+                    Button::new(id("delete"))
+                        .xsmall()
+                        .design_secondary(cx)
+                        .design_label(tr("confirm.media.delete_accept"))
+                        .on_click(emit(ObjectAction::Cancel)),
+                )
+                .child(
+                    Button::new(id("remove"))
+                        .xsmall()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.remove_local"))
+                        .on_click(emit(ObjectAction::Remove)),
+                );
+        }
         TransferState::Complete if object.local_path.is_some() => {
             if object.is_video() && object.direction == Direction::Inbound {
                 actions = actions.child(
@@ -838,7 +884,7 @@ fn media_file(
     index: usize,
     row: &MediaView,
     object: &Object,
-    outbound: bool,
+    (outbound, download_pause): (bool, bool),
     sink: &EventSink,
     cx: &App,
 ) -> impl IntoElement {
@@ -953,7 +999,7 @@ fn media_file(
                     .child(tr_args("moment.object.saved_to", &[("path", &path)])),
             )
         })
-        .child(transfer_actions(&index.to_string(), object, outbound, sink, cx))
+        .child(transfer_actions(&index.to_string(), object, (outbound, download_pause), sink, cx))
         .test_support()
 }
 

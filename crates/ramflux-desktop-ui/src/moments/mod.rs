@@ -100,6 +100,9 @@ pub struct RowRefs {
     /// For a call record: the peer's verification went stale, so a call
     /// back asks for the acknowledgement first.
     pub call_stale: bool,
+    /// A download may be paused (the local service has the download form of
+    /// the pause).
+    pub download_pause: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -234,6 +237,9 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
     };
     let people: Vec<&ParticipantId> = match &moment.kind {
         MomentKind::Message(p) => {
+            refs.download_pause = store
+                .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
+                .is_none();
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
             }

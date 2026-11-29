@@ -82,6 +82,47 @@ impl TableDelegate for ObjectsDelegate {
 }
 
 fn actions(object: &Object, sink: &EventSink, border: gpui_kit::Hsla) -> AnyElement {
+    if matches!(object.transfer, TransferState::SendStopped) {
+        return h_flex()
+            .gap(space(1.))
+            .child(action_button(
+                object,
+                sink,
+                border,
+                ("delete", "confirm.media.delete_accept"),
+                ObjectAction::Cancel,
+            ))
+            .child(action_button(
+                object,
+                sink,
+                border,
+                ("remove", "moment.message.media.remove_local"),
+                ObjectAction::Remove,
+            ))
+            .into_any_element();
+    }
+    if matches!(object.transfer, TransferState::NotDeleted { .. }) {
+        // A delete for everyone that did not finish (also one an earlier run
+        // left, which has no conversation to be shown in): Retry, or remove
+        // it from this device.
+        return h_flex()
+            .gap(space(1.))
+            .child(action_button(
+                object,
+                sink,
+                border,
+                ("retry", "moment.object.retry"),
+                ObjectAction::Retry,
+            ))
+            .child(action_button(
+                object,
+                sink,
+                border,
+                ("remove", "moment.message.media.remove_local"),
+                ObjectAction::Remove,
+            ))
+            .into_any_element();
+    }
     let action = match (&object.transfer, object.direction) {
         (TransferState::Queued, Direction::Inbound) => {
             Some(("pull", "moment.object.pull", ObjectAction::Pull))
@@ -108,6 +149,16 @@ fn actions(object: &Object, sink: &EventSink, border: gpui_kit::Hsla) -> AnyElem
     let Some((key, label, action)) = action else {
         return div().into_any_element();
     };
+    action_button(object, sink, border, (key, label), action)
+}
+
+fn action_button(
+    object: &Object,
+    sink: &EventSink,
+    border: gpui_kit::Hsla,
+    (key, label): (&str, &str),
+    action: ObjectAction,
+) -> AnyElement {
     let sink = sink.clone();
     let object_id = object.id.clone();
     Button::new(domain_id(&format!("objects-{key}"), &object.id))

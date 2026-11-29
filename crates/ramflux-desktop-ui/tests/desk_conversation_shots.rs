@@ -320,6 +320,22 @@ mod media {
                 }],
                 "",
             ),
+            // Delete for everyone of an unfinished send: at work, undecided,
+            // and refused with the id known.
+            ("o3_deleting", "p-me", vec![file_item(TransferState::Deleting, Outbound)], ""),
+            (
+                "o4_undecided",
+                "p-me",
+                vec![file_item(TransferState::NotDeleted { undecided: true }, Outbound)],
+                "",
+            ),
+            (
+                "o5_not_deleted",
+                "p-me",
+                vec![file_item(TransferState::NotDeleted { undecided: false }, Outbound)],
+                "",
+            ),
+            ("o6_stopped", "p-me", vec![file_item(TransferState::SendStopped, Outbound)], ""),
         ]
     }
 
@@ -335,7 +351,17 @@ mod media {
             // The receipt an own message has in that state.
             let receipt = match items.first().map(|item| &item.transfer) {
                 Some(TransferState::Failed { .. }) => Receipt::Failed { retryable: false },
-                Some(transfer) if transfer.is_under_way() => Receipt::Sending,
+                Some(transfer)
+                    if transfer.is_under_way()
+                        || matches!(
+                            transfer,
+                            TransferState::Deleting
+                                | TransferState::NotDeleted { .. }
+                                | TransferState::SendStopped
+                        ) =>
+                {
+                    Receipt::Sending
+                }
                 _ => Receipt::Delivered,
             };
             let mut media = Vec::new();
@@ -440,8 +466,8 @@ mod media {
                 })
                 .map_err(|e| e.to_string())?;
                 cx.run_until_parked();
-                let mut capture = |cx: &mut HeadlessAppContext,
-                                   name: &str|
+                let capture = |cx: &mut HeadlessAppContext,
+                               name: &str|
                  -> Result<(), Box<dyn Error>> {
                     cx.run_until_parked();
                     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
@@ -472,6 +498,31 @@ mod media {
                 })
                 .map_err(|e| e.to_string())?;
                 capture(&mut cx, "open_confirm")?;
+                // "Delete for everyone?" on a send that is uploading, the
+                // focus on "Keep sending".
+                cx.update_window(handle, |_, window, cx| {
+                    window.press("escape", cx);
+                    let field = workspace.read(cx).conversation().clone();
+                    field.update(cx, |field, cx| {
+                        field.focus_moment(&MomentId::new("media-s2_sending_60"), cx)
+                    });
+                    window.render_frame(cx);
+                    window.within("moment-media-s2_sending_60").click("message-media-cancel-0", cx);
+                })
+                .map_err(|e| e.to_string())?;
+                capture(&mut cx, "cancel_send_confirm")?;
+                // "Remove from this device?" on the undecided row.
+                cx.update_window(handle, |_, window, cx| {
+                    window.press("escape", cx);
+                    let field = workspace.read(cx).conversation().clone();
+                    field.update(cx, |field, cx| {
+                        field.focus_moment(&MomentId::new("media-o4_undecided"), cx)
+                    });
+                    window.render_frame(cx);
+                    window.within("moment-media-o4_undecided").click("message-media-remove-0", cx);
+                })
+                .map_err(|e| e.to_string())?;
+                capture(&mut cx, "remove_local_confirm")?;
                 // The album send preview: five pictures staged in the composer.
                 let paths: Vec<String> = (0..5_u8)
                     .map(|n| {
