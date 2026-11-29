@@ -1523,6 +1523,62 @@ async fn a_second_scope_on_the_same_account_keeps_its_media_shut() {
 }
 
 #[tokio::test]
+async fn a_removal_without_the_media_lock_is_refused_and_touches_nothing() {
+    // The account is not open in this process; another process holds the
+    // lock on its media folder and is writing into it.
+    let w = World::closed("l11");
+    let folder = w.media();
+    let entry = folder.join("outbox").join("op");
+    std::fs::create_dir_all(&entry).expect("entry");
+    std::fs::write(entry.join("entry.json"), b"{}").expect("entry file");
+    std::fs::write(entry.join("clean.bin"), b"cleaned copy").expect("clean file");
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join(".media.lock"))
+        .expect("lock file");
+    other.try_lock().expect("the other process holds the lock");
+    // This process's daemon scope removes the account.
+    let (mut daemon, mut daemon_inbox, daemon_rx) = account_task(&w.path, &w.dir, Scope::Daemon);
+    daemon.effect(ramflux_desktop_core::Effect::Call {
+        method: ramflux_desktop_core::methods::ACCOUNT_REMOVE_LOCAL.to_owned(),
+        body: json!({ "account_id": "a" }),
+    });
+    for _ in 0..20 {
+        if let Ok(Some(Internal::Media(note))) =
+            tokio::time::timeout(Duration::from_millis(10), daemon_inbox.internal.recv()).await
+        {
+            daemon.on_media(note);
+        }
+    }
+    let methods = w.methods();
+    assert!(!methods.iter().any(|m| m.starts_with("attachment.")), "no media call: {methods:?}");
+    assert!(!methods.iter().any(|m| m == "account.remove_local"), "the removal is not sent");
+    assert!(entry.join("entry.json").exists(), "the entry is untouched");
+    assert_eq!(std::fs::read(entry.join("clean.bin")).expect("clean file"), b"cleaned copy");
+    assert!(folder.join(".media.lock").exists(), "the lock file is untouched");
+    let refusals: Vec<(String, String)> = daemon_rx
+        .try_iter()
+        .filter_map(|d| match d.event {
+            DomainEvent::EffectFailed(failure) => Some((failure.method, failure.message)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refusals,
+        vec![(
+            ramflux_desktop_core::methods::ACCOUNT_REMOVE_LOCAL.to_owned(),
+            key::MEDIA_OPEN_ELSEWHERE.to_owned()
+        )],
+        "refused with the open-elsewhere reason"
+    );
+    drop(other);
+    w.end();
+}
+
+#[tokio::test]
 async fn scope_end_aborts_media_tasks() {
     let mut w = World::new("l09");
     w.parked_send(w.job(1, None)).await;

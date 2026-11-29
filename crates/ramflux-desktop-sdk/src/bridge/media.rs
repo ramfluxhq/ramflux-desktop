@@ -316,6 +316,9 @@ pub(super) struct MediaJobs {
     pub(super) timing: Timing,
     /// Removals waiting for their media to be erased first.
     removals: BTreeMap<String, (String, Value, crate::plan::Plan)>,
+    /// The media locks taken for removals (by account), held until the
+    /// removal ends.
+    removal_locks: BTreeMap<String, media_gate::MediaLock>,
     /// One turn per send operation: the commit point, a delete for
     /// everyone, the decision on a stop, the settling of an entry an
     /// earlier run left and a removal from this device each run in turn,
@@ -1840,6 +1843,9 @@ impl Task {
     /// planned as `plan`): its media is erased first. Its downloads and the
     /// prepares its outbox holds are cancelled, the folder is marked so
     /// nothing writes into it, and it is deleted; then the removal goes.
+    /// Only a process that holds (or can take) the folder's media lock acts
+    /// on it: when another process holds it, the removal is refused before
+    /// any call or deletion.
     pub(super) fn remove_after_erasing(
         &mut self,
         account: &str,
@@ -1851,6 +1857,25 @@ impl Task {
             self.spawn_removal(method, body, plan);
             return;
         };
+        if !media_gate::held_here(&folder) {
+            match media_gate::take_lock(&folder) {
+                Ok(Some(lock)) => {
+                    self.media_jobs.removal_locks.insert(account.to_owned(), lock);
+                }
+                Ok(None) => {
+                    self.emit(vec![removal_refused(&method, key::MEDIA_OPEN_ELSEWHERE)]);
+                    return;
+                }
+                Err(error) => {
+                    crate::local::app_log::warn(&format!(
+                        "the media folder could not be locked for a removal: {:?}",
+                        error.kind()
+                    ));
+                    self.emit(vec![removal_refused(&method, key::MEDIA_OPEN_ELSEWHERE)]);
+                    return;
+                }
+            }
+        }
         media_gate::begin_erasure(&folder);
         let key = format!("{account}:{}", self.media_jobs.removals.len());
         self.media_jobs.removals.insert(key.clone(), (method, body, plan));
@@ -1878,6 +1903,8 @@ impl Task {
         } else {
             media_gate::end_erasure(&folder);
         }
+        // A lock taken for the removal is released with it.
+        self.media_jobs.removal_locks.remove(account);
     }
 
     /// How many sends wait for the daemon (a test probe).
@@ -1898,6 +1925,15 @@ fn media_notice(reason: &str) -> DomainEvent {
     DomainEvent::EffectFailed(ramflux_desktop_core::EffectFailure {
         method: ramflux_desktop_core::methods::ATTACH_OBJECT.to_owned(),
         code: ramflux_desktop_core::FailureCode::Daemon("media_restart".to_owned()),
+        message: reason.to_owned(),
+    })
+}
+
+/// A removal refused for its media folder (`reason`), before any call.
+fn removal_refused(method: &str, reason: &str) -> DomainEvent {
+    DomainEvent::EffectFailed(ramflux_desktop_core::EffectFailure {
+        method: method.to_owned(),
+        code: ramflux_desktop_core::FailureCode::Daemon("media_open_elsewhere".to_owned()),
         message: reason.to_owned(),
     })
 }

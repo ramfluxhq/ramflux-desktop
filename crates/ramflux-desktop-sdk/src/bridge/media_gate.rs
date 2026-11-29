@@ -190,6 +190,12 @@ pub(super) fn take_lock(folder: &Path) -> std::io::Result<Option<MediaLock>> {
     }
 }
 
+/// Whether this process holds the lock on `folder` (a scope's lock that is
+/// still alive).
+pub(super) fn held_here(folder: &Path) -> bool {
+    LOCKS.lock().get(folder).is_some_and(|file| file.strong_count() > 0)
+}
+
 /// The account of `folder` was removed: the lock this process holds on it
 /// is released.
 pub(super) fn release_lock(folder: &Path) {
