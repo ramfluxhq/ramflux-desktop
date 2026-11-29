@@ -63,6 +63,8 @@ ramflux-desktop-test = { workspace = true, features = ["fake-bus", "live-daemon"
 ramflux-protocol.workspace = true
 # The principal commitment of the demo ③ rehearsal's accounts (already in the graph).
 ramflux-sdk.workspace = true
+# Pictures for the media shots (already in the graph through GPUI).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Offscreen reference screenshots; run explicitly, not part of `cargo test`.
 [[test]]

@@ -7833,6 +7833,7 @@ dependencies = [
  "blake3",
  "chrono",
  "gpui-kit",
+ "image",
  "notify-rust",
  "parking_lot",
  "qrcodegen",
