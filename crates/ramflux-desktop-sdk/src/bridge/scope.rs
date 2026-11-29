@@ -1077,6 +1077,7 @@ impl Task {
 
     pub(super) fn locked(&mut self) {
         self.sends.clear();
+        self.suspend_media();
         self.cancel_reads();
         self.cancel_username_claim();
         self.gate_retry_at = None;

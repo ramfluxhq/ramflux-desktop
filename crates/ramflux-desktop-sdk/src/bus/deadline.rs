@@ -191,6 +191,26 @@ impl Default for Deadlines {
     }
 }
 
+/// The budget of a `conversation.send` that names prepared attachments:
+/// the daemon's own (an upload with the owner's pauses and resumes may
+/// outlast any ordinary budget; it ends by its completion, its cancel or
+/// the account's lifecycle).
+pub const ATTACHMENT_SEND_BUDGET: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a request is a send that names prepared attachments.
+pub fn carries_prepares(method: &str, body: &serde_json::Value) -> bool {
+    method == "conversation.send"
+        && body.get("prepares").and_then(serde_json::Value::as_array).is_some_and(|p| !p.is_empty())
+}
+
+impl Deadlines {
+    /// The budget of one request: its method's, or the attachment send
+    /// budget for a send that names prepared attachments.
+    pub fn request_budget(&self, method: &str, body: &serde_json::Value) -> Duration {
+        if carries_prepares(method, body) { ATTACHMENT_SEND_BUDGET } else { self.budget(method) }
+    }
+}
+
 /// The absolute Unix deadline, in milliseconds, `budget` from now.
 pub fn deadline_ms(budget: Duration) -> u64 {
     let now =
@@ -201,6 +221,16 @@ pub fn deadline_ms(budget: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_send_with_prepared_attachments_gets_the_daemons_budget() {
+        let deadlines = Deadlines::standard();
+        let album = serde_json::json!({ "prepares": [{ "prepare_id": "p" }] });
+        assert_eq!(deadlines.request_budget("conversation.send", &album), ATTACHMENT_SEND_BUDGET);
+        let text = serde_json::json!({ "text": "hi", "prepares": [] });
+        assert_eq!(deadlines.request_budget("conversation.send", &text), deadlines.local);
+        assert_eq!(deadlines.request_budget("message.read", &album), deadlines.read);
+    }
 
     #[test]
     fn methods_get_the_budget_of_what_they_do() {

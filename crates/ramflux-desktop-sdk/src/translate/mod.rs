@@ -185,6 +185,9 @@ pub struct Translator {
     media_files: BTreeMap<ObjectId, std::path::PathBuf>,
     /// Where this account's downloaded files are kept.
     media_folder: Option<std::path::PathBuf>,
+    /// The upload share each sending object last showed, by generation (a
+    /// share never goes back within one).
+    upload_marks: BTreeMap<ObjectId, (u64, ramflux_desktop_core::Fraction)>,
     /// The id this device gave a message it sent, by the id the daemon
     /// answered with (the read model lists the message under the daemon's
     /// id, the shown moment keeps this device's).
@@ -254,7 +257,8 @@ pub struct Translator {
     /// Whether a complete `group.list` was translated (the baseline of the
     /// group sync records).
     groups_listed: bool,
-    /// The local opt-in for inline media thumbnails.
+    /// The local switch that shows inline media thumbnails from anyone
+    /// (this account's own and contacts' are shown without it).
     inline_thumbnails: bool,
     /// Objects whose fetch was refused (revoked or unavailable).
     media_refused: v1::state::Bounded<ObjectId, ramflux_desktop_core::MediaState>,
@@ -304,6 +308,7 @@ impl Translator {
             media: BTreeMap::new(),
             media_files: BTreeMap::new(),
             media_folder: None,
+            upload_marks: BTreeMap::new(),
             local_ids: BTreeMap::new(),
             sending: BTreeSet::new(),
             message_targets: BTreeMap::new(),
@@ -666,6 +671,10 @@ impl Known for Translator {
 
     fn media_file(&self, object: &ObjectId) -> Option<&std::path::Path> {
         self.media_files.get(object).map(std::path::PathBuf::as_path)
+    }
+
+    fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
+        self.transfer_of(object)
     }
 
     fn message_target(&self, moment: &MomentId) -> Option<&crate::plan::message::MessageTarget> {

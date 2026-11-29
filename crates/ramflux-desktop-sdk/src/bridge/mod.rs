@@ -24,6 +24,7 @@ mod jobs;
 mod live;
 mod media;
 pub(crate) use media::file_safe;
+mod outbox;
 mod scope;
 #[cfg(feature = "test-support")]
 pub use scope::GateProbe;

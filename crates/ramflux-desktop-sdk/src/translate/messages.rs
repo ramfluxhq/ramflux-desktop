@@ -220,10 +220,13 @@ impl Translator {
         let daemon_id = text(row, "id").to_owned();
         let message = self.local_id(&daemon_id).to_owned();
         let own = row["is_own"].as_bool().unwrap_or(false);
-        let (media, objects) = if text(row, "state") == "content" {
-            self.row_media(&message, &daemon_id, own, row)
-        } else {
-            (Vec::new(), Vec::new())
+        let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
+        let thumbnails = self.thumbnails_from(&origin, own);
+        let (media, objects) = match text(row, "state") {
+            "content" => self.row_media(&message, &daemon_id, (own, thumbnails), row),
+            // Deleted: the private copies of its files are erased at once.
+            "tombstone" => (Vec::new(), self.purge_message_media(&message)),
+            _ => (Vec::new(), Vec::new()),
         };
         let message = message.as_str();
         let moment_id = message_moment_id(context, message);
@@ -239,7 +242,6 @@ impl Translator {
         let reply_to = reply_target(row).map(|target| ramflux_desktop_core::ReplyRef {
             message_id: message_moment_id(context, self.local_id(&target)),
         });
-        let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
         let kind = match text(row, "state") {
             "tombstone" => {
                 MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })

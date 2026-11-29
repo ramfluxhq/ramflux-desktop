@@ -509,6 +509,8 @@ const INVENTORY: &[(&str, bool)] = &[
     ("node.set_enabled", false),
     ("object.directory", true),
     ("object.get", true),
+    ("object.open", true),
+    ("object.transfer.pause", true),
     ("object.transfer.resume", true),
     ("surface.action", true),
     ("surface.get", true),
@@ -1697,7 +1699,11 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         // directory row, each an object-class request gated at the client.
         ("card_image.rs", 5, 0, 0),
         ("effects.rs", 9, 0, 0),
-        ("media.rs", 10, 0, 0),
+        // Attachments: enable, the prepare steps and the message send, the
+        // import steps, the cancels, and the transfer pause, resume and
+        // listing; each an object- or message-class request gated at the
+        // client.
+        ("media.rs", 14, 0, 0),
         ("mod.rs", 1, 0, 0),
         ("scope.rs", 3, 1, 2),
         ("sends.rs", 1, 0, 0),

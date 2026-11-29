@@ -243,6 +243,18 @@ impl Task {
                     }
                     self.card_calls.busy = true;
                 }
+                // The account's media (downloads, the outbox) is erased before
+                // the daemon closes and removes the account; whatever is
+                // written meanwhile goes after a removal succeeds.
+                if method == methods::ACCOUNT_REMOVE_LOCAL
+                    && let Some(folder) = body["account_id"]
+                        .as_str()
+                        .and_then(|id| super::media::media_folder(&self.config, id))
+                    && let Err(error) = std::fs::remove_dir_all(&folder)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    crate::local::app_log::warn("media folder of a removed account not erased");
+                }
                 self.spawn_operation(method, body, other);
             }
         }

@@ -330,3 +330,282 @@ async fn unresolved_group_members_are_terminal_even_with_networking_details() {
     assert_eq!(fake.seen().len(), 1, "Live does not retry the refused request");
     fake.shutdown();
 }
+
+/// A daemon for media sends: prepares accept their bytes (a prepare begun
+/// again under its operation is already sealed), the transfer controls
+/// answer, and `conversation.send` answers with `send` (counted).
+fn media_daemon(
+    name: &str,
+    send: impl Fn(usize) -> Reply + Send + Sync + 'static,
+) -> (FakeBus, std::path::PathBuf) {
+    let path = socket_path(name);
+    let begun = Arc::new(parking_lot::Mutex::new(std::collections::BTreeSet::new()));
+    let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = FakeBus::start(&path, move |method, _, body| match method {
+        "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
+        "attachment.prepare.begin" => {
+            let operation = body["operation_id"].as_str().unwrap_or_default().to_owned();
+            let index = operation.rsplit(':').next().unwrap_or("0").to_owned();
+            let again = !begun.lock().insert(operation);
+            Reply::Ok(json!({
+                "prepare_id": format!("prep-{index}"), "generation": 1,
+                "state": if again { "sealed" } else { "accepting" },
+                "accepted_through": 0, "max_chunk": 524_288,
+            }))
+        }
+        "attachment.prepare.chunk" | "attachment.prepare.finish" => {
+            Reply::Ok(json!({ "state": "accepting" }))
+        }
+        "attachment.transfer.pause" => Reply::Ok(json!({ "paused": true })),
+        "attachment.transfer.resume" => Reply::Ok(json!({ "paused": false })),
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [
+            { "prepare_id": "prep-0", "paused": false, "total_bytes": 1_000, "unique_bytes": 400 },
+        ] })),
+        "conversation.send" => send(sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst)),
+        _ => Reply::Ok(json!({})),
+    });
+    (fake, path)
+}
+
+/// An account task on `path` whose media folder is under `dir`.
+fn media_task(
+    path: std::path::PathBuf,
+    dir: &std::path::Path,
+) -> (Task, Inbox, mpsc::Receiver<super::super::Delivery>) {
+    let mut config = SdkConfig::new(path);
+    config.schema_support = crate::config::SchemaSupport::Legacy;
+    config.settings_path = Some(dir.join("settings.json"));
+    config.backup_api = false;
+    let (tx, rx) = mpsc::channel();
+    let (phrase, _) = mpsc::channel();
+    let (mut task, inbox) = build(
+        config,
+        Scope::Account(AccountId::new("a")),
+        tx,
+        Ceremonies { phrases: phrase.into(), audit: Arc::default() },
+    );
+    task.link = Link::Live;
+    task.open_gate_for_tests();
+    (task, inbox, rx)
+}
+
+fn media_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rf-media-send-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir
+}
+
+/// A send of a PNG (re-encoded, with facts and a thumbnail) and a file, as
+/// one album message under operation `op`.
+fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
+    use crate::plan::media::{SendItem, SendJob, object_id};
+    let picture = dir.join("photo.png");
+    std::fs::write(&picture, ramflux_desktop_test::v1_fixtures::REAL_PNG).expect("png");
+    let clip = dir.join("clip.gif");
+    std::fs::write(&clip, b"GIF89a not a real gif").expect("gif");
+    let item = |index: u64, source: std::path::PathBuf, mime: &str| SendItem {
+        object: object_id("desk-msg-album", index),
+        name: source.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned(),
+        size: std::fs::metadata(&source).map_or(0, |m| m.len()),
+        source,
+        mime: mime.to_owned(),
+        kind: ramflux_desktop_core::MediaKind::Image,
+    };
+    SendJob {
+        message: "desk-msg-album".to_owned(),
+        context: ramflux_desktop_core::ContextId::new("c"),
+        group: None,
+        items: vec![item(0, picture, "image/png"), item(1, clip, "image/gif")],
+        caption: "two".to_owned(),
+        as_media: true,
+        operation: "op".to_owned(),
+    }
+}
+
+/// Applies the media notes the running jobs send until `done` holds.
+async fn media_until(task: &mut Task, inbox: &mut Inbox, mut done: impl FnMut(&Task) -> bool) {
+    while !done(task) {
+        let note = match tokio::time::timeout(Duration::from_secs(10), inbox.internal.recv()).await
+        {
+            Ok(note) => note.expect("open"),
+            Err(_) => panic!(
+                "no media note in time: {:?} {:?}",
+                state_of(task, "desk-msg-album#0"),
+                state_of(task, "desk-msg-album#1")
+            ),
+        };
+        if let Internal::Media(note) = note {
+            task.on_media(note);
+        }
+    }
+}
+
+fn state_of(task: &Task, object: &str) -> Option<ramflux_desktop_core::TransferState> {
+    task.translator.transfer_of(&ramflux_desktop_core::ObjectId::new(object)).cloned()
+}
+
+#[tokio::test]
+async fn an_album_sends_once_with_facts_follows_transfer_events_and_pauses() {
+    use ramflux_desktop_core::{Fraction, TransferState};
+    let dir = media_dir("album");
+    let (fake, path) = media_daemon("media-album", |_| {
+        Reply::Ok(
+            json!({ "message_id": "m-album", "delivery_state": "submitted", "deliveries": [] }),
+        )
+    });
+    fake.hold_next_answer("conversation.send");
+    let (mut task, mut inbox, _rx) = media_task(path, &dir);
+    let job = album_job(&dir);
+    task.media(crate::plan::media::Job::Send(Box::new(job.clone())));
+    assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Preparing { .. })));
+    let size = job.items[0].size;
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#1"), Some(TransferState::Transferring { .. }))
+    })
+    .await;
+    let seen = fake.seen();
+    let begins: Vec<_> = seen.iter().filter(|s| s.method == "attachment.prepare.begin").collect();
+    assert_eq!(begins.len(), 2);
+    assert_eq!(begins[0].body["operation_id"], "op:0");
+    assert_eq!(begins[1].body["operation_id"], "op:1");
+    assert!(
+        begins[0].body["file_name"].as_str().is_some_and(|n| n.starts_with("IMG_")),
+        "a re-encoded picture goes under a generated name"
+    );
+    let finish = seen.iter().find(|s| s.method == "attachment.prepare.finish").expect("finish");
+    assert_eq!((finish.body["width"].as_u64(), finish.body["height"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(finish.body["animated"], false);
+    assert_eq!(finish.body["thumbnail"]["mime_type"], "image/jpeg");
+    // The message send: both prepares, the caption, the durable key.
+    let held =
+        (0..200).find_map(|_| fake.seen().into_iter().find(|s| s.method == "conversation.send"));
+    let send = held.expect("the message send");
+    assert_eq!(send.body["prepares"].as_array().map(Vec::len), Some(2));
+    assert_eq!(send.body["text"], "two");
+    assert_eq!(send.operation_id.as_deref(), Some("op:send"));
+    // Transfer snapshots drive the share; a lower count does not go back.
+    let snapshot = |done: u64| {
+        json!({ "direction": "upload", "prepare_id": "prep-0", "phase": "uploading",
+            "generation": 1, "uploaded_bytes": done, "total_bytes": 1_000 })
+    };
+    task.transfer_changed(&snapshot(600));
+    task.transfer_changed(&snapshot(500));
+    let object = ramflux_desktop_core::ObjectId::new("desk-msg-album#0");
+    assert_eq!(
+        state_of(&task, "desk-msg-album#0"),
+        Some(TransferState::Transferring { transferred: Fraction::of(6, 10).of_bytes(size) })
+    );
+    // Pause: every prepare of the message, held at its share, kept in the
+    // outbox for a restart.
+    task.media(crate::plan::media::Job::Pause { object: object.clone() });
+    assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Paused { .. })));
+    let outbox = dir.join("media").join("a").join("outbox").join("op");
+    let manifest = std::fs::read_to_string(outbox.join("send.json")).expect("outbox entry");
+    assert!(manifest.contains("\"paused\":true"));
+    for _ in 0..200 {
+        if fake.seen().iter().filter(|s| s.method == "attachment.transfer.pause").count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let pauses: Vec<_> = fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.method == "attachment.transfer.pause")
+        .map(|s| s.body["prepare_id"].clone())
+        .collect();
+    assert_eq!(pauses, vec![json!("prep-0"), json!("prep-1")]);
+    task.media(crate::plan::media::Job::Resume { object: object.clone() });
+    assert!(matches!(
+        state_of(&task, "desk-msg-album#0"),
+        Some(TransferState::Transferring { transferred }) if transferred > 0
+    ));
+    fake.release_held_answer();
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#1"), Some(TransferState::Complete))
+    })
+    .await;
+    assert!(!outbox.exists(), "a sent message leaves no outbox entry");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_send_that_lost_the_daemon_continues_under_the_same_operation() {
+    use ramflux_desktop_core::TransferState;
+    let dir = media_dir("lost");
+    let (fake, path) = media_daemon("media-lost", |attempt| match attempt {
+        0 => Reply::Error("ValidationFailed", "stream_closed: the relay stream closed".to_owned()),
+        _ => Reply::Ok(json!({ "message_id": "m-lost", "delivery_state": "submitted" })),
+    });
+    let (mut task, mut inbox, _rx) = media_task(path, &dir);
+    let mut job = album_job(&dir);
+    job.items.truncate(1);
+    task.media(crate::plan::media::Job::Send(Box::new(job)));
+    // The first send stops on a closed stream: it waits, not "not sent".
+    media_until(&mut task, &mut inbox, |t| t.sends_waiting() == 1).await;
+    assert!(matches!(
+        state_of(&task, "desk-msg-album#0"),
+        Some(TransferState::Transferring { .. })
+    ));
+    // The stream is back: the same operation, the same prepares, no restage.
+    task.resume_media();
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Complete))
+    })
+    .await;
+    let seen = fake.seen();
+    let sends: Vec<_> = seen.iter().filter(|s| s.method == "conversation.send").collect();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].operation_id, sends[1].operation_id, "the same durable operation");
+    assert_eq!(sends[0].body, sends[1].body, "the same prepares and caption");
+    assert_eq!(seen.iter().filter(|s| s.method == "attachment.prepare.chunk").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_paused_send_survives_a_restart_and_resumes_from_its_outbox() {
+    use ramflux_desktop_core::{Fraction, TransferState};
+    let dir = media_dir("restart");
+    let (fake, path) = media_daemon("media-restart", |_| {
+        Reply::Ok(json!({ "message_id": "m-restart", "delivery_state": "submitted" }))
+    });
+    fake.hold_next_answer("conversation.send");
+    {
+        let (mut task, mut inbox, _rx) = media_task(path.clone(), &dir);
+        let mut job = album_job(&dir);
+        job.items.truncate(1);
+        task.media(crate::plan::media::Job::Send(Box::new(job)));
+        media_until(&mut task, &mut inbox, |t| {
+            matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Transferring { .. }))
+        })
+        .await;
+        let object = ramflux_desktop_core::ObjectId::new("desk-msg-album#0");
+        task.media(crate::plan::media::Job::Pause { object });
+        // The desktop goes away here (the daemon keeps the held send).
+    }
+    fake.release_held_answer();
+    let (mut task, mut inbox, _rx) = media_task(path, &dir);
+    task.resume_media();
+    assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Paused { .. })));
+    // The share comes from the daemon's journal.
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(
+            state_of(t, "desk-msg-album#0"),
+            Some(TransferState::Paused { fraction }) if fraction == Fraction::of(400, 1_000)
+        )
+    })
+    .await;
+    let sends_before = fake.seen().iter().filter(|s| s.method == "conversation.send").count();
+    let object = ramflux_desktop_core::ObjectId::new("desk-msg-album#0");
+    task.media(crate::plan::media::Job::Resume { object });
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Complete))
+    })
+    .await;
+    let sends: Vec<_> =
+        fake.seen().into_iter().filter(|s| s.method == "conversation.send").collect();
+    assert_eq!(sends.len(), sends_before + 1, "nothing was sent while paused");
+    assert_eq!(sends.last().and_then(|s| s.operation_id.clone()).as_deref(), Some("op:send"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

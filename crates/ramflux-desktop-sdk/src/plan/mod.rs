@@ -109,6 +109,11 @@ pub trait Known {
         let _ = object;
         None
     }
+    /// The transfer state of an attachment, as last reported.
+    fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
+        let _ = object;
+        None
+    }
 }
 
 /// How to perform one effect.
@@ -463,7 +468,9 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         methods::OBJECT_PULL
         | methods::OBJECT_SAVE
         | methods::OBJECT_RETRY
-        | methods::OBJECT_CANCEL => media::object_call(method, body, known),
+        | methods::OBJECT_CANCEL
+        | methods::OBJECT_PAUSE
+        | methods::OBJECT_OPEN => media::object_call(method, body, known),
         methods::GROUP_KICK
         | methods::GROUP_REMOVE_MEMBER
         | methods::GROUP_SET_ROLE

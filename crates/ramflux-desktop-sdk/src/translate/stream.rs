@@ -60,12 +60,18 @@ pub const PUSHED_TOPICS: [&str; 6] = [
     "ramflux.a2ui.action_result",
 ];
 
-/// Every topic the desktop subscribes to on the stream. Not subscribed:
-/// `node.health` (it names no node), tool starts and the older A2UI records
-/// (they have no conversation to land in; conversation surfaces come through
+/// Every topic the desktop subscribes to on the stream, with the
+/// daemon's attachment transfer snapshots. Not subscribed: `node.health`
+/// (it names no node), tool starts and the older A2UI records (they have no
+/// conversation to land in; conversation surfaces come through
 /// `surface.changed`).
 pub fn topics() -> Vec<&'static str> {
-    READ_TOPICS.iter().chain(STATE_TOPICS.iter()).copied().collect()
+    READ_TOPICS
+        .iter()
+        .chain(STATE_TOPICS.iter())
+        .copied()
+        .chain([super::objects::TRANSFER_TOPIC])
+        .collect()
 }
 
 /// The daemon's background sync as `sync.status` reports it.

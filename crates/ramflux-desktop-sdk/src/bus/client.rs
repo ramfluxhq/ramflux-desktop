@@ -357,7 +357,7 @@ pub(super) async fn exchange(
     socket: &Path,
     connection_class: &str,
 ) -> Result<Value, BusError> {
-    let budget = deadlines.budget(&request.method);
+    let budget = deadlines.request_budget(&request.method, &request.body);
     // The secret-bearing body moves into the SDK client, which encodes and
     // drops it.
     let mut frame = LocalBusFrame::request(
