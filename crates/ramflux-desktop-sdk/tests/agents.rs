@@ -85,6 +85,7 @@ fn a_refused_runtime_after_a_staged_creation_is_reported_as_created_without_runt
         reason_code: Some("prx_spawn".into()),
         details: None,
         cause: None,
+        code_attempts: None,
     };
     assert_eq!(refusal_of(&error), AgentRefusal::PrxSpawn);
     assert_eq!(

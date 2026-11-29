@@ -357,6 +357,7 @@
   "backend.backup.schema_reset_required": null,
   "backend.backup.busy": null,
   "backend.backup.account_locked": null,
+  "backend.backup.other_account_locked": null,
   "backend.backup.unknown_job": null,
   "backend.backup.invalid_job_phase": null,
   "call_ui.offline": null,

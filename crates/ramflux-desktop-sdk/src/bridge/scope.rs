@@ -157,6 +157,8 @@ pub(super) enum Internal {
     EffectDone {
         method: String,
         body: Value,
+        /// The account the request's header named, if it named one.
+        named: Option<ramflux_desktop_core::AccountId>,
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
         /// The attended gate a configure held; released once the answer is handled.
@@ -1305,8 +1307,8 @@ impl Task {
                 self.read_ended(&fetch, finished);
                 self.rerun_fetch(&fetch);
             }
-            Internal::EffectDone { method, body, result, refresh, code_arm } => {
-                self.on_effect_done(&method, &body, result, refresh);
+            Internal::EffectDone { method, body, named, result, refresh, code_arm } => {
+                self.on_effect_done(&method, &body, named.as_ref(), result, refresh);
                 // The configure's record is reset: the gate is free for the next one.
                 drop(code_arm);
             }

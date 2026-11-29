@@ -352,6 +352,7 @@
   "backend.backup.schema_reset_required": "此备份由较旧的开发版本创建，无法导入。未做任何更改，也未删除任何内容。",
   "backend.backup.busy": "另一个备份或恢复正在进行，请等待其结束。",
   "backend.backup.account_locked": "账户已锁定。请先解锁再备份。",
+  "backend.backup.other_account_locked": "请先解锁其他账户，再从备份恢复。",
   "backend.backup.unknown_job": "本地服务已不再记录此备份或恢复（可能已重启）。",
   "backend.backup.invalid_job_phase": "该备份或恢复当前无法执行此操作。",
   "call_ui.offline": "当前离线，无法发起通话。恢复连接后可以重新发起通话。",

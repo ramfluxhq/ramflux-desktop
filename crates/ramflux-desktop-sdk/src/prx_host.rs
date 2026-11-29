@@ -71,6 +71,7 @@ pub async fn run(
         reason_code: None,
         details: None,
         cause: None,
+        code_attempts: None,
     })
 }
 
@@ -192,6 +193,7 @@ fn path_changed() -> BusError {
         reason_code: Some("prx_path_changed".to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
@@ -207,6 +209,7 @@ fn resolve_error(error: ResolveError) -> BusError {
         reason_code: Some(code.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
@@ -253,6 +256,7 @@ fn bus_error(error: SdkError) -> BusError {
         reason_code: Some(code),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 

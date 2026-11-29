@@ -357,6 +357,7 @@
   "backend.backup.schema_reset_required": "This backup was made by an older development build and can't be imported. Nothing was changed or removed.",
   "backend.backup.busy": "Another backup or restore is running. Wait until it ends.",
   "backend.backup.account_locked": "The account is locked. Unlock it to back it up.",
+  "backend.backup.other_account_locked": "Unlock your other accounts first, then restore from backup.",
   "backend.backup.unknown_job": "The local service no longer knows this backup or restore (it may have restarted).",
   "backend.backup.invalid_job_phase": "The backup or restore can't do this now.",
   "call_ui.offline": "You are offline and cannot place a call. Call again once the connection is back.",
