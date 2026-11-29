@@ -31,6 +31,8 @@
 //! visibly otherwise.
 
 mod common;
+#[path = "common/lock_family.rs"]
+mod lock_family_ids;
 
 use std::time::Duration;
 
@@ -485,11 +487,6 @@ fn idle(cx: &mut TestAppContext, ms: u64) {
     }
 }
 
-/// The lock family's error elements (the list the no-error check reads).
-/// Add a new error element of the lock family here in the same change.
-const ERROR_ELEMENTS: [&str; 4] =
-    ["lock-refused", "lock-wrong-code", "lock-recovery-wrong-code", "lock-code-wait"];
-
 /// A page that is not in an error state shows none of the lock family's
 /// error elements, nor the generic failure sentence, once it has settled
 /// (1.5 s after it appeared). The failure names the page and the element.
@@ -499,7 +496,7 @@ fn assert_no_error(
     page: &str,
 ) {
     idle(cx, 1_500);
-    for id in ERROR_ELEMENTS {
+    for id in lock_family_ids::ERROR_ELEMENTS {
         assert!(
             !exists(cx, handle, id),
             "{page}: the error element {id} is on a page that is not in an error state"

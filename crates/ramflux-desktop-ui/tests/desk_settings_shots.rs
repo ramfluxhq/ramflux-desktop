@@ -25,6 +25,10 @@ use ramflux_desktop_core::{
 use ramflux_desktop_ui::{AppAssets, Shell, settings::SettingsSection};
 use std::{error::Error, path::PathBuf, sync::Arc};
 
+#[path = "common/lock_family.rs"]
+mod lock_family_ids;
+use lock_family_ids::ERROR_ELEMENTS;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let Some(out) = std::env::var_os("RAMFLUX_SHOTS_DIR").map(PathBuf::from) else {
         println!("desk settings shots: skipped; set RAMFLUX_SHOTS_DIR to the output directory");
@@ -51,6 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 cx.update(|cx| {
                     gpui_kit::init(cx);
                     ramflux_desktop_ui::init(cx);
+                    ramflux_desktop_ui::assets::load_fonts(cx).expect("bundled fonts");
                     Theme::change(mode, None, cx);
                     ramflux_desktop_ui::i18n::select_locale("en", cx);
                 });
@@ -118,20 +123,6 @@ struct Geo {
     light_only: bool,
 }
 
-/// The lock family's error elements. A page that is not in an error state
-/// shows none of them (nor the generic failure sentence); add a new error
-/// element of the family here in the same change.
-const ERROR_ELEMENTS: [&str; 8] = [
-    "lock-refused",
-    "lock-wrong-code",
-    "lock-recovery-wrong-code",
-    "lock-code-wait",
-    "lock-phrase-accepted",
-    "lock-remove-failed",
-    "recovery-ended-text",
-    "entry-session-failed",
-];
-
 /// The text of `en` or `zh` for `locale`.
 fn word<'a>(locale: &str, en: &'a str, zh: &'a str) -> &'a str {
     if locale == "zh-CN" { zh } else { en }
@@ -159,6 +150,8 @@ impl Scene {
         cx.update(|cx| {
             gpui_kit::init(cx);
             ramflux_desktop_ui::init(cx);
+            // The bundled faces, as the app registers them at start-up.
+            ramflux_desktop_ui::assets::load_fonts(cx).expect("bundled fonts");
             ramflux_desktop_ui::i18n::select_locale(locale, cx);
         });
         let (handle, shell) = cx

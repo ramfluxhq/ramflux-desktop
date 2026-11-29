@@ -76,7 +76,8 @@ pub fn cjk_interface(tag: &str) -> bool {
 /// Registers the bundled design fonts with the text system: Hanken Grotesk
 /// and Noto Sans SC (the official SC subset), each as static 400, 500 and
 /// 600 faces instanced from the upstream variable fonts, so the design's
-/// medium and semibold weights render (both SIL OFL 1.1, see NOTICE). Call
+/// medium and semibold weights render, and JetBrains Mono (upstream file,
+/// Regular) for short ids and fingerprints (all SIL OFL 1.1, see NOTICE). Call
 /// it once before the first window opens; the bytes are linked only into
 /// binaries that call it.
 ///
@@ -90,6 +91,7 @@ pub fn load_fonts(cx: &gpui_kit::App) -> Result<()> {
         Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansSC-Regular.otf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansSC-Medium.otf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansSC-SemiBold.otf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").as_slice()),
     ])
 }
 

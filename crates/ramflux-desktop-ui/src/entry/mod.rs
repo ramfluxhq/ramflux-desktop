@@ -167,9 +167,12 @@ pub struct EntryPage {
     code_clock: std::rc::Rc<std::cell::Cell<Option<(u64, std::time::Instant)>>>,
     /// Whether a refresh for the lock page countdown is already scheduled.
     code_ticking: std::rc::Rc<std::cell::Cell<bool>>,
-    /// The text a screen reader was given when the current wait began: the
-    /// countdown is announced once, not on each tick.
-    wait_announced: std::rc::Rc<std::cell::RefCell<Option<(&'static str, gpui_kit::SharedString)>>>,
+    /// Whether the user began typing a new code after the last refusal: the
+    /// refusal line is no longer shown then (the daemon's state is kept).
+    code_edited: bool,
+    /// The wait line a screen reader was already given: the countdown is
+    /// announced once, not on each tick.
+    wait_announced: std::rc::Rc<std::cell::RefCell<Option<&'static str>>>,
     /// The store's failure count when a node was last looked up; a node
     /// lookup failure after it is shown under the add-node form.
     node_lookup: Option<u64>,
@@ -274,8 +277,18 @@ impl EntryPage {
             cx.observe(&root, |_, _, cx| cx.notify()),
             cx.observe(&launcher, |_, _, cx| cx.notify()),
             cx.subscribe_in(&inputs.passphrase, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.unlock(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.unlock(window, cx),
+                    // Typing a new code clears the line of the last refusal;
+                    // emptying the field after a submit does not.
+                    InputEvent::Change => {
+                        let typed = !this.inputs.passphrase.read(cx).value().is_empty();
+                        if typed && !this.code_edited {
+                            this.code_edited = true;
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
                 }
             }),
             cx.subscribe_in(&inputs.node_url, window, |this, _, event, window, cx| {
@@ -333,6 +346,7 @@ impl EntryPage {
             code_clock: std::rc::Rc::default(),
             code_ticking: std::rc::Rc::default(),
             wait_announced: std::rc::Rc::default(),
+            code_edited: false,
             node_lookup: None,
             session_wait: SessionWait::Idle,
             lock_view: None,
@@ -572,7 +586,10 @@ impl EntryPage {
         let adding = self.adding_account && step == EntryStep::Account;
         // A page that failed to load an account is not part of setting up:
         // no stepper there either.
-        let setting_up = !adding && !self.session_failed(cx);
+        // The recovered account's result is no part of setting up either:
+        // the page is titled for the recovery, with no stepper or setup text.
+        let recovered = self.holds_recovery(cx);
+        let setting_up = !adding && !self.session_failed(cx) && !recovered;
         let content = match step {
             EntryStep::Daemon => self.render_daemon(cx).into_any_element(),
             EntryStep::Node => self.render_node_step(cx).into_any_element(),
@@ -615,10 +632,16 @@ impl EntryPage {
                         )
                         .child(
                             div().text_size(rems(palette.size_page / 15.0)).font_semibold().child(
-                                tr(if adding { "entry.accounts.add" } else { "entry.title" }),
+                                tr(if adding {
+                                    "entry.accounts.add"
+                                } else if recovered {
+                                    "recovery.intro.title"
+                                } else {
+                                    "entry.title"
+                                }),
                             ),
                         )
-                        .when(!adding, |header| {
+                        .when(!adding && !recovered, |header| {
                             header.child(
                                 div()
                                     .text_size(rems(palette.size_secondary / 15.0))

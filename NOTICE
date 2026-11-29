@@ -20,8 +20,16 @@ Font License, Version 1.1 (full texts in the licenses/ directory):
 - Noto Sans SC (official SC subset), Copyright 2014-2021 Adobe
   (http://www.adobe.com/), with Reserved Font Name 'Source'.
   License: licenses/OFL-NotoSansSC.txt
+- JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors
+  (https://github.com/JetBrains/JetBrainsMono). The upstream license
+  declares no Reserved Font Name.
+  License: licenses/OFL-JetBrainsMono.txt
 
-The bundled files are not the upstream files. They are static Regular (400),
+JetBrains Mono is bundled as the unmodified upstream variable font file
+(its default instance, Regular 400); it is used for short ids and
+fingerprints.
+
+The Hanken Grotesk and Noto Sans SC files are not the upstream files. They are static Regular (400),
 Medium (500) and SemiBold (600) instances derived with fontTools from the
 upstream variable fonts (HankenGrotesk[wght].ttf and the Noto Sans SC
 SubsetOTF variable font), with their name tables set for each weight; the

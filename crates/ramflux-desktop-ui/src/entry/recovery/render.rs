@@ -373,6 +373,7 @@ impl RecoveryPanel {
             .id("recovery-ended")
             .test_support()
             .gap(space(3.))
+            .child(self.heading(tr("recovery.intro.title")))
             .children(self.account_row(cx))
             .child(
                 div()

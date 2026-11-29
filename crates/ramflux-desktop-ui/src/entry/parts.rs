@@ -40,19 +40,20 @@ pub(super) fn warning(id: &'static str, key: &str) -> AnyElement {
 }
 
 /// A refusal the user can try again on the same form: one line in the error
-/// colour with the alert icon before it, no container and no tint. `spoken`
-/// is what a screen reader gets when it is not the visible text (a countdown
-/// is announced once, with the time it started at).
+/// colour with the alert icon before it, no container and no tint. A
+/// countdown is announced once: while `announced` the line is a timer (not
+/// a live region), so its changing text is read when a user moves to it but
+/// not spoken again on each tick.
 pub(crate) fn status_line(
     id: &'static str,
     text: SharedString,
-    spoken: Option<SharedString>,
+    announced: bool,
     cx: &App,
 ) -> AnyElement {
     status_line_body(text.clone(), cx)
         .id(id)
-        .role(Role::Status)
-        .aria_label(spoken.unwrap_or(text))
+        .role(if announced { Role::Timer } else { Role::Status })
+        .aria_label(text)
         .test_support()
         .into_any_element()
 }

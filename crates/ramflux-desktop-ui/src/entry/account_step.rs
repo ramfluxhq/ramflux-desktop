@@ -330,6 +330,7 @@ impl EntryPage {
         let Some(account_id) = account.filter(|_| !secret.is_empty()) else { return };
         self.lock_notice = None;
         self.removed_notice = None;
+        self.code_edited = false;
         self.submitted = Some(account_id.clone());
         // Once open, the account is the one the window shows (10.17).
         let preferred = account_id.clone();
@@ -1095,7 +1096,8 @@ impl EntryPage {
             // The typed refusal of the code, and the daemon's wait or exhaustion.
             let refusal =
                 target.as_ref().and_then(|id| store.app_lock_refusal(id)).filter(|_| !unlocking);
-            let wrong_code = refusal == Some(ramflux_desktop_core::AppLockCodeRefusal::Wrong);
+            let wrong_code = refusal == Some(ramflux_desktop_core::AppLockCodeRefusal::Wrong)
+                && !self.code_edited;
             let lock_state = target.as_ref().and_then(|id| store.app_lock(id));
             // Exhaustion is the daemon's state, never a stale refusal.
             let exhausted = lock_state.is_some_and(|lock| lock.code_attempts_exhausted);
@@ -1116,7 +1118,7 @@ impl EntryPage {
                     .detach();
             }
             let blocked = unlocking || waiting || exhausted;
-            let refused_text = last_refusal.filter(|_| !unlocking);
+            let refused_text = last_refusal.filter(|_| !unlocking && !self.code_edited);
             // One status line, never stacked: the wait, else the wrong code,
             // else a refusal the daemon did not type (the generic sentence).
             // The notice of a wrong code at the recovery belongs to the
@@ -1146,23 +1148,19 @@ impl EntryPage {
             } else {
                 None
             };
-            // A wait is announced once, with the time it started at, not on
-            // each tick of its countdown.
+            // A wait is announced once, when it starts; later ticks keep the
+            // line's text current for a reader who moves to it, silently.
             let status_line = status.map(|(id, text)| {
-                let spoken = if waiting {
+                let announced = waiting && {
                     let mut kept = self.wait_announced.borrow_mut();
-                    match kept.as_ref() {
-                        Some((kept_id, said)) if *kept_id == id => Some(said.clone()),
-                        _ => {
-                            *kept = Some((id, text.clone()));
-                            None
-                        }
-                    }
-                } else {
-                    *self.wait_announced.borrow_mut() = None;
-                    None
+                    let said = *kept == Some(id);
+                    *kept = Some(id);
+                    said
                 };
-                super::parts::status_line(id, text, spoken, cx)
+                if !waiting {
+                    *self.wait_announced.borrow_mut() = None;
+                }
+                super::parts::status_line(id, text, announced, cx)
             });
             if status_line.is_none() {
                 *self.wait_announced.borrow_mut() = None;
@@ -1221,7 +1219,7 @@ impl EntryPage {
                         super::parts::status_line(
                             "lock-recovery-wrong-code",
                             tr("recovery.ended.wrong_code"),
-                            None,
+                            false,
                             cx,
                         )
                     }))
