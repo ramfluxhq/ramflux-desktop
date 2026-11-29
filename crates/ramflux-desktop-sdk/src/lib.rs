@@ -18,6 +18,8 @@
 //! - [`capabilities`]: what the daemon cannot do yet, with reasons.
 //! - [`diagnostics`]: the redacted diagnostics bundle.
 //! - [`directory`]: what the client directories list that requests need.
+//! - [`importer`]: what a chosen file is sent as: re-encoded images,
+//!   facts and thumbnails, the bounded MP4 header read.
 //! - [`pins`]: pinned contexts persisted in the desktop settings file.
 //! - [`cursor`]: event-stream cursors persisted in the desktop settings file.
 //! - [`local`]: files, launch settings, a started daemon and the app log.
@@ -42,6 +44,7 @@ pub mod config;
 pub mod cursor;
 pub mod diagnostics;
 pub mod directory;
+pub mod importer;
 pub mod local;
 pub mod pins;
 pub mod plan;

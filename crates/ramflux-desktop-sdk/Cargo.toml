@@ -17,7 +17,11 @@ bus-trace = []
 test-support = ["tokio/test-util"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `clock`: the local time in the generated name of a re-encoded picture.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# Re-encoding pictures and making thumbnails; every package is already in the
+# lock file through GPUI.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 parking_lot.workspace = true
 ramflux-crypto.workspace = true
 unicode-general-category.workspace = true
