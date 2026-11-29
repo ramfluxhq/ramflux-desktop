@@ -441,23 +441,29 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
-    /// Opens the native file picker; the chosen file is staged.
+    /// Opens the native file picker; the chosen files are staged.
     pub fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        file_dialog::open_file(
+        file_dialog::open_files(
             tr("composer.attach.prompt"),
             window,
             cx,
-            move |path, window, cx| {
-                this.update(cx, |composer, cx| composer.attach_chosen(&path, window, cx)).ok();
+            move |paths, window, cx| {
+                this.update(cx, |composer, cx| composer.attach_chosen_all(&paths, window, cx)).ok();
             },
         );
     }
 
-    /// Stages the file the picker returned (checked against the frame
-    /// budget at once).
-    pub fn attach_chosen(&mut self, path: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.staged = Some(Staged::check(path));
+    /// Stages the file the picker returned (checked against the send limit
+    /// at once).
+    pub fn attach_chosen(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_chosen_all(&[path.to_owned()], window, cx);
+    }
+
+    /// Stages the files the picker returned: pictures and videos as one
+    /// album (up to 16), any other single file as a file.
+    pub fn attach_chosen_all(&mut self, paths: &[String], _: &mut Window, cx: &mut Context<Self>) {
+        self.staged = Some(Staged::check_all(paths));
         cx.notify();
     }
 
@@ -507,6 +513,22 @@ impl Composer {
             }
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
             sink.emit(kind, window, cx);
+            cx.notify();
+            return;
+        }
+        let album = self.staged.as_ref().and_then(Staged::album_paths);
+        if let Some(paths) = album.filter(|_| self.mode == ComposerMode::Message) {
+            if self.unavailable.attach.is_some() {
+                return;
+            }
+            // An album carries the text as its caption: one message.
+            let sent = self.staged.as_ref().and_then(|s| s.sent(self.store.read(cx).store()));
+            self.staged = sent;
+            if let Some(id) = self.context.as_ref() {
+                self.drafts.remove(id);
+            }
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            sink.emit(UiEventKind::AttachMedia { paths, caption: text }, window, cx);
             cx.notify();
             return;
         }

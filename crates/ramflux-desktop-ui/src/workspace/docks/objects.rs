@@ -97,6 +97,12 @@ fn actions(object: &Object, sink: &EventSink, border: gpui_kit::Hsla) -> AnyElem
         (TransferState::Failed { .. }, _) => {
             Some(("retry", "moment.object.retry", ObjectAction::Retry))
         }
+        (TransferState::Paused { .. }, _) => {
+            Some(("resume", "moment.message.media.resume", ObjectAction::Resume))
+        }
+        (TransferState::Transferring { .. }, Direction::Outbound) => {
+            Some(("pause", "moment.message.media.pause", ObjectAction::Pause))
+        }
         _ => None,
     };
     let Some((key, label, action)) = action else {

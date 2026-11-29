@@ -24,8 +24,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, IntoElement, SharedString, div};
 use ramflux_desktop_core::{
-    BlockId, Direction, MediaState, MediaView, MessagePayload, Object, ObjectAction, Scope,
-    TransferState, UiEventKind,
+    BlockId, Direction, MediaState, MediaView, MessagePayload, Object, ObjectAction, ObjectId,
+    Scope, TransferState, UiEventKind,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{
@@ -269,12 +269,9 @@ pub fn render(
                     })),
             )
         })
-        .children(payload.media.iter().enumerate().map(|(index, media)| {
-            match refs.objects.get(&media.object_id) {
-                Some(object) => media_file(index, object, outbound, sink, cx).into_any_element(),
-                None => media_row(index, media, cx).into_any_element(),
-            }
-        }))
+        .when(!payload.media.is_empty(), |col| {
+            col.child(media_section(payload, refs, outbound, sink, cx))
+        })
 }
 
 /// The reason keys after which a transfer cannot be tried again.
@@ -286,66 +283,429 @@ const NO_HOME_REASON: &str = "backend.media.no_home";
 /// The width of an inline image and of a file row, in pixels.
 pub(crate) const MEDIA_WIDTH_PX: f32 = 280.0;
 
-/// A file of a message with its object: the image once its bytes are here
-/// (for an image), the file row with its size and state, progress while it
-/// moves, the reason when it failed, and the actions its state allows.
-fn media_file(
-    index: usize,
-    object: &Object,
+/// The gap between the tiles of an album, in pixels.
+const ALBUM_GAP_PX: f32 = 2.0;
+
+/// How a media row is drawn: a picture, an animated picture, a video, or a
+/// file row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visual {
+    Image,
+    Animated,
+    Video,
+    File,
+}
+
+/// What a row is, from what its sender declared and its media type.
+fn visual(row: &MediaView) -> Visual {
+    let mime = row.mime.to_ascii_lowercase();
+    if mime.starts_with("video/") {
+        Visual::Video
+    } else if row.facts.animated == Some(true) {
+        Visual::Animated
+    } else if matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp"
+    ) {
+        Visual::Image
+    } else {
+        Visual::File
+    }
+}
+
+/// The files of a message: pictures and videos as an album grid when there
+/// are two or more, a single one as its box over its file row, and other
+/// files as file rows.
+fn media_section(
+    payload: &MessagePayload,
+    refs: &super::RowRefs,
     outbound: bool,
     sink: &EventSink,
     cx: &App,
 ) -> impl IntoElement {
-    let name: SharedString = object
-        .name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        // A file name never carries directional controls (a spoofed
-        // extension); it is shown as it reads.
-        .map_or_else(
-            || tr("moment.message.attachment"),
-            |name| crate::i18n::bidi::strip_controls(name).into_owned().into(),
-        );
-    let moving = matches!(object.transfer, TransferState::Transferring { .. });
-    let measured = matches!(object.transfer, TransferState::Transferring { transferred } if transferred > 0)
-        && object.size.is_some_and(|s| s > 0);
-    let failure = match &object.transfer {
-        TransferState::Failed { reason } => Some(reason.clone()),
-        _ => None,
-    };
-    let state = match &object.transfer {
-        TransferState::Transferring { .. } if measured => i18n::join(
-            &i18n::transfer(&object.transfer),
-            &i18n::percent(f64::from(object.progress())),
-        )
-        .to_string(),
-        TransferState::Complete if outbound => tr("moment.message.media.sent").to_string(),
-        TransferState::Complete => tr("moment.message.media.downloaded").to_string(),
-        TransferState::Queued => tr("moment.message.media.not_downloaded").to_string(),
-        other => i18n::transfer(other).to_string(),
-    };
-    let detail = i18n::join(&i18n::size(object.size), &state).to_string();
-    let label = i18n::join(&name, &detail).to_string();
-    let image = (object.is_image() && matches!(object.transfer, TransferState::Complete))
-        .then(|| object.local_path.clone())
-        .flatten()
-        .map(|path| {
-            div()
-                .id(SharedString::from(format!("message-media-image-{index}")))
-                .aria_label(tr_args("moment.message.media.image", &[("name", &name)]))
-                // A fixed 4:3 box: a finished download never changes the
-                // row height, and a tiny image is still seen.
-                .w(gpui_kit::px(MEDIA_WIDTH_PX))
-                .h(gpui_kit::px(MEDIA_WIDTH_PX * 0.75))
-                .rounded(gpui_kit::rems(ramflux_desktop_navigation::palette(cx).radius_md / 15.0))
-                .overflow_hidden()
-                .child(
-                    gpui_kit::img(std::path::PathBuf::from(path))
-                        .size_full()
-                        .object_fit(gpui_kit::ObjectFit::Contain),
-                )
-                .test_support()
+    // An album is the pictures and videos the source reports objects for
+    // (a row without one keeps its plain row).
+    let in_album =
+        |row: &MediaView| visual(row) != Visual::File && refs.objects.contains_key(&row.object_id);
+    let visuals: Vec<(usize, &MediaView)> =
+        payload.media.iter().enumerate().filter(|(_, row)| in_album(row)).collect();
+    let album = visuals.len() >= 2;
+    let mut col = v_flex().gap(space(1.));
+    if album {
+        col = col.child(album_grid(&visuals, refs, outbound, sink, cx));
+    }
+    for (index, media) in payload.media.iter().enumerate() {
+        if album && in_album(media) {
+            continue;
+        }
+        col = col.child(match refs.objects.get(&media.object_id) {
+            Some(object) => media_file(index, media, object, outbound, sink, cx).into_any_element(),
+            None => media_row(index, media, cx).into_any_element(),
         });
+    }
+    col
+}
+
+/// The share a transfer shows, as a whole percent rounded down.
+fn share_text(fraction: ramflux_desktop_core::Fraction) -> SharedString {
+    i18n::percent(f64::from(fraction.percent()) / 100.0)
+}
+
+/// The state line of a file: what its transfer is doing, in the user's
+/// words (rule table S1-S6, D1-D10).
+fn state_text(object: &Object, outbound: bool) -> SharedString {
+    let fraction = object.fraction();
+    match &object.transfer {
+        TransferState::Preparing { fraction } => {
+            tr_args("moment.message.media.preparing", &[("percent", &share_text(*fraction))])
+        }
+        TransferState::Transferring { .. } => match fraction.filter(|f| f.basis_points() > 0) {
+            Some(fraction) => tr_args(
+                if outbound {
+                    "moment.message.media.sending"
+                } else {
+                    "moment.message.media.downloading"
+                },
+                &[("percent", &share_text(fraction))],
+            ),
+            None if outbound => tr("moment.message.media.sending_waiting"),
+            None => tr("moment.message.media.downloading_waiting"),
+        },
+        TransferState::Paused { fraction } => {
+            tr_args("moment.message.media.paused", &[("percent", &share_text(*fraction))])
+        }
+        TransferState::Complete if outbound => tr("moment.message.media.sent"),
+        TransferState::Complete => tr("moment.message.media.downloaded"),
+        TransferState::Queued => tr("moment.message.media.not_downloaded"),
+        other => i18n::transfer(other),
+    }
+}
+
+/// The size line under a transfer's bar: "{done} of {total}" while a share
+/// is known.
+fn size_progress(object: &Object) -> Option<SharedString> {
+    let (fraction, size) = (object.fraction()?, object.size?);
+    object.transfer.is_under_way().then(|| {
+        tr_args(
+            "moment.message.media.size_progress",
+            &[
+                ("done", &i18n::size(Some(fraction.of_bytes(size)))),
+                ("total", &i18n::size(Some(size))),
+            ],
+        )
+    })
+}
+
+/// A transfer's bar, drawn in the bubble's own text colour on an outgoing
+/// bubble (the default colour does not show on its dark fill).
+fn share_bar(
+    id: SharedString,
+    fraction: ramflux_desktop_core::Fraction,
+    label: SharedString,
+    outbound: bool,
+    cx: &App,
+) -> gpui_kit::component::progress::Progress {
+    let bar = gpui_kit::component::progress::Progress::new(id)
+        .value(fraction.ratio() * 100.0)
+        .accessibility_label(label);
+    if outbound { bar.color(ramflux_desktop_navigation::palette(cx).outgoing_text) } else { bar }
+}
+
+/// A duration as `m:ss` (or `h:mm:ss`), Western digits in every locale.
+fn duration_text(millis: u64) -> String {
+    let seconds = millis / 1_000;
+    let (hours, minutes, seconds) = (seconds / 3_600, (seconds / 60) % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// The box a picture or video is drawn in: from the declared pixels, else
+/// the thumbnail's, else 4:3; never changed by the transfer state.
+fn box_ratio(row: &MediaView) -> f32 {
+    row.facts
+        .ratio()
+        .or_else(|| {
+            row.thumbnail.as_ref().filter(|t| t.width > 0 && t.height > 0).map(|t| {
+                // Display only.
+                #[allow(clippy::cast_precision_loss)]
+                let ratio = t.width as f32 / t.height as f32;
+                ratio.clamp(0.5, 2.0)
+            })
+        })
+        .unwrap_or(4.0 / 3.0)
+}
+
+/// The content of a picture or video box: the private copy of a finished
+/// picture, else the checked thumbnail, else a neutral placeholder; a badge
+/// for an animated picture, a play mark and the duration for a video.
+fn visual_box(
+    id: SharedString,
+    row: &MediaView,
+    object: Option<&Object>,
+    (width, height): (f32, f32),
+    cx: &App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let kind = visual(row);
+    // The private copy of a finished download, or this device's own file
+    // while it is sent.
+    let local = object
+        .filter(|o| {
+            matches!(o.transfer, TransferState::Complete) || o.direction == Direction::Outbound
+        })
+        .filter(|_| matches!(kind, Visual::Image | Visual::Animated))
+        .and_then(|o| o.local_path.clone());
+    let picture = match (local, thumbnail_image(row)) {
+        (Some(path), _) => Some(
+            gpui_kit::img(std::path::PathBuf::from(path))
+                .size_full()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .into_any_element(),
+        ),
+        (None, Some((_, image))) => Some(
+            gpui_kit::img(std::sync::Arc::new(image))
+                .size_full()
+                .object_fit(gpui_kit::ObjectFit::Cover)
+                .into_any_element(),
+        ),
+        (None, None) => None,
+    };
+    let placeholder = picture.is_none();
+    let chip = |text: SharedString| {
+        div()
+            .absolute()
+            .bottom(gpui_kit::px(6.))
+            .right(gpui_kit::px(6.))
+            .px(gpui_kit::px(6.))
+            .rounded(gpui_kit::px(4.))
+            .bg(gpui_kit::black().opacity(0.6))
+            .text_color(gpui_kit::white())
+            .text_size(text_caption())
+            .child(text)
+    };
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w(gpui_kit::px(width))
+        .h(gpui_kit::px(height))
+        .overflow_hidden()
+        .rounded(gpui_kit::rems(palette.radius_md / 15.0))
+        .bg(palette.incoming_quote)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(picture)
+        .when(placeholder && kind != Visual::Video, |el| {
+            el.child(
+                Icon::new(IconName::File)
+                    .with_size(gpui_kit::px(24.))
+                    .text_color(palette.incoming_meta),
+            )
+        })
+        .when(kind == Visual::Video, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .size(gpui_kit::px(40.))
+                    .rounded_full()
+                    .bg(gpui_kit::black().opacity(0.55))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Play)
+                            .with_size(gpui_kit::px(20.))
+                            .text_color(gpui_kit::white()),
+                    ),
+            )
+            .when_some(row.facts.duration_ms, |el, millis| {
+                el.child(chip(duration_text(millis).into()))
+            })
+        })
+        .when(kind == Visual::Animated, |el| el.child(chip(tr("moment.message.media.gif_badge"))))
+}
+
+/// An album: up to 16 pictures and videos in a grid of square tiles, each
+/// with its own state over it, then one line for the whole message (the
+/// share or state of its first file, and its actions).
+fn album_grid(
+    visuals: &[(usize, &MediaView)],
+    refs: &super::RowRefs,
+    outbound: bool,
+    sink: &EventSink,
+    cx: &App,
+) -> impl IntoElement {
+    let columns: usize = match visuals.len() {
+        2 | 4 => 2,
+        _ => 3,
+    };
+    // Display only: at most 3 columns.
+    #[allow(clippy::cast_precision_loss)]
+    let gaps = (columns - 1) as f32 * ALBUM_GAP_PX;
+    #[allow(clippy::cast_precision_loss)]
+    let tile = (MEDIA_WIDTH_PX - gaps) / columns as f32;
+    let count = visuals.len().to_string();
+    let label = tr_args("moment.message.media.album", &[("count", &count)]);
+    let tiles = visuals.iter().map(|(index, row)| {
+        let object = refs.objects.get(&row.object_id);
+        let overlay = object.filter(|o| !matches!(o.transfer, TransferState::Complete)).map(|o| {
+            let text = match &o.transfer {
+                TransferState::Queued if !outbound => i18n::size(o.size).into(),
+                _ => o.fraction().map_or_else(|| state_text(o, outbound), share_text),
+            };
+            div()
+                .absolute()
+                .top(gpui_kit::px(4.))
+                .left(gpui_kit::px(4.))
+                .px(gpui_kit::px(4.))
+                .rounded(gpui_kit::px(4.))
+                .bg(gpui_kit::black().opacity(0.6))
+                .text_color(gpui_kit::white())
+                .text_size(text_caption())
+                .child(text)
+        });
+        let name = row.name.clone();
+        let mut tile_box = visual_box(
+            SharedString::from(format!("message-album-tile-{index}")),
+            row,
+            object,
+            (tile, tile),
+            cx,
+        )
+        .aria_label(i18n::labeled(
+            &name,
+            &object.map_or_else(|| tr("moment.message.attachment"), |o| state_text(o, outbound)),
+        ))
+        .children(overlay);
+        if let Some(object) = object.filter(|o| {
+            o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
+        }) {
+            let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
+            let object_id = object.id.clone();
+            tile_box = tile_box.cursor_pointer().on_click(move |_, window, cx| {
+                sink.emit(
+                    UiEventKind::ObjectActionPressed {
+                        object_id: object_id.clone(),
+                        action: ObjectAction::Pull,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        }
+        tile_box.test_support()
+    });
+    let lead = visuals.first().and_then(|(_, row)| refs.objects.get(&row.object_id));
+    // Received files not downloaded yet: one Download takes them all.
+    let queued: Vec<ObjectId> = visuals
+        .iter()
+        .filter_map(|(_, row)| refs.objects.get(&row.object_id))
+        .filter(|o| {
+            o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
+        })
+        .map(|o| o.id.clone())
+        .collect();
+    let status = lead.map(|object| {
+        let text = state_text(object, outbound);
+        let failure = match &object.transfer {
+            TransferState::Failed { reason } => Some(reason.clone()),
+            _ => None,
+        };
+        let danger = crate::tone::text(cx.theme().danger, cx);
+        let line = match &failure {
+            Some(reason) if outbound => i18n::tr_args(
+                "moment.message.media.not_sent",
+                &[("reason", &i18n::backend_text(reason))],
+            ),
+            Some(reason) => i18n::backend_text(reason),
+            None => text,
+        };
+        v_flex()
+            .gap(space(1.))
+            .when_some(object.fraction().filter(|_| object.transfer.is_under_way()), |col, f| {
+                col.child(share_bar(
+                    "message-album-progress".into(),
+                    f,
+                    label.clone(),
+                    outbound,
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .id("message-album-status")
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(line.clone())
+                    .text_size(text_caption())
+                    .text_color(if failure.is_some() {
+                        danger
+                    } else if outbound {
+                        ramflux_desktop_navigation::palette(cx).outgoing_meta
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(line)
+                    .test_support(),
+            )
+            .child(if queued.is_empty() {
+                transfer_actions("album", object, outbound, sink, cx)
+            } else {
+                download_all(&queued, sink, cx)
+            })
+    });
+    v_flex()
+        .id("message-album")
+        .aria_label(label)
+        .gap(space(1.))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .w(gpui_kit::px(MEDIA_WIDTH_PX))
+                .gap(gpui_kit::px(ALBUM_GAP_PX))
+                .children(tiles),
+        )
+        .children(status)
+        .test_support()
+}
+
+/// The Download of an album: every file of it not downloaded yet.
+fn download_all(objects: &[ObjectId], sink: &EventSink, cx: &App) -> gpui_kit::Div {
+    let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
+    let objects = objects.to_vec();
+    h_flex().child(
+        Button::new("message-media-download-album")
+            .xsmall()
+            .design_primary(cx)
+            .icon(IconName::ArrowDown)
+            .design_label(tr("moment.message.media.download"))
+            .on_click(move |_, window, cx| {
+                for object_id in &objects {
+                    sink.emit(
+                        UiEventKind::ObjectActionPressed {
+                            object_id: object_id.clone(),
+                            action: ObjectAction::Pull,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }),
+    )
+}
+
+/// The actions a file's transfer state allows (`scope` keeps the ids of
+/// the rows of one message apart).
+fn transfer_actions(
+    scope: &str,
+    object: &Object,
+    outbound: bool,
+    sink: &EventSink,
+    cx: &App,
+) -> gpui_kit::Div {
     let action_sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
     let emit = |action: ObjectAction| {
         let sink = action_sink.clone();
@@ -361,35 +721,64 @@ fn media_file(
             );
         }
     };
+    let id = |what: &str| SharedString::from(format!("message-media-{what}-{scope}"));
     let mut actions = h_flex().gap(space(2.)).flex_wrap();
     match &object.transfer {
         TransferState::Queued if object.direction == Direction::Inbound => {
             actions = actions.child(
-                Button::new(SharedString::from(format!("message-media-download-{index}")))
+                Button::new(id("download"))
                     .xsmall()
                     .design_primary(cx)
                     .icon(IconName::ArrowDown)
                     .design_label(tr("moment.message.media.download"))
                     .accessibility_label(tr_args(
                         "moment.message.media.download_named",
-                        &[("name", &name)],
+                        &[("name", &object.label())],
                     ))
                     .on_click(emit(ObjectAction::Pull)),
             );
         }
-        TransferState::Transferring { .. } => {
+        TransferState::Transferring { .. } | TransferState::Preparing { .. } => {
+            if outbound && matches!(object.transfer, TransferState::Transferring { .. }) {
+                actions = actions.child(
+                    Button::new(id("pause"))
+                        .xsmall()
+                        .design_secondary(cx)
+                        .icon(IconName::Pause)
+                        .design_label(tr("moment.message.media.pause"))
+                        .on_click(emit(ObjectAction::Pause)),
+                );
+            }
             actions = actions.child(
-                Button::new(SharedString::from(format!("message-media-cancel-{index}")))
+                Button::new(id("cancel"))
                     .xsmall()
                     .design_secondary(cx)
                     .design_label(tr("moment.message.media.cancel"))
                     .on_click(emit(ObjectAction::Cancel)),
             );
         }
+        TransferState::Paused { .. } => {
+            actions = actions
+                .child(
+                    Button::new(id("resume"))
+                        .xsmall()
+                        .design_primary(cx)
+                        .icon(IconName::Play)
+                        .design_label(tr("moment.message.media.resume"))
+                        .on_click(emit(ObjectAction::Resume)),
+                )
+                .child(
+                    Button::new(id("cancel"))
+                        .xsmall()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.cancel"))
+                        .on_click(emit(ObjectAction::Cancel)),
+                );
+        }
         TransferState::Failed { reason } if !FINAL_REASONS.contains(&reason.as_str()) => {
             if reason == NO_HOME_REASON {
                 actions = actions.child(
-                    Button::new(SharedString::from(format!("message-media-cards-{index}")))
+                    Button::new(id("cards"))
                         .xsmall()
                         .design_primary(cx)
                         .design_label(tr("moment.message.media.exchange_cards"))
@@ -402,7 +791,7 @@ fn media_file(
                 );
             }
             actions = actions.child(
-                Button::new(SharedString::from(format!("message-media-retry-{index}")))
+                Button::new(id("retry"))
                     .xsmall()
                     .design_secondary(cx)
                     .icon(IconName::RotateCw)
@@ -411,8 +800,18 @@ fn media_file(
             );
         }
         TransferState::Complete if object.local_path.is_some() => {
+            if object.is_video() && object.direction == Direction::Inbound {
+                actions = actions.child(
+                    Button::new(id("open"))
+                        .xsmall()
+                        .design_primary(cx)
+                        .icon(IconName::Play)
+                        .design_label(tr("moment.message.media.open"))
+                        .on_click(emit(ObjectAction::Open)),
+                );
+            }
             actions = actions.child(
-                Button::new(SharedString::from(format!("message-media-save-{index}")))
+                Button::new(id("save"))
                     .xsmall()
                     .design_secondary(cx)
                     .design_label(tr("moment.object.save"))
@@ -421,6 +820,68 @@ fn media_file(
         }
         _ => {}
     }
+    actions
+}
+
+/// A file of a message with its object: its picture or video box (a
+/// single one), the file row with its size and state, the share while it
+/// moves, the reason when it failed, and the actions its state allows.
+fn media_file(
+    index: usize,
+    row: &MediaView,
+    object: &Object,
+    outbound: bool,
+    sink: &EventSink,
+    cx: &App,
+) -> impl IntoElement {
+    let name: SharedString = object
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        // A file name never carries directional controls (a spoofed
+        // extension); it is shown as it reads.
+        .map_or_else(
+            || tr("moment.message.attachment"),
+            |name| crate::i18n::bidi::strip_controls(name).into_owned().into(),
+        );
+    let fraction = object.fraction().filter(|_| object.transfer.is_under_way());
+    let waiting = matches!(object.transfer, TransferState::Transferring { .. })
+        && fraction.is_none_or(|f| f.basis_points() == 0);
+    let failure = match &object.transfer {
+        TransferState::Failed { reason } => Some(reason.clone()),
+        _ => None,
+    };
+    let state = state_text(object, outbound);
+    // While a share is known the row says what moves and the size line goes
+    // under the bar; otherwise the row reads "<size> · <state>".
+    let progress_line = size_progress(object);
+    let detail = if progress_line.is_some() {
+        state.to_string()
+    } else {
+        i18n::join(&i18n::size(object.size), &state).to_string()
+    };
+    let label = i18n::join(&name, &detail).to_string();
+    let muted = if outbound {
+        ramflux_desktop_navigation::palette(cx).outgoing_meta
+    } else {
+        cx.theme().muted_foreground
+    };
+    let kind = visual(row);
+    let image = (kind != Visual::File).then(|| {
+        let ratio = box_ratio(row);
+        let id = SharedString::from(format!("message-media-image-{index}"));
+        let aria = tr_args(
+            match kind {
+                Visual::Video => "moment.message.media.video",
+                Visual::Animated => "moment.message.media.animated",
+                _ => "moment.message.media.image",
+            },
+            &[("name", &name)],
+        );
+        visual_box(id, row, Some(object), (MEDIA_WIDTH_PX, MEDIA_WIDTH_PX / ratio), cx)
+            .aria_label(aria)
+            .test_support()
+    });
     let danger = crate::tone::text(cx.theme().danger, cx);
     v_flex()
         .id(SharedString::from(format!("message-media-{index}")))
@@ -434,22 +895,28 @@ fn media_file(
             detail.into(),
             outbound,
             h_flex()
-                .when(moving && !measured, |row| {
-                    row.child(Icon::new(IconName::LoaderCircle).xsmall())
-                })
+                .when(waiting, |row| row.child(Icon::new(IconName::LoaderCircle).xsmall()))
                 .when(failure.is_some(), |row| {
                     row.child(Icon::new(IconName::TriangleAlert).xsmall().text_color(danger))
                 }),
             cx,
         ))
-        .when(measured, |col| {
-            col.child(
-                gpui_kit::component::progress::Progress::new(SharedString::from(format!(
-                    "message-media-progress-{index}"
-                )))
-                .value(object.progress() * 100.0)
-                .accessibility_label(name.clone()),
-            )
+        .when_some(fraction.filter(|f| f.basis_points() > 0 || !waiting), |col, fraction| {
+            col.child(share_bar(
+                SharedString::from(format!("message-media-progress-{index}")),
+                fraction,
+                name.clone(),
+                outbound,
+                cx,
+            ))
+            .children(progress_line.map(|line| {
+                div()
+                    .id(SharedString::from(format!("message-media-size-{index}")))
+                    .text_size(text_caption())
+                    .text_color(muted)
+                    .child(line)
+                    .test_support()
+            }))
         })
         .when_some(failure, |col, reason| {
             let text = if outbound {
@@ -478,7 +945,7 @@ fn media_file(
                     .child(tr_args("moment.object.saved_to", &[("path", &path)])),
             )
         })
-        .child(actions)
+        .child(transfer_actions(&index.to_string(), object, outbound, sink, cx))
         .test_support()
 }
 

@@ -68,6 +68,8 @@ impl ConfirmRequest {
         // An affirmative grant is never red; taking away is, and so is
         // trusting a node's changed key or removing a member.
         let destructive = match &intent.kind {
+            // Handing a file to the system player takes nothing away.
+            IntentKind::OpenObject { .. } => false,
             IntentKind::ConfirmNode { node_id, .. } => {
                 store.node(node_id).is_some_and(|n| n.key_changed)
             }
@@ -87,6 +89,8 @@ impl ConfirmRequest {
             IntentKind::AgentApprovalDecide { approved: true, .. } => {
                 Some(tr("dock.approvals.allow"))
             }
+            IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
+            IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
             _ => None,
         };
         Self {
@@ -329,6 +333,16 @@ fn describe_other(
                 DeleteScope::Everyone => "confirm.message.delete_everyone",
             };
             (tr(key), excerpt, Risk::High)
+        }
+        // A send that is uploading is in the daemon already: cancelling it
+        // deletes it for everyone.
+        IntentKind::CancelTransfer { object_id } => {
+            let name = store.object(object_id).map(ramflux_desktop_core::Object::label);
+            (tr("confirm.media.delete_sending"), name.map(Into::into), Risk::High)
+        }
+        IntentKind::OpenObject { object_id } => {
+            let name = store.object(object_id).map(ramflux_desktop_core::Object::label);
+            (tr("confirm.media.open"), name.map(Into::into), Risk::High)
         }
         IntentKind::LeaveGroup { context_id } => {
             let group = store

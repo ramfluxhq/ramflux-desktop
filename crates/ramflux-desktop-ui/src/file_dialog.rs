@@ -82,6 +82,33 @@ pub fn open_file(
         .detach();
 }
 
+/// Shows the platform "open" dialog for one or more existing files, then
+/// calls `chosen` with their absolute paths, in the order returned. Nothing
+/// happens when the user cancels.
+pub fn open_files(
+    prompt: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+    chosen: impl FnOnce(Vec<String>, &mut Window, &mut App) + 'static,
+) {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(prompt),
+    });
+    window
+        .spawn(cx, async move |cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && !paths.is_empty()
+            {
+                let paths = paths.iter().map(|path| display(path)).collect();
+                cx.update(|window, cx| chosen(paths, window, cx)).ok();
+            }
+        })
+        .detach();
+}
+
 /// Shows the platform "open" dialog for one folder, then calls `chosen`
 /// with the absolute path. Nothing happens when the user cancels.
 pub fn open_dir(
