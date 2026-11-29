@@ -18,23 +18,29 @@
 //!   carries a name or text (servers such as Omarchy's keep a history on
 //!   disk; transient notifications are never written to it), urgency
 //!   (critical for calls), replacement in place per conversation, and
-//!   `CloseNotification` to take one back.
+//!   `CloseNotification` to take one back. Signals are accepted only from
+//!   the current owner of the server's name ([`server`]).
 //! - **macOS** ([`macos`]): `UNUserNotificationCenter`, only from the app
 //!   bundle registered under the app's identifier and only once the user
 //!   allowed notifications; a bare binary shows nothing. A notification is
 //!   replaced in place through its request identifier and taken back by
-//!   removing that identifier.
+//!   removing that identifier. A group message names the sender in the
+//!   title and the group in the subtitle (a one-line title would cut the
+//!   group off).
 //! - **Elsewhere**: a no-op.
 //!
-//! What raises a notice is [`incoming`]: a message this client has not seen
-//! before, in a direct or group conversation, while the window is not the
+//! What raises a notice is [`incoming`]: a message the daemon announced as
+//! received, in a direct or group conversation, while the window is not the
 //! active one, never for an account whose app lock is engaged or not known
 //! yet. Calls are not raised yet.
 //!
 //! Taking back: when an account's app lock engages, when it signs out or is
 //! removed, everything of that account goes; when a conversation is opened
 //! or read, that conversation's goes; when the preview level is lowered,
-//! everything goes.
+//! everything goes; when the app quits, everything goes, and the quit waits
+//! up to [`QUIT_WAIT`] for the platform to finish (see [`quit`]). Only a
+//! crash leaves notifications behind (macOS removes them at the next start;
+//! on Linux the server's own timeout applies).
 //!
 //! Limits, so a remote sender cannot grow banners or platform resources:
 //! one live notification per conversation (replaced in place), at most one
@@ -48,9 +54,13 @@ pub mod incoming;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod server;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::mpsc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
@@ -82,6 +92,11 @@ pub const RATE_CAP: usize = 8;
 
 /// The most notifications kept at once (delivered or waiting).
 pub const MAX_LIVE: usize = 24;
+
+/// The longest the quit waits for the platform to take every notification
+/// back. GPUI gives all quit handlers together 200 ms before it exits, so
+/// this stays below that; shutdown is never blocked longer.
+pub const QUIT_WAIT: Duration = Duration::from_millis(150);
 
 /// What a notice is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -134,8 +149,12 @@ pub enum Urgency {
 /// What a notification shows and how it behaves, decided by [`compose`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
-    /// The first line.
+    /// The first line (Linux summary): the title, then the group, if any.
     pub summary: String,
+    /// The first line without the group (macOS title).
+    pub title: String,
+    /// The group's name, when the summary names it (macOS subtitle).
+    pub subtitle: Option<String>,
     /// The rest (may be empty).
     pub body: String,
     /// Whether the server must not keep it in a history: set whenever the
@@ -227,14 +246,12 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
             sender.to_owned()
         }
     });
-    let summary = match (notice.kind, named.as_deref()) {
-        (NoticeKind::Message, Some(sender)) => match nonempty(notice.group.as_ref(), clean_name) {
-            Some(group) => {
-                tr_args("notify.sender.in_group", &[("sender", sender), ("group", &group)])
-                    .to_string()
-            }
-            None => sender.to_owned(),
-        },
+    let group = match (notice.kind, named.as_deref()) {
+        (NoticeKind::Message, Some(_)) => nonempty(notice.group.as_ref(), clean_name),
+        _ => None,
+    };
+    let headline = match (notice.kind, named.as_deref()) {
+        (NoticeKind::Message, Some(sender)) => sender.to_owned(),
         (NoticeKind::Approval, Some(sender)) => {
             tr_args("notify.approval.from", &[("sender", sender)]).to_string()
         }
@@ -242,6 +259,13 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
             tr_args("notify.call.from", &[("sender", sender)]).to_string()
         }
         (_, None) => title.clone(),
+    };
+    let summary = match &group {
+        Some(group) => {
+            tr_args("notify.sender.in_group", &[("sender", &headline), ("group", group)])
+                .to_string()
+        }
+        None => headline.clone(),
     };
     let body = match (&text, notice.kind, &sender) {
         (Some(text), _, _) => text.clone(),
@@ -251,6 +275,8 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
     };
     Shown {
         summary,
+        title: headline,
+        subtitle: group,
         body,
         transient: sender.is_some() || text.is_some(),
         urgency: match notice.kind {
@@ -354,7 +380,17 @@ pub trait Notifier {
     /// Takes back these notifications, delivered or still on their way, and
     /// releases what the platform held for them.
     fn withdraw(&self, tags: &[Tag]);
+
+    /// At quit, after the last [`Notifier::withdraw`]: takes back whatever
+    /// this sender still shows, and resolves once the platform has done
+    /// everything asked so far. The caller bounds the wait ([`QUIT_WAIT`]).
+    fn finish(&self) -> Finish {
+        Box::pin(async {})
+    }
 }
+
+/// What [`Notifier::finish`] returns.
+pub type Finish = Pin<Box<dyn Future<Output = ()>>>;
 
 /// Shows nothing (platforms without a sender, a bare macOS binary, tests).
 #[derive(Debug, Default)]
@@ -369,7 +405,7 @@ impl Notifier for NoopNotifier {
 pub fn platform_notifier(sink: EventSink, executor: &BackgroundExecutor) -> Box<dyn Notifier> {
     #[cfg(target_os = "linux")]
     {
-        Box::new(linux::LinuxNotifier::new(sink, executor))
+        linux::LinuxNotifier::start(sink, executor)
     }
     #[cfg(target_os = "macos")]
     {
@@ -673,6 +709,7 @@ pub fn install(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
     let (sink, events, wake) = EventSink::channel();
     let notifier = platform_notifier(sink, cx.background_executor());
     cx.set_global(Notifications::new(notifier, NotificationStore::default_location()));
+    cx.on_app_quit(quit).detach();
     cx.spawn(async move |cx| {
         loop {
             wake.notified().await;
@@ -873,6 +910,41 @@ pub fn withdraw_conversation(account: &AccountId, conversation: &ContextId, cx: 
     });
 }
 
+/// At quit: takes back everything shown, of every account, and drops what
+/// waits; the returned future resolves when the platform has finished or
+/// after [`QUIT_WAIT`], whichever comes first. Does nothing before
+/// [`install`].
+pub fn quit(cx: &mut App) -> impl Future<Output = ()> + use<> {
+    let finished: Option<Finish> = cx.has_global::<Notifications>().then(|| {
+        cx.update_global::<Notifications, _>(|service, _| {
+            service.flush = None;
+            service.fresh.drop_all_pending();
+            let commands = service.ledger.withdraw_all();
+            service.run(commands);
+            service.notifier.finish()
+        })
+    });
+    let timer = cx.background_executor().timer(QUIT_WAIT);
+    async move {
+        if let Some(finished) = finished {
+            first_of(finished, timer).await;
+        }
+    }
+}
+
+/// Resolves when `a` or `b` does.
+async fn first_of(mut a: Finish, b: impl Future<Output = ()>) {
+    let mut b = std::pin::pin!(b);
+    std::future::poll_fn(|cx| {
+        if a.as_mut().poll(cx).is_ready() || b.as_mut().poll(cx).is_ready() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 /// Changes and saves the preview level; a lower level takes back
 /// everything already shown.
 pub fn set_preview(level: PreviewLevel, cx: &mut App) {
@@ -1015,6 +1087,32 @@ mod tests {
         let shown = compose(&both, PreviewLevel::SenderAndText);
         assert_eq!(shown.summary, format!("{SENDER} (AI) in Night shift"));
         assert_eq!(shown.body, TEXT);
+        // The macOS title carries the sender, the subtitle the group.
+        assert_eq!(shown.title, format!("{SENDER} (AI)"));
+        assert_eq!(shown.subtitle.as_deref(), Some("Night shift"));
+    }
+
+    #[test]
+    fn the_title_and_subtitle_reveal_no_more_than_the_summary() {
+        let group = Notice { group: Some("Night shift".into()), ..notice(NoticeKind::Message) };
+        let direct = notice(NoticeKind::Message);
+        for level in PreviewLevel::ALL {
+            let shown = compose(&direct, level);
+            assert_eq!(shown.title, shown.summary, "{level:?}");
+            assert_eq!(shown.subtitle, None, "{level:?}");
+        }
+        let generic = compose(&group, PreviewLevel::Generic);
+        assert_eq!(generic.title, tr("notify.message.title").to_string());
+        assert_eq!(generic.subtitle, None, "the generic level never names the group");
+        let approval = Notice { group: Some("Night shift".into()), ..notice(NoticeKind::Approval) };
+        let shown = compose(&approval, PreviewLevel::SenderOnly);
+        assert_eq!(shown.subtitle, None);
+        assert_eq!(shown.title, shown.summary);
+        // A long sender name never hides the group on macOS.
+        let long = Notice { sender: Some("x".repeat(200)), ..group };
+        let shown = compose(&long, PreviewLevel::SenderOnly);
+        assert_eq!(shown.subtitle.as_deref(), Some("Night shift"));
+        assert!(!shown.title.contains("Night shift"));
     }
 
     #[test]
@@ -1226,9 +1324,10 @@ mod tests {
         assert_eq!(ledger.clicked(1), None);
     }
 
-    /// The platform seam: records what it was asked.
+    /// The platform seam: records what it was asked, and how often it was
+    /// asked to finish.
     #[derive(Clone, Default)]
-    struct FakeSender(Rc<RefCell<Vec<Command>>>);
+    struct FakeSender(Rc<RefCell<Vec<Command>>>, Rc<std::cell::Cell<u32>>);
 
     impl Notifier for FakeSender {
         fn show(&self, tag: Tag, shown: &Shown) {
@@ -1237,6 +1336,75 @@ mod tests {
         fn withdraw(&self, tags: &[Tag]) {
             self.0.borrow_mut().push(Command::Withdraw(tags.to_vec()));
         }
+        fn finish(&self) -> Finish {
+            let finished = self.1.clone();
+            // Only once everything was withdrawn before it.
+            let withdrawn = self.0.borrow().iter().any(|c| matches!(c, Command::Withdraw(_)));
+            Box::pin(async move {
+                if withdrawn {
+                    finished.set(finished.get() + 1);
+                }
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn quitting_takes_everything_back_and_waits_for_the_platform(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let fake = FakeSender::default();
+        let (calls, finished) = (fake.0.clone(), fake.1.clone());
+        let a = AccountId::new("acct-a");
+        let b = AccountId::new("acct-b");
+        let quitting = cx.update(|cx| {
+            cx.set_global(Notifications::new(Box::new(fake), NotificationStore::in_memory()));
+            set_preview(PreviewLevel::SenderOnly, cx);
+            let n = |c: &str| Notice {
+                conversation: Some(ContextId::new(c)),
+                ..notice(NoticeKind::Message)
+            };
+            // Account B locks with a card on screen: it goes at once.
+            offer(&a, vec![n("c1"), n("c2")], cx);
+            offer(&b, vec![n("c1")], cx);
+            withdraw_accounts(std::slice::from_ref(&b), cx);
+            // A waiting replacement of A, and an announcement waiting for its
+            // row: neither survives the quit.
+            offer(&a, vec![n("c1")], cx);
+            cx.update_global::<Notifications, _>(|service, _| {
+                let seen = service.fresh.of(&a);
+                let arrived = incoming::Arrivals {
+                    announced: [(ramflux_desktop_core::MomentId::new("m"), 9)].into(),
+                };
+                let store = Store::new();
+                assert!(incoming::notices(&store, seen, true, &arrived, Instant::now()).is_empty());
+            });
+            quit(cx)
+        });
+        quitting.await;
+        assert_eq!(finished.get(), 1, "the platform was asked to finish after the withdrawals");
+        cx.update(|cx| {
+            let service = cx.global::<Notifications>();
+            assert!(service.ledger().is_empty(), "nothing is kept");
+            assert!(service.flush.is_none(), "nothing waits to be presented");
+        });
+        let mut withdrawn: Vec<Tag> = calls
+            .borrow()
+            .iter()
+            .flat_map(|c| match c {
+                Command::Withdraw(tags) => tags.clone(),
+                Command::Show(..) => Vec::new(),
+            })
+            .collect();
+        withdrawn.sort_unstable();
+        assert_eq!(withdrawn, vec![0, 1, 2], "every card shown, of every account");
+        // Quitting again (nothing installed changes) still resolves.
+        cx.update(quit).await;
+        assert_eq!(finished.get(), 2);
+    }
+
+    #[gpui_kit::test]
+    async fn quitting_before_install_does_nothing(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(quit).await;
     }
 
     #[gpui_kit::test]

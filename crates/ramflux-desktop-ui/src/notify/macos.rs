@@ -24,7 +24,13 @@
 //!
 //! On start, what an earlier run left in Notification Center is removed:
 //! which account it belonged to and whether that account's app lock is
-//! engaged are not known any more.
+//! engaged are not known any more. At quit ([`Notifier::finish`]) every
+//! request with the app's prefix is removed, delivered or pending, also
+//! those the ledger no longer knows (a banner macOS reported closed may
+//! still be in Notification Center).
+//!
+//! A group message shows the sender as the title and the group as the
+//! subtitle, so a long name does not cut the group off.
 //!
 //! A failed delivery is one warning in the log, never a name or a text.
 
@@ -39,11 +45,32 @@ use parking_lot::Mutex;
 use ramflux_desktop_sdk::local::app_log;
 use ramflux_desktop_sdk::local::identity::APP_ID;
 
-use super::{EventSink, Notifier, Permission, PlatformEvent, Shown, Tag};
+use super::{EventSink, Finish, Notifier, Permission, PlatformEvent, Shown, Tag};
 
 /// The prefix of every request identifier this app gives.
+fn prefix() -> String {
+    format!("{APP_ID}.notice.")
+}
+
+/// The request identifier of `tag`.
 fn identifier(tag: Tag) -> String {
-    format!("{APP_ID}.notice.{tag}")
+    format!("{}{tag}", prefix())
+}
+
+/// Removes every delivered and pending request with the app's prefix; done
+/// when the worker thread has run every removal.
+async fn sweep() {
+    let prefix = prefix();
+    for id in mac_usernotifications::get_delivered_notification_ids().await {
+        if id.starts_with(&prefix) {
+            mac_usernotifications::close_delivered(&id).await;
+        }
+    }
+    for id in mac_usernotifications::get_pending_notification_ids().await {
+        if id.starts_with(&prefix) {
+            mac_usernotifications::cancel_pending(&id).await;
+        }
+    }
 }
 
 /// Whether `exe` sits inside an application bundle (`X.app/Contents/MacOS`).
@@ -98,14 +125,8 @@ impl MacNotifier {
         let gate = notifier.gate.clone();
         executor
             .spawn(async move {
-                // What an earlier run left behind goes first (the worker runs
-                // requests in order, so this precedes any new notification).
-                let prefix = format!("{APP_ID}.notice.");
-                for id in mac_usernotifications::get_delivered_notification_ids().await {
-                    if id.starts_with(&prefix) {
-                        mac_usernotifications::close_delivered(&id).await;
-                    }
-                }
+                // What an earlier run left behind goes first.
+                sweep().await;
                 if let Ok(settings) = mac_usernotifications::get_notification_settings().await {
                     let status = settings.authorization_status;
                     gate.lock().status = Some(status);
@@ -160,8 +181,11 @@ impl Notifier for MacNotifier {
     fn show(&self, tag: Tag, shown: &Shown) {
         let gate = self.gate.clone();
         let sink = self.sink.clone();
-        let notification =
-            Notification::new().title(&shown.summary).message(&shown.body).id(&identifier(tag));
+        let notification = Notification::new()
+            .title(&shown.title)
+            .maybe_subtitle(shown.subtitle.as_deref())
+            .message(&shown.body)
+            .id(&identifier(tag));
         let task = self.executor.spawn(async move {
             if !allowed(&gate, &sink).await {
                 return;
@@ -198,6 +222,14 @@ impl Notifier for MacNotifier {
             mac_usernotifications::blocking::close_delivered(&id);
         }
     }
+
+    fn finish(&self) -> Finish {
+        // No response is waited for any more.
+        self.live.borrow_mut().clear();
+        // The worker runs requests in order: once the sweep's last removal
+        // ran, every earlier withdrawal did too.
+        Box::pin(sweep())
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +260,7 @@ mod tests {
     #[test]
     fn identifiers_are_the_apps_own_and_stable_per_tag() {
         assert_eq!(identifier(7), format!("{APP_ID}.notice.7"));
+        assert!(identifier(7).starts_with(&prefix()));
         assert_ne!(identifier(7), identifier(8));
         assert_eq!(permission_of(Some(AuthorizationStatus::Denied)), Permission::Denied);
         assert_eq!(permission_of(Some(AuthorizationStatus::Authorized)), Permission::Granted);

@@ -148,7 +148,13 @@ and listens for clicks and closes; nothing is started per notification.
 - urgency `critical` for incoming calls, `normal` otherwise;
 - one card per conversation: a newer message replaces the card in place;
 - a `default` action: clicking the card brings the window forward and opens
-  the conversation (the lock page first when that account is locked).
+  the conversation (the lock page first when that account is locked);
+- clicks and closes are accepted only from the notification server: the
+  match rules name the server's bus name and object path, and each signal's
+  sender must be the name's current owner (followed through
+  `NameOwnerChanged`). Another process on the bus cannot make the app forget
+  a card or open a conversation. When the server restarts, its cards count
+  as gone.
 
 **Preview privacy** is a per-device setting kept in the settings file
 (`notifications.preview`):
@@ -167,11 +173,13 @@ both are cleaned of control and text-direction characters, and escaped when
 the server interprets markup.
 
 **When a notification is raised**: for a message in a direct or group
-conversation that this app has not seen before, while the window is not the
-active one. History, a restart, a reconnect and a reload of an
-account stay silent, whatever time a message carries; messages
-that arrived while the computer slept give one card per conversation (the
-newest). Muted conversations, Spaces, your own messages and deleted messages
+conversation that the daemon announces as received from the network
+(`message.received`, `group.message.received`), once per message, while the
+window is not the active one. A message that only changes (an edit, a
+reaction, a receipt) or that is read from history never raises one, so
+history, a restart, a reconnect and a reload of an account stay silent,
+whatever time a message carries; messages that arrived while the computer
+slept give one card per conversation (the newest). Muted conversations, Spaces, your own messages and deleted messages
 stay silent. Nothing at all is shown for an account whose app lock is
 engaged or whose lock state is not known yet.
 
@@ -183,11 +191,12 @@ conversations, and at most 24 cards kept at once.
 **Taken back** (`CloseNotification`): everything of an account when its app
 lock engages, when it signs out or when it is removed; a conversation's card
 when the conversation is opened or read on any device; everything when the
-preview level is lowered.
+preview level is lowered; everything when the app quits (the quit waits at
+most 150 ms for the server).
 
 Not done yet: approvals and calls raise no notification (calls are on hold).
-A card left on screen by an earlier run of the app is not known to the next
-one. Windows shows nothing.
+A card left on screen by a run that crashed is not known to the next one
+(the server's own timeout applies). Windows shows nothing.
 
 ## Window chrome on tiling compositors
 
