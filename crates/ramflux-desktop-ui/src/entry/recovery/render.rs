@@ -4,13 +4,16 @@
 //! The recovery screens. Each screen is one function of the recovery the
 //! store reports; every message a person must not miss is a node with a
 //! role (status or alert) whose name is its text, so assistive technology
-//! and the tests read the same words the screen shows.
+//! and the tests read the same words the screen shows. Every screen starts
+//! with the account row (name and short id); the account fingerprint is
+//! only under the collapsed technical details (lead decision 10.18).
 
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
@@ -24,14 +27,14 @@ use ramflux_desktop_core::{
     check_phrase,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
-use ramflux_desktop_navigation::scale::{space, text_body, text_secondary, text_subheading};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
 
 use super::{RecoveryPanel, RecoveryPending, Screen};
 use crate::actions::RECOVERY_CONTEXT;
-use crate::entry::parts::{announced, clock, muted, ringed, warning};
+use crate::entry::parts::{announced, clock, muted, ringed, short_id, warning};
 use crate::i18n::{tr, tr_args};
 
-/// The fingerprint in groups of four, so it can be compared by eye.
+/// The fingerprint in groups of four, for reading it under the details.
 fn grouped(anchor: &str) -> String {
     let chars: Vec<char> = anchor.chars().collect();
     chars.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
@@ -48,6 +51,86 @@ impl RecoveryPanel {
     fn name(&self, cx: &App) -> String {
         let Some(id) = &self.account else { return String::new() };
         crate::entry::display_name(self.store.read(cx).entry_store().account(id)).to_string()
+    }
+
+    /// The account being recovered, at the top of every screen: avatar,
+    /// name ("Account" when unknown) and the short id line, never the id.
+    fn account_row(&self, cx: &App) -> Option<AnyElement> {
+        let id = self.account.as_ref()?;
+        let name = self.name(cx);
+        let short = short_id(id.as_str());
+        Some(
+            h_flex()
+                .id("recovery-account")
+                .role(Role::Group)
+                .aria_label(crate::i18n::join(&name, &short))
+                .test_support()
+                .gap(space(2.))
+                .items_center()
+                .child(crate::avatar::avatar(
+                    ramflux_desktop_navigation::row::initial(&name),
+                    ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                    ramflux_desktop_navigation::palette(cx),
+                ))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("recovery-account-name")
+                                .text_size(text_secondary())
+                                .font_semibold()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .id("recovery-account-short-id")
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(text_caption())
+                                .text_color(cx.theme().muted_foreground)
+                                .child(short),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The collapsed "Technical details" with the account fingerprint the
+    /// daemon named. Nothing asks the user to compare or type it.
+    fn details(&self, record: &RecoveryCeremony, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.details;
+        v_flex()
+            .id("recovery-technical")
+            .test_support()
+            .gap(space(1.))
+            .child(
+                h_flex().child(
+                    Button::new("recovery-details-toggle")
+                        .ghost()
+                        .small()
+                        .icon(if open {
+                            IconName::ChevronDown
+                        } else {
+                            ramflux_desktop_navigation::direction::forward_icon()
+                        })
+                        .label(tr("node.details"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
+                ),
+            )
+            .when(open, |column| {
+                let shown = grouped(&record.anchor);
+                column.child(announced(
+                    "recovery-anchor",
+                    Role::Status,
+                    tr_args("recovery.fingerprint.shown", &[("value", &shown)]),
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_size(text_caption())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tr_args("recovery.fingerprint.shown", &[("value", &shown)])),
+                ))
+            })
+            .into_any_element()
     }
 
     fn heading(&self, text: SharedString, window: &Window, cx: &App) -> AnyElement {
@@ -93,13 +176,13 @@ impl RecoveryPanel {
     }
 
     fn intro_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let name = self.name(cx);
         let waiting = self.pending == Some(RecoveryPending::Begin) || self.abandon.is_some();
         v_flex()
             .id("recovery-intro")
             .test_support()
             .gap(space(3.))
-            .child(self.heading(tr_args("recovery.intro.title", &[("name", &name)]), window, cx))
+            .child(self.heading(tr("recovery.intro.title"), window, cx))
+            .children(self.account_row(cx))
             .child(warning("recovery-warning", "recovery.intro.warning"))
             .child(announced(
                 "recovery-help",
@@ -140,33 +223,6 @@ impl RecoveryPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let shown = grouped(&record.anchor);
-        let shown_label = tr_args("recovery.fingerprint.shown", &[("value", &shown)]);
-        let typed_fingerprint = !self.fingerprint.read(cx).value().trim().is_empty();
-        let matches = self.fingerprint_matches(cx);
-        let fingerprint_line = if matches {
-            Some(announced(
-                "recovery-fingerprint-state",
-                Role::Status,
-                tr("recovery.fingerprint.match"),
-                div()
-                    .text_size(text_secondary())
-                    .text_color(cx.theme().success)
-                    .child(tr("recovery.fingerprint.match")),
-            ))
-        } else if typed_fingerprint {
-            Some(announced(
-                "recovery-fingerprint-state",
-                Role::Alert,
-                tr("recovery.fingerprint.mismatch"),
-                div()
-                    .text_size(text_secondary())
-                    .text_color(cx.theme().danger)
-                    .child(tr("recovery.fingerprint.mismatch")),
-            ))
-        } else {
-            None
-        };
         // The phrase is read while it is typed, to count and to name the
         // first word that cannot be one; nothing of it is kept.
         let check = check_phrase(self.phrase.read(cx).value().as_ref());
@@ -198,47 +254,25 @@ impl RecoveryPanel {
             };
             Some(announced("recovery-phrase-state", Role::Status, text.clone(), muted(text, cx)))
         };
-        let field = |label: &'static str, input: &gpui_kit::Entity<_>, id: &'static str, masked| {
+        let field = |label: &'static str, input: &gpui_kit::Entity<_>, id: &'static str| {
             let input = Input::new(input).id(id).aria_label(tr(label));
-            v_flex().gap(space(1.)).child(muted(tr(label), cx)).child(if masked {
-                crate::secret_field::no_copy(input.mask_toggle())
-            } else {
-                div().w_full().child(input)
-            })
+            v_flex()
+                .gap(space(1.))
+                .child(muted(tr(label), cx))
+                .child(crate::secret_field::no_copy(input.mask_toggle()))
         };
         v_flex()
             .id("recovery-check")
             .test_support()
             .gap(space(3.))
             .child(self.heading(tr("recovery.check.title"), window, cx))
-            .child(announced(
-                "recovery-anchor",
-                Role::Status,
-                shown_label,
-                div()
-                    .px(space(3.))
-                    .py(space(2.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(text_body())
-                    .child(shown),
-            ))
-            .child(field(
-                "recovery.fingerprint.label",
-                &self.fingerprint,
-                "recovery-fingerprint-input",
-                false,
-            ))
-            .children(fingerprint_line)
-            .child(field("recovery.phrase.label", &self.phrase, "recovery-phrase-input", true))
+            .children(self.account_row(cx))
+            .child(field("recovery.phrase.label", &self.phrase, "recovery-phrase-input"))
             .children(phrase_line)
             .child(field(
                 "recovery.passphrase.label",
                 &self.passphrase,
                 "recovery-passphrase-input",
-                true,
             ))
             .child(muted(tr("recovery.passphrase.help"), cx))
             .child(self.countdown(record, cx))
@@ -251,6 +285,7 @@ impl RecoveryPanel {
                         .on_click(cx.listener(|this, _, window, cx| this.recover(window, cx))),
                 ),
             )
+            .child(self.details(record, cx))
             .into_any_element()
     }
 
@@ -262,6 +297,7 @@ impl RecoveryPanel {
             .test_support()
             .gap(space(3.))
             .child(self.heading(tr("recovery.check.title"), window, cx))
+            .children(self.account_row(cx))
             .child(ringed(
                 div()
                     .id("recovery-checking-text")
@@ -305,6 +341,7 @@ impl RecoveryPanel {
             .test_support()
             .gap(space(3.))
             .child(self.heading(tr("recovery.done.title"), window, cx))
+            .children(self.account_row(cx))
             .child(announced(
                 "recovery-state",
                 Role::Status,
@@ -344,6 +381,7 @@ impl RecoveryPanel {
             .id("recovery-ended")
             .test_support()
             .gap(space(3.))
+            .children(self.account_row(cx))
             .child(ringed(
                 div()
                     .id("recovery-ended-text")
@@ -394,7 +432,7 @@ impl RecoveryPanel {
             panel
                 .update(cx, |panel, cx| match screen {
                     Screen::Check => {
-                        let input = panel.fingerprint.clone();
+                        let input = panel.phrase.clone();
                         input.update(cx, |input, cx| input.focus(window, cx));
                     }
                     Screen::Checking => window.focus(&panel.status_focus, cx),

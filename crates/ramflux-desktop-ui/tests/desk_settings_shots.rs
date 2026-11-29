@@ -6,7 +6,9 @@
 //! a display name, the account picker, a row's lock page, "Back to accounts",
 //! "Add another account", the app lock holding one account while another is
 //! session-locked, the remove dialog and its notice) and Settings › App lock
-//! ("Lock now" enabled, and disabled with its reason), in English and
+//! ("Lock now" enabled, and disabled with its reason), and the recovery
+//! steps opened from a lock page (the account row on each step, the
+//! fingerprint only under collapsed technical details), in English and
 //! Simplified Chinese. The lock states are fed to the mock daemon as its
 //! account listing and app lock reads would report them.
 
@@ -165,6 +167,29 @@ impl Scene {
         self.advance(100);
     }
 
+    /// Lets the mock daemon recover `id` from the demo phrase and `code`.
+    fn allow_recovery(&mut self, id: &str, label: &str, code: &str) {
+        let store = self.cx.update(|cx| self.shell.read(cx).store().clone());
+        self.cx.update(|cx| {
+            store.update(cx, |h, _| {
+                let mock = h.mock_mut().expect("a mock source");
+                mock.ceremony_mut().recovery_mut().allow(id, label, code);
+            })
+        });
+    }
+
+    /// Types the recovery phrase and the account code into the recovery form.
+    fn fill_recovery(&mut self, phrase: String, code: &str) {
+        let shell = self.shell.clone();
+        let panel = self.cx.update(|cx| shell.read(cx).entry().read(cx).recovery().clone());
+        let code = code.to_owned();
+        self.window(move |window, cx| {
+            let [phrase_input, code_input] = panel.read(cx).inputs().map(Clone::clone);
+            phrase_input.update(cx, |input, cx| input.set_value(phrase, window, cx));
+            code_input.update(cx, |input, cx| input.set_value(code, window, cx));
+        });
+    }
+
     fn window<R>(&mut self, f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R) -> R {
         let result = self
             .cx
@@ -271,6 +296,9 @@ fn app_lock_reason(
         },
     }
 }
+
+/// The account code the mock daemon checks on a recovery.
+const RECOVERY_CODE: &str = "482915";
 
 /// The lock pages and Settings › App lock (UX-FIX-01 round 3), each named
 /// `lock-NN_<state>_<locale>_<theme>.png`.
@@ -428,8 +456,47 @@ fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         assert!(s.has("lock-add") && !s.has("account-picker"));
         s.shot(out, "lock-16_single_account", locale)?;
         // 17. The recover screen opened from it (button order).
+        s.allow_recovery(personal, "Personal", RECOVERY_CODE);
         s.click(&format!("account-recover-{personal}"));
+        assert!(s.has("recovery-account"), "the account row (decision 18)");
         s.shot(out, "lock-17_recover_start", locale)?;
+        // 17b-17f. The recovery steps (decision 18): the account row on
+        // each, nothing to type or compare about the fingerprint, which is
+        // only under the collapsed technical details.
+        s.click("recovery-continue");
+        s.advance(300);
+        assert!(s.has("recovery-check") && s.has("recovery-account"));
+        assert!(!s.has("recovery-fingerprint-input") && !s.has("recovery-anchor"));
+        s.shot(out, "lock-17b_recover_form", locale)?;
+        s.click("recovery-details-toggle");
+        assert!(s.has("recovery-anchor"), "the fingerprint under the details");
+        s.shot(out, "lock-17c_recover_technical_details", locale)?;
+        s.click("recovery-details-toggle");
+        s.fill_recovery(ramflux_desktop_test::mock_recovery::demo_phrase(), RECOVERY_CODE);
+        s.shot(out, "lock-17d_recover_ready", locale)?;
+        s.click("recovery-submit");
+        assert!(s.has("recovery-checking") && s.has("recovery-account"));
+        s.shot(out, "lock-17e_recover_checking", locale)?;
+        s.advance(300);
+        assert!(s.has("recovery-done") && s.has("recovery-account"));
+        s.shot(out, "lock-17f_recover_done", locale)?;
+        // 17g. A recovery cancelled on the form: the end names the account.
+        let mut s = Scene::open(locale, 860.)?;
+        s.inject(vec![
+            DomainEvent::CapabilitiesUpdated(ramflux_desktop_core::Capabilities {
+                born_v3_creation: true,
+                ..ramflux_desktop_core::Capabilities::default()
+            }),
+            person(personal, "Personal", LockState::Locked),
+        ]);
+        s.allow_recovery(personal, "Personal", RECOVERY_CODE);
+        s.click(&format!("account-recover-{personal}"));
+        s.click("recovery-continue");
+        s.advance(300);
+        s.click("recovery-cancel");
+        s.advance(300);
+        assert!(s.has("recovery-ended") && s.has("recovery-account"));
+        s.shot(out, "lock-17g_recover_cancelled", locale)?;
 
         // 18. "Add another account" with no usable node listed, before and
         // after "Create account" is pressed (G3-4).

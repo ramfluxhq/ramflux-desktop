@@ -46,7 +46,7 @@ mod shots {
         SecureSessions,
     };
     use ramflux_desktop_test::mock_ceremony::{DEMO_POSITIONS, demo_word};
-    use ramflux_desktop_test::mock_recovery::{DEMO_ANCHOR, demo_phrase};
+    use ramflux_desktop_test::mock_recovery::demo_phrase;
     use ramflux_desktop_ui::AppAssets as Assets;
     use ramflux_desktop_ui::Shell;
 
@@ -363,15 +363,9 @@ mod shots {
         run.shot("r03_intro_waiting");
         run.advance(300);
         run.shot("r04_check_empty");
-        let grouped = DEMO_ANCHOR
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(4)
-            .map(|g| g.iter().collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" ");
-        run.type_into("recovery-fingerprint-input", "k3J9 xQ2m");
-        run.shot("r05_fingerprint_mismatch");
+        run.click("recovery-details-toggle");
+        run.shot("r05_technical_details");
+        run.click("recovery-details-toggle");
         let panel = run.cx.update(|cx| run.shell.read(cx).entry().read(cx).recovery().clone());
         let set = |run: &mut Run, index: usize, text: String| {
             let panel = panel.clone();
@@ -380,13 +374,12 @@ mod shots {
                 input.update(cx, |input, cx| input.set_value(text, window, cx));
             });
         };
-        set(&mut run, 0, grouped.clone());
         let ten = (1..=10).map(demo_word).collect::<Vec<_>>().join(" ");
-        set(&mut run, 1, format!("{ten} xqzvw "));
+        set(&mut run, 0, format!("{ten} xqzvw "));
         run.shot("r06_phrase_unknown_word");
-        set(&mut run, 1, ten);
+        set(&mut run, 0, ten);
         run.shot("r07_phrase_counting");
-        set(&mut run, 1, demo_phrase());
+        set(&mut run, 0, demo_phrase());
         run.type_into("recovery-passphrase-input", PASSPHRASE);
         run.shot("r08_ready_to_recover");
         run.click("recovery-submit");
@@ -399,7 +392,6 @@ mod shots {
         run.click("recovery-continue");
         run.advance(300);
         let wrong = (1..=24).map(|n| demo_word(n + 1)).collect::<Vec<_>>().join(" ");
-        run.type_into("recovery-fingerprint-input", &grouped);
         run.type_into("recovery-phrase-input", &wrong);
         run.type_into("recovery-passphrase-input", PASSPHRASE);
         run.click("recovery-submit");
@@ -409,7 +401,6 @@ mod shots {
         run.click("account-recover-acct-r");
         run.click("recovery-continue");
         run.advance(300);
-        run.type_into("recovery-fingerprint-input", &grouped);
         run.type_into("recovery-phrase-input", &demo_phrase());
         run.type_into("recovery-passphrase-input", "not the passphrase");
         run.click("recovery-submit");

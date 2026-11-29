@@ -55,12 +55,16 @@ fn the_screens_speak_chinese_when_the_interface_does(cx: &mut TestAppContext) {
     cx.update(|cx| ramflux_desktop_ui::i18n::select_locale("zh-CN", cx));
     advance(cx, 100);
     click(cx, handle, "account-recover-acct-r");
-    let intro = tr_args("recovery.intro.title", &[("name", "Alex")]).to_string();
+    let intro = tr("recovery.intro.title").to_string();
     assert!(!intro.is_ascii(), "{intro}");
     assert!(has_label(cx, handle, &intro));
     assert!(has_label(cx, handle, &tr("recovery.intro.warning")));
     click(cx, handle, "recovery-continue");
     advance(cx, 300);
+    let title = tr("recovery.check.title").to_string();
+    assert!(!title.is_ascii(), "{title}");
+    assert!(has_label(cx, handle, &title));
+    click(cx, handle, "recovery-details-toggle");
     let shown = tr_args("recovery.fingerprint.shown", &[("value", &grouped())]).to_string();
     assert!(!shown.is_ascii(), "{shown}");
     assert!(has_label(cx, handle, &shown));
