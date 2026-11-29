@@ -565,6 +565,8 @@ fn all_domain_events() -> Vec<DomainEvent> {
                 armed: false,
                 code_retry_after_ms: None,
                 code_attempts_exhausted: false,
+                code_attempts_left: Some(7),
+                engaged: Some(true),
             },
         },
         DomainEvent::AppLockLifecycleAnswered {

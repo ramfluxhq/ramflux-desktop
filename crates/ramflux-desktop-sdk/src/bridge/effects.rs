@@ -398,9 +398,13 @@ impl Task {
                         account_id: account.clone(),
                         refusal,
                     }]);
+                    // A wrong code changes the attempts left, which the
+                    // daemon reports in the lock state (the local bus refusal
+                    // does not carry them).
                     if matches!(
                         refusal,
-                        ramflux_desktop_core::AppLockCodeRefusal::RetryLater
+                        ramflux_desktop_core::AppLockCodeRefusal::Wrong
+                            | ramflux_desktop_core::AppLockCodeRefusal::RetryLater
                             | ramflux_desktop_core::AppLockCodeRefusal::Exhausted
                     ) {
                         self.spawn_fetches(vec![Fetch::AppLock(account)]);

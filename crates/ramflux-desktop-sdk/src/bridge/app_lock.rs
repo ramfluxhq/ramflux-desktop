@@ -163,7 +163,11 @@ impl Task {
         }
         let account = AccountId::new(named);
         if body["state"].as_str() == Some("locked") {
-            let mut closed = self.translator.app_locked(&account, body["reason"].as_str());
+            let mut closed = self.translator.app_locked(
+                &account,
+                body["reason"].as_str(),
+                body["engaged"].as_bool(),
+            );
             closed.extend(self.app_lock_code.dismiss(&account));
             self.emit(closed);
         } else if self.sync.task.is_none() && self.sync.open_at.is_some() {
@@ -181,7 +185,7 @@ impl Task {
     /// daemon session's own refusal is already its store's.
     pub(super) fn app_lock_refused(&mut self, account: Option<AccountId>) {
         if let Some(account) = account {
-            let closed = self.translator.app_locked(&account, None);
+            let closed = self.translator.app_locked(&account, None, None);
             self.emit(closed);
         }
         if self.scope != Scope::Daemon {

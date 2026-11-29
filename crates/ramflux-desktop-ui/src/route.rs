@@ -399,6 +399,10 @@ mod tests {
                 timeout_ms: 0,
                 state,
                 reason: reason.map(str::to_owned),
+                // Core's `engaged`: closed after an unlock in this run. An
+                // unknown reason leaves it unknown.
+                engaged: reason
+                    .map(|reason| state == AppLockState::Locked && reason != "cold_start"),
                 ..AppLock::default()
             };
             let lock = match class {

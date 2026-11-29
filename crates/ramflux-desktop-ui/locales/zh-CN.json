@@ -525,6 +525,7 @@
   "entry.accounts.add": "添加其他账户",
   "entry.app_lock.locked": "已锁定",
   "entry.app_lock.wrong_code": "账户码不正确。",
+  "entry.app_lock.wrong_code_left.other": "账户码不正确。还可尝试 %{count} 次。",
   "entry.app_lock.exhausted_title": "错误的账户码次数过多",
   "entry.app_lock.exhausted_body": "此账户已在本设备上锁定。请用恢复短语和账户码恢复，或将其从本设备移除。",
   "entry.app_lock.recover": "用恢复短语恢复",

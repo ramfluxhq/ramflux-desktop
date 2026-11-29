@@ -33,6 +33,10 @@ pub fn app_lock_of(body: &Value) -> AppLock {
             .map(|secs| secs.saturating_mul(1_000))
             .filter(|ms| *ms > 0),
         code_attempts_exhausted: body["code_attempts_exhausted"].as_bool().unwrap_or(false),
+        code_attempts_left: body["code_attempts_before_exhausted"]
+            .as_u64()
+            .and_then(|left| u32::try_from(left).ok()),
+        engaged: body["engaged"].as_bool(),
     }
 }
 
@@ -53,6 +57,7 @@ impl Translator {
         lock.enabled = true;
         lock.state = AppLockState::Locked;
         lock.reason = Some("unreadable".to_owned());
+        lock.engaged = None;
         self.set_app_lock(account, lock)
     }
 
@@ -66,6 +71,7 @@ impl Translator {
         }
         lock.state = AppLockState::Unlocked;
         lock.reason = Some("authenticated".to_owned());
+        lock.engaged = Some(false);
         self.set_app_lock(account, lock)
     }
 
@@ -73,10 +79,20 @@ impl Translator {
     /// closed, or announced that it closed it: the lock screen takes over,
     /// and no error is shown for it. A refusal only comes from an account
     /// whose lock is on. `reason` is the one the daemon's event carries
-    /// (a refusal carries none): it replaces the cached reason, so whether
-    /// the account is held never rests on an earlier read (R4-F6).
-    pub fn app_locked(&mut self, account: &AccountId, reason: Option<&str>) -> Vec<DomainEvent> {
+    /// (a refusal carries none): it replaces the cached reason. `engaged` is
+    /// the event's flag; a refusal carries none, and a lock that closes now
+    /// without it is taken as engaged until it is read, so whether the
+    /// account is held never rests on an earlier read (R4-F6).
+    pub fn app_locked(
+        &mut self,
+        account: &AccountId,
+        reason: Option<&str>,
+        engaged: Option<bool>,
+    ) -> Vec<DomainEvent> {
         let mut lock = self.app_locks.get(account).cloned().unwrap_or_default();
+        if engaged.is_some() || lock.state != AppLockState::Locked {
+            lock.engaged = engaged;
+        }
         lock.enabled = true;
         lock.state = AppLockState::Locked;
         if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {

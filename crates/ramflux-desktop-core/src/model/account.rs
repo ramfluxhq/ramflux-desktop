@@ -60,6 +60,16 @@ pub struct AppLock {
     /// restored from its recovery phrase.
     #[serde(default)]
     pub code_attempts_exhausted: bool,
+    /// Wrong account codes the daemon still accepts before the attempts are
+    /// used up (`code_attempts_before_exhausted`); `None` when it did not say.
+    #[serde(default)]
+    pub code_attempts_left: Option<u32>,
+    /// Whether the app lock closed the account after it was opened in this
+    /// daemon run (`engaged`), rather than the account never having been
+    /// opened since the daemon started. `None` when not known (a refusal, an
+    /// unreadable lock): that counts as engaged, so nothing is left open.
+    #[serde(default)]
+    pub engaged: Option<bool>,
 }
 
 /// Why the daemon refused an account code for the app lock or an unlock.

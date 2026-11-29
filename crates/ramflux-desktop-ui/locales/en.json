@@ -530,6 +530,8 @@
   "entry.accounts.add": "Add another account",
   "entry.app_lock.locked": "Locked",
   "entry.app_lock.wrong_code": "That account code is not right.",
+  "entry.app_lock.wrong_code_left.one": "That account code is not right. %{count} attempt left.",
+  "entry.app_lock.wrong_code_left.other": "That account code is not right. %{count} attempts left.",
   "entry.app_lock.exhausted_title": "Too many wrong account codes",
   "entry.app_lock.exhausted_body": "This account is locked on this device. Recover it with its recovery phrase and account code, or remove it from this device.",
   "entry.app_lock.recover": "Recover with recovery phrase",

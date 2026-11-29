@@ -290,6 +290,7 @@ fn app_lock_reason(
             timeout_ms: 300_000,
             state,
             reason: Some(reason.to_owned()),
+            engaged: Some(reason != "cold_start"),
             code_retry_after_ms: wait_ms,
             generation: 7,
             ..AppLock::default()
@@ -319,6 +320,20 @@ fn lock_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
         }]);
         assert!(s.has("lock-wrong-code"));
         s.shot(out, "lock-01b_wrong_code", locale)?;
+        // 01b2. The lock read again after the wrong code: the attempts left
+        // before exhaustion on the same line.
+        s.inject(vec![DomainEvent::AppLockChanged {
+            account_id: AccountId::new(personal),
+            lock: AppLock {
+                enabled: true,
+                timeout_ms: 300_000,
+                state: AppLockState::Locked,
+                code_attempts_left: Some(7),
+                ..AppLock::default()
+            },
+        }]);
+        assert!(s.has("lock-wrong-code"));
+        s.shot(out, "lock-01b2_wrong_code_attempts_left", locale)?;
         // 01c. A wait after wrong codes: the field and Unlock disabled.
         s.inject(vec![app_lock_reason(personal, AppLockState::Locked, "timeout", Some(300_000))]);
         assert!(s.has("lock-code-wait"));

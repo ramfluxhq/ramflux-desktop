@@ -168,6 +168,7 @@ fn cold_lock(id: &str) -> DomainEvent {
             timeout_ms: 0,
             state: AppLockState::Locked,
             reason: Some("cold_start".to_owned()),
+            engaged: Some(false),
             ..AppLock::default()
         },
     }
