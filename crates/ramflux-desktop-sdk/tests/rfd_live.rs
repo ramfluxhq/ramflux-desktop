@@ -765,6 +765,14 @@ fn media_world() -> Option<MediaWorld> {
         println!("skipped: set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV);
         return None;
     }
+    // The scenario never starts a daemon on the login keychain.
+    if std::env::var(live_daemon::ITEST_VAULT_ENV).as_deref() != Ok("1") {
+        live_daemon::report_skip(
+            "media_uploads_album_pause_resume_and_daemon_restart",
+            "set RAMFLUX_LIVE_ITEST_VAULT=1 (the harness credential vault; never the login keychain)",
+        );
+        return None;
+    }
     let read = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     match (
         read("RAMFLUX_LIVE_MEDIA_TEMPLATE"),
@@ -855,9 +863,26 @@ fn noise_file(path: &std::path::Path, len: usize) {
 /// 2. a 120 MB file paused at 10 % or more holds its share for five seconds,
 ///    then resumes and is sent;
 /// 3. a 120 MB file whose daemon restarts at about 30 % continues from at
-///    least the share it had less five points, and is sent.
+///    least the share it had less five points, and is sent: the daemon
+///    drains the send (it waits), the account opens again, the same
+///    operation goes again and starts paused, and the pause the person did
+///    not make is resumed;
+/// 4. delete for everyone of a send paused at 10 % to 90 %: the row is gone
+///    within 30 s with no error;
+/// 5. delete for everyone while it uploads: it ends deleted, removed, or
+///    not deleted for everyone (undecided), never still deleting after 60 s;
+/// 6. a paused send left when the desktop quits (the daemon keeps running):
+///    after reopening, with nothing touched, the restart cleanup cancels it
+///    and tells the person it was not sent; no row for it exists;
+/// 7. delete for everyone confirmed, then the desktop quits at once: after
+///    reopening there is no notice and no row.
+///
+/// Each caption carries a fresh token kept in memory only (never printed);
+/// that the peer never receives it is checked on the peer's side. A step
+/// that cannot reach its starting state (a network too fast to catch the
+/// pause) says so on one line and is not counted as passed.
 #[test]
-#[ignore = "needs a real rf daemon on a prepared root with a peer: RAMFLUX_LIVE_DAEMON=1 RAMFLUX_RF_BIN=... RAMFLUX_LIVE_MEDIA_TEMPLATE=... RAMFLUX_LIVE_MEDIA_ACCOUNT=... RAMFLUX_LIVE_MEDIA_CONVERSATION=..."]
+#[ignore = "needs a real rf daemon on a prepared root with a peer: RAMFLUX_LIVE_DAEMON=1 RAMFLUX_LIVE_ITEST_VAULT=1 RAMFLUX_RF_BIN=... RAMFLUX_LIVE_MEDIA_TEMPLATE=... RAMFLUX_LIVE_MEDIA_ACCOUNT=... RAMFLUX_LIVE_MEDIA_CONVERSATION=..."]
 fn media_uploads_album_pause_resume_and_daemon_restart() {
     use std::time::Duration;
 
@@ -1014,4 +1039,156 @@ fn media_uploads_album_pause_resume_and_daemon_restart() {
         "continued from {resumed_from} %, before the restart {before} %"
     );
     assert!(fed.store.failures().is_empty(), "{:?}", fed.store.failures());
+
+    // 4. Delete for everyone of a paused send.
+    let object = paused_video(&mut fed, &world, &files, "delete-paused");
+    if let Some(object) = &object {
+        delete_for_everyone(&mut fed, object);
+        until_within(&mut fed, "the deleted row gone", Duration::from_secs(30), |s| {
+            s.object(object).is_none_or(|o| matches!(o.transfer, TransferState::Removed))
+        });
+        assert!(fed.store.failures().is_empty(), "{:?}", fed.store.failures());
+    }
+
+    // 5. Delete for everyone while it uploads.
+    let object = uploading_video(&mut fed, &world, &files, "delete-running");
+    if let Some(object) = &object {
+        delete_for_everyone(&mut fed, object);
+        until_within(&mut fed, "the delete settled", Duration::from_secs(60), |s| {
+            s.object(object).is_none_or(|o| !matches!(o.transfer, TransferState::Deleting))
+        });
+        let end = fed.store.object(object).map(|o| o.transfer.clone());
+        println!("delete while uploading ended as {end:?}");
+    }
+
+    // 6. A paused send left when the desktop quits.
+    let object = paused_video(&mut fed, &world, &files, "quit-paused");
+    drop(fed);
+    drop(hub);
+    let hub = reopened(&daemon);
+    let mut fed = Fed::woken(hub.account_source(world.account.clone()), hub.wake());
+    if object.is_some() {
+        until_within(&mut fed, "the restart notice", Duration::from_secs(30), |s| {
+            s.failures().iter().any(|f| {
+                f.message.contains("restart_unfinished") || f.message.contains("restart_stopped")
+            })
+        });
+        let stopped = fed.store.failures().iter().any(|f| f.message.contains("restart_stopped"));
+        if stopped {
+            println!("restart cleanup: not exercised (every prepare was cleaning)");
+        }
+        assert!(
+            object.as_ref().is_none_or(|o| fed.store.object(o).is_none()),
+            "no row for the send after the restart"
+        );
+    }
+
+    // 7. Delete for everyone confirmed, then the desktop quits at once.
+    let object = paused_video(&mut fed, &world, &files, "quit-deleting");
+    if let Some(object) = &object {
+        delete_for_everyone(&mut fed, object);
+    }
+    drop(fed);
+    drop(hub);
+    let hub = reopened(&daemon);
+    let mut fed = Fed::woken(hub.account_source(world.account.clone()), hub.wake());
+    if let Some(object) = &object {
+        fed.settle(10_000);
+        let undecided =
+            fed.store.failures().iter().any(|f| f.message.contains("restart_undecided"));
+        if undecided {
+            println!("delete then quit: not exercised (every prepare was cleaning)");
+        } else {
+            assert!(
+                !fed.store.failures().iter().any(|f| f.message.contains("restart_")),
+                "never delivered: no notice"
+            );
+        }
+        assert!(fed.store.object(object).is_none(), "no row after the restart");
+    }
+}
+
+/// The desktop starts again on the same settings and daemon.
+fn reopened(daemon: &LiveDaemon) -> SdkHub {
+    SdkHub::start(ramflux_desktop_sdk::SdkConfig {
+        deadlines: ramflux_desktop_sdk::Deadlines::standard(),
+        settings_path: Some(daemon.dir().join("desktop-settings.json")),
+        ..config(&daemon.socket())
+    })
+    .expect("bridge")
+}
+
+/// A caption token: random enough to be unique, kept in memory only.
+fn caption_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{:012x}", (nanos ^ u128::from(std::process::id())) & 0xffff_ffff_ffff)
+}
+
+/// A 120 MB video (an MP4 header and noise) sent with a token caption;
+/// answers its object once it uploads.
+fn uploading_video(
+    fed: &mut Fed,
+    world: &MediaWorld,
+    files: &std::path::Path,
+    name: &str,
+) -> Option<ramflux_desktop_core::ObjectId> {
+    use ramflux_desktop_core::TransferState;
+    let path = files.join(format!("{name}.mp4"));
+    noise_file(&path, 120 * 1024 * 1024);
+    let mut bytes = std::fs::read(&path).expect("video");
+    bytes[..12].copy_from_slice(b"\0\0\0\x0cftypisom");
+    std::fs::write(&path, bytes).expect("video");
+    fed.source.submit(Effect::Call {
+        method: methods::ATTACH_OBJECT.to_owned(),
+        body: json!({ "context_id": world.conversation, "paths": [path.display().to_string()],
+            "text": caption_token() }),
+    });
+    let file = format!("{name}.mp4");
+    until_within(fed, "the upload started", std::time::Duration::from_secs(600), |s| {
+        sent_objects(s, &file).first().is_some_and(|o| {
+            matches!(o.transfer, TransferState::Transferring { .. }) && share_of(o) >= 10
+        })
+    });
+    let object = sent_objects(&fed.store, &file).first().map(|o| o.id.clone())?;
+    let share = fed.store.object(&object).map_or(100, share_of);
+    if share > 90 {
+        println!("{name}: not exercised (the upload passed 90 % before the step)");
+        return None;
+    }
+    Some(object)
+}
+
+/// As [`uploading_video`], then paused, holding its share for 3 s.
+fn paused_video(
+    fed: &mut Fed,
+    world: &MediaWorld,
+    files: &std::path::Path,
+    name: &str,
+) -> Option<ramflux_desktop_core::ObjectId> {
+    use ramflux_desktop_core::TransferState;
+    let object = uploading_video(fed, world, files, name)?;
+    fed.source.submit(Effect::Call {
+        method: methods::OBJECT_PAUSE.to_owned(),
+        body: json!({ "object_id": object }),
+    });
+    until_within(fed, "paused", std::time::Duration::from_secs(60), |s| {
+        s.object(&object).is_some_and(|o| matches!(o.transfer, TransferState::Paused { .. }))
+    });
+    let held = fed.store.object(&object).map(share_of);
+    fed.settle(3_000);
+    if fed.store.object(&object).map(share_of) != held {
+        println!("{name}: not exercised (the paused share moved)");
+        return None;
+    }
+    Some(object)
+}
+
+/// The person confirmed Delete for everyone on `object`.
+fn delete_for_everyone(fed: &mut Fed, object: &ramflux_desktop_core::ObjectId) {
+    fed.source.submit(Effect::Call {
+        method: methods::OBJECT_CANCEL.to_owned(),
+        body: json!({ "object_id": object }),
+    });
 }
