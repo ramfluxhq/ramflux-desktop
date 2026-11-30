@@ -2500,3 +2500,153 @@ async fn a_fourth_download_waits_for_its_turn() {
     assert_eq!(w.calls("attachment.import.begin").len(), 4, "the cancelled wait never began");
     w.end();
 }
+
+// Sends held back for an identity change the person has not accepted.
+
+/// The daemon's refusal of a message send held back for an identity change.
+fn identity_held() -> Reply {
+    Reply::Refused {
+        code: "ValidationFailed",
+        message: "held back".to_owned(),
+        reason_code: "identity_change_pending",
+        details: Some(json!({ "contact": "ana" })),
+    }
+}
+
+/// Starts a one-file send that the daemon holds back for an identity
+/// change, and waits until the engine holds it blocked.
+async fn blocked_send(w: &mut World) {
+    w.core().modes.push_back(Mode::Answer(identity_held()));
+    w.task.media(Job::Send(Box::new(w.job(1, None))));
+    w.until("blocked", |w| w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.blocked))
+        .await;
+}
+
+fn entry_text(w: &World) -> String {
+    std::fs::read_to_string(w.media().join("outbox").join("op").join("entry.json"))
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_identity_block_is_written_before_it_shows() {
+    let mut w = World::new("idblock");
+    blocked_send(&mut w).await;
+    let shown: Vec<DomainEvent> = w.rx.try_iter().map(|d| d.event).collect();
+    assert!(
+        shown.iter().any(|e| matches!(e, DomainEvent::SendBlockedByIdentity { .. })),
+        "the composer is told why"
+    );
+    // The block is on disk once it shows (it is written first).
+    assert!(entry_text(&w).contains("\"blocked\":true"), "{}", entry_text(&w));
+    assert!(!entry_text(&w).contains("CAPTION-MARKER-7"), "the caption stays in memory");
+    assert!(matches!(w.state(0), Some(TransferState::Failed { .. })));
+    assert_eq!(w.calls("conversation.send").len(), 1);
+    w.end();
+}
+
+#[tokio::test]
+async fn an_identity_block_holds_when_its_write_fails() {
+    let mut w = World::new("idblock-nowrite");
+    w.core().modes.push_back(Mode::Answer(identity_held()));
+    w.task.media(Job::Send(Box::new(w.job(1, None))));
+    // The send is issued; then the store refuses every further write.
+    w.until("issued", |w| !w.calls("conversation.send").is_empty()).await;
+    super::super::outbox::tests::fail_writes(&w.media());
+    w.until("blocked", |w| w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.blocked))
+        .await;
+    if let Some(run) = w.task.media_jobs.sends.get_mut("desk-msg-1") {
+        run.waiting = true;
+        run.authority = super::Authority::Waiting;
+    }
+    w.task.media_networking(true);
+    w.task.close_media();
+    w.task.resume_media();
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "held in memory all the same");
+    super::super::outbox::tests::heal(&w.media());
+    w.end();
+}
+
+#[tokio::test]
+async fn an_identity_block_is_never_resent_by_any_automatic_path() {
+    let mut w = World::new("idblock-auto");
+    blocked_send(&mut w).await;
+    let message = "desk-msg-1".to_owned();
+    // Even with every flag an automatic path looks at set (as a pause, a
+    // lost daemon or a missing authority would leave them), nothing goes.
+    let arm = |w: &mut World| {
+        if let Some(run) = w.task.media_jobs.sends.get_mut("desk-msg-1") {
+            run.waiting = true;
+            run.authority = super::Authority::Waiting;
+        }
+    };
+    // The node connection comes back (authority retry and waiting sends).
+    arm(&mut w);
+    w.task.media_networking(true);
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "networking");
+    // The authority retry timer fires.
+    arm(&mut w);
+    w.task.on_media(Note::Retry { message: message.clone() });
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "authority retry");
+    // A media resume finds no upload running (`not_ready`).
+    arm(&mut w);
+    w.task.on_media(Note::Resumed {
+        message: message.clone(),
+        result: Err(crate::bus::BusError::daemon("not_ready", "no upload running")),
+    });
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "media resume");
+    // The person resumes a transfer (not the review's Retry).
+    w.task.media(Job::Resume { object: World::object(0) });
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "transfer resume");
+    // A stop decided late re-stages under a new operation.
+    if let Some(run) = w.task.media_jobs.sends.get_mut("desk-msg-1") {
+        run.stopping = Some(super::StopKind::Expired);
+    }
+    w.task.on_media(Note::StopDecided {
+        message: message.clone(),
+        kind: super::StopKind::Expired,
+        outcome: super::Outcome::NeverDelivered,
+    });
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "stop re-operation");
+    // A lock and unlock: the open pass resends waiting sends.
+    arm(&mut w);
+    w.task.close_media();
+    w.task.resume_media();
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), 1, "open pass");
+    assert!(w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.blocked));
+    // The person's own Retry after the review: it goes, and is sent.
+    let mut job = w.job(1, None);
+    if let Some(run) = w.task.media_jobs.sends.get("desk-msg-1") {
+        job.operation.clone_from(&run.job.operation);
+    }
+    w.task.media(Job::Send(Box::new(job)));
+    w.until("sent", |w| matches!(w.state(0), Some(TransferState::Complete))).await;
+    assert_eq!(w.calls("conversation.send").len(), 2, "only the person's Retry sent it");
+    w.end();
+}
+
+#[tokio::test]
+async fn an_identity_block_left_by_an_earlier_run_is_never_sent() {
+    let mut w = World::new("idblock-restart");
+    blocked_send(&mut w).await;
+    assert!(entry_text(&w).contains("\"blocked\":true"));
+    let sends = w.calls("conversation.send").len();
+    // The desktop restarts: the entry is settled, never sent again.
+    let mut w = World::reopen(w, "idblock-restart").await;
+    w.until("settled", |w| {
+        w.task.media_jobs.settling.is_empty()
+            && !w.media().join("outbox").join("op").join("entry.json").exists()
+            || !w.task.media_jobs.restored.is_empty()
+    })
+    .await;
+    w.task.media_networking(true);
+    w.drain().await;
+    assert_eq!(w.calls("conversation.send").len(), sends, "restore never resends");
+    w.end();
+}
