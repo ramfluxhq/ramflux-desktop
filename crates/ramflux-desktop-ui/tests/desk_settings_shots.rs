@@ -690,8 +690,20 @@ fn lock_family(out: &std::path::Path, locale: &str, geo: Geo) -> Result<(), Box<
                 ..AppLock::default()
             },
         }]);
-        assert!(s.has("lock-wrong-code"));
-        s.shot(out, "lock-01b2_wrong_code_attempts_left", locale)?;
+        s.shot_error(
+            out,
+            "lock-01b2_wrong_code_attempts_left",
+            locale,
+            (
+                "lock-wrong-code",
+                word(
+                    locale,
+                    "That account code is not right. 7 attempts left.",
+                    "\u{8d26}\u{6237}\u{7801}\u{4e0d}\u{6b63}\u{786e}\u{3002}\u{8fd8}\u{53ef}\u{5c1d}\u{8bd5} 7 \u{6b21}\u{3002}",
+                ),
+                true,
+            ),
+        )?;
         // 01c. A wait after wrong codes: the field and Unlock disabled.
         s.inject(vec![app_lock_reason(presented, AppLockState::Locked, "timeout", Some(300_000))]);
         assert!(s.has("lock-code-wait"));
