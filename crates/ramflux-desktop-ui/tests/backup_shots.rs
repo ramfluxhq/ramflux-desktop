@@ -279,6 +279,8 @@ mod shots {
         cx.update(|cx| {
             gpui_kit::init(cx);
             ramflux_desktop_ui::init(cx);
+            // The bundled faces, as the app registers them at start-up.
+            ramflux_desktop_ui::assets::load_fonts(cx).expect("bundled fonts");
             ramflux_desktop_ui::i18n::select_locale(locale, cx);
         });
         cx
