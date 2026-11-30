@@ -17,6 +17,7 @@ Versioning.
 
 ### Changed
 
+- Core pinned to 76efcd46438b852b63054db4435188ce7cc0b0c1 (from 761017e7ed7e8f4eb6a54cf30cf1bd73e6885436): send status and pending queue, transfer lifecycle, avatars, K4 backup and restore, and the subscription open fix arrive in the core. No desktop code changes: the new bus methods are not wired yet, and no method the desktop calls was removed or changed shape.
 - Core pinned to 761017e7ed7e8f4eb6a54cf30cf1bd73e6885436 (from e2fea7923b18d639fc3400a22113b6d82cf82994); `curve25519-dalek` moves to 5.1.0 with it, which clears RUSTSEC-2026-0620. No desktop code changes: the new bus fields are ignored for now, and global restore calls already carry no account header, as the core's app lock recovery fence expects.
 - CI: both desktop test jobs build every test binary the bus alignment checker runs before the checker, so its per-command limit covers running a test only. The macOS job gets a 150 minute job limit, 75 and 45 minute limits on the test build and the workspace test step (a cold build ran past the old 30 minute limit), and saves its cargo cache even when a run fails, so the next run starts warm.
 - Core pinned to e2fea7923b18d639fc3400a22113b6d82cf82994 (from 089f116572ace02f23b904eb868172d562d91a89). The call fixtures fill the new optional video fields and the new video track call action maps to no call signal (video calls are not offered on the desktop).
