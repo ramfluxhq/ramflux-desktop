@@ -19,6 +19,7 @@
 mod config;
 mod rows;
 mod runtime;
+pub use runtime::{ADOPT_LIMIT, RESTART_WAIT};
 pub mod wizard;
 
 use std::path::PathBuf;
@@ -27,13 +28,13 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window, div};
-use ramflux_desktop_core::{AgentAccessMode, HostAction, HostStep, Intent, IntentKind, Store};
+use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Task, Window, div};
+use ramflux_desktop_core::{AgentAccessMode, Intent, IntentKind, RuntimeActions, Store};
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::tr;
 use crate::launch::DaemonLauncher;
-use crate::root::{IntentRoot, RootEvent};
+use crate::root::{Decline, IntentRoot, RootEvent};
 
 /// A part of the section, rendered by its setting item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +77,13 @@ pub struct AgentsPanel {
     launcher: Entity<DaemonLauncher>,
     /// The last number given to a runtime action.
     host_nonce: u64,
-    /// The runtime action submitted and not answered yet.
-    host_action: Option<HostAction>,
+    /// The runtime actions: the one followed, the install or restart owed
+    /// an adoption, and the stall of an unanswered restart.
+    runtime: RuntimeActions,
+    /// The deadlines of the last restart sent: its wait (see
+    /// [`runtime::RESTART_WAIT`]), then its adoption limit (see
+    /// [`runtime::ADOPT_LIMIT`]). A new restart replaces it.
+    restart_deadline: Option<Task<()>>,
     /// The new-agent wizard.
     wizard: Option<wizard::Wizard>,
     /// The wizard's typed fields.
@@ -118,15 +124,19 @@ impl AgentsPanel {
             ),
         };
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
-                if matches!(event, StoreEvent::Changed(_)) {
+            cx.subscribe(&store, |this, _, event: &StoreEvent, cx| match event {
+                StoreEvent::Changed(_) => {
                     this.follow(cx);
                     cx.notify();
                 }
+                // The session a restart was sent on answers in the background
+                // after an account switch: its answer still adopts.
+                StoreEvent::BackgroundChanged(_) => this.follow_runtime(cx),
+                StoreEvent::Inspected | StoreEvent::CallAudio => {}
             }),
             cx.subscribe(&root, |this, _, event: &RootEvent, cx| match event {
-                RootEvent::ConfirmDeclined => this.confirmation_closed(true, cx),
-                RootEvent::ConfirmClosed => this.confirmation_closed(false, cx),
+                RootEvent::ConfirmDeclined(decline) => this.confirmation_closed(Some(*decline), cx),
+                RootEvent::ConfirmClosed => this.confirmation_closed(None, cx),
                 RootEvent::SurfaceChanged(_) => {}
             }),
             cx.subscribe(&wizard_inputs.name, |_, _, event: &InputEvent, cx| {
@@ -135,12 +145,14 @@ impl AgentsPanel {
                 }
             }),
         ];
+        let account = store.read(cx).active_account().cloned();
         Self {
             store,
             root,
             launcher,
             host_nonce: 0,
-            host_action: None,
+            runtime: RuntimeActions::new(account),
+            restart_deadline: None,
             wizard: None,
             wizard_inputs,
             runtime_inputs,
@@ -170,14 +182,40 @@ impl AgentsPanel {
     }
 
     /// Ends the wait of the wizard's creation once the store holds its
-    /// answer, and follows the runtime action the panel submitted.
+    /// answer, and follows the runtime actions the panel submitted.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx).store();
         if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
             sent.observe(store);
         }
-        self.follow_host(cx);
+        self.follow_runtime(cx);
         self.follow_settings(cx);
+    }
+
+    /// Follows the runtime actions (the rules are [`RuntimeActions`]): the
+    /// rendered account first, then the answers in the rendered store and in
+    /// the store of the session the owed install or restart was sent on.
+    /// When that answer adopts, the owned daemon restarts with the runtime's
+    /// state directory.
+    fn follow_runtime(&mut self, cx: &mut Context<Self>) {
+        let handle = self.store.read(cx);
+        let account = handle.active_account().cloned();
+        self.runtime.account_changed(account.clone());
+        let active = handle.store();
+        let origin = match self.runtime.owed_origin() {
+            // A closed session has no store, and a locked one counts as
+            // closed: the answer it holds no longer adopts.
+            Some(Some(origin)) => handle
+                .account_store(origin)
+                .filter(|_| !handle.entry_store().app_lock_holds(origin)),
+            Some(None) => account.is_none().then_some(active),
+            None => None,
+        };
+        let adopt = self.runtime.observe(active, origin);
+        if let Some(state_dir) = adopt {
+            self.adopt_with(state_dir, cx);
+            cx.notify();
+        }
     }
 
     /// Gives the next runtime action its number.
@@ -186,50 +224,41 @@ impl AgentsPanel {
         self.host_nonce
     }
 
-    /// Follows the runtime action submitted last (the rule is
-    /// [`HostAction::follow`]): only its own status ends the wait, and only
-    /// that status can adopt the runtime. After an install or a restart
-    /// answered running, the owned daemon restarts with the runtime's state
-    /// directory so it adopts the runtime. A failed action ends its wait
-    /// with its refusal, which the bridge reports under its number.
-    fn follow_host(&mut self, cx: &mut Context<Self>) {
-        let Some(action) = self.host_action else { return };
-        let step = action.follow(self.state(cx).agent_host());
-        self.end_host_step(step, cx);
-    }
-
-    /// The confirmation strip closed: a decline ends the action that waited
-    /// for it, a confirmation lets it run.
-    fn confirmation_closed(&mut self, declined: bool, cx: &mut Context<Self>) {
-        let Some(action) = self.host_action.as_mut() else { return };
-        let step = action.confirmation_closed(declined);
-        self.end_host_step(step, cx);
-    }
-
-    fn end_host_step(&mut self, step: HostStep, cx: &mut Context<Self>) {
-        if let HostStep::Ended { adopt } = step {
-            self.host_action = None;
-            if let Some(state_dir) = adopt {
-                self.adopt_with(state_dir, cx);
-            }
-            cx.notify();
+    /// The number of the runtime action the root holds for the owner's
+    /// confirmation, if it holds one.
+    fn root_pending_runtime(&self, cx: &App) -> Option<u64> {
+        match self.root.read(cx).pending_intent().map(|intent| &intent.kind) {
+            Some(IntentKind::AgentRuntime { nonce, .. }) => Some(*nonce),
+            _ => None,
         }
+    }
+
+    /// Whether a runtime action waits for the owner's confirmation. While
+    /// one does, every runtime button is disabled and every runtime handler
+    /// does nothing: a new action would take the waiting one's place.
+    pub(super) fn runtime_confirmation_pending(&self, cx: &App) -> bool {
+        self.runtime.awaiting_confirmation().is_some() || self.root_pending_runtime(cx).is_some()
+    }
+
+    /// The confirmation strip closed: a decline (`Some`) ends the action
+    /// that waited for it, a confirmation (`None`) lets it run. A decline of
+    /// another intent the root replaced with this panel's action is not this
+    /// action's answer: the root still holds it.
+    fn confirmation_closed(&mut self, decline: Option<Decline>, cx: &mut Context<Self>) {
+        let waiting = self.runtime.awaiting_confirmation();
+        if waiting.is_none() || waiting != self.root_pending_runtime(cx) {
+            match decline {
+                None => self.runtime.confirmation_closed(false),
+                Some(Decline::Cancelled) => self.runtime.confirmation_closed(true),
+                Some(Decline::Dropped) => self.runtime.confirmation_dropped(),
+            }
+        }
+        cx.notify();
     }
 
     /// Restarts the owned daemon with the runtime's state directory.
     fn adopt_with(&mut self, state_dir: PathBuf, cx: &mut Context<Self>) {
         self.launcher.update(cx, |launcher, cx| launcher.restart_for_runtime(Some(state_dir), cx));
-    }
-
-    /// Records a runtime action just submitted as the one being followed.
-    fn arm_host_action(&mut self, nonce: u64, install: bool) {
-        self.host_action = Some(HostAction::new(nonce, install));
-    }
-
-    /// Whether an install is running: submitted, not ended. While the owner
-    /// still has to confirm it, it is not running yet.
-    fn installing(&self) -> bool {
-        self.host_action.is_some_and(|action| action.installing())
     }
 
     /// The last failed agent request, as its translated message.

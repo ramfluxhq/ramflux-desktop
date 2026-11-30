@@ -129,6 +129,7 @@ impl Store {
             }
             None => {
                 let moment = Moment {
+                    journal: None,
                     order: snapshot.order.clone(),
                     id: snapshot.moment_id.clone(),
                     context_id: snapshot.context_id.clone(),

@@ -91,6 +91,12 @@ impl ConfirmRequest {
             IntentKind::AgentApprovalDecide { approved: true, .. } => {
                 Some(tr("dock.approvals.allow"))
             }
+            IntentKind::AgentRuntime { action: AgentRuntimeAction::Stop, .. } => {
+                Some(tr("confirm.agent_runtime.stop_accept"))
+            }
+            IntentKind::AgentRuntime { action: AgentRuntimeAction::Uninstall, .. } => {
+                Some(tr("confirm.agent_runtime.uninstall_accept"))
+            }
             IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
             IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
             IntentKind::RemoveTransferLocally { .. } => Some(tr("confirm.media.remove_accept")),
@@ -469,6 +475,13 @@ fn describe_other(
                 _ => tr("confirm.agent_runtime.no_prx"),
             };
             (tr("confirm.agent_runtime.install"), Some(path), Risk::High)
+        }
+        // Stopping and uninstalling say what happens to the owner's agents.
+        IntentKind::AgentRuntime { action: AgentRuntimeAction::Stop, .. } => {
+            (tr("confirm.agent_runtime.stop"), None, Risk::High)
+        }
+        IntentKind::AgentRuntime { action: AgentRuntimeAction::Uninstall, .. } => {
+            (tr("confirm.agent_runtime.uninstall"), None, Risk::High)
         }
         _ => (tr("confirm.generic"), None, Risk::High),
     }

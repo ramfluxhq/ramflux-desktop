@@ -14,7 +14,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, ThemeMode, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, IntoElement, SharedString, div, rems};
+use gpui_kit::{App, IntoElement, SharedString, Window, div, rems};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::space;
 use ramflux_desktop_navigation::theme::{self, ThemeInfo};
@@ -99,13 +99,14 @@ fn chosen_mode(cx: &App) -> Option<ThemeMode> {
 /// list (every token-file theme) and the interface language; then the
 /// preview of the type and controls in the current theme.
 pub fn page(_: &App) -> SettingPage {
-    SettingPage::new(tr("settings.section.appearance")).group(
-        SettingGroup::new()
-            .item(SettingItem::render(|_, _, cx: &mut App| body(cx).into_any_element())),
-    )
+    SettingPage::new(tr("settings.section.appearance")).group(SettingGroup::new().item(
+        SettingItem::render(|_, window: &mut Window, cx: &mut App| {
+            body(window, cx).into_any_element()
+        }),
+    ))
 }
 
-fn body(cx: &App) -> impl IntoElement {
+fn body(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let palette = ramflux_desktop_navigation::palette(cx);
     let rem = |px: f32| rems(px / 15.0);
     let label = |key: &str| {
@@ -213,67 +214,63 @@ fn body(cx: &App) -> impl IntoElement {
         .child(helper(mode_help));
     // Theme list.
     let mode_now = chosen.unwrap_or(painting);
-    let list = v_flex()
-        .id("appearance-themes")
-        .role(gpui_kit::Role::RadioGroup)
-        .aria_label(tr("settings.theme"))
-        .rounded(rem(palette.radius_input))
-        .border_1()
-        .border_color(palette.line_strong)
-        .bg(palette.surface_white)
-        .children(families.iter().enumerate().map(|(ix, family)| {
-            let selected = ix == current_family;
-            let target = family.set_for(mode_now);
-            let follows = chosen.is_none();
+    let choices: Vec<crate::controls::RadioChoice> = families
+        .iter()
+        .enumerate()
+        .map(|(ix, family)| {
             let name = family.label();
-            Button::new(gpui_kit::SharedString::from(format!("appearance-theme-{ix}")))
-                .ghost()
-                .w_full()
-                .h_auto()
-                .p(rem(12.0))
+            crate::controls::RadioChoice {
+                id: format!("appearance-theme-{ix}").into(),
+                name: name.clone(),
+                description: None,
                 // Board G13: the chosen theme is marked by its radio on the
                 // white list, not by a selected fill.
-                .toggled(selected)
-                .accessibility_label(name.clone())
-                .on_click(move |_, _, cx| {
-                    // Following the system keeps following it; the default
-                    // family is the one the system choice paints.
-                    if !follows && let Some(id) = target.clone() {
-                        preferences::set_theme(ThemeChoice::Named(id), cx);
-                    }
-                })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(space(3.))
-                        .child(crate::controls::radio_indicator(selected, cx))
-                        .child(div().text_size(rem(palette.size_body)).font_medium().child(name))
-                        .when(ix == 0, |row| {
-                            row.child(
+                selected: ix == current_family,
+                content: h_flex()
+                    .flex_1()
+                    .gap(space(3.))
+                    .child(div().text_size(rem(palette.size_body)).font_medium().child(name))
+                    .when(ix == 0, |row| {
+                        row.child(super::design::chip(tr("settings.appearance.default"), cx))
+                    })
+                    .child(div().flex_1())
+                    .child(h_flex().gap(space(1.)).children(
+                        [palette.bg, palette.selected, palette.outgoing, palette.text].map(
+                            |color| {
                                 div()
-                                    .px(space(2.))
-                                    .py(rem(4.0))
-                                    .rounded(rem(palette.radius_chip))
-                                    .bg(palette.surface)
-                                    .text_size(rem(palette.size_meta))
-                                    .child(tr("settings.appearance.default")),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(h_flex().gap(space(1.)).children(
-                            [palette.bg, palette.selected, palette.outgoing, palette.text].map(
-                                |color| {
-                                    div()
-                                        .size(rem(16.0))
-                                        .rounded(rem(palette.radius_full))
-                                        .border_1()
-                                        .border_color(palette.line_strong)
-                                        .bg(color)
-                                },
-                            ),
-                        )),
-                )
-        }));
+                                    .size(rem(16.0))
+                                    .rounded(rem(palette.radius_full))
+                                    .border_1()
+                                    .border_color(palette.line_strong)
+                                    .bg(color)
+                            },
+                        ),
+                    ))
+                    .into_any_element(),
+            }
+        })
+        .collect();
+    let targets: Vec<Option<SharedString>> =
+        families.iter().map(|family| family.set_for(mode_now)).collect();
+    let follows = chosen.is_none();
+    let list = crate::controls::radio_list(
+        "appearance-themes",
+        tr("settings.theme"),
+        choices,
+        move |ix, _, cx| {
+            // Following the system keeps following it; the default family
+            // is the one the system choice paints.
+            if !follows && let Some(Some(id)) = targets.get(ix).cloned() {
+                preferences::set_theme(ThemeChoice::Named(id), cx);
+            }
+        },
+        window,
+        cx,
+    )
+    .rounded(rem(palette.radius_input))
+    .border_1()
+    .border_color(palette.line_strong)
+    .bg(palette.surface_white);
     let theme = v_flex()
         .gap(space(2.))
         .child(label("settings.theme"))

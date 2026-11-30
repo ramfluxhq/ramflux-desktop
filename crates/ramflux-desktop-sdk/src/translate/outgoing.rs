@@ -38,6 +38,7 @@ impl Translator {
             self.sending.remove(message);
         }
         let moment = Moment {
+            journal: None,
             order: None,
             id: message_moment_id(&context, message),
             context_id: context,

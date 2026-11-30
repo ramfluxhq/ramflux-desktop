@@ -66,11 +66,12 @@ impl StoreHandle {
         self.prefer = None;
         self.inspector.clear();
         let executor = cx.background_executor().clone();
-        let daemon = AccountSession::live_with_clock(
+        let mut daemon = AccountSession::live_with_clock(
             DAEMON_SESSION,
             Box::new(hub.daemon_source()),
             move || executor.now(),
         );
+        daemon.set_serial(self.mint_serial());
         self.live = Some(LiveLink { hub, daemon });
         super::agent_sync::AgentSync::start(self, cx);
         self.emit_reset(cx);
@@ -142,7 +143,7 @@ impl StoreHandle {
                 });
             session.share_card_budget(self.card_budget.clone());
             session.bind_account(id.clone());
-            self.sessions.insert(id.clone(), session);
+            self.install_session(id, session);
         }
         self.emit_reset(cx);
     }
@@ -190,17 +191,24 @@ impl StoreHandle {
             // session and its pool go, and the resumed budget is given back.
             self.sessions.remove(&id);
         }
-        for id in fresh {
-            let source = link.hub.account_source(id.clone());
-            let executor = cx.background_executor().clone();
-            let mut session =
-                AccountSession::live_with_clock(id.to_string(), Box::new(source), move || {
-                    executor.now()
-                });
-            session.share_card_budget(self.card_budget.clone());
-            session.bind_account(id.clone());
-            self.sessions.insert(id.clone(), session);
+        let opened: Vec<(AccountId, AccountSession)> = fresh
+            .into_iter()
+            .map(|id| {
+                let source = link.hub.account_source(id.clone());
+                let executor = cx.background_executor().clone();
+                let mut session =
+                    AccountSession::live_with_clock(id.to_string(), Box::new(source), move || {
+                        executor.now()
+                    });
+                session.share_card_budget(self.card_budget.clone());
+                session.bind_account(id.clone());
+                (id, session)
+            })
+            .collect();
+        for (id, session) in opened {
+            self.install_session(id, session);
         }
+        let Some(link) = self.live.as_ref() else { return };
         let was = crate::route::Presentation {
             presented: self.presented.clone(),
             active: self.active.clone(),

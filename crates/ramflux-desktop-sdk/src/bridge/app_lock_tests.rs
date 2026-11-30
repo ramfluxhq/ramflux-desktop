@@ -103,7 +103,7 @@ async fn a_daemon_lock_is_read_when_it_is_due_without_a_focus_change() {
     let (mut task, mut inbox, delivered) = task(&path, Scope::Daemon);
     assert!(task.account().is_none(), "the daemon session has no account of its own");
     task.effect(lifecycle("background"));
-    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due().is_some()).await;
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
     assert_eq!(app_lock_states(&delivered).last(), Some(&AppLockState::Unlocked));
     let reads = lock_reads(&fake);
 
@@ -119,7 +119,65 @@ async fn a_daemon_lock_is_read_when_it_is_due_without_a_focus_change() {
     })
     .await;
     assert_eq!(app_lock_states(&delivered).last(), Some(&AppLockState::Locked));
-    assert!(task.app_lock_watch.next_due().is_none(), "a closed lock is not read again");
+    assert!(
+        task.app_lock_watch.next_due(Instant::now()).is_none(),
+        "a closed lock is not read again"
+    );
+}
+
+fn lock_reports(
+    delivered: &std_mpsc::Receiver<Delivery>,
+) -> Vec<(AccountId, ramflux_desktop_core::LockReport)> {
+    delivered
+        .try_iter()
+        .filter_map(|d| match d.event {
+            DomainEvent::AppLockReported { account_id, report } => Some((account_id, report)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every daemon answer that reports the lock (the lifecycle report's answer
+/// and the bridge's own planned read) is delivered with what it said and
+/// when it came, on the clock that keeps running during sleep.
+#[tokio::test(start_paused = true)]
+async fn every_lock_answer_carries_its_report() {
+    let path = socket_path("app-lock-report");
+    let armed = json!({
+        "enabled": true, "timeout_ms": 300_000, "state": "armed",
+        "reason": "authenticated", "remaining_ms": 300_000
+    });
+    let answer = armed.clone();
+    let fake = FakeBus::start(&path, move |method, _, _| match method {
+        "account.app_lock.lifecycle" | "account.app_lock.state" => Reply::Ok(answer.clone()),
+        _ => Reply::Ok(json!({})),
+    });
+    let (mut task, mut inbox, delivered) = task(&path, Scope::Daemon);
+    let check = |reports: &[(AccountId, ramflux_desktop_core::LockReport)], site: &str| {
+        let Some((account, report)) = reports.last() else {
+            panic!("{site}: the answer carries a report");
+        };
+        assert_eq!(account, &AccountId::new("acct-main"), "{site}");
+        assert!(report.unlocked && report.enabled && report.armed, "{site}");
+        assert_eq!(report.remaining_ms, 300_000, "{site}");
+        if cfg!(any(target_vendor = "apple", target_os = "linux")) {
+            assert!(report.at.is_some(), "{site}: stamped on the sleep-counting clock");
+        }
+    };
+
+    // The answer to the background report.
+    task.effect(lifecycle("background"));
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
+    check(&lock_reports(&delivered), "lifecycle answer");
+
+    // The read the bridge planned for itself (at the latest a refresh away).
+    let reads = lock_reads(&fake);
+    tokio::time::advance(crate::bridge::app_lock::REFRESH).await;
+    pump(&mut task, &mut inbox, |t| {
+        lock_reads(&fake) > reads && t.read_recovery.running.is_empty()
+    })
+    .await;
+    check(&lock_reports(&delivered), "planned read");
 }
 
 /// An open account with no deadline reports `unlocked` with 0 remaining: the
@@ -142,7 +200,7 @@ async fn an_unlocked_account_without_a_deadline_is_never_polled() {
     })
     .await;
     assert_eq!(seen.borrow().last(), Some(&AppLockState::Unlocked));
-    assert!(task.app_lock_watch.next_due().is_none());
+    assert!(task.app_lock_watch.next_due(Instant::now()).is_none());
     tokio::time::advance(Duration::from_secs(10)).await;
     task.tick();
     tokio::task::yield_now().await;
@@ -166,8 +224,11 @@ async fn every_account_keeps_its_own_read() {
         method: methods::APP_LOCK_LIFECYCLE.to_owned(),
         body: json!({"account_id": "acct-other", "state": "foreground"}),
     });
-    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due().is_some()).await;
-    assert_eq!(task.app_lock_watch.take_due(Instant::now() + Duration::from_secs(2)).len(), 2);
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
+    assert_eq!(
+        task.app_lock_watch.take_due(Instant::now() + Duration::from_secs(2), None).len(),
+        2
+    );
 }
 
 /// A refusal in an account session sends the daemon session to list and read

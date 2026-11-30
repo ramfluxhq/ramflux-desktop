@@ -311,6 +311,45 @@ fn only_an_app_lock_answer_names_the_account_in_app_locks() {
 }
 
 #[test]
+fn a_report_while_disconnected_is_not_kept() {
+    let mut feed = Feed::new();
+    let account = AccountId::new("a-1");
+    let lock = AppLock { enabled: true, armed: true, ..AppLock::default() };
+    let report = LockReport {
+        unlocked: true,
+        enabled: true,
+        armed: true,
+        remaining_ms: 300_000,
+        at: Some(std::time::Duration::from_secs(1_000)),
+    };
+    let reported =
+        || DomainEvent::AppLockReported { account_id: account.clone(), report: report.clone() };
+    feed.ok(1, DomainEvent::AppLockChanged { account_id: account.clone(), lock: lock.clone() });
+    // A fresh store is disconnected: the report is not kept.
+    assert_eq!(feed.store.source_status(), SourceStatus::Disconnected);
+    feed.ok(2, reported());
+    assert_eq!(feed.store.app_lock_report(&account), None);
+    // Connected, it is.
+    feed.ok(3, DomainEvent::SourceStatusChanged(SourceStatus::Connected));
+    let changes = feed.ok(4, reported());
+    assert_eq!(feed.store.app_lock_report(&account), Some(&report));
+    assert!(changes.accounts.contains(&account));
+    assert!(changes.app_locks.is_empty(), "a report alone is not a lock change");
+    // The connection goes: the report goes with it, the lock state stays.
+    feed.ok(5, DomainEvent::SourceStatusChanged(SourceStatus::Disconnected));
+    assert_eq!(feed.store.app_lock_report(&account), None);
+    assert_eq!(feed.store.app_lock(&account), Some(&lock));
+    // And one that arrives late from the old connection is not kept either.
+    feed.ok(6, reported());
+    assert_eq!(feed.store.app_lock_report(&account), None);
+    // Removing the account removes its report.
+    feed.ok(7, DomainEvent::SourceStatusChanged(SourceStatus::Connected));
+    feed.ok(8, reported());
+    feed.ok(9, DomainEvent::AccountRemoved { account_id: account.clone() });
+    assert_eq!(feed.store.app_lock_report(&account), None);
+}
+
+#[test]
 fn only_a_foreground_lifecycle_answer_counts_for_the_resume_hold() {
     let mut feed = Feed::new();
     let account = AccountId::new("a-1");
@@ -333,4 +372,24 @@ fn only_a_foreground_lifecycle_answer_counts_for_the_resume_hold() {
     assert_eq!(foreground.foreground_answers.get(&account), Some(&1));
     assert_eq!(foreground.lifecycle_phases.get(&account), Some(&AppLockPhase::Foreground));
     assert!(!foreground.is_empty());
+}
+
+#[test]
+fn the_first_journal_snapshot_is_kept_and_announcements_stay_in_the_batch() {
+    let mut feed = Feed::new();
+    assert_eq!(feed.store.journal_snapshot(), None);
+    feed.ok(1, DomainEvent::JournalSnapshot { sequence: 3 });
+    feed.ok(2, DomainEvent::JournalSnapshot { sequence: 9 });
+    assert_eq!(feed.store.journal_snapshot(), Some(3), "the first answer is the baseline");
+    let id = MomentId::new("msg:c-1:m-9");
+    let changes = feed.ok(3, DomainEvent::MessageAnnounced { moment_id: id.clone(), sequence: 12 });
+    assert_eq!(changes.announced.get(&id), Some(&12));
+    assert!(!changes.is_empty());
+    assert!(feed.store.moment(&id).is_none(), "an announcement stores nothing");
+    // A batch keeps the first sequence an id was announced with.
+    let mut merged = changes.clone();
+    let mut again = Changes::default();
+    again.announced.insert(id.clone(), 40);
+    merged.merge(again);
+    assert_eq!(merged.announced.get(&id), Some(&12));
 }

@@ -461,6 +461,14 @@ pub struct Moment {
     /// Display time is [`Moment::at`]; only this orders a stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<OrderKey>,
+    /// The daemon journal sequence of the message's last change as this
+    /// client received it, when the source reports one for this path (a
+    /// newest page, a change read or a stream entry; never an older history
+    /// page). Assigned by the local daemon, so a sender cannot choose it;
+    /// the notifier compares it with the journal position of the first
+    /// snapshot to tell an arrival from history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<u64>,
 }
 
 impl Moment {

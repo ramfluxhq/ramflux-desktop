@@ -44,12 +44,15 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::TaskAnswered { .. } => "TaskAnswered",
         DomainEvent::TaskRemoved { .. } => "TaskRemoved",
         DomainEvent::SourceStatusChanged(_) => "SourceStatusChanged",
+        DomainEvent::JournalSnapshot { .. } => "JournalSnapshot",
+        DomainEvent::MessageAnnounced { .. } => "MessageAnnounced",
         DomainEvent::ContextSettingsChanged { .. } => "ContextSettingsChanged",
         DomainEvent::AccountLockChanged { .. } => "AccountLockChanged",
         DomainEvent::AppLockChanged { .. } => "AppLockChanged",
         DomainEvent::AppLockCodeSheet { .. } => "AppLockCodeSheet",
         DomainEvent::AppLockCodeRefused { .. } => "AppLockCodeRefused",
         DomainEvent::AppLockLifecycleAnswered { .. } => "AppLockLifecycleAnswered",
+        DomainEvent::AppLockReported { .. } => "AppLockReported",
         DomainEvent::NodeSettingsChanged { .. } => "NodeSettingsChanged",
         DomainEvent::NodeProbed { .. } => "NodeProbed",
         DomainEvent::NodeRemoved { .. } => "NodeRemoved",
@@ -89,7 +92,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 66;
+const DOMAIN_EVENT_VARIANTS: usize = 69;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -553,6 +556,8 @@ fn all_domain_events() -> Vec<DomainEvent> {
         }),
         DomainEvent::Surface(SurfaceEvent::Removed { surface_id: SurfaceId::new("s-1") }),
         DomainEvent::SourceStatusChanged(SourceStatus::Locked),
+        DomainEvent::JournalSnapshot { sequence: 4417 },
+        DomainEvent::MessageAnnounced { moment_id: MomentId::new("m-1"), sequence: 4418 },
         DomainEvent::ContextSettingsChanged {
             context_id: ContextId::new("c-1"),
             pinned: None,
@@ -581,6 +586,16 @@ fn all_domain_events() -> Vec<DomainEvent> {
         DomainEvent::AppLockLifecycleAnswered {
             account_id: AccountId::new("a-1"),
             phase: ramflux_desktop_core::AppLockPhase::Foreground,
+        },
+        DomainEvent::AppLockReported {
+            account_id: AccountId::new("a-1"),
+            report: LockReport {
+                unlocked: true,
+                enabled: true,
+                armed: true,
+                remaining_ms: 300_000,
+                at: Some(std::time::Duration::from_millis(1_000_250)),
+            },
         },
         DomainEvent::NodeSettingsChanged {
             node_id: NodeId::new("n-1"),
@@ -714,6 +729,7 @@ fn all_domain_events() -> Vec<DomainEvent> {
             state_dir: Some("/state/prx".into()),
             applied: true,
             nonce: 1,
+            changes_runtime: false,
         }),
         DomainEvent::AgentJobsUpdated {
             agent: "agent-anchor".into(),

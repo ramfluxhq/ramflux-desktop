@@ -17,8 +17,9 @@ use super::{MAX_AUDIT, Store};
 use crate::event::DomainEvent;
 use crate::ids::{AccountId, ContextId, GrantId, MomentId, NodeId, Timestamp};
 use crate::model::{
-    AgentHostStatus, AgentRecord, AgentRosterState, AppLock, AppLockState, Context, Disappearing,
-    GrantState, Lifecycle, LockState, Moment, MomentKind, NodeHealth, NodeProbe,
+    AgentHostState, AgentHostStatus, AgentRecord, AgentRefusal, AgentRosterState, AppLock,
+    AppLockState, Context, Disappearing, GrantState, Lifecycle, LockState, Moment, MomentKind,
+    NodeHealth, NodeProbe,
 };
 
 impl Store {
@@ -27,6 +28,26 @@ impl Store {
     fn upsert_agent(&mut self, record: &AgentRecord, changes: &mut Changes) {
         if self.agents.get(&record.agent_anchor) != Some(record) {
             self.agents.insert(record.agent_anchor.clone(), record.clone());
+            changes.agents = true;
+        }
+    }
+
+    /// Keeps a numbered runtime answer by its number: as the newest answer,
+    /// as the newest adoptable answer, and as the newest runtime change, each
+    /// only when it is higher than the one held.
+    fn record_host_answer(&mut self, status: &AgentHostStatus, changes: &mut Changes) {
+        if self.host_newest.as_ref().is_none_or(|held| status.nonce > held.nonce) {
+            self.host_newest = Some(status.clone());
+            changes.agents = true;
+        }
+        if let Some(dir) = status.adoptable()
+            && self.host_adoptable.as_ref().is_none_or(|(held, _)| status.nonce > *held)
+        {
+            self.host_adoptable = Some((status.nonce, dir.to_path_buf()));
+            changes.agents = true;
+        }
+        if status.changes_runtime && status.nonce > self.host_floor {
+            self.host_floor = status.nonce;
             changes.agents = true;
         }
     }
@@ -71,6 +92,7 @@ impl Store {
                 self.app_locks.remove(account_id);
                 self.app_lock_sheets.remove(account_id);
                 self.app_lock_refusals.remove(account_id);
+                self.app_lock_reports.remove(account_id);
                 self.schema.remove(account_id);
                 self.username_claims.remove(account_id);
                 self.username_lookups.remove(&Some(account_id.clone()));
@@ -95,6 +117,14 @@ impl Store {
             }
             DomainEvent::AppLockChanged { account_id, lock } => {
                 self.app_lock_changed(account_id, lock, changes);
+            }
+            DomainEvent::AppLockReported { account_id, report } => {
+                // Only a report received on the current connection counts:
+                // one that arrives while disconnected is not kept.
+                if self.source_status == crate::event::SourceStatus::Connected {
+                    self.app_lock_reports.insert(account_id.clone(), report.clone());
+                    changes.accounts.insert(account_id.clone());
+                }
             }
             DomainEvent::AppLockCodeSheet { account_id, open } => {
                 if *open {
@@ -423,13 +453,41 @@ impl Store {
                 }
             }
             DomainEvent::AgentHostUpdated(status) => {
+                // A numbered answer is also kept by its number: the newest
+                // answer, the newest adoptable one and the newest runtime
+                // change, whatever arrives after them in the same batch. An
+                // answer older than the newest runtime change is stale and
+                // does not touch the shown status.
+                let stale = status.nonce != 0 && status.nonce < self.host_floor;
+                if status.nonce != 0 {
+                    self.record_host_answer(status, changes);
+                }
+                if stale {
+                    return Ok(());
+                }
                 // A refused action reports no state of its own: the runtime
                 // stays as it was last seen, with the refusal and the number.
                 let next = match (&self.agent_host, &status.refusal) {
-                    (Some(held), Some(_)) => AgentHostStatus {
+                    (Some(held), Some(refusal)) => AgentHostStatus {
+                        // A runtime that was running (or starting) and did not
+                        // answer is unreachable until a request reaches it
+                        // again. A stopped or stale one keeps its state: the
+                        // refusal is shown beside it.
+                        state: if matches!(
+                            held.state,
+                            AgentHostState::Running | AgentHostState::Starting
+                        ) && matches!(
+                            refusal,
+                            AgentRefusal::PrxUnavailable | AgentRefusal::PrxSpawn
+                        ) {
+                            AgentHostState::Unreachable
+                        } else {
+                            held.state
+                        },
                         refusal: status.refusal.clone(),
                         applied: false,
                         nonce: status.nonce,
+                        changes_runtime: status.changes_runtime,
                         ..held.clone()
                     },
                     _ => status.clone(),
@@ -475,6 +533,14 @@ impl Store {
                 self.answer_task(task_id, answer, changes)?;
             }
             DomainEvent::TaskRemoved { task_id } => self.remove_task(task_id, changes)?,
+            DomainEvent::JournalSnapshot { sequence } => {
+                // The first answer is the snapshot the session started from.
+                self.journal_snapshot.get_or_insert(*sequence);
+            }
+            DomainEvent::MessageAnnounced { moment_id, sequence } => {
+                // Nothing is stored: the notifier reads it from the batch.
+                changes.announced.entry(moment_id.clone()).or_insert(*sequence);
+            }
             DomainEvent::SourceStatusChanged(status) => {
                 if self.source_status != *status {
                     self.source_status = *status;
@@ -484,6 +550,10 @@ impl Store {
                 // account takes the runtime's card sessions with it.
                 if *status != crate::event::SourceStatus::Connected {
                     self.cards_reset(changes);
+                    // No report of an app lock outlives its connection: until
+                    // a lock is read again, nothing vouches for it. The lock
+                    // states the lock screen reads stay as they are.
+                    self.app_lock_reports.clear();
                 }
             }
         }

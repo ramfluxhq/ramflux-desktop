@@ -258,7 +258,15 @@ pub enum DispatchOutcome {
     Refused(IntentError),
     /// There is no active account to dispatch to.
     NoAccount,
+    /// The intent was bound to a session that is no longer the rendered
+    /// one; nothing was decided or submitted.
+    SessionChanged,
 }
+
+/// Identity of one session instance: minted by the store handle when the
+/// session is installed, never reused in the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionSerial(pub(super) u64);
 
 /// What feeds a session.
 enum Backing {
@@ -272,6 +280,8 @@ enum Backing {
 /// A store fed by a scenario-playing or live source.
 pub struct AccountSession {
     backing: Backing,
+    /// Which installed session this is (stamped by the store handle).
+    serial: SessionSerial,
     store: Store,
     clock_ms: u64,
     live_epoch: Timestamp,
@@ -341,6 +351,7 @@ impl AccountSession {
     fn start(backing: Backing) -> Self {
         Self {
             backing,
+            serial: SessionSerial(0),
             store: Store::new(),
             clock_ms: 0,
             live_epoch: super::wall_clock_now(),
@@ -355,6 +366,16 @@ impl AccountSession {
             open_urls: Vec::new(),
             networking_deadlines: Default::default(),
         }
+    }
+
+    /// Which installed session this is.
+    pub fn serial(&self) -> SessionSerial {
+        self.serial
+    }
+
+    /// Stamps the session's identity as it is installed.
+    pub(super) fn set_serial(&mut self, serial: SessionSerial) {
+        self.serial = serial;
     }
 
     /// Whether a live source feeds the session.

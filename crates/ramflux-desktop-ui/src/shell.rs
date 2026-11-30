@@ -127,7 +127,8 @@ pub struct Shell {
     return_focus: Option<FocusHandle>,
     /// The conversation a notification asked for while the lock page or the
     /// cover was up: opened once the workspace shows again.
-    pending_conversation: Option<ramflux_desktop_core::ContextId>,
+    pending_conversation:
+        Option<(ramflux_desktop_core::AccountId, ramflux_desktop_core::ContextId)>,
     /// The accounts held by their app lock at the last routing: one more
     /// takes back the notifications on screen.
     held_seen: std::collections::BTreeSet<ramflux_desktop_core::AccountId>,
@@ -370,10 +371,16 @@ impl Shell {
         matches!(self.page, Page::Lock | Page::Cover)
     }
 
-    /// Keeps the conversation a notification asked for until the workspace
-    /// shows again (nothing of the accounts is routed over the lock page).
-    pub(crate) fn defer_conversation(&mut self, id: ramflux_desktop_core::ContextId) {
-        self.pending_conversation = Some(id);
+    /// Keeps the conversation a notification of `account` asked for until
+    /// the workspace shows that account (nothing of the accounts is routed
+    /// over the lock page; a click whose account is not the one shown then
+    /// is dropped).
+    pub(crate) fn defer_conversation(
+        &mut self,
+        account: ramflux_desktop_core::AccountId,
+        id: ramflux_desktop_core::ContextId,
+    ) {
+        self.pending_conversation = Some((account, id));
     }
 
     /// Whether the settings overlay is showing.
@@ -417,9 +424,9 @@ impl Shell {
             let locks = handle.entry_store();
             locks.accounts().filter(|a| locks.app_lock_holds(&a.id)).map(|a| a.id.clone()).collect()
         };
-        if held.iter().any(|id| !self.held_seen.contains(id)) {
-            crate::notify::withdraw(cx);
-        }
+        let newly: Vec<ramflux_desktop_core::AccountId> =
+            held.iter().filter(|id| !self.held_seen.contains(*id)).cloned().collect();
+        crate::notify::withdraw_accounts(&newly, cx);
         self.held_seen = held;
         if matches!(rule, crate::route::Accounts::Open(_)) && page != Page::Cover {
             let entry = self.entry.read(cx);
@@ -462,8 +469,12 @@ impl Shell {
         }
         if page != self.page {
             if page == Page::Lock {
-                // Whatever was shown while the account was open says who wrote.
-                crate::notify::withdraw(cx);
+                // Whatever was shown while the accounts were open says who
+                // wrote (the store handle took it back already when a lock
+                // engaged; this covers every other way to the lock page).
+                let held: Vec<ramflux_desktop_core::AccountId> =
+                    self.held_seen.iter().cloned().collect();
+                crate::notify::withdraw_accounts(&held, cx);
             }
             self.page = page;
             let lock_view = match page {
@@ -711,7 +722,8 @@ pub const WINDOW_DRAG_HEIGHT: f32 = 52.0;
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == Page::Workspace
-            && let Some(id) = self.pending_conversation.take()
+            && let Some((account, id)) = self.pending_conversation.take()
+            && self.store.read(cx).active_account() == Some(&account)
         {
             cx.defer_in(window, move |shell, window, cx| {
                 shell

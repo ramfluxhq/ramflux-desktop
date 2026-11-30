@@ -5,7 +5,9 @@
 //! unlock that clears it, and the refusal that means the lock holds the
 //! account closed.
 
-use ramflux_desktop_core::{AccountId, AppLock, AppLockState, DomainEvent};
+use std::time::Duration;
+
+use ramflux_desktop_core::{AccountId, AppLock, AppLockState, DomainEvent, LockReport};
 use serde_json::Value;
 
 use super::Translator;
@@ -37,6 +39,20 @@ pub fn app_lock_of(body: &Value) -> AppLock {
             .as_u64()
             .and_then(|left| u32::try_from(left).ok()),
         engaged: body["engaged"].as_bool(),
+    }
+}
+
+/// What a daemon lock body (the same bodies as [`app_lock_of`]) vouches for,
+/// received at `at` on the clock of [`crate::clock::since_boot`]. Fails
+/// closed: a missing `enabled` counts as on, and a missing time left as none.
+pub fn lock_report_of(body: &Value, at: Option<Duration>) -> LockReport {
+    let remaining_ms = body["remaining_ms"].as_u64().unwrap_or(0);
+    LockReport {
+        unlocked: matches!(body["state"].as_str(), Some("unlocked" | "armed")),
+        enabled: body["enabled"].as_bool().unwrap_or(true),
+        armed: body["state"].as_str() == Some("armed") || remaining_ms > 0,
+        remaining_ms,
+        at,
     }
 }
 
@@ -263,5 +279,24 @@ mod tests {
             later.as_slice(),
             [DomainEvent::AppLockChanged { lock, .. }] if lock.code_attempts_left.is_none()
         ));
+    }
+
+    #[test]
+    fn a_report_says_what_the_body_said_and_fails_closed() {
+        let at = Some(Duration::from_secs(7));
+        let armed = lock_report_of(
+            &json!({"enabled": true, "state": "armed", "remaining_ms": 900, "timeout_ms": 900}),
+            at,
+        );
+        assert_eq!(
+            armed,
+            LockReport { unlocked: true, enabled: true, armed: true, remaining_ms: 900, at }
+        );
+        let open = lock_report_of(&json!({"state": "unlocked"}), None);
+        assert!(open.unlocked && open.enabled && !open.armed, "a missing enabled is on");
+        assert_eq!(open.remaining_ms, 0);
+        for state in [json!("locked"), json!("unavailable"), json!(null), json!("other")] {
+            assert!(!lock_report_of(&json!({"enabled": false, "state": state}), at).unlocked);
+        }
     }
 }

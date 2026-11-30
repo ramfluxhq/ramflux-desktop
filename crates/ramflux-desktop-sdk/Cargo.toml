@@ -25,8 +25,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 parking_lot.workspace = true
 ramflux-crypto.workspace = true
 unicode-general-category.workspace = true
-# The current process user id, through a safe wrapper (no `unsafe` here).
-rustix = { version = "1", default-features = false, features = ["process"] }
+# The current process user id and a clock that keeps running during sleep,
+# through safe wrappers (no `unsafe` here).
+rustix = { version = "1", default-features = false, features = ["process", "time"] }
 ramflux-prx-client.workspace = true
 ramflux-protocol.workspace = true
 ramflux-desktop-core.workspace = true

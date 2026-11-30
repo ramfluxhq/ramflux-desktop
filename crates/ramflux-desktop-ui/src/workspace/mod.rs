@@ -414,7 +414,7 @@ impl Workspace {
                         }
                     }
                     RootEvent::SurfaceChanged(_) => {}
-                    RootEvent::ConfirmDeclined => {}
+                    RootEvent::ConfirmDeclined(_) => {}
                 },
             ),
             cx.subscribe(&dock_area, |this, _, event: &DockToggleEvent, cx| {
@@ -599,7 +599,7 @@ impl Workspace {
         let root = IntentRoot::sink(&self.root);
         self.new_conversation.update(cx, |draft, cx| draft.open(participant, &root, cx));
         if self.current.take().is_some() {
-            self.store.update(cx, |store, _| store.focus(None));
+            self.store.update(cx, |store, cx| store.focus(None, cx));
         }
         let target = self.new_conversation.read(cx).draft().map(|d| DraftTarget {
             context_id: d.context_id.clone(),
@@ -682,7 +682,7 @@ impl Workspace {
         let sink =
             id.as_ref().map(|id| IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone())));
         if changed {
-            self.store.update(cx, |store, _| store.focus(id.as_ref()));
+            self.store.update(cx, |store, cx| store.focus(id.as_ref(), cx));
         }
         self.conversation.update(cx, |field, cx| field.set_context(id.clone(), cx));
         self.sync_composer(cx);
