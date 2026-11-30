@@ -13,10 +13,11 @@
 //! secret: the confirmation is added to the request body only when the
 //! request is written.
 
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FocusHandle, Window, div};
 use ramflux_desktop_core::{AccountId, IntentKind, methods};
+use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::EntryPage;
