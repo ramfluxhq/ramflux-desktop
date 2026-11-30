@@ -27,6 +27,15 @@ pub const OBJECT_SAVE: &str = "object.save";
 pub const OBJECT_RETRY: &str = "object.transfer.resume";
 /// Cancel a transfer that is on its way.
 pub const OBJECT_CANCEL: &str = "object.transfer.cancel";
+/// Pause a transfer that is on its way.
+pub const OBJECT_PAUSE: &str = "object.transfer.pause";
+/// Pause a download that is on its way (needs the daemon's download form of
+/// `attachment.transfer.pause`; declared unsupported until the daemon has it).
+pub const OBJECT_PAUSE_DOWNLOAD: &str = "object.transfer.pause.download";
+/// Remove a send whose delete for everyone did not finish from this device.
+pub const OBJECT_REMOVE_LOCAL: &str = "object.remove_local";
+/// Hand a downloaded file to the system's own application.
+pub const OBJECT_OPEN: &str = "object.open";
 /// Invoke a surface action.
 pub const SURFACE_ACTION: &str = "surface.action";
 /// Ask the author of an out-of-sync surface for its current state.
@@ -296,6 +305,8 @@ pub const RECOVER_CONFIRM: &str = "account.recover.confirm";
 pub const RECOVER_CANCEL: &str = "account.recover.cancel";
 /// Revoke a device.
 pub const DEVICE_REVOKE: &str = "device.revoke";
+/// Give a device a private name.
+pub const DEVICE_RENAME: &str = "device.rename";
 /// Export own-device sync data.
 pub const DEVICE_SYNC_EXPORT: &str = "device.sync.export";
 /// Discover a node from a URL (returns a summary awaiting confirmation).

@@ -6,31 +6,52 @@
 //!
 //! A read-model row carries its files in `content.message.media` (generated
 //! content: protobuf JSON, camelCase; the snake_case spelling is read too):
-//! name, declared type, size and the large manifest's expiry. The read
-//! model holds no key slot, grant or read capability; a file is opened
-//! through the daemon's importer only. Each file becomes an object named
-//! `<message>#<index>` (the message id this device gave a message it sent,
-//! else the daemon's) and a media row of its message:
+//! name, declared type, size, the large manifest's expiry, and what the
+//! sender declared about the media (`width`, `height`, `durationMs`,
+//! `animated`, an inline thumbnail). The read model holds no key slot,
+//! grant or read capability; a file is opened through the daemon's
+//! importer only. Each file becomes an object named `<message>#<index>`
+//! (the message id this device gave a message it sent, else the daemon's)
+//! and a media row of its message:
 //!
 //! | file | object |
 //! |---|---|
-//! | a send or download running here | transferring, with the bytes moved |
+//! | a send being staged here | preparing, with the share accepted |
+//! | a send uploading here | transferring, with the share uploaded |
+//! | a send the user paused | paused, at its share |
+//! | a download running here | transferring, with the bytes moved |
 //! | downloaded here (or sent from this device) | complete, with the private copy |
 //! | received, not downloaded, still in its window | queued (Download) |
-//! | received, its window ended | failed: no longer available |
+//! | received, its window ended | expired |
+//! | removed by its sender | removed (the private copy is erased) |
+//! | not shared with this device | not on this device |
 //! | this account's own, sent from another device | complete |
 //!
+//! An inline thumbnail is shown for this account's own messages and a
+//! contact's, and for anyone else's only under the local switch; it is
+//! checked before it is kept (JPEG or WebP still, byte size, and a header
+//! read under fixed limits that must give the declared sides, see
+//! `importer::received`) and is never drawn otherwise. A downloaded copy
+//! is marked playable only when its content checks out as a video; only
+//! then may it be opened in another app.
+//!
 //! A file being sent is shown before the daemon lists its message: the
-//! message (receipt "sending") carries it as a media row and its object
-//! counts the bytes streamed into the daemon. A refusal marks both failed
-//! with the daemon's reason (a missing home node of the contact says to
-//! exchange contact cards).
+//! message (receipt "sending") carries its media rows, and each object
+//! counts the share staged into the daemon, then the share uploaded (from
+//! the daemon's `attachment.transfer.changed` snapshots, never going back
+//! within a generation). A refusal marks them not sent with a fixed reason
+//! (never the daemon's own text); a missing attachment authority waits for
+//! the connection first, and only a second refusal while connected says to
+//! exchange contact cards. A send the user deleted for everyone shows as
+//! deleting, then leaves the conversation, or shows as not deleted (with
+//! Retry and Remove from this device) when nothing decides it.
 
 use std::path::PathBuf;
 
 use ramflux_desktop_core::{
-    ContextId, Direction, DomainEvent, Lifecycle, MediaState, MediaView, MessagePayload, Moment,
-    MomentKind, Object, ObjectId, Receipt, Timestamp, TransferState,
+    ContactLink, ContextId, Direction, DomainEvent, Fraction, Lifecycle, MediaFacts, MediaState,
+    MediaView, MessagePayload, Moment, MomentKind, Object, ObjectId, ParticipantId, Receipt,
+    Thumbnail, Timestamp, TransferState,
 };
 use serde_json::Value;
 
@@ -38,27 +59,46 @@ use super::Translator;
 use super::conversation::message_moment_id;
 use super::reason::{key, keyed};
 use crate::bus::BusError;
+use crate::importer::received;
 use crate::plan::media::{MediaRef, SendJob, object_id};
 
-/// Refusal codes of the attachment API the desktop explains.
-const KNOWN_CODES: [&str; 16] = [
-    "authority_unavailable",
+/// The topic of the daemon's transfer snapshots.
+pub const TRANSFER_TOPIC: &str = "attachment.transfer.changed";
+
+/// Refusal codes of the attachment API (each is mapped below).
+const KNOWN_CODES: [&str; 27] = [
+    "path_refused",
     "file_too_large",
     "manifest_too_large",
+    "stream_closed",
+    "stream_offset",
+    "digest_mismatch",
     "quota_exceeded",
     "disk_full",
     "peer_upgrade_required",
     "recipient_limit",
+    "authority_unavailable",
     "recipient_empty",
     "not_grantee",
+    "layout_invalid",
+    "seal_failed",
     "upload_rejected",
     "expired",
+    "stale_generation",
+    "not_owner",
+    "not_ready",
     "cancelled",
+    "duplicate_operation",
     "attachment_deleted",
+    "retirement_pending",
     "large_attachments",
-    "digest_mismatch",
-    "seal_failed",
+    "integrity_failed",
+    "object_revoked",
 ];
+
+/// The most devices an attachment is shared with until the daemon
+/// publishes its own figure (`attachment.limits`).
+pub const MAX_DEVICES: u32 = 64;
 
 /// The attachment refusal code of a failure: from the typed reason, the
 /// error code, `details.code`, or a known code at the start of the message.
@@ -76,16 +116,58 @@ pub fn media_code(error: &BusError) -> Option<String> {
     candidates.into_iter().flatten().find(|c| KNOWN_CODES.contains(c)).map(str::to_owned)
 }
 
-/// The reason shown for an attachment that failed with `error`.
+/// The reason shown for a send that failed with `error`: a fixed text for
+/// its code; an unknown code says the send failed (the code goes to the
+/// diagnostic log only, never the daemon's own words).
 pub fn media_reason(error: &BusError) -> String {
+    if matches!(error, BusError::Daemon { code, .. } if code == "not_cleaned") {
+        return crate::importer::NOT_CLEANED_REASON.to_owned();
+    }
     match media_code(error).as_deref() {
-        Some("authority_unavailable") => key::MEDIA_NO_HOME.to_owned(),
-        Some("expired") => key::MEDIA_EXPIRED.to_owned(),
-        Some("attachment_deleted") => key::MEDIA_DELETED.to_owned(),
-        Some("cancelled") => key::MEDIA_CANCELLED.to_owned(),
-        Some("peer_upgrade_required") => key::MEDIA_PEER_UPGRADE.to_owned(),
-        Some(code) => keyed(key::MEDIA_REFUSED, &[("code", code)]),
-        None => error.message(),
+        Some(code) => send_reason(code),
+        None => key::MEDIA_SEND_FAILED.to_owned(),
+    }
+}
+
+/// The reason shown for a send the daemon refused with `code`.
+pub fn send_reason(code: &str) -> String {
+    match code {
+        // Mostly transient (no gateway connection yet): the bridge waits
+        // and retries, and says to exchange cards only when it repeats.
+        "authority_unavailable" => key::MEDIA_WAITING.to_owned(),
+        "expired" => key::MEDIA_EXPIRED.to_owned(),
+        "attachment_deleted" | "retirement_pending" => key::MEDIA_DELETED.to_owned(),
+        "cancelled" => key::MEDIA_CANCELLED.to_owned(),
+        "peer_upgrade_required" => key::MEDIA_PEER_UPGRADE.to_owned(),
+        "recipient_limit" => {
+            keyed(key::MEDIA_RECIPIENT_LIMIT, &[("max_devices", &MAX_DEVICES.to_string())])
+        }
+        "file_too_large" => key::MEDIA_FILE_TOO_LARGE.to_owned(),
+        "manifest_too_large" => key::MEDIA_MANIFEST_TOO_LARGE.to_owned(),
+        "quota_exceeded" => key::MEDIA_QUOTA.to_owned(),
+        "disk_full" => key::MEDIA_DISK_FULL.to_owned(),
+        "stream_closed" | "not_ready" => key::MEDIA_WAITING.to_owned(),
+        "large_attachments" => key::MEDIA_NOT_ENABLED.to_owned(),
+        "integrity_failed" => key::MEDIA_INTEGRITY.to_owned(),
+        _ => key::MEDIA_SEND_FAILED.to_owned(),
+    }
+}
+
+/// What a download refused with `code` becomes.
+fn download_state(code: Option<&str>, expires: Option<u64>) -> TransferState {
+    let failed = |reason: &str| TransferState::Failed { reason: reason.to_owned() };
+    match code {
+        Some("attachment_deleted" | "retirement_pending") => TransferState::Removed,
+        Some("not_grantee") => TransferState::NotOnThisDevice,
+        // The attachment's own window ended; otherwise only the import's
+        // lease did (the importer already started once more).
+        Some("expired") if expires.is_none_or(|at| at <= now_seconds()) => TransferState::Expired,
+        Some("cancelled") => TransferState::Queued,
+        Some("disk_full") => failed(key::MEDIA_DISK_FULL),
+        Some("integrity_failed") => failed(key::MEDIA_INTEGRITY),
+        Some("large_attachments") => failed(key::MEDIA_NOT_ENABLED),
+        Some("authority_unavailable" | "stream_closed" | "not_ready") => failed(key::MEDIA_WAITING),
+        _ => failed(key::MEDIA_DOWNLOAD_FAILED),
     }
 }
 
@@ -107,14 +189,79 @@ fn now_seconds() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// What a sender declared about one file.
+fn facts_of(item: &Value) -> MediaFacts {
+    let side = |camel, snake| {
+        number(either(item, camel, snake)).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+    };
+    let (width, height) = match (side("width", "width"), side("height", "height")) {
+        (Some(width), Some(height)) => (Some(width), Some(height)),
+        _ => (None, None),
+    };
+    MediaFacts {
+        width,
+        height,
+        duration_ms: number(either(item, "durationMs", "duration_ms")),
+        animated: either(item, "animated", "animated").as_bool(),
+    }
+}
+
+/// The inline thumbnail of one file, when it may be drawn: a JPEG or WebP
+/// still whose header (read under fixed limits) gives the declared sides,
+/// at most 320 px and 16,384 bytes (`importer::received`); `None`
+/// otherwise, and the box keeps its fixed shape.
+fn thumbnail_of(item: &Value) -> Option<Thumbnail> {
+    let wire = either(item, "inlineThumbnail", "inline_thumbnail");
+    if !wire.is_object() {
+        return None;
+    }
+    let mime = either(wire, "mimeType", "mime_type").as_str()?;
+    let side = |name| number(&wire[name]).and_then(|n| u32::try_from(n).ok());
+    let (width, height) = (side("width")?, side("height")?);
+    let encoded = either(wire, "encodedImage", "encoded_image").as_str()?;
+    // Protobuf JSON bytes: standard base64; the encoded length bounds the
+    // decoded one before anything is allocated.
+    if encoded.len() > received::THUMBNAIL_TEXT {
+        return None;
+    }
+    let bytes = decode_base64(encoded)?;
+    received::thumbnail_drawable(mime, &bytes, width, height).then_some(Thumbnail {
+        width,
+        height,
+        bytes,
+    })
+}
+
+/// Standard or URL-safe base64, padded or not.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let url: String = text
+        .trim_end_matches('=')
+        .chars()
+        .map(|c| match c {
+            '+' => '-',
+            '/' => '_',
+            other => other,
+        })
+        .collect();
+    ramflux_protocol::decode_base64url(&url).ok()
+}
+
 impl Translator {
+    /// Whether thumbnails of `origin`'s messages are shown: this account's
+    /// own and a contact's always; anyone else's under the local switch.
+    pub(super) fn thumbnails_from(&self, origin: &ParticipantId, own: bool) -> bool {
+        own || self.inline_thumbnails
+            || self.reported_people.get(origin).is_some_and(|p| p.contact)
+            || self.links.get(origin).is_some_and(|l| l.state == ContactLink::Accepted)
+    }
+
     /// The media rows of a read-model row whose message this device names
     /// `message` (the daemon's id is `daemon`), with their objects.
     pub(super) fn row_media(
         &mut self,
         message: &str,
         daemon: &str,
-        own: bool,
+        (own, thumbnails): (bool, bool),
         row: &Value,
     ) -> (Vec<MediaView>, Vec<DomainEvent>) {
         let items = match either(&row["content"], "message", "message") {
@@ -134,11 +281,15 @@ impl Translator {
                 .or_else(|| number(either(manifest, "plaintextLength", "plaintext_length")));
             let expires = number(either(manifest, "expiresAt", "expires_at")).filter(|at| *at > 0);
             if !matches!(self.media.get(&id), Some(MediaRef::Outgoing(_))) {
-                self.media
-                    .insert(id.clone(), MediaRef::Listed { message_id: daemon.to_owned(), index });
+                self.media.insert(
+                    id.clone(),
+                    MediaRef::Listed { message_id: daemon.to_owned(), index, expires_at: expires },
+                );
             }
             // A file downloaded before (another run of the desktop) is in
-            // the private media folder under its object id.
+            // the private media folder under its object id; its content is
+            // checked once, when it is found.
+            let mut found = None;
             if !self.media_files.contains_key(&id)
                 && let Some(kept) = self
                     .media_folder
@@ -146,20 +297,25 @@ impl Translator {
                     .map(|dir| dir.join(crate::bridge::file_safe(id.as_str())))
                     .filter(|path| path.is_file())
             {
+                found = Some(!own && received::is_playable(&kept));
                 self.media_files.insert(id.clone(), kept);
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
-            let running = known.filter(|o| {
-                matches!(o.transfer, TransferState::Transferring { .. })
+            let playable = !own
+                && local.is_some()
+                && found.unwrap_or_else(|| known.is_some_and(|o| o.playable));
+            let held = known.filter(|o| {
+                o.transfer.is_under_way()
+                    || o.transfer.is_final()
                     || (matches!(o.transfer, TransferState::Failed { .. }) && local.is_none())
             });
-            let transfer = match (running, &local) {
+            let transfer = match (held, &local) {
                 (Some(object), _) => object.transfer.clone(),
                 (None, Some(_)) => TransferState::Complete,
                 (None, None) if own => TransferState::Complete,
                 (None, None) if expires.is_some_and(|at| at <= now_seconds()) => {
-                    TransferState::Failed { reason: key::MEDIA_EXPIRED.to_owned() }
+                    TransferState::Expired
                 }
                 (None, None) => TransferState::Queued,
             };
@@ -173,6 +329,7 @@ impl Translator {
                 preview: None,
                 mime: (!mime.is_empty()).then(|| mime.to_ascii_lowercase()),
                 local_path: local,
+                playable,
             };
             events.extend(self.put_object(object));
             views.push(MediaView {
@@ -181,30 +338,65 @@ impl Translator {
                 mime: mime.to_ascii_lowercase(),
                 size: size.unwrap_or(0),
                 state: MediaState::Available,
-                thumbnail: None,
+                thumbnail: if thumbnails { thumbnail_of(item) } else { None },
+                facts: facts_of(item),
             });
         }
         (views, events)
     }
 
-    /// A send is starting: its message (receipt "sending") with the file
-    /// as its media row, and the file's object, transferring.
+    /// The private copies of a message's files, when it was deleted: they
+    /// are erased at once and the files show as removed. Only copies in the
+    /// private media folder are erased, never a file this device sent from
+    /// where the user keeps it.
+    pub(super) fn purge_message_media(&mut self, message: &str) -> Vec<DomainEvent> {
+        let prefix = format!("{message}#");
+        let ids: Vec<ObjectId> =
+            self.objects.keys().filter(|id| id.as_str().starts_with(&prefix)).cloned().collect();
+        let mut events = Vec::new();
+        for id in ids {
+            if let Some(path) = self.media_files.get(&id).cloned()
+                && self.media_folder.as_ref().is_some_and(|folder| path.starts_with(folder))
+            {
+                let _ = std::fs::remove_file(&path);
+                self.media_files.remove(&id);
+            }
+            if let Some(folder) = &self.media_folder {
+                received::forget(folder, id.as_str());
+            }
+            if let Some(mut object) = self.objects.get(&id).cloned() {
+                object.transfer = TransferState::Removed;
+                object.local_path = None;
+                object.playable = false;
+                events.extend(self.put_object(object));
+            }
+        }
+        events
+    }
+
+    /// A send is starting (or restarting): its message (receipt "sending")
+    /// with its files as media rows, and their objects, preparing.
     pub fn media_sending(&mut self, job: &SendJob, now: Timestamp) -> Vec<DomainEvent> {
-        self.media.insert(job.object.clone(), MediaRef::Outgoing(Box::new(job.clone())));
-        self.media_files.insert(job.object.clone(), job.path.clone());
         self.sending.insert(job.message.clone());
-        let object = Object {
-            id: job.object.clone(),
-            name: Some(job.name.clone()),
-            size: Some(job.size),
-            direction: Direction::Outbound,
-            transfer: TransferState::Transferring { transferred: 0 },
-            saved_to: None,
-            preview: None,
-            mime: Some(job.mime.clone()),
-            local_path: Some(job.path.display().to_string()),
-        };
-        let mut events = self.put_object(object);
+        let mut events = Vec::new();
+        for item in &job.items {
+            self.media.insert(item.object.clone(), MediaRef::Outgoing(Box::new(job.clone())));
+            self.media_files.insert(item.object.clone(), item.source.clone());
+            self.upload_marks.remove(&item.object);
+            let object = Object {
+                id: item.object.clone(),
+                name: Some(item.name.clone()),
+                size: Some(item.size),
+                direction: Direction::Outbound,
+                transfer: TransferState::Preparing { fraction: Fraction::ZERO },
+                saved_to: None,
+                preview: None,
+                mime: Some(item.mime.clone()),
+                local_path: Some(item.source.display().to_string()),
+                playable: false,
+            };
+            events.extend(self.put_object(object));
+        }
         events.extend(self.media_message(job, Receipt::Sending, now));
         events
     }
@@ -216,6 +408,7 @@ impl Translator {
         now: Timestamp,
     ) -> Option<DomainEvent> {
         let moment = Moment {
+            journal: None,
             order: None,
             id: message_moment_id(&job.context, &job.message),
             context_id: job.context.clone(),
@@ -227,26 +420,140 @@ impl Translator {
                 _ => Lifecycle::Done,
             },
             kind: MomentKind::Message(MessagePayload {
+                text: job.caption.clone(),
                 receipt,
-                media: vec![MediaView {
-                    object_id: job.object.clone(),
-                    name: job.name.clone(),
-                    mime: job.mime.clone(),
-                    size: job.size,
-                    state: MediaState::Available,
-                    thumbnail: None,
-                }],
+                media: job
+                    .items
+                    .iter()
+                    .map(|item| MediaView {
+                        object_id: item.object.clone(),
+                        name: item.name.clone(),
+                        mime: item.mime.clone(),
+                        size: item.size,
+                        state: MediaState::Available,
+                        thumbnail: None,
+                        facts: MediaFacts::default(),
+                    })
+                    .collect(),
                 ..Default::default()
             }),
         };
+        if !job.caption.is_empty() {
+            self.plaintext.insert(&moment.id, job.caption.clone());
+        }
         self.report_moment(moment)
     }
 
-    /// Bytes moved for an attachment's transfer.
-    pub fn media_progress(&mut self, object: &ObjectId, transferred: u64) -> Vec<DomainEvent> {
+    fn set_transfer(&mut self, object: &ObjectId, transfer: TransferState) -> Vec<DomainEvent> {
         let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
-        known.transfer = TransferState::Transferring { transferred };
+        known.transfer = transfer;
         self.put_object(known)
+    }
+
+    /// The share of a send's file the daemon accepted while staging.
+    pub fn media_staged(&mut self, object: &ObjectId, fraction: Fraction) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Preparing { fraction })
+    }
+
+    /// Every file is staged and the message send is on its way: the upload
+    /// shows as running, without a share until the daemon reports one.
+    pub fn media_uploading(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            let shown = self.upload_marks.get(object).map(|(_, f)| *f).unwrap_or_default();
+            let bytes = self.bytes_of(object, shown);
+            events.extend(
+                self.set_transfer(object, TransferState::Transferring { transferred: bytes }),
+            );
+        }
+        events
+    }
+
+    fn bytes_of(&self, object: &ObjectId, fraction: Fraction) -> u64 {
+        self.objects.get(object).and_then(|o| o.size).map_or(0, |size| fraction.of_bytes(size))
+    }
+
+    /// The share an object shows now (the last upload mark, else its own).
+    fn shown_share(&self, object: &ObjectId) -> Fraction {
+        self.upload_marks
+            .get(object)
+            .map(|(_, f)| *f)
+            .or_else(|| self.objects.get(object).and_then(Object::fraction))
+            .unwrap_or_default()
+    }
+
+    /// A transfer snapshot of an upload: its uploaded share (ciphertext
+    /// counts), never going back within a generation; paused while the
+    /// daemon or the user says so.
+    pub fn media_upload_changed(
+        &mut self,
+        object: &ObjectId,
+        body: &Value,
+        user_paused: bool,
+    ) -> Vec<DomainEvent> {
+        let generation = body["generation"].as_u64().unwrap_or(0);
+        let total = body["total_bytes"].as_u64().unwrap_or(0);
+        let done = body["uploaded_bytes"].as_u64().unwrap_or(0);
+        let phase = body["phase"].as_str().unwrap_or_default();
+        let reported =
+            if phase == "uploaded" { Fraction::WHOLE } else { Fraction::of(done, total) };
+        let fraction = match self.upload_marks.get(object) {
+            Some((seen, shown)) if *seen == generation => reported.max(*shown),
+            _ => reported,
+        };
+        self.upload_marks.insert(object.clone(), (generation, fraction));
+        // Only the user's pause shows as paused: a pause the daemon made
+        // (a drain) is resumed by the bridge, and the upload shows as moving.
+        match phase {
+            "paused" | "uploading" | "uploaded" if user_paused => {
+                self.set_transfer(object, TransferState::Paused { fraction })
+            }
+            "paused" | "uploading" | "uploaded" => {
+                let bytes = self.bytes_of(object, fraction);
+                self.set_transfer(object, TransferState::Transferring { transferred: bytes })
+            }
+            // A failure is reported by the message send's own answer.
+            _ => Vec::new(),
+        }
+    }
+
+    /// The user paused a send: its files hold at their share.
+    pub fn media_paused(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            let fraction = self.shown_share(object);
+            events.extend(self.set_transfer(object, TransferState::Paused { fraction }));
+        }
+        events
+    }
+
+    /// A paused file's share as the daemon's journal reports it.
+    pub fn media_paused_at(&mut self, object: &ObjectId, fraction: Fraction) -> Vec<DomainEvent> {
+        if !matches!(
+            self.objects.get(object).map(|o| &o.transfer),
+            Some(TransferState::Paused { .. })
+        ) {
+            return Vec::new();
+        }
+        self.upload_marks.insert(object.clone(), (0, fraction));
+        self.set_transfer(object, TransferState::Paused { fraction })
+    }
+
+    /// The user resumed a send: its files run again from their share.
+    pub fn media_resumed(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            let bytes = self.bytes_of(object, self.shown_share(object));
+            events.extend(
+                self.set_transfer(object, TransferState::Transferring { transferred: bytes }),
+            );
+        }
+        events
+    }
+
+    /// Bytes moved for a download.
+    pub fn media_progress(&mut self, object: &ObjectId, transferred: u64) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Transferring { transferred })
     }
 
     /// The daemon answered a send (`conversation.send`): submitted, or
@@ -263,9 +570,9 @@ impl Translator {
         self.sending.remove(&job.message);
         if answer["delivery_state"].as_str() == Some("submitted") {
             let mut events = Vec::new();
-            if let Some(mut object) = self.objects.get(&job.object).cloned() {
-                object.transfer = TransferState::Complete;
-                events.extend(self.put_object(object));
+            for object in job.objects() {
+                self.upload_marks.remove(object);
+                events.extend(self.set_transfer(object, TransferState::Complete));
             }
             events.extend(self.media_message(job, Receipt::Sent, now));
             return events;
@@ -274,11 +581,21 @@ impl Translator {
             .as_array()
             .and_then(|rows| rows.iter().find_map(|row| row["error_code"].as_str()))
             .unwrap_or("upload_rejected");
-        let reason = media_reason(&BusError::daemon(code, code));
+        let reason = self.named_reason(job, &send_reason(code));
         self.media_send_failed(job, &reason, now)
     }
 
-    /// A send failed with `reason`: the message and its file show it.
+    /// `reason` with the contact's name, for the refusal that names it.
+    fn named_reason(&self, job: &SendJob, reason: &str) -> String {
+        if reason == key::MEDIA_PEER_UPGRADE
+            && let Some(name) = self.context_title(&job.context).filter(|n| !n.is_empty())
+        {
+            return keyed(key::MEDIA_PEER_UPGRADE_NAMED, &[("name", &name)]);
+        }
+        reason.to_owned()
+    }
+
+    /// A send failed with `reason`: the message and its files show it.
     pub fn media_send_failed(
         &mut self,
         job: &SendJob,
@@ -286,22 +603,212 @@ impl Translator {
         now: Timestamp,
     ) -> Vec<DomainEvent> {
         self.sending.remove(&job.message);
+        let reason = self.named_reason(job, reason);
         let mut events = Vec::new();
-        if let Some(mut object) = self.objects.get(&job.object).cloned() {
-            object.transfer = TransferState::Failed { reason: reason.to_owned() };
-            events.extend(self.put_object(object));
+        for object in job.objects() {
+            events.extend(
+                self.set_transfer(object, TransferState::Failed { reason: reason.clone() }),
+            );
         }
-        // Not the message's own retry (a text send): the file row has its
-        // Retry, which sends the file again.
+        // Not the message's own retry (a text send): each file row has its
+        // Retry, which sends the message again.
         events.extend(self.media_message(job, Receipt::Failed { retryable: false }, now));
         events
     }
 
+    /// A send was cancelled before its upload began: its files say so, and
+    /// a retry starts under `fresh` (the cancelled prepares are spent).
+    pub fn media_send_cancelled(
+        &mut self,
+        job: &SendJob,
+        fresh: Option<String>,
+        now: Timestamp,
+    ) -> Vec<DomainEvent> {
+        if let Some(fresh) = fresh {
+            let mut next = job.clone();
+            next.operation = fresh;
+            self.media_reoperated(&next);
+        }
+        self.media_send_failed(job, key::MEDIA_CANCELLED, now)
+    }
+
+    /// A send continues under a new operation (its retry uses it).
+    pub fn media_reoperated(&mut self, job: &SendJob) {
+        for object in job.objects() {
+            self.media.insert(object.clone(), MediaRef::Outgoing(Box::new(job.clone())));
+        }
+    }
+
+    /// A send deleted for everyone (or proven never delivered, or removed
+    /// from this device): its message leaves the conversation and its files
+    /// show as removed.
+    pub fn media_send_deleted(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        self.sending.remove(&job.message);
+        let mut events = Vec::new();
+        for object in job.objects() {
+            self.upload_marks.remove(object);
+            self.media.remove(object);
+            self.media_files.remove(object);
+            events.extend(self.set_transfer(object, TransferState::Removed));
+        }
+        let moment_id = message_moment_id(&job.context, &job.message);
+        self.plaintext.remove(&moment_id);
+        if self.moments.remove(&moment_id).is_some() {
+            events.push(DomainEvent::MomentRemoved { moment_id });
+        }
+        events
+    }
+
+    /// The user confirmed Delete for everyone on an unfinished send: its
+    /// files show the delete at work.
+    pub fn media_deleting(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        self.sending.remove(&job.message);
+        let mut events = Vec::new();
+        for object in job.objects() {
+            self.upload_marks.remove(object);
+            events.extend(self.set_transfer(object, TransferState::Deleting));
+        }
+        events
+    }
+
+    /// A delete for everyone did not finish: `undecided` when nothing tells
+    /// whether the message reached the chat.
+    pub fn media_not_deleted(&mut self, job: &SendJob, undecided: bool) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            events.extend(self.set_transfer(object, TransferState::NotDeleted { undecided }));
+        }
+        events
+    }
+
+    /// The engine stopped a send it had issued, and nothing proves it never
+    /// reached the chat: its files show as stopped.
+    pub fn media_send_stopped(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        self.sending.remove(&job.message);
+        let mut events = Vec::new();
+        for object in job.objects() {
+            self.upload_marks.remove(object);
+            events.extend(self.set_transfer(object, TransferState::SendStopped));
+        }
+        events
+    }
+
+    /// A send waits for the connection: its files show as moving, at the
+    /// share they had.
+    pub fn media_waiting(&mut self, job: &SendJob) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for object in job.objects() {
+            let bytes = self.bytes_of(object, self.shown_share(object));
+            events.extend(
+                self.set_transfer(object, TransferState::Transferring { transferred: bytes }),
+            );
+        }
+        events
+    }
+
+    /// The share a transfer shows now.
+    pub fn transfer_fraction(&self, object: &ObjectId) -> Fraction {
+        self.shown_share(object)
+    }
+
+    /// The user paused a transfer of one file: it holds at `fraction`.
+    pub fn media_paused_at_share(
+        &mut self,
+        object: &ObjectId,
+        fraction: Fraction,
+    ) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Paused { fraction })
+    }
+
+    /// The user resumed the transfer of one file: it moves again from its
+    /// share.
+    pub fn media_resumed_object(&mut self, object: &ObjectId) -> Vec<DomainEvent> {
+        let bytes = self.bytes_of(object, self.shown_share(object));
+        self.set_transfer(object, TransferState::Transferring { transferred: bytes })
+    }
+
+    /// Files of a send an earlier run of the desktop left, which nothing
+    /// decides: shown in Files (no conversation is known for them) as not
+    /// deleted for everyone (the user had deleted it) or as stopped.
+    pub fn media_restored(
+        &mut self,
+        files: &[(ObjectId, String, u64)],
+        deleting: bool,
+    ) -> Vec<DomainEvent> {
+        let transfer = if deleting {
+            TransferState::NotDeleted { undecided: true }
+        } else {
+            TransferState::SendStopped
+        };
+        let mut events = Vec::new();
+        for (id, mime, size) in files {
+            events.extend(self.put_object(Object {
+                id: id.clone(),
+                name: None,
+                size: Some(*size),
+                direction: Direction::Outbound,
+                transfer: transfer.clone(),
+                saved_to: None,
+                preview: None,
+                mime: Some(mime.clone()),
+                local_path: None,
+                playable: false,
+            }));
+        }
+        events
+    }
+
+    /// Such files are being settled again.
+    pub fn media_restored_deleting(&mut self, objects: &[ObjectId]) -> Vec<DomainEvent> {
+        objects.iter().flat_map(|o| self.set_transfer(o, TransferState::Deleting)).collect()
+    }
+
+    /// Such files are gone (settled, or removed from this device).
+    pub fn media_restored_removed(&mut self, objects: &[ObjectId]) -> Vec<DomainEvent> {
+        objects.iter().flat_map(|o| self.set_transfer(o, TransferState::Removed)).collect()
+    }
+
+    /// A download waits for its turn (three run at once).
+    pub fn media_import_waiting(&mut self, object: &ObjectId) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Waiting)
+    }
+
     /// A download failed with `reason`.
     pub fn media_import_failed(&mut self, object: &ObjectId, reason: &str) -> Vec<DomainEvent> {
-        let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
-        known.transfer = TransferState::Failed { reason: reason.to_owned() };
-        self.put_object(known)
+        self.set_transfer(object, TransferState::Failed { reason: reason.to_owned() })
+    }
+
+    /// A download was refused with `error`: removed, not on this device,
+    /// expired, or failed with the reason (rule table of the clients).
+    pub fn media_import_refused(
+        &mut self,
+        object: &ObjectId,
+        error: &BusError,
+    ) -> Vec<DomainEvent> {
+        let expires = match self.media.get(object) {
+            Some(MediaRef::Listed { expires_at, .. }) => *expires_at,
+            _ => None,
+        };
+        let code = media_code(error);
+        let state = match (code.as_deref(), error) {
+            (None, BusError::Daemon { code, .. }) if code == "io" => {
+                TransferState::Failed { reason: error.message() }
+            }
+            (code, _) => download_state(code, expires),
+        };
+        if matches!(state, TransferState::Removed)
+            && let Some(path) = self.media_files.remove(object)
+            && let Some(folder) = self.media_folder.as_ref().filter(|f| path.starts_with(f))
+        {
+            let _ = std::fs::remove_file(path);
+            received::forget(folder, object.as_str());
+        }
+        self.set_transfer(object, state)
+    }
+
+    /// A download was cancelled: back to not downloaded.
+    pub fn media_import_cancelled(&mut self, object: &ObjectId) -> Vec<DomainEvent> {
+        self.set_transfer(object, TransferState::Queued)
     }
 
     /// A download finished into the private copy at `path`; `saved` is
@@ -315,6 +822,8 @@ impl Translator {
         let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
         known.transfer = TransferState::Complete;
         known.local_path = Some(path.display().to_string());
+        // Only the content decides whether it may be opened elsewhere.
+        known.playable = known.direction == Direction::Inbound && received::is_playable(&path);
         if saved.is_some() {
             known.saved_to = saved;
         }
@@ -329,12 +838,33 @@ impl Translator {
         self.put_object(known)
     }
 
-    /// Where this account's downloaded files are kept.
+    /// Where this account's downloaded files are kept. Links handed to
+    /// another app by an earlier run are cleared.
     pub fn set_media_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        if let Some(folder) = &folder {
+            received::clear(folder);
+        }
         self.media_folder = folder;
     }
 
     /// Emits the object when it differs from what was reported.
+    /// Knows a received file that is not downloaded (a test seam).
+    #[cfg(test)]
+    pub(crate) fn know_inbound_for_tests(&mut self, id: &ObjectId) {
+        self.put_object(Object {
+            id: id.clone(),
+            name: None,
+            size: Some(5),
+            direction: Direction::Inbound,
+            transfer: TransferState::Queued,
+            saved_to: None,
+            preview: None,
+            mime: Some("application/octet-stream".to_owned()),
+            local_path: None,
+            playable: false,
+        });
+    }
+
     pub(super) fn put_object(&mut self, object: Object) -> Vec<DomainEvent> {
         if self.objects.get(&object.id) == Some(&object) {
             return Vec::new();
@@ -349,5 +879,297 @@ impl Translator {
             Some(MediaRef::Outgoing(job)) => Some(job.context.clone()),
             _ => None,
         }
+    }
+
+    /// The transfer state of an object, as last reported.
+    pub fn transfer_of(&self, object: &ObjectId) -> Option<&TransferState> {
+        self.objects.get(object).map(|o| &o.transfer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::media::SendItem;
+    use ramflux_desktop_core::{AccountId, MediaKind};
+
+    fn translator() -> Translator {
+        Translator::new(crate::translate::Scope::Account(AccountId::new("acct")), "/tmp/x.sock")
+    }
+
+    fn job(items: usize) -> SendJob {
+        SendJob {
+            message: "desk-msg-1".to_owned(),
+            context: ContextId::new("c-ana"),
+            group: None,
+            items: (0..items)
+                .map(|i| SendItem {
+                    object: object_id("desk-msg-1", i as u64),
+                    source: PathBuf::from(format!("/nowhere/{i}.jpg")),
+                    name: format!("{i}.jpg"),
+                    mime: "image/jpeg".to_owned(),
+                    size: 1_000,
+                    kind: MediaKind::Image,
+                })
+                .collect(),
+            caption: "three".to_owned(),
+            as_media: true,
+            operation: "desk-media-1".to_owned(),
+        }
+    }
+
+    fn state(t: &Translator, object: &ObjectId) -> TransferState {
+        t.transfer_of(object).cloned().expect("object")
+    }
+
+    fn snapshot(generation: u64, phase: &str, done: u64, total: u64) -> Value {
+        serde_json::json!({
+            "direction": "upload", "phase": phase, "generation": generation,
+            "uploaded_bytes": done, "total_bytes": total,
+        })
+    }
+
+    #[test]
+    fn an_album_is_one_message_whose_files_prepare_then_upload() {
+        let mut t = translator();
+        let job = job(3);
+        let events = t.media_sending(&job, Timestamp(1));
+        let added = events.iter().find_map(|e| match e {
+            DomainEvent::MomentAdded(m) => Some(m.clone()),
+            _ => None,
+        });
+        let MomentKind::Message(payload) = added.expect("message").kind else { panic!("kind") };
+        assert_eq!((payload.media.len(), payload.text.as_str()), (3, "three"));
+        let first = &job.items[0].object;
+        assert_eq!(state(&t, first), TransferState::Preparing { fraction: Fraction::ZERO });
+        t.media_staged(first, Fraction::of(1, 2));
+        assert_eq!(state(&t, first), TransferState::Preparing { fraction: Fraction::of(1, 2) });
+        t.media_uploading(&job);
+        assert_eq!(state(&t, first), TransferState::Transferring { transferred: 0 });
+    }
+
+    #[test]
+    fn upload_shares_never_go_back_within_a_generation_and_pause_holds_them() {
+        let mut t = translator();
+        let job = job(1);
+        let object = &job.items[0].object;
+        t.media_sending(&job, Timestamp(1));
+        t.media_uploading(&job);
+        t.media_upload_changed(object, &snapshot(1, "uploading", 600, 1_000), false);
+        assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
+        // A lower count in the same generation does not move it back.
+        t.media_upload_changed(object, &snapshot(1, "uploading", 500, 1_000), false);
+        assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
+        // A pause the daemon made (not the user's) keeps showing the upload.
+        t.media_upload_changed(object, &snapshot(1, "paused", 600, 1_000), false);
+        assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
+        t.media_upload_changed(object, &snapshot(1, "paused", 600, 1_000), true);
+        assert_eq!(state(&t, object), TransferState::Paused { fraction: Fraction::of(6, 10) });
+        t.media_resumed(&job);
+        assert_eq!(state(&t, object), TransferState::Transferring { transferred: 600 });
+        // A new generation starts from its own value.
+        t.media_upload_changed(object, &snapshot(2, "uploading", 100, 1_000), false);
+        assert_eq!(state(&t, object), TransferState::Transferring { transferred: 100 });
+        t.media_paused(&job);
+        assert_eq!(state(&t, object), TransferState::Paused { fraction: Fraction::of(1, 10) });
+        // A snapshot still uploading while the user paused stays paused.
+        t.media_upload_changed(object, &snapshot(2, "uploading", 200, 1_000), true);
+        assert_eq!(state(&t, object), TransferState::Paused { fraction: Fraction::of(2, 10) });
+        let events = t.media_sent(
+            &job,
+            &serde_json::json!({ "message_id": "m-1", "delivery_state": "submitted" }),
+            Timestamp(2),
+        );
+        assert!(!events.is_empty());
+        assert_eq!(state(&t, object), TransferState::Complete);
+    }
+
+    #[test]
+    fn refusals_follow_the_rule_table() {
+        let reason = |code: &str| send_reason(code);
+        assert_eq!(reason("peer_upgrade_required"), key::MEDIA_PEER_UPGRADE);
+        assert!(reason("recipient_limit").starts_with(key::MEDIA_RECIPIENT_LIMIT));
+        assert!(reason("recipient_limit").contains("\"max_devices\":\"64\""));
+        assert_eq!(reason("manifest_too_large"), key::MEDIA_MANIFEST_TOO_LARGE);
+        assert_eq!(reason("quota_exceeded"), key::MEDIA_QUOTA);
+        assert_eq!(reason("disk_full"), key::MEDIA_DISK_FULL);
+        assert_eq!(reason("file_too_large"), key::MEDIA_FILE_TOO_LARGE);
+        assert_eq!(reason("large_attachments"), key::MEDIA_NOT_ENABLED);
+        assert_eq!(reason("seal_failed"), key::MEDIA_SEND_FAILED);
+        assert_eq!(download_state(Some("attachment_deleted"), None), TransferState::Removed);
+        assert_eq!(download_state(Some("retirement_pending"), None), TransferState::Removed);
+        assert_eq!(download_state(Some("not_grantee"), None), TransferState::NotOnThisDevice);
+        assert_eq!(download_state(Some("expired"), Some(1)), TransferState::Expired);
+        // The import lease ran out while the attachment is still available.
+        let later = now_seconds() + 3_600;
+        assert_eq!(
+            download_state(Some("expired"), Some(later)),
+            TransferState::Failed { reason: key::MEDIA_DOWNLOAD_FAILED.to_owned() }
+        );
+        assert_eq!(
+            download_state(Some("integrity_failed"), None),
+            TransferState::Failed { reason: key::MEDIA_INTEGRITY.to_owned() }
+        );
+        assert_eq!(download_state(Some("cancelled"), None), TransferState::Queued);
+        let unknown = BusError::daemon("weird", "weird");
+        assert_eq!(media_code(&unknown), None);
+        // An unknown code never shows the daemon's own words.
+        let raw = BusError::daemon("Unavailable", "transport: shutdown draining");
+        assert_eq!(media_reason(&raw), key::MEDIA_SEND_FAILED);
+        let locked = BusError::daemon("app_locked", "the app lock holds the account closed");
+        assert_eq!(media_reason(&locked), key::MEDIA_SEND_FAILED);
+        // A picture or video that could not be cleaned says so.
+        let unclean = BusError::daemon("not_cleaned", crate::importer::NOT_CLEANED_REASON);
+        assert_eq!(media_reason(&unclean), crate::importer::NOT_CLEANED_REASON);
+        // A missing authority is mostly transient: it reads as waiting.
+        assert_eq!(reason("authority_unavailable"), key::MEDIA_WAITING);
+        assert_eq!(
+            media_reason(&BusError::daemon("ValidationFailed", "authority_unavailable: none")),
+            key::MEDIA_WAITING
+        );
+        let typed = BusError::daemon("InvalidArgument", "quota_exceeded: the relay is full");
+        assert_eq!(media_code(&typed).as_deref(), Some("quota_exceeded"));
+    }
+
+    #[test]
+    fn a_send_cancelled_while_uploading_leaves_the_conversation() {
+        let mut t = translator();
+        let job = job(2);
+        t.media_sending(&job, Timestamp(1));
+        let events = t.media_send_deleted(&job);
+        assert!(events.iter().any(|e| matches!(e, DomainEvent::MomentRemoved { .. })));
+        assert_eq!(state(&t, &job.items[1].object), TransferState::Removed);
+        let mut t = translator();
+        t.media_sending(&job, Timestamp(1));
+        t.media_send_cancelled(&job, Some("desk-media-2".to_owned()), Timestamp(2));
+        match t.media.get(&job.items[0].object) {
+            Some(MediaRef::Outgoing(next)) => assert_eq!(next.operation, "desk-media-2"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            state(&t, &job.items[0].object),
+            TransferState::Failed { reason: key::MEDIA_CANCELLED.to_owned() }
+        );
+    }
+
+    /// A real 32 x 18 JPEG, standard base64.
+    fn small_jpeg() -> (Vec<u8>, String) {
+        use image::ImageEncoder as _;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 40)
+            .write_image(&[120; 32 * 18 * 3], 32, 18, image::ExtendedColorType::Rgb8)
+            .expect("encode");
+        let url = ramflux_protocol::encode_base64url(&jpeg);
+        let standard: String = url
+            .chars()
+            .map(|c| match c {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            })
+            .collect();
+        (jpeg, standard)
+    }
+
+    #[test]
+    fn a_delete_for_everyone_shows_deleting_then_not_deleted() {
+        let mut t = translator();
+        let job = job(2);
+        t.media_sending(&job, Timestamp(1));
+        t.media_uploading(&job);
+        t.media_deleting(&job);
+        assert_eq!(state(&t, &job.items[1].object), TransferState::Deleting);
+        t.media_not_deleted(&job, true);
+        assert_eq!(state(&t, &job.items[0].object), TransferState::NotDeleted { undecided: true });
+        t.media_not_deleted(&job, false);
+        assert_eq!(state(&t, &job.items[0].object), TransferState::NotDeleted { undecided: false });
+    }
+
+    #[test]
+    fn declared_facts_and_checked_thumbnails_are_read_from_a_row() {
+        assert_eq!(
+            decode_base64("/9j/4AECAw==").as_deref(),
+            Some([0xff_u8, 0xd8, 0xff, 0xe0, 1, 2, 3].as_slice())
+        );
+        let (jpeg, encoded) = small_jpeg();
+        let item = serde_json::json!({
+            "width": 1280, "height": 720, "durationMs": "30000", "animated": false,
+            "inlineThumbnail": { "mimeType": "image/jpeg", "width": 32, "height": 18,
+                "encodedImage": encoded },
+        });
+        let facts = facts_of(&item);
+        assert_eq!(
+            facts,
+            MediaFacts {
+                width: Some(1_280),
+                height: Some(720),
+                duration_ms: Some(30_000),
+                animated: Some(false)
+            }
+        );
+        assert_eq!(thumbnail_of(&item).map(|t| t.bytes), Some(jpeg.to_vec()));
+        let mut big = item.clone();
+        big["inlineThumbnail"]["width"] = serde_json::json!(321);
+        assert!(thumbnail_of(&big).is_none(), "a side over 320 px is refused");
+        let mut other = item.clone();
+        other["inlineThumbnail"]["width"] = serde_json::json!(30);
+        assert!(thumbnail_of(&other).is_none(), "a header that is not the declared size");
+        let mut png = item.clone();
+        png["inlineThumbnail"]["mimeType"] = serde_json::json!("image/png");
+        assert!(thumbnail_of(&png).is_none(), "PNG is refused");
+        let mut gif = item.clone();
+        gif["inlineThumbnail"]["mimeType"] = serde_json::json!("image/gif");
+        assert!(thumbnail_of(&gif).is_none(), "an unknown codec is refused");
+        let mut fake = item;
+        fake["inlineThumbnail"]["encodedImage"] = serde_json::json!("aGVsbG8=");
+        assert!(thumbnail_of(&fake).is_none(), "bytes that are not the codec are refused");
+        let half = serde_json::json!({ "width": 10 });
+        assert_eq!(facts_of(&half).width, None, "a lone side is no size");
+    }
+
+    #[test]
+    fn only_content_that_checks_out_as_a_video_is_marked_playable() {
+        let dir = std::env::temp_dir()
+            .join(format!("rf-objects-playable-{}", std::process::id()))
+            .join("acct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut t = translator();
+        t.set_media_folder(Some(dir.clone()));
+        let row = serde_json::json!({ "content": { "message": { "media": [
+            { "fileName": "clip.mp4", "mimeType": "video/mp4", "size": "10" },
+            { "fileName": "clip2.mp4", "mimeType": "video/mp4", "size": "10" },
+        ] } } });
+        t.row_media("m-1", "d-1", (false, false), &row);
+        let (video, fake) = (object_id("m-1", 0), object_id("m-1", 1));
+        let video_path = dir.join(crate::bridge::file_safe(video.as_str()));
+        let fake_path = dir.join(crate::bridge::file_safe(fake.as_str()));
+        std::fs::write(&video_path, crate::importer::sample_video()).expect("write");
+        std::fs::write(&fake_path, b"<!doctype html><script>x()</script>").expect("write");
+        t.media_imported(&video, video_path.clone(), None);
+        t.media_imported(&fake, fake_path, None);
+        assert!(t.objects.get(&video).is_some_and(Object::openable));
+        assert!(
+            t.objects.get(&fake).is_some_and(|o| !o.playable && !o.openable()),
+            "declared a video, but its content is not one"
+        );
+        // A hand-over link goes with the message's private copies.
+        let link = received::hand_over(&video_path, video.as_str()).expect("link");
+        assert!(link.exists());
+        t.purge_message_media("m-1");
+        assert!(!link.exists() && !video_path.exists());
+        assert!(t.objects.get(&video).is_some_and(|o| !o.playable));
+        // A new run of the media folder clears earlier links.
+        std::fs::write(&video_path, crate::importer::sample_video()).expect("write");
+        let link = received::hand_over(&video_path, video.as_str()).expect("link");
+        t.set_media_folder(Some(dir.clone()));
+        assert!(!link.exists());
+        // A copy found from an earlier run is checked when it is found.
+        let mut later = translator();
+        later.set_media_folder(Some(dir.clone()));
+        later.row_media("m-1", "d-1", (false, false), &row);
+        assert!(later.objects.get(&video).is_some_and(|o| o.playable));
+        assert!(later.objects.get(&fake).is_some_and(|o| !o.playable));
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 }

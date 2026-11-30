@@ -206,6 +206,9 @@ impl Task {
             self.reload();
         }
         self.show_sync(true);
+        // The daemon is reachable again: sends that waited for it, and those
+        // an earlier run of the desktop left in the outbox, continue.
+        self.resume_media();
     }
 
     /// Reads everything again (after a gap in the stream), through the
@@ -227,6 +230,7 @@ impl Task {
         let events = self.translator.networking_changed(body);
         let live = events.iter().any(|event| matches!(event, DomainEvent::AccountUpdated(a) if a.networking == ramflux_desktop_core::Networking::Live));
         self.emit(events);
+        self.media_networking(live);
         if live {
             self.retry_sends(true);
         }
@@ -242,6 +246,7 @@ impl Task {
         }
         match topic {
             "account.networking.changed" => self.networking_event(body),
+            crate::translate::objects::TRANSFER_TOPIC => self.transfer_changed(body),
             crate::bus::client::APP_LOCK_CHANGED => self.app_lock_changed(None, body),
             "sync.status" => {
                 self.sync.daemon = Some(DaemonSync::from_body(body));
@@ -338,6 +343,7 @@ impl Task {
                 // over (nothing here is an error to show). The stream is
                 // tried again with growing backoff (up to a cap), so it
                 // resumes once the account code opens the account.
+                self.close_media();
                 self.sync.stop();
                 self.sync.failures = 0;
                 let wait = super::app_lock::stream_backoff(

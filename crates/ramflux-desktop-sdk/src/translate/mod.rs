@@ -88,6 +88,8 @@ use crate::plan::Known;
 use crate::plan::fetch::{Fetch, Paged};
 use pages::{Pages, Paging};
 
+pub use app_lock::{app_lock_of, lock_report_of};
+
 /// The source's scope.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
@@ -150,6 +152,12 @@ pub struct Translator {
     nodes: BTreeMap<NodeId, ramflux_desktop_core::Node>,
     accounts: BTreeMap<AccountId, Account>,
     app_locks: BTreeMap<AccountId, ramflux_desktop_core::AppLock>,
+    /// Per account held closed, the lowest lock `generation` an answer must
+    /// carry to open it (see [`Translator::app_lock_answer`]).
+    app_lock_floors: BTreeMap<AccountId, u64>,
+    /// Accounts held closed whose display name was asked for already
+    /// ([`Fetch::AccountName`]), so a nameless one is not asked on every list.
+    names_asked: std::collections::BTreeSet<AccountId>,
     node_relays: BTreeMap<NodeId, String>,
     self_device: Option<String>,
     /// Whether `self_device` came from `account.status.device_id` (which
@@ -188,6 +196,9 @@ pub struct Translator {
     media_files: BTreeMap<ObjectId, std::path::PathBuf>,
     /// Where this account's downloaded files are kept.
     media_folder: Option<std::path::PathBuf>,
+    /// The upload share each sending object last showed, by generation (a
+    /// share never goes back within one).
+    upload_marks: BTreeMap<ObjectId, (u64, ramflux_desktop_core::Fraction)>,
     /// The id this device gave a message it sent, by the id the daemon
     /// answered with (the read model lists the message under the daemon's
     /// id, the shown moment keeps this device's).
@@ -257,7 +268,8 @@ pub struct Translator {
     /// Whether a complete `group.list` was translated (the baseline of the
     /// group sync records).
     groups_listed: bool,
-    /// The local opt-in for inline media thumbnails.
+    /// The local switch that shows inline media thumbnails from anyone
+    /// (this account's own and contacts' are shown without it).
     inline_thumbnails: bool,
     /// Objects whose fetch was refused (revoked or unavailable).
     media_refused: v1::state::Bounded<ObjectId, ramflux_desktop_core::MediaState>,
@@ -279,6 +291,8 @@ impl Translator {
             nodes: BTreeMap::new(),
             accounts: BTreeMap::new(),
             app_locks: BTreeMap::new(),
+            app_lock_floors: BTreeMap::new(),
+            names_asked: std::collections::BTreeSet::new(),
             node_relays: BTreeMap::new(),
             self_device: None,
             status_device: false,
@@ -307,6 +321,7 @@ impl Translator {
             media: BTreeMap::new(),
             media_files: BTreeMap::new(),
             media_folder: None,
+            upload_marks: BTreeMap::new(),
             local_ids: BTreeMap::new(),
             sending: BTreeSet::new(),
             message_targets: BTreeMap::new(),
@@ -475,6 +490,7 @@ impl Translator {
             Fetch::SchemaStatus(_) => Translated::default(),
             Fetch::NodeList => Translated::events(self.node_list(value)),
             Fetch::AccountList => self.account_list(value),
+            Fetch::AccountName(id) => Translated::events(self.account_name(id, value)),
             Fetch::AccountStatus(id) => Translated::events(self.account_status(id, value)),
             Fetch::AppLock(id) => Translated::events(self.app_lock_answer(id, value)),
             Fetch::DeviceList => Translated::events(self.device_list(value)),
@@ -683,6 +699,10 @@ impl Known for Translator {
 
     fn media_file(&self, object: &ObjectId) -> Option<&std::path::Path> {
         self.media_files.get(object).map(std::path::PathBuf::as_path)
+    }
+
+    fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
+        self.transfer_of(object)
     }
 
     fn message_target(&self, moment: &MomentId) -> Option<&crate::plan::message::MessageTarget> {

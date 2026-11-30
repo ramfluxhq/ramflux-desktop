@@ -145,7 +145,14 @@ impl Task {
             if result.is_ok() { Receipt::Sent } else { Receipt::Failed { retryable: false } };
         let events = self.translator.outgoing_message(&send.body, id, receipt, send.at);
         self.emit(events);
-        self.on_effect_done(methods::SEND_MESSAGE, &send.body, result, send.refresh.clone());
+        let named = self.scope.account().cloned();
+        self.on_effect_done(
+            methods::SEND_MESSAGE,
+            &send.body,
+            named.as_ref(),
+            result,
+            send.refresh.clone(),
+        );
     }
 
     pub(super) fn retry_sends(&mut self, live: bool) {

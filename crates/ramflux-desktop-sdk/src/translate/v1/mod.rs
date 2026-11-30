@@ -109,6 +109,7 @@ fn order_of(identity: &EventIdentity) -> OrderKey {
 /// carried by the typed update, so it stays zero until the live path sets it.
 fn moment_of(identity: &EventIdentity, id: MomentId, origin: &str, kind: MomentKind) -> Moment {
     Moment {
+        journal: None,
         id,
         context_id: context_of(identity),
         origin: ramflux_desktop_core::ParticipantId::new(origin),

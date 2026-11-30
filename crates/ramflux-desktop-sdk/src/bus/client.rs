@@ -238,6 +238,7 @@ impl BusClient {
                     reason_code: None,
                     details: None,
                     cause: None,
+                    code_attempts: None,
                 }),
             );
         }
@@ -357,7 +358,7 @@ pub(super) async fn exchange(
     socket: &Path,
     connection_class: &str,
 ) -> Result<Value, BusError> {
-    let budget = deadlines.budget(&request.method);
+    let budget = deadlines.request_budget(&request.method, &request.body);
     // The secret-bearing body moves into the SDK client, which encodes and
     // drops it.
     let mut frame = LocalBusFrame::request(
@@ -379,7 +380,9 @@ pub(super) async fn exchange(
         })
         .map_err(BusError::from)
         .and_then(|response| match response.kind {
-            LocalBusFrameKind::Error => Err(BusError::from_error_body(response.error)),
+            LocalBusFrameKind::Error => {
+                Err(BusError::from_error_frame(response.error, &response.body))
+            }
             _ => Ok(response.body),
         })
 }

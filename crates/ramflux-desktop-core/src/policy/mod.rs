@@ -49,6 +49,7 @@ use crate::intent::{Effect, Intent, IntentKind, SecretInput};
 use crate::model::{Actor, Context, Moment, ParticipantKind, Risk};
 use crate::store::Store;
 
+pub use accounts::DEVICE_LABEL_MAX_BYTES;
 pub use agents::check_agent_custodian;
 pub use calls::{call_peer, check_start_call};
 pub use contacts::{check_add_contact, check_add_contact_card, contact_action_current};

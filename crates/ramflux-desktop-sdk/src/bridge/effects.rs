@@ -262,15 +262,28 @@ impl Task {
                     }
                     self.card_calls.busy = true;
                 }
+                // The account's media (downloads, the outbox) is erased before
+                // the daemon closes and removes the account: its downloads and
+                // prepares are cancelled and its folder is marked so nothing
+                // writes into it; it is erased again after a removal succeeds.
+                if method == methods::ACCOUNT_REMOVE_LOCAL
+                    && let Some(id) = body["account_id"].as_str().map(str::to_owned)
+                {
+                    self.remove_after_erasing(&id, method, body, other);
+                    return;
+                }
                 self.spawn_operation(method, body, other);
             }
         }
     }
 
+    /// The answer to an effect. `named` is the account the request's header
+    /// named (`None` for a device-level request).
     pub(super) fn on_effect_done(
         &mut self,
         method: &str,
         body: &Value,
+        named: Option<&ramflux_desktop_core::AccountId>,
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
     ) {
@@ -304,6 +317,13 @@ impl Task {
         }
         if method == methods::AGENT_OPERATION_GET {
             self.operations_in_flight.finish(text(body, "operation_id"));
+        }
+        // A removal that failed leaves the account's media folder writable.
+        if method == methods::ACCOUNT_REMOVE_LOCAL
+            && result.is_err()
+            && let Some(id) = body["account_id"].as_str()
+        {
+            self.removal_ended(id, false);
         }
         if matches!(
             method,
@@ -356,18 +376,24 @@ impl Task {
                         | ramflux_desktop_core::methods::APP_LOCK_LIFECYCLE
                 ) && let Some(id) = body["account_id"].as_str()
                 {
-                    self.app_lock_watch.observe(
-                        &ramflux_desktop_core::AccountId::new(id),
+                    let account_id = ramflux_desktop_core::AccountId::new(id);
+                    let report = self.app_lock_watch.observe(
+                        &account_id,
                         &answer,
                         tokio::time::Instant::now(),
+                        crate::clock::since_boot(),
                     );
+                    events.push(DomainEvent::AppLockReported { account_id, report });
                 }
                 events.extend(Self::creation_ended(method, body));
                 if method == ramflux_desktop_core::methods::ACCOUNT_REMOVE_LOCAL
-                    && answer["removed"].as_bool() == Some(true)
                     && let Some(id) = body["account_id"].as_str()
                 {
-                    self.account_removed(id);
+                    let removed = answer["removed"].as_bool() == Some(true);
+                    if removed {
+                        self.account_removed(id);
+                    }
+                    self.removal_ended(id, removed);
                 }
                 self.emit(events);
                 self.spawn_fetches(refresh);
@@ -427,31 +453,57 @@ impl Task {
                     && let Some(id) = body["account_id"].as_str()
                 {
                     let account = ramflux_desktop_core::AccountId::new(id);
-                    self.emit(vec![DomainEvent::AppLockCodeRefused {
+                    let counted = matches!(
+                        refusal,
+                        ramflux_desktop_core::AppLockCodeRefusal::Wrong
+                            | ramflux_desktop_core::AppLockCodeRefusal::RetryLater
+                            | ramflux_desktop_core::AppLockCodeRefusal::Exhausted
+                    );
+                    let mut events = vec![DomainEvent::AppLockCodeRefused {
                         account_id: account.clone(),
                         refusal,
-                    }]);
-                    if matches!(
-                        refusal,
-                        ramflux_desktop_core::AppLockCodeRefusal::RetryLater
-                            | ramflux_desktop_core::AppLockCodeRefusal::Exhausted
-                    ) {
+                    }];
+                    // A wrong code's refusal carries the attempts left, counted
+                    // after this attempt: shown at once, in place of the count
+                    // read before it (which is dropped in any case).
+                    let attempts = error.code_attempts();
+                    if counted {
+                        events.extend(self.translator.app_lock_code_refused(
+                            &account,
+                            attempts.map(|attempts| attempts.before_exhausted),
+                        ));
+                    }
+                    self.emit(events);
+                    // A wait or exhaustion the attempt started is not in the
+                    // refusal: the lock state is read for it (it consumes no
+                    // attempt). A wrong code with the counts and neither is
+                    // complete as it is.
+                    if counted
+                        && !(refusal == ramflux_desktop_core::AppLockCodeRefusal::Wrong
+                            && attempts.is_some_and(crate::bus::CodeAttempts::free))
+                    {
                         self.spawn_fetches(vec![Fetch::AppLock(account)]);
                     }
                     self.spawn_fetches(refresh);
                     return;
                 }
-                // The app lock holds the account closed: the lock screen takes
-                // over, and the refusal is no failure to report.
+                // The app lock holds the account the request named closed: the
+                // lock screen takes over, and the refusal is no failure to
+                // report. A device-level request (restore from a backup) names
+                // no account: the daemon refuses it while any account is
+                // locked, which says nothing about this window's account, so
+                // it is a failure shown where it was asked for.
                 if let BusError::Daemon { code: refusal, .. } = &error
                     && refusal == "app_locked"
                 {
-                    // The daemon session takes the account from the request.
-                    let account = self.scope.account().cloned().or_else(|| {
+                    let account = named.cloned().or_else(|| {
                         body["account_id"].as_str().map(ramflux_desktop_core::AccountId::new)
                     });
+                    let attributed = account.is_some();
                     self.app_lock_refused(account);
-                    return;
+                    if attributed {
+                        return;
+                    }
                 }
                 // A lifecycle the daemon did not answer leaves the account's lock
                 // unknown: it stays closed until the account code opens it.
@@ -512,7 +564,11 @@ impl Task {
                 if method == crate::plan::agents::RUNTIME_METHOD {
                     let nonce = body["nonce"].as_u64().unwrap_or_default();
                     events.push(DomainEvent::AgentHostUpdated(
-                        crate::translate::agents::host_refusal(&error, nonce),
+                        crate::translate::agents::host_refusal(
+                            &error,
+                            crate::translate::text(body, "action"),
+                            nonce,
+                        ),
                     ));
                 }
                 if self.scope.account().is_none()
@@ -600,6 +656,18 @@ async fn perform(
     }
 }
 
+/// The account a plan's request header names; `None` for a device-level
+/// request, or a plan that sends none.
+fn header_account(plan: &Plan) -> Option<ramflux_desktop_core::AccountId> {
+    let account = match plan {
+        Plan::Call { request, .. } => request.account.clone(),
+        Plan::Calls { requests, .. } => requests.first().and_then(|r| r.account.clone()),
+        Plan::Username(job) => Some(job.account.clone()),
+        _ => None,
+    };
+    account.map(ramflux_desktop_core::AccountId::new)
+}
+
 fn is_node_lookup(method: &str) -> bool {
     matches!(method, methods::NODE_ADD | methods::NODE_PROBE)
 }
@@ -657,6 +725,7 @@ async fn in_order(client: &BusClient, requests: Vec<BusRequest>) -> Result<Value
                 reason_code,
                 details,
                 cause,
+                code_attempts,
                 retry_after_ms,
             }) if done > 0 => {
                 let (done, total) = (done.to_string(), total.to_string());
@@ -670,6 +739,7 @@ async fn in_order(client: &BusClient, requests: Vec<BusRequest>) -> Result<Value
                     reason_code,
                     details,
                     cause,
+                    code_attempts,
                     retry_after_ms,
                 });
             }
@@ -742,6 +812,11 @@ impl Task {
 impl Task {
     /// Runs one planned call off the bridge task; its answer comes back as
     /// `EffectDone`.
+    /// Starts a removal whose account's media was erased first.
+    pub(super) fn spawn_removal(&mut self, method: String, body: Value, other: Plan) {
+        self.spawn_operation(method, body, other);
+    }
+
     fn spawn_operation(
         &mut self,
         method: String,
@@ -771,6 +846,7 @@ impl Task {
                 client.arm_code(account, prompt).ok().flatten()
             })
             .flatten();
+        let named = header_account(&other);
         let job_link = self.job_link.clone();
         let internal = self.internal.clone();
         let retries: Vec<Duration> = self
@@ -795,7 +871,14 @@ impl Task {
                 }
                 other => perform(&client, other, &retries).await,
             };
-            let _ = internal.send(Internal::EffectDone { method, body, result, refresh, code_arm });
+            let _ = internal.send(Internal::EffectDone {
+                method,
+                body,
+                named,
+                result,
+                refresh,
+                code_arm,
+            });
         });
         Some(task.abort_handle())
     }
@@ -833,7 +916,26 @@ impl Task {
 
 #[cfg(test)]
 mod tests {
-    use super::ReadsInFlight;
+    use super::{ReadsInFlight, header_account};
+    use crate::bus::BusRequest;
+    use crate::plan::Plan;
+    use serde_json::json;
+
+    /// An app lock refusal is tied to the account a request's header named,
+    /// never to the window's account when the request named none.
+    #[test]
+    fn the_account_of_a_refusal_is_the_one_the_header_named() {
+        let call = |account: Option<&str>| Plan::Call {
+            request: BusRequest::new(account, "account", "account.restore.verify", json!({})),
+            refresh: Vec::new(),
+        };
+        assert_eq!(header_account(&call(None)), None);
+        assert_eq!(
+            header_account(&call(Some("acct-main"))),
+            Some(ramflux_desktop_core::AccountId::new("acct-main"))
+        );
+        assert_eq!(header_account(&Plan::Local), None);
+    }
 
     #[test]
     fn one_creation_read_is_in_flight_at_a_time() {

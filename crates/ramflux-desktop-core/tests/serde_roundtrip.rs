@@ -51,12 +51,15 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::TaskAnswered { .. } => "TaskAnswered",
         DomainEvent::TaskRemoved { .. } => "TaskRemoved",
         DomainEvent::SourceStatusChanged(_) => "SourceStatusChanged",
+        DomainEvent::JournalSnapshot { .. } => "JournalSnapshot",
+        DomainEvent::MessageAnnounced { .. } => "MessageAnnounced",
         DomainEvent::ContextSettingsChanged { .. } => "ContextSettingsChanged",
         DomainEvent::AccountLockChanged { .. } => "AccountLockChanged",
         DomainEvent::AppLockChanged { .. } => "AppLockChanged",
         DomainEvent::AppLockCodeSheet { .. } => "AppLockCodeSheet",
         DomainEvent::AppLockCodeRefused { .. } => "AppLockCodeRefused",
         DomainEvent::AppLockLifecycleAnswered { .. } => "AppLockLifecycleAnswered",
+        DomainEvent::AppLockReported { .. } => "AppLockReported",
         DomainEvent::NodeSettingsChanged { .. } => "NodeSettingsChanged",
         DomainEvent::NodeProbed { .. } => "NodeProbed",
         DomainEvent::NodeRemoved { .. } => "NodeRemoved",
@@ -121,7 +124,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::MlsSkipOutcome { .. } => "MlsSkipOutcome",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 97;
+const DOMAIN_EVENT_VARIANTS: usize = 100;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -162,6 +165,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::UsernameStatusRefresh { .. } => "UsernameStatusRefresh",
         IntentKind::StartConversation { .. } => "StartConversation",
         IntentKind::AttachObject { .. } => "AttachObject",
+        IntentKind::AttachMedia { .. } => "AttachMedia",
         IntentKind::SurfaceAction { .. } => "SurfaceAction",
         IntentKind::RequestSurfaceUpdate { .. } => "RequestSurfaceUpdate",
         IntentKind::CardOpen { .. } => "CardOpen",
@@ -207,12 +211,17 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SaveObject { .. } => "SaveObject",
         IntentKind::RetryTransfer { .. } => "RetryTransfer",
         IntentKind::CancelTransfer { .. } => "CancelTransfer",
+        IntentKind::RemoveTransferLocally { .. } => "RemoveTransferLocally",
+        IntentKind::PauseTransfer { .. } => "PauseTransfer",
+        IntentKind::ResumeTransfer { .. } => "ResumeTransfer",
+        IntentKind::OpenObject { .. } => "OpenObject",
         IntentKind::RevokeGrant { .. } => "RevokeGrant",
         IntentKind::RevokeStandingApproval { .. } => "RevokeStandingApproval",
         IntentKind::AddNode { .. } => "AddNode",
         IntentKind::ConfirmNode { .. } => "ConfirmNode",
         IntentKind::LockAccount { .. } => "LockAccount",
         IntentKind::RevokeDevice { .. } => "RevokeDevice",
+        IntentKind::RenameDevice { .. } => "RenameDevice",
         IntentKind::SyncDevices { .. } => "SyncDevices",
         IntentKind::ProbeNode { .. } => "ProbeNode",
         IntentKind::RemoveNode { .. } => "RemoveNode",
@@ -288,7 +297,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 126;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 131;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -308,6 +317,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::UsernameStatusRefreshRequested { .. } => "UsernameStatusRefreshRequested",
         UiEventKind::StartConversationRequested { .. } => "StartConversationRequested",
         UiEventKind::AttachFile { .. } => "AttachFile",
+        UiEventKind::AttachMedia { .. } => "AttachMedia",
         UiEventKind::ActionInvoked { .. } => "ActionInvoked",
         UiEventKind::SurfaceUpdateRequested => "SurfaceUpdateRequested",
         UiEventKind::CardInteracted { .. } => "CardInteracted",
@@ -346,6 +356,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
         UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",
+        UiEventKind::RenameDevicePressed { .. } => "RenameDevicePressed",
         UiEventKind::DeviceSyncRequested { .. } => "DeviceSyncRequested",
         UiEventKind::DiagnosticsExportRequested { .. } => "DiagnosticsExportRequested",
         UiEventKind::FieldChanged { .. } => "FieldChanged",
@@ -384,7 +395,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::MlsPanelRequested { .. } => "MlsPanelRequested",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 90;
+const UI_EVENT_KIND_VARIANTS: usize = 92;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -565,6 +576,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
         DomainEvent::ObjectUpserted(Object {
             mime: None,
             local_path: None,
+            playable: false,
             id: ObjectId::new("o-1"),
             name: Some("report.pdf".to_owned()),
             size: Some(2048),
@@ -683,6 +695,8 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
         }),
         DomainEvent::Surface(SurfaceEvent::Removed { surface_id: SurfaceId::new("s-1") }),
         DomainEvent::SourceStatusChanged(SourceStatus::Locked),
+        DomainEvent::JournalSnapshot { sequence: 4417 },
+        DomainEvent::MessageAnnounced { moment_id: MomentId::new("m-1"), sequence: 4418 },
         DomainEvent::ContextSettingsChanged {
             context_id: ContextId::new("c-1"),
             pinned: None,
@@ -704,11 +718,23 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
                 armed: false,
                 code_retry_after_ms: None,
                 code_attempts_exhausted: false,
+                code_attempts_left: Some(7),
+                engaged: Some(true),
             },
         },
         DomainEvent::AppLockLifecycleAnswered {
             account_id: AccountId::new("a-1"),
             phase: ramflux_desktop_core::AppLockPhase::Foreground,
+        },
+        DomainEvent::AppLockReported {
+            account_id: AccountId::new("a-1"),
+            report: LockReport {
+                unlocked: true,
+                enabled: true,
+                armed: true,
+                remaining_ms: 300_000,
+                at: Some(std::time::Duration::from_millis(1_000_250)),
+            },
         },
         DomainEvent::NodeSettingsChanged {
             node_id: NodeId::new("n-1"),
@@ -728,6 +754,8 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             id: DeviceId::new("dev-1"),
             account_id: AccountId::new("a-1"),
             label: "Laptop".to_owned(),
+            platform: None,
+            linked_at: None,
             this_device: true,
             revoked: false,
             last_seen: Some(Timestamp(4)),
@@ -840,6 +868,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             state_dir: Some("/state/prx".into()),
             applied: true,
             nonce: 1,
+            changes_runtime: false,
         }),
         DomainEvent::AgentJobsUpdated {
             agent: "agent-anchor".into(),
@@ -1199,6 +1228,14 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::PullObject { object_id: ObjectId::new("o-1") },
         IntentKind::SaveObject { object_id: ObjectId::new("o-1"), path: "/tmp/o".into() },
         IntentKind::RetryTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::PauseTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::ResumeTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::OpenObject { object_id: ObjectId::new("o-1") },
+        IntentKind::AttachMedia {
+            context_id: ContextId::new("c-1"),
+            paths: vec!["/tmp/a.jpg".into(), "/tmp/b.gif".into()],
+            caption: "two".into(),
+        },
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
@@ -1209,6 +1246,7 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         },
         IntentKind::LockAccount { account_id: AccountId::new("a-1") },
         IntentKind::RevokeDevice { device_id: DeviceId::new("dev-2") },
+        IntentKind::RenameDevice { device_id: DeviceId::new("dev-2"), label: "Laptop".into() },
         IntentKind::SyncDevices { direction: SyncDirection::Export, path: "/tmp/s".into() },
         IntentKind::ProbeNode { node_id: NodeId::new("n-1") },
         IntentKind::RemoveNode { node_id: NodeId::new("n-1") },
@@ -1324,6 +1362,7 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
             text: "hi".into(),
         },
         UiEventKind::AttachFile { path: "/tmp/a.txt".into() },
+        UiEventKind::AttachMedia { paths: vec!["/tmp/a.jpg".into()], caption: String::new() },
         UiEventKind::ActionInvoked {
             action_id: "run".into(),
             values: json!(null),
@@ -1384,6 +1423,18 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
             object_id: ObjectId::new("o-1"),
             action: ObjectAction::Save { path: "/tmp/o".into() },
         },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Pause,
+        },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Resume,
+        },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Open,
+        },
         UiEventKind::GovernanceRequested {
             op: GovernanceOp::Kick { participant_id: ParticipantId::new("p-2") },
         },
@@ -1407,6 +1458,10 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         },
         UiEventKind::AppLockNowPressed { account_id: AccountId::new("a-1") },
         UiEventKind::RevokeDevicePressed { device_id: DeviceId::new("dev-2") },
+        UiEventKind::RenameDevicePressed {
+            device_id: DeviceId::new("dev-2"),
+            label: "Laptop".into(),
+        },
         UiEventKind::DeviceSyncRequested {
             direction: SyncDirection::Export,
             path: "/tmp/s".into(),

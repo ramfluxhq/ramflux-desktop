@@ -57,6 +57,10 @@ pub enum Fetch {
     NodeList,
     /// `account.list`.
     AccountList,
+    /// `account.list` asked as one account (the request names it), read
+    /// only for that account's display name: the daemon names an account its
+    /// app lock holds closed only to a request that names it.
+    AccountName(AccountId),
     /// `account.status` of one account.
     AccountStatus(AccountId),
     /// `account.app_lock.state` of one account: its lock policy and state.
@@ -149,6 +153,9 @@ impl Fetch {
             }
             Self::NodeList => BusRequest::new(None, "node", "node.list", empty),
             Self::AccountList => BusRequest::new(None, "account", "account.list", empty),
+            Self::AccountName(id) => {
+                BusRequest::new(Some(id.as_str()), "account", "account.list", empty)
+            }
             Self::AccountStatus(id) => {
                 BusRequest::new(Some(id.as_str()), "account", "account.status", empty)
             }

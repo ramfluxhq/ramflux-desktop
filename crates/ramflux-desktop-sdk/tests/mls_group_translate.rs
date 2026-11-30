@@ -170,6 +170,7 @@ fn refused(code: &str, details: Value) -> BusError {
         reason_code: None,
         details: Some(Box::new(details)),
         cause: None,
+        code_attempts: None,
     }
 }
 

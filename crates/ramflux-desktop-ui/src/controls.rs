@@ -27,10 +27,13 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Checkbox as BaseCheckbox, CheckboxState};
+use gpui_kit::base::{Checkbox as BaseCheckbox, CheckboxState, Radio as BaseRadio};
 use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, ElementId, MouseButton, SharedString, Window, div, svg};
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, FocusHandle, MouseButton, SharedString, Stateful, Window, div,
+    svg,
+};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{design_px, space};
 
@@ -139,7 +142,7 @@ pub fn checkbox_indicator(checked: bool, disabled: bool, cx: &App) -> AnyElement
 }
 
 /// The radio's circle, alone. Radios are drawn inside a control that
-/// carries the selection semantics (a toggled list button).
+/// carries the selection semantics ([`radio_list`]).
 pub fn radio_indicator(selected: bool, cx: &App) -> AnyElement {
     let p = ramflux_desktop_navigation::palette(cx);
     div()
@@ -159,6 +162,107 @@ pub fn radio_indicator(selected: bool, cx: &App) -> AnyElement {
             }
         })
         .into_any_element()
+}
+
+/// One choice of a [`radio_list`].
+pub struct RadioChoice {
+    /// The row's element id.
+    pub id: SharedString,
+    /// The accessible name.
+    pub name: SharedString,
+    /// The accessible description (the help line under the name), if any.
+    pub description: Option<SharedString>,
+    /// Whether this is the chosen one.
+    pub selected: bool,
+    /// What the row shows after its radio.
+    pub content: AnyElement,
+}
+
+/// The index `step` places from `ix` among `total`, wrapping around.
+pub(crate) fn radio_step(ix: usize, total: usize, forward: bool) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    if forward { (ix + 1) % total } else { (ix + total - 1) % total }
+}
+
+/// A list of radios with desktop radio-group behaviour: the group has the
+/// radio-group role and `label` as its name; each row has the radio role, a
+/// checked state, its place in the set and its help line as description;
+/// the group is one tab stop (the chosen row, else the first); Up/Down and
+/// Left/Right move to the previous or next row and choose it.
+pub fn radio_list(
+    id: &str,
+    label: SharedString,
+    choices: Vec<RadioChoice>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let on_select = Rc::new(on_select);
+    let handles: Rc<Vec<FocusHandle>> = Rc::new(
+        (0..choices.len())
+            .map(|ix| {
+                let key = SharedString::from(format!("{id}-focus-{ix}"));
+                window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone()
+            })
+            .collect(),
+    );
+    let chosen = choices.iter().position(|choice| choice.selected);
+    let total = choices.len();
+    let p = ramflux_desktop_navigation::palette(cx);
+    let rows: Vec<AnyElement> = choices
+        .into_iter()
+        .enumerate()
+        .map(|(ix, choice)| {
+            let focus = handles.get(ix).cloned().unwrap_or_else(|| cx.focus_handle());
+            let focused = focus.is_focused(window);
+            let on_click = on_select.clone();
+            let on_key = on_select.clone();
+            let all = handles.clone();
+            BaseRadio::new(choice.id)
+                .checked(choice.selected)
+                .track_focus(&focus)
+                .tab_stop(chosen.map_or(ix == 0, |chosen| chosen == ix))
+                .set_position(ix + 1, total)
+                .accessibility_label(choice.name)
+                .when_some(choice.description, |row, text| row.aria_description(text))
+                .on_change(move |_, _, window, cx| on_click(ix, window, cx))
+                .on_key_down(move |event, window, cx| {
+                    let forward = match event.keystroke.key.as_str() {
+                        "down" | "right" => true,
+                        "up" | "left" => false,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    let next = radio_step(ix, total, forward);
+                    on_key(next, window, cx);
+                    if let Some(handle) = all.get(next) {
+                        window.focus(handle, cx);
+                    }
+                })
+                .w_full()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .p(design_px(12.0))
+                        .gap(space(3.))
+                        .rounded(design_px(p.radius_input))
+                        .when(focused, |row| row.focus_ring_style(window, cx))
+                        .child(radio_indicator(choice.selected, cx))
+                        .child(choice.content),
+                )
+                .into_any_element()
+        })
+        .collect();
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .role(gpui_kit::Role::RadioGroup)
+        .aria_label(label)
+        .aria_orientation(gpui_kit::Orientation::Vertical)
+        .flex()
+        .flex_col()
+        .children(rows)
 }
 
 impl RenderOnce for DesignCheckbox {

@@ -1625,9 +1625,17 @@ impl Store {
                 .and_then(|t| by_post.get(t))
                 .map(|id| ReplyRef { message_id: id.clone() })
         };
-        let make = |id: MomentId, origin: ParticipantId, at: Timestamp, kind, lifecycle, order| {
-            Moment { id, context_id: context.clone(), origin, at, kind, lifecycle, order }
-        };
+        let make =
+            |id: MomentId, origin: ParticipantId, at: Timestamp, kind, lifecycle, order| Moment {
+                id,
+                context_id: context.clone(),
+                origin,
+                at,
+                kind,
+                lifecycle,
+                order,
+                journal: None,
+            };
         if tl.floor_log_seq.is_some() && !tl.more_older && tl.loaded {
             out.push(make(
                 MomentId::new(format!("mls:{group}:floor")),

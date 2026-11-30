@@ -3,6 +3,8 @@
 
 //! Accounts, the nodes they bind to, and the account's devices.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use super::grant::Risk;
@@ -60,6 +62,64 @@ pub struct AppLock {
     /// restored from its recovery phrase.
     #[serde(default)]
     pub code_attempts_exhausted: bool,
+    /// Wrong account codes the daemon still accepts before the attempts are
+    /// used up (`code_attempts_before_exhausted`); `None` when it did not say.
+    #[serde(default)]
+    pub code_attempts_left: Option<u32>,
+    /// Whether the app lock closed the account after it was opened in this
+    /// daemon run (`engaged`), rather than the account never having been
+    /// opened since the daemon started. `None` when not known (a refusal, an
+    /// unreadable lock): that counts as engaged, so nothing is left open.
+    #[serde(default)]
+    pub engaged: Option<bool>,
+}
+
+/// Taken off the daemon's time left before a lock report stops vouching for
+/// an open lock: the transit of the answer, and timer slack.
+pub const LOCK_GUARD: Duration = Duration::from_secs(1);
+
+/// The oldest report of a lock that counts down which still vouches for an
+/// open lock (the bridge reads such a lock again well within it).
+pub const LOCK_REPORT_MAX_AGE: Duration = Duration::from_secs(150);
+
+/// What one daemon report of an account's app lock said, and when the bridge
+/// received it, on a clock that keeps running while the computer sleeps
+/// (`ramflux_desktop_sdk::clock::since_boot`). The lock screen never reads
+/// it; it only says whether that report still vouches for an open lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockReport {
+    /// The daemon's state was "unlocked" or "armed".
+    pub unlocked: bool,
+    /// The lock is on (a missing field counts as on: fail closed).
+    pub enabled: bool,
+    /// The daemon counts down to a lock: state "armed", or time left above 0.
+    pub armed: bool,
+    /// The daemon's time left at the report, in milliseconds (0 when absent).
+    pub remaining_ms: u64,
+    /// When the bridge received it; `None` when the clock was unavailable.
+    pub at: Option<Duration>,
+}
+
+impl LockReport {
+    /// Whether this report still vouches, at `now` (on the clock of `at`),
+    /// that the lock is open. A lock that is off, or open with nothing
+    /// counting down, stays open until the daemon says otherwise. A lock
+    /// that counts down vouches only while the report is younger than
+    /// [`LOCK_REPORT_MAX_AGE`] and more than [`LOCK_GUARD`] before its
+    /// deadline; a clock that is unavailable or went back vouches for
+    /// nothing.
+    pub fn vouches(&self, now: Option<Duration>) -> bool {
+        if !self.unlocked {
+            return false;
+        }
+        if !self.enabled || !self.armed {
+            return true;
+        }
+        let (Some(at), Some(now)) = (self.at, now) else { return false };
+        let Some(age) = now.checked_sub(at) else { return false };
+        age < LOCK_REPORT_MAX_AGE
+            && age.saturating_add(LOCK_GUARD) < Duration::from_millis(self.remaining_ms)
+    }
 }
 
 /// Why the daemon refused an account code for the app lock or an unlock.
@@ -288,15 +348,23 @@ pub struct Device {
     pub id: DeviceId,
     /// Owning account.
     pub account_id: AccountId,
-    /// Display label.
+    /// The private name the account gave the device; empty when it has none.
     pub label: String,
+    /// The platform the device declared when it was linked (`macos`, `ios`,
+    /// ...), when it declared one.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// When the device was linked to the account.
+    #[serde(default)]
+    pub linked_at: Option<Timestamp>,
     /// The device running this client.
     #[serde(default)]
     pub this_device: bool,
     /// Revoked; kept for the record.
     #[serde(default)]
     pub revoked: bool,
-    /// Last time the device was seen by the node.
+    /// The day this device last saw the device active (the start of that
+    /// UTC day): a day, not a time.
     #[serde(default)]
     pub last_seen: Option<Timestamp>,
 }

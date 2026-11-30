@@ -104,6 +104,7 @@ impl Store {
                 }),
                 lifecycle: Lifecycle::Done,
                 order: None,
+                journal: None,
             };
             self.add_service_line(at, moment, changes)?;
         }
@@ -178,6 +179,7 @@ impl Store {
                 }),
                 lifecycle: Lifecycle::Done,
                 order: None,
+                journal: None,
             };
             self.add_service_line(at, moment, changes)?;
         }
@@ -272,6 +274,7 @@ impl Store {
                 }),
                 lifecycle: Lifecycle::Done,
                 order: None,
+                journal: None,
             };
             self.add_service_line(at, moment, changes)?;
         }

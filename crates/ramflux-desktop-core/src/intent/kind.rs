@@ -172,6 +172,16 @@ pub enum IntentKind {
         /// Local path chosen by the user.
         path: String,
     },
+    /// Send pictures and videos as one message (an album of 1 to 16), with
+    /// a caption.
+    AttachMedia {
+        /// Target context.
+        context_id: ContextId,
+        /// Local paths chosen by the user, in order.
+        paths: Vec<String>,
+        /// The caption (may be empty).
+        caption: String,
+    },
     /// Pin a context to the stack.
     PinContext {
         /// Context.
@@ -502,8 +512,32 @@ pub enum IntentKind {
         /// Object.
         object_id: ObjectId,
     },
-    /// Cancel a transfer on its way.
+    /// Cancel a transfer on its way. Once a send has started uploading, a
+    /// cancel deletes the message for everyone (confirmed first).
     CancelTransfer {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Remove a send whose delete for everyone did not finish from this
+    /// device only (confirmed first): anyone who already received it keeps
+    /// it.
+    RemoveTransferLocally {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Pause a transfer on its way.
+    PauseTransfer {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Resume a paused transfer.
+    ResumeTransfer {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Hand a downloaded file to the system's own application (confirmed
+    /// first).
+    OpenObject {
         /// Object.
         object_id: ObjectId,
     },
@@ -810,6 +844,13 @@ pub enum IntentKind {
     RevokeDevice {
         /// Device.
         device_id: DeviceId,
+    },
+    /// Give one of the account's devices a private name.
+    RenameDevice {
+        /// Device.
+        device_id: DeviceId,
+        /// The new name.
+        label: String,
     },
     /// Export or import own-device sync data.
     SyncDevices {

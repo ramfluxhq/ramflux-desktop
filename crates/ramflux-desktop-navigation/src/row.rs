@@ -125,17 +125,7 @@ impl Row {
                                     .child(self.title),
                             )
                             .when_some(self.marker, |line, marker| {
-                                line.child(
-                                    div()
-                                        .flex_none()
-                                        .px(rem(4.0))
-                                        .rounded(rem(palette.radius_xs))
-                                        .border_1()
-                                        .border_color(palette.line_strong)
-                                        .design_text(style::caption())
-                                        .text_color(palette.secondary)
-                                        .child(marker),
-                                )
+                                line.child(marker_chip(marker, cx))
                             })
                             .child(
                                 div()
@@ -195,6 +185,22 @@ impl Row {
                     ),
             )
     }
+}
+
+/// The outlined chip that marks an agent after its name (D-8), with the
+/// host's localized marker text. Shared by every place that names an agent.
+pub fn marker_chip(marker: SharedString, cx: &App) -> gpui_kit::Div {
+    let palette = theme::palette(cx);
+    let rem = |px: f32| rems(px / 15.0);
+    div()
+        .flex_none()
+        .px(rem(4.0))
+        .rounded(rem(palette.radius_xs))
+        .border_1()
+        .border_color(palette.line_strong)
+        .design_text(style::caption())
+        .text_color(palette.secondary)
+        .child(marker)
 }
 
 /// Single-line untrusted label, bounded before copying and isolated from surrounding UI.

@@ -157,6 +157,8 @@ pub(super) enum Internal {
     EffectDone {
         method: String,
         body: Value,
+        /// The account the request's header named, if it named one.
+        named: Option<ramflux_desktop_core::AccountId>,
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
         /// The attended gate a configure held; released once the answer is handled.
@@ -522,6 +524,18 @@ pub(crate) async fn run(
             () = tokio::time::sleep_until(wake) => task.tick(),
         }
     }
+    // A delivery that failed (the source is gone) ends the loop above before
+    // the commands the source sent last may have been read, or even
+    // forwarded: the bridge forwards them in order, before the detach that
+    // closes this channel. The card disposes among them are still sent;
+    // everything else is dropped with the scope.
+    while let Some(command) = commands.recv().await {
+        if let ScopeCommand::Effect(effect) = command
+            && effect.method() == Some(ramflux_desktop_core::methods::CARD_SESSION_DISPOSE)
+        {
+            task.effect(*effect);
+        }
+    }
     // The account's card sessions released just before the source went
     // away are still disposed.
     task.flush_card_disposes();
@@ -529,6 +543,8 @@ pub(crate) async fn run(
 
 impl Drop for Task {
     fn drop(&mut self) {
+        // The account's scope ends: its media jobs stop with it.
+        self.close_media();
         self.cancel_reads();
         // The claim job is not left running past its account's scope, and
         // the username state it showed is cleared with the scope.
@@ -801,7 +817,7 @@ impl Task {
         let far =
             self.next_send_due().unwrap_or_else(|| Instant::now() + Duration::from_secs(3_600));
         let far = self.gate_retry_at.map_or(far, |at| far.min(at));
-        let far = self.app_lock_watch.next_due().map_or(far, |at| far.min(at));
+        let far = self.app_lock_watch.next_due(Instant::now()).map_or(far, |at| far.min(at));
         match self.link {
             Link::Lost => self.reconnect_at.min(far),
             Link::Live => {
@@ -828,7 +844,7 @@ impl Task {
         if !matches!(self.link, Link::Lost | Link::Locked) {
             self.retry_gate(now);
         }
-        let app_lock_due = self.app_lock_watch.take_due(now);
+        let app_lock_due = self.app_lock_watch.take_due(now, crate::clock::since_boot());
         match self.link {
             Link::Lost if now >= self.reconnect_at => self.snapshot(),
             Link::Live => {
@@ -1067,6 +1083,9 @@ impl Task {
             self.emit(vec![DomainEvent::SourceStatusChanged(SourceStatus::Disconnected)]);
         }
         self.link = Link::Lost;
+        // The daemon went away (it drained the account's sends): the media
+        // engine stops until the account's stream opens again.
+        self.close_media();
         self.sync.stop();
         if self.sync.mode == ramflux_desktop_core::SyncMode::Stream {
             self.sync.mode = ramflux_desktop_core::SyncMode::Connecting;
@@ -1077,6 +1096,7 @@ impl Task {
 
     pub(super) fn locked(&mut self) {
         self.sends.clear();
+        self.close_media();
         self.cancel_reads();
         self.cancel_username_claim();
         self.gate_retry_at = None;
@@ -1293,8 +1313,8 @@ impl Task {
                 self.read_ended(&fetch, finished);
                 self.rerun_fetch(&fetch);
             }
-            Internal::EffectDone { method, body, result, refresh, code_arm } => {
-                self.on_effect_done(&method, &body, result, refresh);
+            Internal::EffectDone { method, body, named, result, refresh, code_arm } => {
+                self.on_effect_done(&method, &body, named.as_ref(), result, refresh);
                 // The configure's record is reset: the gate is free for the next one.
                 drop(code_arm);
             }
@@ -1485,7 +1505,11 @@ impl Task {
             return self.emit(events);
         }
         if let (Fetch::AppLock(id), Ok(body)) = (fetch, &result) {
-            self.app_lock_watch.observe(id, body, Instant::now());
+            // What the read says, and when it came: the show gate for
+            // notifications trusts an open lock only while this vouches.
+            let report =
+                self.app_lock_watch.observe(id, body, Instant::now(), crate::clock::since_boot());
+            self.emit(vec![DomainEvent::AppLockReported { account_id: id.clone(), report }]);
         }
         // An account made by an older development build cannot be opened:
         // nothing is retried and nothing is written to it.

@@ -95,6 +95,10 @@ pub struct Store {
     app_lock_sheets: BTreeSet<AccountId>,
     /// The last refused account code per account (in memory only).
     app_lock_refusals: BTreeMap<AccountId, crate::model::AppLockCodeRefusal>,
+    /// The latest daemon report of each account's app lock received on the
+    /// current connection (none while disconnected). Only the show gate
+    /// for notifications reads it; the lock screen reads `app_locks`.
+    app_lock_reports: BTreeMap<AccountId, crate::model::LockReport>,
     nodes: BTreeMap<NodeId, Node>,
     devices: BTreeMap<DeviceId, Device>,
     participants: BTreeMap<ParticipantId, Participant>,
@@ -131,6 +135,15 @@ pub struct Store {
     agent_catalog: Option<crate::model::AgentCatalog>,
     /// The PRX runtime status; `None` until it is read.
     agent_host: Option<AgentHostStatus>,
+    /// The numbered runtime answer with the highest number, as it arrived
+    /// (before a refusal is merged into the shown status).
+    host_newest: Option<AgentHostStatus>,
+    /// The adoptable runtime answer with the highest number, and the state
+    /// directory it names.
+    host_adoptable: Option<(u64, std::path::PathBuf)>,
+    /// The highest number of an answered runtime change (install, restart,
+    /// stop, uninstall; answered or refused): an older answer is stale.
+    host_floor: u64,
     /// PRX jobs by agent anchor.
     agent_jobs: BTreeMap<String, Vec<AgentJob>>,
     /// Approvals of agents waiting for an answer.
@@ -177,6 +190,8 @@ pub struct Store {
     bodies: BodyCache,
     /// MLS groups of the account (in memory only).
     mls: mls_group::MlsState,
+    /// The journal position of the first read-model answer this store saw.
+    journal_snapshot: Option<u64>,
 }
 
 impl Store {
@@ -282,6 +297,14 @@ impl Store {
         self.app_locks.get(id)
     }
 
+    /// The latest daemon report of an account's app lock received on the
+    /// current connection (`None` before the first one, and after the
+    /// connection went until the lock is read again). The lock screen does
+    /// not read it.
+    pub fn app_lock_report(&self, id: &AccountId) -> Option<&crate::model::LockReport> {
+        self.app_lock_reports.get(id)
+    }
+
     /// Whether the daemon asked for the account code of this account's app lock change.
     pub fn app_lock_sheet_open(&self, id: &AccountId) -> bool {
         self.app_lock_sheets.contains(id)
@@ -322,12 +345,11 @@ impl Store {
 
     /// Whether the account is held by its app lock (lead decision 10.17,
     /// "H"): the broad reading of [`Store::app_locked`], except for an
-    /// account the daemon merely never opened since it started (its app lock
-    /// reason is `cold_start`). Every engagement (`timeout`, `manual`) and
-    /// every unknown, missing or unreadable reason counts (fail closed).
+    /// account the daemon merely never opened since it started (it reports
+    /// the lock not `engaged`). Every engagement and every unknown or
+    /// unreadable lock counts (fail closed).
     pub fn app_lock_holds(&self, id: &AccountId) -> bool {
-        self.app_locked(id)
-            && self.app_lock(id).is_none_or(|lock| lock.reason.as_deref() != Some("cold_start"))
+        self.app_locked(id) && self.app_lock(id).is_none_or(|lock| lock.engaged != Some(false))
     }
 
     /// Whether the daemon reports the account locked (an account the store
@@ -562,6 +584,13 @@ impl Store {
         self.tasks.get(id)
     }
 
+    /// The daemon journal position of the first read-model answer this
+    /// store saw (see [`crate::DomainEvent::JournalSnapshot`]), once one
+    /// arrived.
+    pub fn journal_snapshot(&self) -> Option<u64> {
+        self.journal_snapshot
+    }
+
     /// The text of a message moment, while its body is in memory. `None`
     /// for other kinds and for bodies evicted or dropped on lock; the view
     /// then asks the source to deliver it again.
@@ -719,6 +748,23 @@ impl Store {
     /// The PRX runtime status, when it was read.
     pub fn agent_host(&self) -> Option<&AgentHostStatus> {
         self.agent_host.as_ref()
+    }
+
+    /// The numbered runtime answer with the highest number, whatever was
+    /// applied after it.
+    pub fn host_newest(&self) -> Option<&AgentHostStatus> {
+        self.host_newest.as_ref()
+    }
+
+    /// The number and state directory of the adoptable runtime answer with
+    /// the highest number (see [`AgentHostStatus::adoptable`]).
+    pub fn host_adoptable(&self) -> Option<&(u64, std::path::PathBuf)> {
+        self.host_adoptable.as_ref()
+    }
+
+    /// The highest number of an answered runtime change.
+    pub fn host_floor(&self) -> u64 {
+        self.host_floor
     }
 
     /// The PRX jobs of the agent `anchor`, as the runtime last listed them.

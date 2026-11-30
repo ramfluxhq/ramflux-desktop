@@ -124,6 +124,8 @@ pub struct DaemonLauncher {
     runtime_state_dir: Option<PathBuf>,
     /// Start again once the owned daemon has stopped (a runtime restart).
     restart_pending: bool,
+    /// How many times the owned daemon was restarted to adopt the runtime.
+    runtime_adoptions: u32,
 }
 
 /// Where a launcher keeps its settings, finds a bundled daemon and writes
@@ -204,6 +206,7 @@ impl DaemonLauncher {
             poll: None,
             runtime_state_dir: None,
             restart_pending: false,
+            runtime_adoptions: 0,
         }
     }
 
@@ -215,6 +218,18 @@ impl DaemonLauncher {
     /// What the launcher has done.
     pub fn state(&self) -> &LaunchState {
         &self.state
+    }
+
+    /// The PRX state directory the next start of the owned daemon adopts,
+    /// once an install or a restart of the runtime has named one.
+    pub fn runtime_state_dir(&self) -> Option<&std::path::Path> {
+        self.runtime_state_dir.as_deref()
+    }
+
+    /// How many times the owned daemon was restarted to adopt the runtime
+    /// since this launcher was made.
+    pub fn runtime_adoptions(&self) -> u32 {
+        self.runtime_adoptions
     }
 
     /// Whether a daemon started by the desktop is running (or stopping).
@@ -338,6 +353,7 @@ impl DaemonLauncher {
     /// that is running is stopped first and started again once it has
     /// stopped; otherwise it is started now.
     pub fn restart_for_runtime(&mut self, state_dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.runtime_adoptions = self.runtime_adoptions.saturating_add(1);
         self.runtime_state_dir = state_dir;
         if self.process.is_some() {
             self.restart_pending = true;

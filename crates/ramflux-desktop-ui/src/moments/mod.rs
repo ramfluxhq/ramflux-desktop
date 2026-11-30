@@ -107,6 +107,9 @@ pub struct RowRefs {
     pub mls_delete_error: Option<String>,
     /// The group's daily limit is used up: Retry is off until it resets.
     pub mls_locked: bool,
+    /// A download may be paused (the local service has the download form of
+    /// the pause).
+    pub download_pause: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -262,6 +265,9 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
                     store.mls_timeline(group).is_some_and(|tl| tl.deleting.contains(&post));
                 refs.mls_delete_error = store.mls_delete_failure(&post).map(str::to_owned);
             }
+            refs.download_pause = store
+                .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
+                .is_none();
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
             }

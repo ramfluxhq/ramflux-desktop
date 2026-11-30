@@ -315,6 +315,17 @@ pub(crate) fn render(
         .aria_selected(state.highlighted)
         .test_support()
         .when_some(state.focus.as_ref(), |col, focus| col.track_focus(focus))
+        // Enter on a focused message with one received video that may be
+        // opened is the same as a click on its poster.
+        .when_some(super::message::open_target(payload, &row.refs), |col, object| {
+            let sink = sink.clone();
+            col.on_key_down(move |event, window, cx| {
+                if event.keystroke.key == "enter" && !event.is_held {
+                    super::message::emit_open(object.clone(), &sink, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+        })
         .w_full()
         .min_w_0()
         .gap(space(1.))

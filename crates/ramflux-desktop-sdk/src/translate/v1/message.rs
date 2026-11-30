@@ -81,6 +81,7 @@ pub(super) fn project(
     };
     let origin = translator.origin(device);
     let mut moment = moment_of(identity, id, origin.as_str(), kind);
+    moment.journal = Some(journal);
     if let MomentKind::Message(payload) = &mut moment.kind {
         // Keep the highest receipt applied before the message was retained.
         let floor = translator.v1.fences.get(&moment.id).map_or(0, |fence| fence.receipt);
@@ -150,7 +151,8 @@ pub(super) fn unsupported_view(
     });
     let device = identity.author.as_ref().map_or("", |a| a.device_id.as_str());
     let origin = translator.origin(device);
-    let moment = moment_of(identity, id, origin.as_str(), kind);
+    let mut moment = moment_of(identity, id, origin.as_str(), kind);
+    moment.journal = Some(journal);
     retain(translator, &moment, device);
     emit(translator, moment)
 }

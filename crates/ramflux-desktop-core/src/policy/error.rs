@@ -208,6 +208,11 @@ pub enum IntentError {
     /// The device is already revoked.
     #[error("device {0} is already revoked")]
     DeviceRevoked(DeviceId),
+    #[error("a device name is at most {max} bytes")]
+    DeviceLabelTooLong {
+        /// The limit, in UTF-8 bytes.
+        max: usize,
+    },
     /// An app lock timeout outside the daemon's range (0 through 86 400 000 ms).
     #[error("app lock timeout {0} ms is out of range")]
     AppLockTimeout(u64),

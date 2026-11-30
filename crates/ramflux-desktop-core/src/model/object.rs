@@ -16,15 +16,81 @@ pub enum Direction {
     Outbound,
 }
 
-/// Object transfer state.
+/// A share of a transfer in basis points (0 to 10,000). It is shown as a
+/// whole percent, rounded down, so 99.99 % never reads as done.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct Fraction(u16);
+
+impl Fraction {
+    /// Nothing moved yet.
+    pub const ZERO: Self = Self(0);
+    /// All of it.
+    pub const WHOLE: Self = Self(10_000);
+
+    /// A fraction from basis points, capped at the whole.
+    pub const fn from_basis_points(points: u16) -> Self {
+        if points > 10_000 { Self::WHOLE } else { Self(points) }
+    }
+
+    /// `done` of `total`, rounded down; zero when `total` is zero.
+    pub fn of(done: u64, total: u64) -> Self {
+        if total == 0 {
+            return Self::ZERO;
+        }
+        let points = u128::from(done.min(total)) * 10_000 / u128::from(total);
+        Self(u16::try_from(points).unwrap_or(10_000))
+    }
+
+    /// Its basis points.
+    pub const fn basis_points(self) -> u16 {
+        self.0
+    }
+
+    /// The whole percent shown, rounded down.
+    pub const fn percent(self) -> u8 {
+        // At most 100, so the cast cannot truncate.
+        #[allow(clippy::cast_possible_truncation)]
+        let percent = (self.0 / 100) as u8;
+        percent
+    }
+
+    /// The same share of `total` bytes, rounded down.
+    pub fn of_bytes(self, total: u64) -> u64 {
+        u64::try_from(u128::from(total) * u128::from(self.0) / 10_000).unwrap_or(total)
+    }
+
+    /// As a ratio from 0 to 1 (display only).
+    pub fn ratio(self) -> f32 {
+        f32::from(self.0) / 10_000.0
+    }
+}
+
+/// Object transfer state (the media transfer states the clients share, for
+/// a send and for a download).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransferState {
     /// Waiting to start (inbound objects wait for a pull).
     Queued,
+    /// A send is being staged into the daemon: the share accepted so far.
+    Preparing {
+        /// The share of the file the daemon accepted.
+        fraction: Fraction,
+    },
     /// Bytes moving.
     Transferring {
-        /// Bytes transferred so far.
+        /// Bytes transferred so far (for a send: the share uploaded, as bytes
+        /// of the file).
         transferred: u64,
+    },
+    /// A download waiting for its turn: at most three run at once for an
+    /// account, the others wait (it can be cancelled meanwhile).
+    Waiting,
+    /// Paused by the user: held at the share it had.
+    Paused {
+        /// The share moved before the pause.
+        fraction: Fraction,
     },
     /// Finished.
     Complete,
@@ -33,6 +99,62 @@ pub enum TransferState {
         /// Failure reason.
         reason: String,
     },
+    /// The attachment's own availability window has passed.
+    Expired,
+    /// The sender removed it for everyone.
+    Removed,
+    /// It was not shared with this device.
+    NotOnThisDevice,
+    /// A send the user deleted for everyone while it was unfinished: the
+    /// delete is working, or waits for the account to open or the daemon to
+    /// come back (it continues by itself).
+    Deleting,
+    /// A send the user deleted for everyone could not be deleted. With
+    /// `undecided`, the daemon cannot tell whether it reached the chat;
+    /// otherwise the message id is known and the delete itself failed.
+    /// Retry tries again; the user may also remove it from this device.
+    NotDeleted {
+        /// Whether it may have reached the chat (nothing proves either way).
+        undecided: bool,
+    },
+    /// A send the client had to stop itself (the user did not delete it),
+    /// and nothing proves it never reached the chat. It is not sent again
+    /// under a new operation; the user may delete it for everyone or remove
+    /// it from this device.
+    SendStopped,
+}
+
+impl TransferState {
+    /// Whether the state is final: nothing can be done with the object any
+    /// more.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Expired | Self::Removed | Self::NotOnThisDevice)
+    }
+
+    /// Whether a transfer is under way (staging, moving or paused): the
+    /// states a cancel applies to.
+    pub fn is_under_way(&self) -> bool {
+        matches!(
+            self,
+            Self::Preparing { .. }
+                | Self::Transferring { .. }
+                | Self::Paused { .. }
+                | Self::Waiting
+        )
+    }
+}
+
+/// What kind of media a file is, for how it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    /// A still image.
+    Image,
+    /// An animated image (GIF, animated WebP, APNG).
+    Animated,
+    /// A video.
+    Video,
+    /// Any other file.
+    File,
 }
 
 /// A transferable object.
@@ -63,6 +185,12 @@ pub struct Object {
     /// file this device sent). Shown inline when it is an image.
     #[serde(default)]
     pub local_path: Option<String>,
+    /// Whether the downloaded private copy checked out, by its content, as
+    /// a video another app may play (MP4 or QuickTime); the sender's name
+    /// and declared type play no part. Only such a received file is opened
+    /// outside the app.
+    #[serde(default)]
+    pub playable: bool,
 }
 
 impl Object {
@@ -80,24 +208,123 @@ impl Object {
             )
         })
     }
+
+    /// Whether the declared type is a video.
+    pub fn is_video(&self) -> bool {
+        self.mime.as_deref().is_some_and(|mime| mime.to_ascii_lowercase().starts_with("video/"))
+    }
+
+    /// Whether the object may be handed to another app: received, fully
+    /// downloaded, and its private copy checked out as a playable video.
+    pub fn openable(&self) -> bool {
+        self.direction == Direction::Inbound
+            && matches!(self.transfer, TransferState::Complete)
+            && self.local_path.is_some()
+            && self.playable
+    }
 }
 
 impl Object {
     /// Transfer progress from 0 to 1.
     pub fn progress(&self) -> f32 {
         match &self.transfer {
-            TransferState::Queued | TransferState::Failed { .. } => 0.0,
+            TransferState::Queued
+            | TransferState::Failed { .. }
+            | TransferState::Expired
+            | TransferState::Removed
+            | TransferState::NotOnThisDevice
+            | TransferState::Waiting
+            | TransferState::Deleting
+            | TransferState::NotDeleted { .. }
+            | TransferState::SendStopped => 0.0,
             TransferState::Complete => 1.0,
-            TransferState::Transferring { transferred } if self.size.is_some_and(|s| s > 0) => {
-                let size = self.size.unwrap_or(1);
-                // Lossy by design: progress is only displayed.
-                #[allow(clippy::cast_precision_loss)]
-                let ratio = *transferred as f64 / size as f64;
-                #[allow(clippy::cast_possible_truncation)]
-                let ratio = ratio.clamp(0.0, 1.0) as f32;
-                ratio
+            TransferState::Preparing { fraction } | TransferState::Paused { fraction } => {
+                fraction.ratio()
             }
-            TransferState::Transferring { .. } => 0.0,
+            TransferState::Transferring { transferred } => match self.size {
+                Some(size) if size > 0 => Fraction::of(*transferred, size).ratio(),
+                _ => 0.0,
+            },
         }
+    }
+
+    /// The share moved, when it is known: staging, moving with a known size,
+    /// or paused.
+    pub fn fraction(&self) -> Option<Fraction> {
+        match &self.transfer {
+            TransferState::Preparing { fraction } | TransferState::Paused { fraction } => {
+                Some(*fraction)
+            }
+            TransferState::Transferring { transferred } => {
+                self.size.filter(|size| *size > 0).map(|size| Fraction::of(*transferred, size))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fraction_rounds_down_and_never_passes_the_whole() {
+        assert_eq!(Fraction::of(9_999, 10_000).percent(), 99);
+        assert_eq!(Fraction::of(1, 3).basis_points(), 3_333);
+        assert_eq!(Fraction::of(5, 0), Fraction::ZERO);
+        assert_eq!(Fraction::of(12, 10), Fraction::WHOLE);
+        assert_eq!(Fraction::from_basis_points(20_000), Fraction::WHOLE);
+        assert_eq!(Fraction::from_basis_points(6_000).of_bytes(1_000), 600);
+        assert_eq!(Fraction::WHOLE.of_bytes(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn paused_and_preparing_report_their_share() {
+        let mut object = Object {
+            id: ObjectId::new("o"),
+            name: None,
+            size: Some(1_000),
+            direction: Direction::Outbound,
+            transfer: TransferState::Paused { fraction: Fraction::from_basis_points(6_000) },
+            saved_to: None,
+            preview: None,
+            mime: Some("video/mp4".to_owned()),
+            local_path: None,
+            playable: false,
+        };
+        assert_eq!(object.fraction().map(Fraction::percent), Some(60));
+        assert!(object.transfer.is_under_way() && object.is_video());
+        object.transfer = TransferState::Transferring { transferred: 400 };
+        assert_eq!(object.fraction().map(Fraction::percent), Some(40));
+        object.transfer = TransferState::Removed;
+        assert!(object.transfer.is_final() && object.fraction().is_none());
+    }
+
+    #[test]
+    fn only_a_received_downloaded_checked_video_opens() {
+        let mut object = Object {
+            id: ObjectId::new("o"),
+            name: Some("clip.mp4".to_owned()),
+            size: Some(1_000),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("video/mp4".to_owned()),
+            local_path: Some("/media/acct/o".to_owned()),
+            playable: true,
+        };
+        assert!(object.openable());
+        object.playable = false;
+        assert!(!object.openable(), "a declared video whose content did not check out");
+        object.playable = true;
+        object.direction = Direction::Outbound;
+        assert!(!object.openable(), "this device's own file");
+        object.direction = Direction::Inbound;
+        object.transfer = TransferState::Transferring { transferred: 10 };
+        assert!(!object.openable(), "an incomplete download");
+        object.transfer = TransferState::Complete;
+        object.local_path = None;
+        assert!(!object.openable());
     }
 }

@@ -327,6 +327,7 @@ mod tests {
                 .expect("test: context fixture");
         apply(&mut store, 2, DomainEvent::ContextUpserted(context));
         let message = Moment {
+            journal: None,
             id: MomentId::new("m"),
             context_id: ContextId::new("c"),
             origin: ParticipantId::new("self"),
@@ -383,6 +384,7 @@ mod tests {
         .expect("test: context fixture");
         apply(&mut store, 2, DomainEvent::ContextUpserted(context));
         let message = Moment {
+            journal: None,
             id: MomentId::new("m"),
             context_id: ContextId::new("c"),
             origin: ParticipantId::new("self"),
@@ -425,6 +427,7 @@ mod tests {
                 .expect("test: context");
         apply(&mut store, 1, DomainEvent::ContextUpserted(context));
         let message = Moment {
+            journal: None,
             id: MomentId::new("m"),
             context_id: ContextId::new("c"),
             origin: ParticipantId::new("peer"),

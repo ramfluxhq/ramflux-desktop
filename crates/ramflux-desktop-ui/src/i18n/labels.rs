@@ -254,10 +254,19 @@ pub fn direction(direction: Direction) -> SharedString {
 pub fn transfer(state: &TransferState) -> SharedString {
     tr(match state {
         TransferState::Queued => "object.queued",
+        TransferState::Preparing { .. } => "object.preparing",
         TransferState::Transferring { .. } => "object.transferring",
+        TransferState::Paused { .. } => "object.paused",
         TransferState::Complete => "object.complete",
-        TransferState::Failed { reason } if reason == "paused" => "object.paused",
         TransferState::Failed { .. } => "object.failed",
+        TransferState::Expired => "object.expired",
+        TransferState::Removed => "object.removed",
+        TransferState::NotOnThisDevice => "object.not_on_device",
+        TransferState::Waiting => "object.waiting",
+        TransferState::Deleting => "object.deleting",
+        TransferState::NotDeleted { undecided: true } => "object.not_deleted_undecided",
+        TransferState::NotDeleted { undecided: false } => "object.not_deleted",
+        TransferState::SendStopped => "object.send_stopped",
     })
 }
 

@@ -75,9 +75,13 @@ pub fn frames() -> BTreeMap<String, Value> {
     serde_json::from_str(text).expect("fixture json")
 }
 
-/// Shell options on the SDK source at `path`, following events.
+/// Shell options on the SDK source at `path`, following events, with the
+/// desktop state (settings, media) in a folder of the test's own.
 pub fn options(path: &std::path::Path) -> ShellOptions {
+    let state = path.with_extension("state");
+    let _ = std::fs::create_dir_all(&state);
     let config = SdkConfig {
+        settings_path: Some(state.join("settings.json")),
         deadlines: ramflux_desktop_sdk::Deadlines::uniform(Duration::from_secs(3)),
         reconnect_backoff: Duration::from_millis(150),
         ..SdkConfig::new(path)

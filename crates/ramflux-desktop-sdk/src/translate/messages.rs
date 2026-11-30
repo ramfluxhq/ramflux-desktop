@@ -56,7 +56,8 @@ impl Translator {
         if !self.contexts.contains_key(context) || text(value, "schema") != READ_MODEL_SCHEMA {
             return Translated::default();
         }
-        if let Some(snapshot) = value["snapshot_sequence"].as_u64() {
+        let snapshot = value["snapshot_sequence"].as_u64();
+        if let Some(snapshot) = snapshot {
             let cursor = self.read_cursors.entry(context.clone()).or_insert(snapshot);
             *cursor = (*cursor).max(snapshot);
         }
@@ -69,7 +70,15 @@ impl Translator {
         }
         // Oldest first, so moments are added in the order they were written.
         let rows: Vec<Value> = list(value, "messages").iter().rev().cloned().collect();
-        Translated { events: self.message_rows(context, &rows, now), follow: Vec::new() }
+        // An older page is history whatever its rows' journal positions say
+        // (a reaction moves an old row's position forward): its rows carry
+        // none, so they are never taken for arrivals.
+        let mut events: Vec<DomainEvent> = snapshot
+            .map(|sequence| DomainEvent::JournalSnapshot { sequence })
+            .into_iter()
+            .collect();
+        events.extend(self.message_rows(context, &rows, !older, now));
+        Translated { events, follow: Vec::new() }
     }
 
     /// The rows of a known context changed after its cursor, oldest change
@@ -85,7 +94,12 @@ impl Translator {
             return Translated::default();
         }
         let rows: Vec<Value> = list(value, "changes").to_vec();
-        let events = self.message_rows(context, &rows, now);
+        let mut events: Vec<DomainEvent> = value["snapshot_sequence"]
+            .as_u64()
+            .map(|sequence| DomainEvent::JournalSnapshot { sequence })
+            .into_iter()
+            .collect();
+        events.extend(self.message_rows(context, &rows, true, now));
         let mut follow = Vec::new();
         if let Some(after) = value["next_after"].as_u64() {
             let cursor = self.read_cursors.entry(context.clone()).or_insert(after);
@@ -120,11 +134,13 @@ impl Translator {
         self.older_reading.remove(context);
     }
 
-    /// Projects read-model rows (oldest first) of a known context.
+    /// Projects read-model rows (oldest first) of a known context; with
+    /// `positioned` each moment carries its row's journal sequence.
     fn message_rows(
         &mut self,
         context: &ContextId,
         rows: &[Value],
+        positioned: bool,
         now: Timestamp,
     ) -> Vec<DomainEvent> {
         if !self.contexts.contains_key(context) {
@@ -171,7 +187,10 @@ impl Translator {
                     self.newest_peer.insert(context.clone(), (at, id.to_owned()));
                 }
             }
-            let (moment, objects) = self.message_moment(context, row, now);
+            let (mut moment, objects) = self.message_moment(context, row, now);
+            if positioned {
+                moment.journal = row["journal_sequence"].as_u64();
+            }
             events.extend(objects);
             events.extend(self.report_moment(moment));
         }
@@ -220,10 +239,13 @@ impl Translator {
         let daemon_id = text(row, "id").to_owned();
         let message = self.local_id(&daemon_id).to_owned();
         let own = row["is_own"].as_bool().unwrap_or(false);
-        let (media, objects) = if text(row, "state") == "content" {
-            self.row_media(&message, &daemon_id, own, row)
-        } else {
-            (Vec::new(), Vec::new())
+        let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
+        let thumbnails = self.thumbnails_from(&origin, own);
+        let (media, objects) = match text(row, "state") {
+            "content" => self.row_media(&message, &daemon_id, (own, thumbnails), row),
+            // Deleted: the private copies of its files are erased at once.
+            "tombstone" => (Vec::new(), self.purge_message_media(&message)),
+            _ => (Vec::new(), Vec::new()),
         };
         let message = message.as_str();
         let moment_id = message_moment_id(context, message);
@@ -239,7 +261,6 @@ impl Translator {
         let reply_to = reply_target(row).map(|target| ramflux_desktop_core::ReplyRef {
             message_id: message_moment_id(context, self.local_id(&target)),
         });
-        let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
         let kind = match text(row, "state") {
             "tombstone" => {
                 MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })
@@ -273,6 +294,7 @@ impl Translator {
             }),
         };
         let moment = Moment {
+            journal: None,
             order: None,
             id: moment_id,
             context_id: context.clone(),

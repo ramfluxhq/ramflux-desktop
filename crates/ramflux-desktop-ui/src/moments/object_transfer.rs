@@ -5,12 +5,14 @@
 //! actions the transfer state allows (pull, preview, save, retry).
 //!
 //! Progress is shown only as far as it is known: a transfer whose source
-//! reports no bytes moved (the daemon sends an attachment in one request)
-//! shows a working indicator and no percentage. A failure reason that is a
-//! locale key is translated.
+//! reports no share yet shows a working indicator and no percentage; a
+//! staging, moving or paused transfer with a known share shows it (a paused
+//! one holds it, with Resume). A failure reason that is a locale key is
+//! translated.
 //!
 //! Preview is view-local (the moment expands in place to show the text
-//! preview the source supplied); pull, save and retry are intents.
+//! preview the source supplied); pull, save, pause, resume, cancel and
+//! retry are intents.
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
@@ -107,6 +109,51 @@ pub fn render(
                 );
             }
         }
+        TransferState::Transferring { .. } if object.direction == Direction::Outbound => {
+            actions = actions
+                .child(
+                    Button::new("object-pause")
+                        .small()
+                        .design_secondary(cx)
+                        .icon(IconName::Pause)
+                        .design_label(tr("moment.message.media.pause"))
+                        .on_click(emit(ObjectAction::Pause)),
+                )
+                .child(
+                    Button::new("object-cancel")
+                        .small()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.cancel"))
+                        .on_click(emit(ObjectAction::Cancel)),
+                );
+        }
+        TransferState::Preparing { .. } | TransferState::Transferring { .. } => {
+            actions = actions.child(
+                Button::new("object-cancel")
+                    .small()
+                    .design_secondary(cx)
+                    .design_label(tr("moment.message.media.cancel"))
+                    .on_click(emit(ObjectAction::Cancel)),
+            );
+        }
+        TransferState::Paused { .. } => {
+            actions = actions
+                .child(
+                    Button::new("object-resume")
+                        .small()
+                        .design_primary(cx)
+                        .icon(IconName::Play)
+                        .design_label(tr("moment.message.media.resume"))
+                        .on_click(emit(ObjectAction::Resume)),
+                )
+                .child(
+                    Button::new("object-cancel")
+                        .small()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.cancel"))
+                        .on_click(emit(ObjectAction::Cancel)),
+                );
+        }
         TransferState::Failed { .. } => {
             actions = actions.child(
                 Button::new("object-retry")
@@ -119,16 +166,26 @@ pub fn render(
         }
         _ => {}
     }
-    let percent = object.progress() * 100.0;
-    let measured =
-        matches!(object.transfer, TransferState::Transferring { transferred } if transferred > 0);
+    let share = object.fraction().filter(|f| {
+        f.basis_points() > 0 || !matches!(object.transfer, TransferState::Transferring { .. })
+    });
+    let percent = share.map_or(0.0, |f| f.ratio() * 100.0);
+    let measured = share.is_some();
     let status = match &object.transfer {
-        TransferState::Transferring { .. } if measured => i18n::join(
-            &i18n::transfer(&object.transfer),
-            &i18n::percent(f64::from(object.progress())),
-        )
-        .to_string(),
-        TransferState::Failed { reason } if reason != "paused" => {
+        TransferState::Preparing { .. }
+        | TransferState::Transferring { .. }
+        | TransferState::Paused { .. }
+            if measured =>
+        {
+            i18n::join(
+                &i18n::transfer(&object.transfer),
+                &i18n::percent(
+                    f64::from(share.map_or(0, ramflux_desktop_core::Fraction::percent)) / 100.0,
+                ),
+            )
+            .to_string()
+        }
+        TransferState::Failed { reason } => {
             i18n::join(&i18n::transfer(&object.transfer), &i18n::backend_text(reason)).to_string()
         }
         other => i18n::transfer(other).to_string(),

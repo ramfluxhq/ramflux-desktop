@@ -116,6 +116,11 @@ pub trait Known {
     fn identity_contact(&self, participant: &str) -> Option<String> {
         self.directory()?.identities.get(participant)?.commitment.clone()
     }
+    /// The transfer state of an attachment, as last reported.
+    fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
+        let _ = object;
+        None
+    }
 }
 
 /// How to perform one effect.
@@ -454,6 +459,15 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
             ),
             refresh: vec![Fetch::DeviceList],
         },
+        methods::DEVICE_RENAME => Plan::Call {
+            request: BusRequest::new(
+                acct,
+                "device",
+                "device.rename",
+                json!({ "device_id": text(body, "device_id"), "label": text(body, "label") }),
+            ),
+            refresh: vec![Fetch::DeviceList],
+        },
         methods::SEND_MESSAGE => message::send(acct, body, known),
         methods::MESSAGE_REPLY | methods::MESSAGE_EDIT | methods::MESSAGE_DELETE => {
             message::mutate(acct, method, body, known)
@@ -469,7 +483,10 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         methods::OBJECT_PULL
         | methods::OBJECT_SAVE
         | methods::OBJECT_RETRY
-        | methods::OBJECT_CANCEL => media::object_call(method, body, known),
+        | methods::OBJECT_CANCEL
+        | methods::OBJECT_PAUSE
+        | methods::OBJECT_REMOVE_LOCAL
+        | methods::OBJECT_OPEN => media::object_call(method, body, known),
         methods::GROUP_KICK
         | methods::GROUP_REMOVE_MEMBER
         | methods::GROUP_SET_ROLE

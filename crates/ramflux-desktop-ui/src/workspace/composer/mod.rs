@@ -441,24 +441,39 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
-    /// Opens the native file picker; the chosen file is staged.
+    /// Opens the native file picker; the chosen files are staged.
     pub fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        file_dialog::open_file(
+        file_dialog::open_files(
             tr("composer.attach.prompt"),
             window,
             cx,
-            move |path, window, cx| {
-                this.update(cx, |composer, cx| composer.attach_chosen(&path, window, cx)).ok();
+            move |paths, window, cx| {
+                this.update(cx, |composer, cx| composer.attach_chosen_all(&paths, window, cx)).ok();
             },
         );
     }
 
-    /// Stages the file the picker returned (checked against the frame
-    /// budget at once).
-    pub fn attach_chosen(&mut self, path: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.staged = Some(Staged::check(path));
+    /// Stages the file the picker returned (checked against the send limit
+    /// at once).
+    pub fn attach_chosen(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_chosen_all(&[path.to_owned()], window, cx);
+    }
+
+    /// Stages the files the picker returned: pictures and videos as one
+    /// album (up to 16), any other single file as a file.
+    pub fn attach_chosen_all(&mut self, paths: &[String], _: &mut Window, cx: &mut Context<Self>) {
+        self.staged = Some(Staged::check_all(paths));
         cx.notify();
+    }
+
+    /// Applies a choice made on a staged item's notice ("Send as file" or
+    /// "Remove").
+    pub fn staged_item_action(&mut self, action: attachment::ItemAction, cx: &mut Context<Self>) {
+        if let Some(staged) = self.staged.take() {
+            self.staged = staged.apply(action);
+            cx.notify();
+        }
     }
 
     /// Removes the staged file without sending it.
@@ -507,6 +522,51 @@ impl Composer {
             }
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
             sink.emit(kind, window, cx);
+            cx.notify();
+            return;
+        }
+        let album = self.staged.as_ref().and_then(Staged::album_send);
+        if let Some(send) = album.filter(|_| self.mode == ComposerMode::Message) {
+            if self.unavailable.attach.is_some() {
+                return;
+            }
+            // Items that cannot be cleaned stay with their notice; nothing
+            // else to send leaves the composer as it is.
+            if !send.sends() && text.is_empty() {
+                return;
+            }
+            let sent = self.staged.as_ref().and_then(|s| s.sent(self.store.read(cx).store()));
+            self.staged = if send.kept.is_empty() {
+                sent
+            } else {
+                Some(Staged::Album { items: send.kept.clone() })
+            };
+            if let Some(id) = self.context.as_ref() {
+                self.drafts.remove(id);
+            }
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            // An album carries the text as its caption: one message. Without
+            // an album the text goes as its own message.
+            if send.album.is_empty() {
+                if !text.is_empty() {
+                    sink.emit(UiEventKind::SubmitMessage { text }, window, cx);
+                }
+            } else {
+                sink.emit(
+                    UiEventKind::AttachMedia { paths: send.album, caption: text },
+                    window,
+                    cx,
+                );
+            }
+            // Then, each its own message: animated pictures over the cap
+            // (cleaned on the way), and the originals the person chose.
+            for path in send.cleaned_files {
+                let event = UiEventKind::AttachMedia { paths: vec![path], caption: String::new() };
+                sink.emit(event, window, cx);
+            }
+            for path in send.originals {
+                sink.emit(UiEventKind::AttachFile { path }, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -560,7 +620,16 @@ impl Render for Composer {
             self.unavailable.attach.clone()
         };
         let chip = self.staged.as_ref().map(|staged| {
-            attachment::chip(staged, cx.listener(|this, _, _, cx| this.remove_staged(cx)), cx)
+            let this = cx.weak_entity();
+            let on_item: attachment::OnItem = std::rc::Rc::new(move |action, _, cx| {
+                this.update(cx, |composer, cx| composer.staged_item_action(action, cx)).ok();
+            });
+            attachment::chip(
+                staged,
+                cx.listener(|this, _, _, cx| this.remove_staged(cx)),
+                on_item,
+                cx,
+            )
         });
         let palette = ramflux_desktop_navigation::palette(cx);
         // Board 04: a task request's send button names the addressee.

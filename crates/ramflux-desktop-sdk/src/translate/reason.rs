@@ -44,6 +44,46 @@ pub mod key {
     pub const MEDIA_PEER_UPGRADE: &str = "backend.media.peer_upgrade";
     /// The daemon refused the file with another code (`code`).
     pub const MEDIA_REFUSED: &str = "backend.media.refused";
+    /// The recipient (`name`) needs a newer app to receive media.
+    pub const MEDIA_PEER_UPGRADE_NAMED: &str = "backend.media.peer_upgrade_named";
+    /// Too many devices to share the file with (`max_devices`).
+    pub const MEDIA_RECIPIENT_LIMIT: &str = "backend.media.recipient_limit";
+    /// The file is larger than the node accepts.
+    pub const MEDIA_FILE_TOO_LARGE: &str = "backend.media.file_too_large";
+    /// The message carries too much to send together.
+    pub const MEDIA_MANIFEST_TOO_LARGE: &str = "backend.media.manifest_too_large";
+    /// The account's storage on its node is full.
+    pub const MEDIA_QUOTA: &str = "backend.media.quota";
+    /// This device has no room for the file.
+    pub const MEDIA_DISK_FULL: &str = "backend.media.disk_full";
+    /// The transfer waits for the connection to come back.
+    pub const MEDIA_WAITING: &str = "backend.media.waiting";
+    /// Media cannot be used by this account yet.
+    pub const MEDIA_NOT_ENABLED: &str = "backend.media.not_enabled";
+    /// The downloaded file did not verify.
+    pub const MEDIA_INTEGRITY: &str = "backend.media.integrity";
+    /// A send failed for another reason.
+    pub const MEDIA_SEND_FAILED: &str = "backend.media.send_failed";
+    /// A download failed for another reason.
+    pub const MEDIA_DOWNLOAD_FAILED: &str = "backend.media.download_failed";
+    /// More pictures and videos than one message carries (`limit`).
+    pub const MEDIA_TOO_MANY: &str = "backend.media.too_many";
+    /// A file chosen for an album is not a picture or a video (`name`).
+    pub const MEDIA_NOT_MEDIA: &str = "backend.media.not_media";
+    /// A media send left unfinished when the desktop closed could not be
+    /// finished.
+    pub const MEDIA_RESTART_UNFINISHED: &str = "backend.media.restart_unfinished";
+    /// A media send left unfinished when the desktop closed was not deleted
+    /// for everyone, and may have reached the chat (it is listed in Files,
+    /// with Retry and Remove from this device).
+    pub const MEDIA_RESTART_UNDECIDED: &str = "backend.media.restart_undecided";
+    /// A media send left unfinished when the desktop closed was stopped,
+    /// and may have reached the chat (listed in Files, with Delete for
+    /// everyone and Remove from this device).
+    pub const MEDIA_RESTART_STOPPED: &str = "backend.media.restart_stopped";
+    /// The account's media is open in another Ramflux Desktop process: it
+    /// stays shut in this one.
+    pub const MEDIA_OPEN_ELSEWHERE: &str = "backend.media.open_elsewhere";
     /// The file could not be read or written (`reason`).
     pub const FILE: &str = "backend.failure.file";
     /// A group send reached no one: `members` could not be resolved.
@@ -56,6 +96,9 @@ pub mod key {
     /// A request to `host` on the local network failed without a reason
     /// the daemon passed on; Local Network access may be missing.
     pub const LOCAL_NETWORK_MAYBE: &str = "backend.failure.local_network_maybe";
+    /// A restore from a backup was refused because another account on this
+    /// device is locked.
+    pub const OTHER_ACCOUNT_LOCKED: &str = "backend.backup.other_account_locked";
     /// A multi-step effect stopped (`done` of `total` applied, `reason`).
     pub const PARTIAL: &str = "backend.failure.partial";
     /// A new conversation: the identity directory does not list the
@@ -218,7 +261,7 @@ pub mod key {
     pub const VAULT_MODE_MISMATCH: &str = "backend.failure.vault_mode_mismatch";
 
     /// Every key above (each needs a translation).
-    pub const ALL: [&str; 82] = [
+    pub const ALL: [&str; 98] = [
         VAULT_MISSING,
         VAULT_INIT_PENDING,
         VAULT_IMPORT_PENDING,
@@ -243,6 +286,22 @@ pub mod key {
         MEDIA_CANCELLED,
         MEDIA_PEER_UPGRADE,
         MEDIA_REFUSED,
+        MEDIA_PEER_UPGRADE_NAMED,
+        MEDIA_RECIPIENT_LIMIT,
+        MEDIA_FILE_TOO_LARGE,
+        MEDIA_MANIFEST_TOO_LARGE,
+        MEDIA_QUOTA,
+        MEDIA_DISK_FULL,
+        MEDIA_WAITING,
+        MEDIA_NOT_ENABLED,
+        MEDIA_INTEGRITY,
+        MEDIA_SEND_FAILED,
+        MEDIA_DOWNLOAD_FAILED,
+        MEDIA_TOO_MANY,
+        MEDIA_NOT_MEDIA,
+        MEDIA_RESTART_UNFINISHED,
+        MEDIA_RESTART_UNDECIDED,
+        MEDIA_RESTART_STOPPED,
         FILE,
         GROUP_ROUTES_UNRESOLVED,
         MESSAGE_EDIT_CONFLICT,

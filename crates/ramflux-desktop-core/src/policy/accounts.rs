@@ -13,6 +13,8 @@ use crate::model::{Node, PinSource, Risk};
 
 /// The longest app lock timeout the daemon accepts: one day, in milliseconds.
 const APP_LOCK_MAX_TIMEOUT_MS: u64 = 86_400_000;
+/// The longest device name the daemon accepts, in UTF-8 bytes.
+pub const DEVICE_LABEL_MAX_BYTES: usize = 64;
 
 /// Decides account-area kinds; `None` for kinds of other areas.
 pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decision, IntentError>> {
@@ -110,6 +112,26 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             }
             Ok(p.gated(Risk::High, methods::DEVICE_REVOKE, json!({ "device_id": device_id })))
         }),
+        IntentKind::RenameDevice { device_id, label } => {
+            p.human_only("rename a device").and_then(|()| {
+                let device = p
+                    .store
+                    .device(device_id)
+                    .ok_or_else(|| IntentError::UnknownDevice(device_id.clone()))?;
+                if device.revoked {
+                    return Err(IntentError::DeviceRevoked(device_id.clone()));
+                }
+                let label = label.trim();
+                non_empty(label, "device name")?;
+                if label.len() > DEVICE_LABEL_MAX_BYTES {
+                    return Err(IntentError::DeviceLabelTooLong { max: DEVICE_LABEL_MAX_BYTES });
+                }
+                Ok(Decision::Call(
+                    methods::DEVICE_RENAME,
+                    json!({ "device_id": device_id, "label": label }),
+                ))
+            })
+        }
         IntentKind::SyncDevices { direction, path } => {
             p.human_only("sync devices").and_then(|()| {
                 non_empty(path, "sync path")?;

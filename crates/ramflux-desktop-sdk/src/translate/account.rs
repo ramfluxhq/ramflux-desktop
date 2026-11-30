@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use ramflux_desktop_core::{
     AccountId, Device, DeviceId, DomainEvent, Integrations, LockState, McpServer, NodeId,
-    ParticipantId, SecureSessions,
+    ParticipantId, SecureSessions, Timestamp,
 };
 use serde_json::Value;
 
@@ -121,14 +121,22 @@ impl Translator {
             .iter()
             .map(|d| {
                 let id = DeviceId::new(text(d, "device_id"));
+                let millis = |name: &str| {
+                    d[name].as_u64().and_then(|ms| i64::try_from(ms).ok()).map(Timestamp)
+                };
                 let device = Device {
                     id: id.clone(),
                     account_id: account_id.clone(),
-                    // The daemon keeps no device label; the id stands in.
-                    label: id.to_string(),
+                    // The account's private name for the device; none until set.
+                    label: d["label"].as_str().map(str::trim).unwrap_or_default().to_owned(),
+                    platform: d["platform"]
+                        .as_str()
+                        .filter(|platform| !platform.is_empty())
+                        .map(str::to_owned),
+                    linked_at: millis("linked_at"),
                     this_device: d["is_local"].as_bool().unwrap_or(false),
                     revoked: false,
-                    last_seen: None,
+                    last_seen: millis("last_active_at"),
                 };
                 (id, device)
             })

@@ -32,8 +32,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, EventEmitter, Task};
 use ramflux_desktop_core::{
-    AccountId, AppLockPhase, AttentionItem, CallState, ContextId, Intent, IntentKind, MomentId,
-    Store, SurfaceId, Timestamp, selectors,
+    AccountId, AppLockPhase, AttentionItem, CallState, ContextId, Intent, IntentKind, LockState,
+    MomentId, Store, SurfaceId, Timestamp, selectors,
 };
 #[cfg(feature = "demo")]
 use ramflux_desktop_test::{Scenario, load_fixture};
@@ -48,7 +48,7 @@ pub use names::{
     effect_label, event_name, format_path, format_scope, intent_kind_name, intent_name,
     ui_event_name,
 };
-pub use session::{AccountSession, Applied, DispatchOutcome, audit_label};
+pub use session::{AccountSession, Applied, DispatchOutcome, SessionSerial, audit_label};
 
 /// Interval of the clock task.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -78,6 +78,28 @@ pub struct AccountAttention {
     pub account: AccountId,
     /// The attention item.
     pub item: AttentionItem,
+}
+
+/// The session a confirmation was raised on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBinding {
+    /// The rendered account at raise time; `None` when the daemon session
+    /// decided it.
+    account: Option<AccountId>,
+    serial: SessionSerial,
+}
+
+/// Why a binding no longer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingLost {
+    /// Another account (or none) is rendered.
+    AccountChanged,
+    /// The same account is rendered by another session instance.
+    SessionReplaced,
+    /// No session takes intents any more.
+    SessionClosed,
+    /// The account is locked while it is still rendered.
+    Locked,
 }
 
 /// How long a card waits for the card freed for it before it is tried anyway.
@@ -128,6 +150,8 @@ pub struct StoreHandle {
     /// 10.17, rows 3 and 4), taken by the entry page.
     accounts_request: Option<crate::route::AccountsRequest>,
     sessions: BTreeMap<AccountId, AccountSession>,
+    /// The serial the next installed session gets (never reused).
+    next_serial: u64,
     active: Option<AccountId>,
     inspector: Inspector,
     clock: Option<Task<()>>,
@@ -172,6 +196,7 @@ impl StoreHandle {
             prefer_failures: 0,
             accounts_request: None,
             sessions: BTreeMap::new(),
+            next_serial: 1,
             active: None,
             inspector: Inspector::default(),
             clock: None,
@@ -220,11 +245,12 @@ impl StoreHandle {
         self.live = None;
         self.completion_task = None;
         self.sessions.clear();
-        self.sessions.insert(account.clone(), self.new_session(scenario));
+        let session = self.new_session(scenario);
+        self.install_session(account.clone(), session);
         for companion in &scenario.companions {
             if let Ok(other) = load_fixture(&companion.scenario) {
                 let session = self.new_session(&other);
-                self.sessions.insert(companion.account_id.clone(), session);
+                self.install_session(companion.account_id.clone(), session);
             }
         }
         self.active = Some(account);
@@ -241,11 +267,75 @@ impl StoreHandle {
         cx: &mut Context<Self>,
     ) {
         let session = self.new_session(scenario);
-        self.sessions.insert(account.clone(), session);
+        self.install_session(account.clone(), session);
         if self.active.is_none() {
             self.active = Some(account);
             self.emit_reset(cx);
         }
+    }
+
+    /// A serial no session of this handle has had.
+    fn mint_serial(&mut self) -> SessionSerial {
+        let serial = SessionSerial(self.next_serial);
+        self.next_serial = self.next_serial.saturating_add(1);
+        serial
+    }
+
+    /// Installs `session` as `id`'s, with a fresh serial. Every account
+    /// session enters the handle here.
+    fn install_session(&mut self, id: AccountId, mut session: AccountSession) {
+        session.set_serial(self.mint_serial());
+        self.sessions.insert(id, session);
+    }
+
+    /// The binding of the session intents are decided on now (see
+    /// [`StoreHandle::session`]); `None` when there is none.
+    pub fn binding(&self) -> Option<SessionBinding> {
+        self.session().map(|session| SessionBinding {
+            account: self.active.clone(),
+            serial: session.serial(),
+        })
+    }
+
+    /// Whether `binding` no longer names the session intents would go to
+    /// now, and why. This is the one test of whether a confirmation raised
+    /// on a session may still be confirmed there.
+    pub fn binding_lost(&self, binding: &SessionBinding) -> Option<BindingLost> {
+        if self.active.as_ref() != binding.account.as_ref() {
+            return Some(BindingLost::AccountChanged);
+        }
+        let Some(session) = self.session() else {
+            return Some(BindingLost::SessionClosed);
+        };
+        if session.serial() != binding.serial {
+            return Some(BindingLost::SessionReplaced);
+        }
+        if let Some(account) = &binding.account {
+            // A missing account record is not a loss (a scenario may lack
+            // one); removal and sign-out close the session instead.
+            let entry = self.entry_store();
+            let locked = entry.app_locked(account)
+                || entry.account(account).is_some_and(|a| a.lock_state != LockState::Unlocked);
+            if locked {
+                return Some(BindingLost::Locked);
+            }
+        }
+        None
+    }
+
+    /// Dispatches `intent` on the session `binding` names, or nowhere: when
+    /// the binding no longer holds nothing is decided or submitted. The test
+    /// and the dispatch run in one call, so no switch falls between them.
+    pub fn dispatch_bound(
+        &mut self,
+        intent: Intent,
+        binding: &SessionBinding,
+        cx: &mut Context<Self>,
+    ) -> DispatchOutcome {
+        if self.binding_lost(binding).is_some() {
+            return DispatchOutcome::SessionChanged;
+        }
+        self.dispatch_decided(intent, cx)
     }
 
     /// Switches the rendered account. Switching keeps every store; nothing
@@ -374,10 +464,14 @@ impl StoreHandle {
         self.live.is_some()
     }
 
-    /// Tells the rendered account's source which context the user looks at.
-    pub fn focus(&mut self, context: Option<&ContextId>) {
+    /// Tells the rendered account's source which context the user looks at;
+    /// what that conversation shows as a system notification is taken back.
+    pub fn focus(&mut self, context: Option<&ContextId>, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session_mut() {
             session.focus(context);
+        }
+        if let (Some(account), Some(context)) = (self.active.clone(), context) {
+            crate::notify::withdraw_conversation(&account, context, cx);
         }
     }
 
@@ -550,8 +644,14 @@ impl StoreHandle {
         let active = self.active.clone();
         let mut background = Vec::new();
         let mut foreground = None;
+        let mut arrivals = Vec::new();
         for (account, session) in &mut self.sessions {
             let applied = session.advance(ms);
+            let announced = &applied.changes.domain().announced;
+            if !announced.is_empty() {
+                let arrived = crate::notify::incoming::Arrivals { announced: announced.clone() };
+                arrivals.push((account.clone(), arrived));
+            }
             if Some(account) == active.as_ref() {
                 foreground = Some(applied);
             } else if !applied.changes.is_domain_empty() {
@@ -565,6 +665,12 @@ impl StoreHandle {
             cx.emit(StoreEvent::BackgroundChanged(account));
         }
         self.advance_live(ms, cx);
+        // Notifications are decided only now, once the daemon session's
+        // changes of this wake (app locks, accounts, the resume hold) are
+        // applied: a lock and a message arriving together never notify, and
+        // what a locked or closed account shows is taken back before the
+        // window renders the lock.
+        crate::notify::incoming::wake(self, &arrivals, cx);
         self.coordinate_cards(ms);
         self.drive_calls(cx);
         self.refresh_clocks(cx);
@@ -792,6 +898,9 @@ impl StoreHandle {
         for account in accounts {
             self.resume_hold.hold(account);
         }
+        // What a held account (with its lock on) shows goes at once, not at
+        // the next wake.
+        crate::notify::sweep_now(self, cx);
         self.emit_reset(cx);
     }
 
@@ -810,6 +919,11 @@ impl StoreHandle {
     /// Whether an account's app lock is still awaited after a resume.
     pub fn resume_held(&self) -> bool {
         !self.resume_hold.is_empty()
+    }
+
+    /// Whether `account`'s app lock is still awaited after a resume.
+    pub fn resume_holds(&self, account: &AccountId) -> bool {
+        self.resume_hold.holds(account)
     }
 
     /// Releases the resume hold of an account when the daemon answered its

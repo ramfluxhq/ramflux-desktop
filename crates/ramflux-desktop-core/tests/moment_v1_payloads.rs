@@ -41,6 +41,12 @@ fn full_message() -> MessagePayload {
             size: 2048,
             state: MediaState::Revoked,
             thumbnail: Some(Thumbnail { width: 4, height: 2, bytes: vec![1, 2, 3] }),
+            facts: ramflux_desktop_core::MediaFacts {
+                width: Some(4_032),
+                height: Some(3_024),
+                duration_ms: None,
+                animated: Some(false),
+            },
         }],
         delete_scope: Some(DeleteScope::Everyone),
     }

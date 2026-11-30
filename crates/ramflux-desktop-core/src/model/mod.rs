@@ -57,9 +57,10 @@ mod task;
 mod vault;
 
 pub use account::{
-    Account, AccountKind, AppLock, AppLockCodeRefusal, AppLockState, Device, LockState,
-    NetworkingCapacity, NetworkingReason, NetworkingReasonKind, Node, NodeHealth, NodeProbe,
-    PinSource, ProbeOutcome, RegistrationRefusal, SecureSessions,
+    Account, AccountKind, AppLock, AppLockCodeRefusal, AppLockState, Device, LOCK_GUARD,
+    LOCK_REPORT_MAX_AGE, LockReport, LockState, NetworkingCapacity, NetworkingReason,
+    NetworkingReasonKind, Node, NodeHealth, NodeProbe, PinSource, ProbeOutcome,
+    RegistrationRefusal, SecureSessions,
 };
 pub use account_code::{ACCOUNT_CODE_DIGITS, AccountCodeProblem, check_account_code};
 pub use actor::{Actor, ConfirmGesture, ConfirmationIssuer, HumanConfirmation};
@@ -68,7 +69,8 @@ pub use agent::{
     AgentCreateRequest, AgentCreation, AgentCreationState, AgentCustodyProblem, AgentHostState,
     AgentHostStatus, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle, AgentPersona,
     AgentRecord, AgentRefusal, AgentRosterState, AgentRuntimeAction, AgentSettings, AgentTools,
-    AgentUnavailable, CatalogModel, CatalogTool, HostAction, HostStep, LimitsChange, PromptChange,
+    AgentUnavailable, CatalogModel, CatalogTool, LimitsChange, Owed, PromptChange, RuntimeActions,
+    Submitted,
 };
 pub use backend::{
     Capabilities, DaemonInfo, DaemonSyncState, EffectFailure, FailureCode, SyncMode, SyncStatus,
@@ -105,8 +107,8 @@ pub use identity::{
 pub use integrations::{A2iItem, Integrations, McpServer};
 pub use listing::{ListState, Listing};
 pub use message_v1::{
-    DeleteScope, ForwardRef, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind, TextSpan,
-    Thumbnail, UnsupportedInfo,
+    DeleteScope, ForwardRef, MediaFacts, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind,
+    TextSpan, Thumbnail, UnsupportedInfo,
 };
 pub use moment::{
     AgentSurfacePayload, CallPayload, ConflictPayload, ConflictResolution, ConflictSide,
@@ -116,7 +118,7 @@ pub use moment::{
     ObjectTransferPayload, PrivacyRevealPayload, Receipt, RevealRecord, SecurityNoticePayload,
     SystemLevel, SystemPayload, TaskEventKind, TaskEventPayload, TaskProgressPayload,
 };
-pub use object::{Direction, Object, TransferState};
+pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
 pub use order::OrderKey;
 pub use protected::Protected;
 pub use recovery_ceremony::{RecoveryCeremony, RecoveryPhase};

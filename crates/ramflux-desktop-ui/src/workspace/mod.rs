@@ -608,7 +608,7 @@ impl Workspace {
                         }
                     }
                     RootEvent::SurfaceChanged(_) => {}
-                    RootEvent::ConfirmDeclined => {}
+                    RootEvent::ConfirmDeclined(_) => {}
                     RootEvent::ReviewIdentity(participant) => {
                         let participant = participant.clone();
                         this.identity_sheet.update(cx, |sheet, cx| {
@@ -1052,7 +1052,7 @@ impl Workspace {
         }
         self.new_conversation.update(cx, |draft, cx| draft.open(participant, cx));
         if self.current.take().is_some() {
-            self.store.update(cx, |store, _| store.focus(None));
+            self.store.update(cx, |store, cx| store.focus(None, cx));
         }
         let target = self.new_conversation.read(cx).draft().map(|d| DraftTarget {
             context_id: d.context_id.clone(),
@@ -1135,7 +1135,7 @@ impl Workspace {
         let sink =
             id.as_ref().map(|id| IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone())));
         if changed {
-            self.store.update(cx, |store, _| store.focus(id.as_ref()));
+            self.store.update(cx, |store, cx| store.focus(id.as_ref(), cx));
             if let Some(id) = &id {
                 self.read_identity(id, cx);
             }

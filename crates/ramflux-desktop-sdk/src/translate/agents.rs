@@ -110,7 +110,9 @@ fn refusal_code(error: &BusError) -> Option<&str> {
 
 /// The status a failed runtime action reports: the typed refusal and the
 /// number of the action, so the panel that submitted it sees it end.
-pub fn host_refusal(error: &BusError, nonce: u64) -> AgentHostStatus {
+/// `action` is the runtime action's name, as the effect body carries it: a
+/// refused install, restart, stop or uninstall still marks a runtime change.
+pub fn host_refusal(error: &BusError, action: &str, nonce: u64) -> AgentHostStatus {
     AgentHostStatus {
         state: AgentHostState::Unknown,
         prx_version: None,
@@ -118,7 +120,14 @@ pub fn host_refusal(error: &BusError, nonce: u64) -> AgentHostStatus {
         state_dir: None,
         applied: false,
         nonce,
+        changes_runtime: changes_runtime(action),
     }
+}
+
+/// Whether the runtime action named `action` changes the runtime (anything
+/// but a status read).
+fn changes_runtime(action: &str) -> bool {
+    matches!(action, "install" | "restart" | "stop" | "uninstall")
 }
 
 /// Whether a refusal came from the PRX runtime (the daemon's `prx_*` codes
@@ -368,6 +377,8 @@ pub fn host_status_of(answer: &Value, action: &str, nonce: u64) -> AgentHostStat
         "stopped" => AgentHostState::Stopped,
         "stale" => AgentHostState::Stale,
         "installing" => AgentHostState::Installing,
+        "starting" => AgentHostState::Starting,
+        "unreachable" => AgentHostState::Unreachable,
         _ => AgentHostState::Unknown,
     };
     let version = answer["prx_version"].as_str().unwrap_or_default();
@@ -378,6 +389,7 @@ pub fn host_status_of(answer: &Value, action: &str, nonce: u64) -> AgentHostStat
         state_dir: prx_host::state_dir_of(answer),
         applied: matches!(action, "install" | "restart"),
         nonce,
+        changes_runtime: changes_runtime(action),
     }
 }
 
@@ -600,6 +612,7 @@ mod tests {
             reason_code: Some("stale_base".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(refusal_of(&error), AgentRefusal::StaleBase);
         assert_eq!(refusal_key(&refusal_of(&error)), "backend.agent.stale_base");
@@ -615,6 +628,7 @@ mod tests {
             reason_code: Some("prx_unconfigured".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(
             failure_key(methods::AGENT_CREATE, &error),
@@ -630,10 +644,31 @@ mod tests {
         assert_eq!(status.state, AgentHostState::Running);
         assert_eq!(status.prx_version.as_deref(), Some("0.1.0"));
         assert!(!status.applied, "a status read applies nothing");
+        assert!(!status.changes_runtime, "a status read changes nothing");
         assert_eq!(
             host_status_of(&json!({"state": "odd"}), "status", 2).state,
             AgentHostState::Unknown
         );
+    }
+
+    #[test]
+    fn a_refused_runtime_change_is_marked_and_a_refused_read_is_not() {
+        let error = BusError::Daemon {
+            retry_after_ms: None,
+            code: "prx_spawn".into(),
+            message: "english".into(),
+            reason_code: Some("prx_spawn".into()),
+            details: None,
+            cause: None,
+            code_attempts: None,
+        };
+        for action in ["install", "restart", "stop", "uninstall"] {
+            let refused = host_refusal(&error, action, 9);
+            assert!(refused.changes_runtime, "{action}");
+            assert_eq!(refused.nonce, 9);
+            assert!(refused.adoptable().is_none(), "{action}: a refusal never adopts");
+        }
+        assert!(!host_refusal(&error, "status", 10).changes_runtime);
     }
 
     #[test]
@@ -647,8 +682,10 @@ mod tests {
         assert_eq!(status.nonce, 3, "the status carries the action's number");
         assert!(status.applied);
         assert_eq!(status.state_dir, Some(std::path::PathBuf::from("/state/prx")));
+        assert!(status.changes_runtime, "a restart changes the runtime");
         let stopped = host_status_of(&answer, "stop", 4);
         assert!(!stopped.applied);
+        assert!(stopped.changes_runtime, "a stop changes the runtime");
         assert_eq!(host_status_of(&json!({"state": "absent"}), "install", 5).state_dir, None);
     }
 
@@ -679,6 +716,7 @@ mod tests {
             reason_code: Some("prx_rejected".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert_eq!(
             failure_key(methods::AGENT_CREATE, &prx),
@@ -707,6 +745,7 @@ mod tests {
             reason_code: Some("journal_cursor_invalid".into()),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert!(is_stale_cursor(methods::AGENT_WATCH, &invalid));
         assert!(!is_stale_cursor(methods::AGENT_JOB_LIST, &invalid));

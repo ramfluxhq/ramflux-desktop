@@ -23,7 +23,10 @@ mod gate;
 mod jobs;
 mod live;
 mod media;
+mod media_delete;
+pub(crate) mod media_gate;
 pub(crate) use media::file_safe;
+mod outbox;
 mod scope;
 #[cfg(feature = "test-support")]
 pub use scope::GateProbe;

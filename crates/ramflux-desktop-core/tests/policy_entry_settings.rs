@@ -38,6 +38,7 @@ fn object(id: &str, direction: Direction, transfer: TransferState) -> Object {
     Object {
         mime: None,
         local_path: None,
+        playable: false,
         id: ObjectId::new(id),
         name: Some(format!("{id}.bin")),
         size: Some(10),
@@ -111,6 +112,8 @@ fn store() -> Store {
                 id: DeviceId::new(id),
                 account_id: AccountId::new("a-1"),
                 label: id.to_owned(),
+                platform: None,
+                linked_at: None,
                 this_device,
                 revoked: false,
                 last_seen: None,
@@ -133,6 +136,77 @@ fn store() -> Store {
             TransferState::Failed { reason: "reset".to_owned() },
         )),
     );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-sending",
+            Direction::Outbound,
+            TransferState::Transferring { transferred: 4 },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-preparing",
+            Direction::Outbound,
+            TransferState::Preparing { fraction: ramflux_desktop_core::Fraction::ZERO },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-paused",
+            Direction::Outbound,
+            TransferState::Paused { fraction: ramflux_desktop_core::Fraction::of(6, 10) },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-downloading",
+            Direction::Inbound,
+            TransferState::Transferring { transferred: 4 },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-deleting",
+            Direction::Outbound,
+            TransferState::Deleting,
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-undecided",
+            Direction::Outbound,
+            TransferState::NotDeleted { undecided: true },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-stopped",
+            Direction::Outbound,
+            TransferState::SendStopped,
+        )),
+    );
+    let mut downloaded = object("o-local", Direction::Inbound, TransferState::Complete);
+    downloaded.local_path = Some("/private/media/o-local".to_owned());
+    downloaded.playable = true;
+    feed.ok(9, DomainEvent::ObjectUpserted(downloaded.clone()));
+    // Declared a video, but its content did not check out.
+    let mut labelled = downloaded.clone();
+    labelled.id = ObjectId::new("o-labelled");
+    labelled.mime = Some("video/mp4".to_owned());
+    labelled.playable = false;
+    feed.ok(9, DomainEvent::ObjectUpserted(labelled));
+    // This device's own file.
+    let mut own = downloaded;
+    own.id = ObjectId::new("o-own");
+    own.direction = Direction::Outbound;
+    feed.ok(9, DomainEvent::ObjectUpserted(own));
     feed.store
 }
 
@@ -186,6 +260,82 @@ fn object_actions_follow_the_transfer_state() {
     let retry = |id: &str| IntentKind::RetryTransfer { object_id: ObjectId::new(id) };
     assert_eq!(method(retry("o-failed")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
     assert!(matches!(method(retry("o-queued")), Err(IntentError::TransferState { .. })));
+    // A send pauses while it uploads, and resumes once paused.
+    let pause = |id: &str| IntentKind::PauseTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(pause("o-sending")), Ok(Some(methods::OBJECT_PAUSE.to_owned())));
+    assert!(matches!(method(pause("o-paused")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(pause("o-queued")), Err(IntentError::TransferState { .. })));
+    let resume = |id: &str| IntentKind::ResumeTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(resume("o-paused")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
+    assert!(matches!(method(resume("o-sending")), Err(IntentError::TransferState { .. })));
+    // Cancelling a send is Delete for everyone, confirmed first, in every
+    // phase.
+    let cancel = |id: &str| IntentKind::CancelTransfer { object_id: ObjectId::new(id) };
+    // A send preparing may have been issued already: Delete for everyone,
+    // confirmed first.
+    assert!(needs_confirmation(&store, cancel("o-preparing")));
+    assert!(needs_confirmation(&store, cancel("o-sending")));
+    assert!(needs_confirmation(&store, cancel("o-paused")));
+    assert!(matches!(method(cancel("o-done")), Err(IntentError::TransferState { .. })));
+    // A delete for everyone at work cannot be cancelled again; one that did
+    // not finish is retried, or removed from this device after a confirm.
+    assert!(matches!(method(cancel("o-deleting")), Err(IntentError::TransferState { .. })));
+    assert_eq!(method(retry("o-undecided")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
+    assert!(matches!(method(retry("o-deleting")), Err(IntentError::TransferState { .. })));
+    let remove = |id: &str| IntentKind::RemoveTransferLocally { object_id: ObjectId::new(id) };
+    assert!(needs_confirmation(&store, remove("o-undecided")));
+    assert!(matches!(method(remove("o-sending")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(remove("o-deleting")), Err(IntentError::TransferState { .. })));
+    // A send the client stopped itself: Delete for everyone (confirmed) or
+    // Remove from this device; never retried under a new operation.
+    assert!(needs_confirmation(&store, cancel("o-stopped")));
+    assert!(needs_confirmation(&store, remove("o-stopped")));
+    assert!(matches!(method(retry("o-stopped")), Err(IntentError::TransferState { .. })));
+    // Opening a downloaded video in another app is confirmed; nothing else
+    // opens: not a file whose content is not a video whatever it was
+    // declared, not this device's own file, not an incomplete download.
+    let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
+    assert!(needs_confirmation(&store, open("o-local")));
+    for refused in ["o-done", "o-labelled", "o-own", "o-sending"] {
+        assert!(
+            matches!(method(open(refused)), Err(IntentError::TransferState { .. })),
+            "{refused}"
+        );
+    }
+}
+
+/// A download pauses only while the daemon has the download form of the
+/// pause: declared unsupported, the pause is refused; once it is not, the
+/// running download pauses.
+#[test]
+fn a_download_pauses_only_behind_the_daemon_download_pause() {
+    let pause = || IntentKind::PauseTransfer { object_id: ObjectId::new("o-downloading") };
+    let mut feed = Feed::new();
+    feed.store = store();
+    feed.seq = 10_000;
+    let open = decide(&feed.store, Intent::human(pause())).map(|e| e.method().map(str::to_owned));
+    assert_eq!(open, Ok(Some(methods::OBJECT_PAUSE.to_owned())), "gate open: the download pauses");
+    let unsupported =
+        [(methods::OBJECT_PAUSE_DOWNLOAD.to_owned(), "backend.gap.download_pause".to_owned())]
+            .into_iter()
+            .collect();
+    feed.ok(
+        10,
+        DomainEvent::CapabilitiesUpdated(ramflux_desktop_core::Capabilities {
+            unsupported,
+            ..ramflux_desktop_core::Capabilities::default()
+        }),
+    );
+    assert!(matches!(
+        decide(&feed.store, Intent::human(pause())),
+        Err(IntentError::TransferState { .. })
+    ));
+    // A send still pauses.
+    let send = IntentKind::PauseTransfer { object_id: ObjectId::new("o-sending") };
+    assert_eq!(
+        decide(&feed.store, Intent::human(send)).map(|e| e.method().map(str::to_owned)),
+        Ok(Some(methods::OBJECT_PAUSE.to_owned()))
+    );
 }
 
 #[test]

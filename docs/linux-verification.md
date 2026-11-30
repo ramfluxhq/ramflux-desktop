@@ -57,19 +57,23 @@ available; use Settings › Diagnostics or the archive name).
 
 ## 4. Notifications
 
-Notification triggers are not wired yet; until they are, exercise the sender
-from a debug build (for example a temporary call to
-`ramflux_desktop_ui::notify::post` from the developer panel) and check:
+Messages raise notifications while the window is not the active one. Send a
+message from a peer with the window unfocused (or behind another window) and
+check:
 
 | # | Check | How | A | B | C | D |
 |---|---|---|---|---|---|---|
 | 4.1 | The card shows the app icon and name | the card uses the Ramflux icon (from the `desktop-entry` hint) | | | | |
-| 4.2 | Privacy levels | at each level the card shows only what [linux.md](linux.md) lists | | | | |
-| 4.3 | Message content is never persisted | Omarchy: after a `sender_only` and a `sender_and_text` card, `grep` the sender and text in `~/.local/state/omarchy/notifications/history.json`: absent; a `nothing` card may be present | | | | |
-| 4.4 | Click-through | clicking the card focuses the window (also from another workspace) and opens the conversation | | | | |
-| 4.5 | Replacement | two messages in one conversation leave one card; two conversations leave two | | | | |
-| 4.6 | Calls are urgent | a call card stays until handled (critical urgency) | | | | |
-| 4.7 | No notification server | stop the server (or run without a session bus): the app keeps working; one warning per attempt in the log | | | | |
+| 4.2 | Privacy levels | at each level the card shows only what [linux.md](linux.md) lists; the default shows only "New message" | | | | |
+| 4.3 | Message content is never persisted | Omarchy: after a `sender_only` and a `sender_and_text` card, `grep` the sender and text in `~/.local/state/omarchy/notifications/history.json`: absent; a `generic` card may be present | | | | |
+| 4.4 | Click-through | clicking the card focuses the window (also from another workspace) and opens the conversation; for a locked account the lock page shows first and the conversation after the unlock | | | | |
+| 4.5 | Replacement and limits | ten messages in one conversation within a few seconds leave one card, replaced once after 15 s; two conversations leave two | | | | |
+| 4.6 | Taken back | with a card on screen: lock the app (the card goes), open the conversation (its card goes), lower the level (all go), quit the app (all go) | | | | |
+| 4.7 | Agent and group | at "Sender only": an agent's card reads "Name (AI)", a group card "Name in Group" | | | | |
+| 4.8 | No notification server | stop the server (or run without a session bus): the app keeps working; one warning in the log; Settings › Notifications says that no notification service is running | | | | |
+| 4.10 | Forged signals are ignored | with a card on screen, `gdbus emit --session --object-path /org/freedesktop/Notifications --signal org.freedesktop.Notifications.NotificationClosed <id> 2` from a terminal: the card stays and still goes when the app locks; the same with `ActionInvoked <id> default`: the window does not come forward | | | | |
+| 4.11 | Reactions and edits are silent | react to and edit an old message from a peer with the window unfocused: no card | | | | |
+| 4.9 | One connection | `busctl --user list` (or `dbus-monitor`) during a burst: one connection of the app, not one per card | | | | |
 
 ## 5. Desktop integration
 

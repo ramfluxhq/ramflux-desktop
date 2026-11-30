@@ -9,13 +9,18 @@
 //! |---|---|---|
 //! | Size | 12 px text on its 17 px line, 8 px inset, 4 px above and below (25 px) | 34 px high, 12 px inset, `rf-radius-sm` |
 //! | Corner | `rf-radius-chip` | `rf-radius-sm` |
-//! | Neutral / default | `rf-surface`, `rf-text` | `rf-surface`, icon `rf-secondary` |
+//! | Neutral / default | `rf-surface`, `rf-text`, 1 px `rf-line-strong` border | `rf-surface`, icon `rf-secondary` |
 //! | Success | `rf-success-bg`, `rf-success` | `rf-success-bg`, icon `rf-success` |
 //! | Warning | `rf-warning-bg`, `rf-warning` | `rf-warning-bg`, icon `rf-warning` |
 //! | Danger | `rf-danger-bg`, `rf-danger` | `rf-danger-bg`, icon `rf-danger` |
 //!
 //! A tip bar's text is 13 px `rf-text` after a 16 px icon and an 8 px gap;
 //! it wraps when it is longer than the bar.
+//!
+//! The neutral chip's fill is barely lighter than the surfaces it sits on
+//! in the dark theme (about 1.04:1), so it carries a 1 px `rf-line-strong`
+//! border (about 1.5:1 there) in both themes; its insets shrink by that
+//! pixel so the chip keeps its size.
 
 use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::component::{Icon, IconName, v_flex};
@@ -39,6 +44,10 @@ const TIP_HEIGHT_PX: f32 = 34.0;
 const TIP_ICON_PX: f32 = 16.0;
 /// A chip's inset above and below its line.
 const CHIP_INSET_PX: f32 = 4.0;
+/// A chip's inset before and after its text.
+const CHIP_SIDE_PX: f32 = 8.0;
+/// The neutral chip's border.
+const CHIP_BORDER_PX: f32 = 1.0;
 
 /// Fill and foreground of a tone.
 fn colours(tone: Tone, cx: &App) -> (Hsla, Hsla) {
@@ -55,10 +64,12 @@ fn colours(tone: Tone, cx: &App) -> (Hsla, Hsla) {
 pub fn status_chip(tone: Tone, text: impl Into<SharedString>, cx: &App) -> Div {
     let p = ramflux_desktop_navigation::palette(cx);
     let (fill, ink) = colours(tone, cx);
+    let border = if tone == Tone::Neutral { CHIP_BORDER_PX } else { 0.0 };
     div()
         .flex_none()
-        .px(space(2.))
-        .py(design_px(CHIP_INSET_PX))
+        .px(design_px(CHIP_SIDE_PX - border))
+        .py(design_px(CHIP_INSET_PX - border))
+        .when(border > 0.0, |chip| chip.border_1().border_color(p.line_strong))
         .rounded(design_px(p.radius_chip))
         .bg(fill)
         .text_color(ink)

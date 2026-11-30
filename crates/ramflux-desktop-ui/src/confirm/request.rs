@@ -35,6 +35,8 @@ pub struct ConfirmRequest {
     destructive: bool,
     /// The label of the confirming button when it is not the plain one.
     accept: Option<SharedString>,
+    /// The label of the dismissing button when it is not the plain Cancel.
+    dismiss: Option<SharedString>,
 }
 
 impl ConfirmRequest {
@@ -68,6 +70,8 @@ impl ConfirmRequest {
         // An affirmative grant is never red; taking away is, and so is
         // trusting a node's changed key or removing a member.
         let destructive = match &intent.kind {
+            // Handing a file to the system player takes nothing away.
+            IntentKind::OpenObject { .. } => false,
             IntentKind::ConfirmNode { node_id, .. } => {
                 store.node(node_id).is_some_and(|n| n.key_changed)
             }
@@ -87,6 +91,23 @@ impl ConfirmRequest {
             IntentKind::AgentApprovalDecide { approved: true, .. } => {
                 Some(tr("dock.approvals.allow"))
             }
+            IntentKind::AgentRuntime { action: AgentRuntimeAction::Stop, .. } => {
+                Some(tr("confirm.agent_runtime.stop_accept"))
+            }
+            IntentKind::AgentRuntime { action: AgentRuntimeAction::Uninstall, .. } => {
+                Some(tr("confirm.agent_runtime.uninstall_accept"))
+            }
+            IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
+            IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
+            IntentKind::RemoveTransferLocally { .. } => Some(tr("confirm.media.remove_accept")),
+            _ => None,
+        };
+        // Cancelling a send that is uploading is Delete for everyone: the
+        // way out keeps sending.
+        let dismiss = match &intent.kind {
+            IntentKind::CancelTransfer { object_id } if !stopped(store, object_id) => {
+                Some(tr("confirm.media.keep_sending"))
+            }
             _ => None,
         };
         Self {
@@ -100,6 +121,7 @@ impl ConfirmRequest {
             grants_authority,
             destructive,
             accept,
+            dismiss,
         }
     }
 
@@ -166,6 +188,12 @@ impl ConfirmRequest {
         self.accept.clone().unwrap_or_else(|| tr("confirm.accept"))
     }
 
+    /// The label of the dismissing button: "Cancel" unless the request names
+    /// its own way out.
+    pub fn dismiss_label(&self) -> SharedString {
+        self.dismiss.clone().unwrap_or_else(|| tr("common.cancel"))
+    }
+
     /// Whether confirming grants authority to someone or something.
     pub fn grants_authority(&self) -> bool {
         self.grants_authority
@@ -181,6 +209,13 @@ impl ConfirmRequest {
     pub fn proposed_by(&self) -> Option<&SharedString> {
         self.proposed_by.as_ref()
     }
+}
+
+/// Whether `object` is a send the client stopped itself.
+fn stopped(store: &Store, object: &ramflux_desktop_core::ObjectId) -> bool {
+    store
+        .object(object)
+        .is_some_and(|o| matches!(o.transfer, ramflux_desktop_core::TransferState::SendStopped))
 }
 
 /// How much of the agent's preview the strip shows (one line).
@@ -330,6 +365,30 @@ fn describe_other(
             };
             (tr(key), excerpt, Risk::High)
         }
+        // A send that is uploading is in the daemon already: cancelling it
+        // deletes it for everyone.
+        // A send the client stopped itself is not uploading any more.
+        IntentKind::CancelTransfer { object_id } if stopped(store, object_id) => {
+            (tr("confirm.media.delete_sending"), None, Risk::High)
+        }
+        IntentKind::CancelTransfer { .. } => (
+            tr("confirm.media.delete_sending"),
+            Some(tr("confirm.media.delete_sending_detail")),
+            Risk::High,
+        ),
+        // The undecided send leaves this device only; anyone who received it
+        // keeps it.
+        IntentKind::RemoveTransferLocally { .. } => (
+            tr("confirm.media.remove_local"),
+            Some(tr("confirm.media.remove_local_detail")),
+            Risk::High,
+        ),
+        // The file leaves the app, and what the other app keeps stays.
+        IntentKind::OpenObject { object_id } => {
+            let name = store.object(object_id).map(ramflux_desktop_core::Object::label);
+            let detail = name.map(|name| tr_args("confirm.media.open_detail", &[("name", &name)]));
+            (tr("confirm.media.open"), detail, Risk::High)
+        }
         IntentKind::LeaveGroup { context_id } => {
             let group = store
                 .context(context_id)
@@ -416,6 +475,13 @@ fn describe_other(
                 _ => tr("confirm.agent_runtime.no_prx"),
             };
             (tr("confirm.agent_runtime.install"), Some(path), Risk::High)
+        }
+        // Stopping and uninstalling say what happens to the owner's agents.
+        IntentKind::AgentRuntime { action: AgentRuntimeAction::Stop, .. } => {
+            (tr("confirm.agent_runtime.stop"), None, Risk::High)
+        }
+        IntentKind::AgentRuntime { action: AgentRuntimeAction::Uninstall, .. } => {
+            (tr("confirm.agent_runtime.uninstall"), None, Risk::High)
         }
         _ => (tr("confirm.generic"), None, Risk::High),
     }
@@ -519,5 +585,42 @@ mod tests {
         let quote = request.quote().map(|q| q.to_string()).unwrap_or_default();
         assert!(plain(&quote).chars().count() <= super::PREVIEW_SHOWN, "{quote}");
         assert!(quote.ends_with('\u{2069}'), "the cut keeps the closing mark");
+    }
+    /// Cancelling a send that is uploading is Delete for everyone: the title
+    /// says "for everyone" once (the detail says what happens), the way out
+    /// keeps sending and has the focus, and the confirm is red. Remove from
+    /// this device says who keeps it.
+    #[test]
+    fn the_cancel_send_confirmation_keeps_sending_by_default() {
+        let store = Store::new();
+        let object_id = ramflux_desktop_core::ObjectId::new("desk-msg-1#0");
+        let request = ConfirmRequest::describe(
+            &store,
+            &Intent::human(IntentKind::CancelTransfer { object_id: object_id.clone() }),
+        );
+        assert_eq!(request.summary().as_ref(), "Delete for everyone?");
+        assert_eq!(
+            request.detail().map(ToString::to_string).as_deref(),
+            Some("The upload stops and the message is removed for everyone in the chat.")
+        );
+        assert_eq!(request.dismiss_label().as_ref(), "Keep sending");
+        assert_eq!(request.accept_label().as_ref(), "Delete for everyone");
+        assert!(request.is_destructive() && request.focuses_cancel());
+        let spoken = request.spoken().to_string();
+        assert_eq!(spoken.matches("for everyone").count(), 2, "title and detail: {spoken}");
+        let remove = ConfirmRequest::describe(
+            &store,
+            &Intent::human(IntentKind::RemoveTransferLocally { object_id }),
+        );
+        assert_eq!(remove.summary().as_ref(), "Remove from this device?");
+        assert_eq!(
+            remove.detail().map(ToString::to_string).as_deref(),
+            Some("Anyone who already received it keeps it.")
+        );
+        assert_eq!(
+            (remove.accept_label().as_ref(), remove.dismiss_label().as_ref()),
+            ("Remove", "Cancel")
+        );
+        assert!(remove.is_destructive() && remove.focuses_cancel());
     }
 }

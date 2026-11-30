@@ -74,6 +74,13 @@ impl Translator {
         if let Some(message) = typed_capacity(error) {
             return message;
         }
+        // A restore names no account: the daemon refuses it while another
+        // account on this device is locked.
+        if crate::capabilities::BACKUP_METHODS.contains(&method)
+            && matches!(error, BusError::Daemon { code, .. } if code == "app_locked")
+        {
+            return key::OTHER_ACCOUNT_LOCKED.to_owned();
+        }
         if crate::capabilities::BACKUP_METHODS.contains(&method)
             && let BusError::Daemon { reason_code: Some(reason), .. } = error
             && let Some(message) = super::backup::refusal_message(reason)
@@ -160,6 +167,7 @@ mod tests {
             reason_code: reason.map(str::to_owned),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         let sync = |reason| translator.failure_message(methods::GROUP_KICK, &held(reason));
         assert_eq!(sync(Some("head_check_pending")), key::GROUP_SYNC_PENDING);

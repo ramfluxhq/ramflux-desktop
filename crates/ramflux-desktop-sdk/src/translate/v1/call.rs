@@ -104,6 +104,8 @@ pub fn signal_of(action: &CallAction) -> Option<Signal> {
         Action::AnsweredElsewhere(_) => Signal::AnsweredElsewhere,
         Action::Rekey(rekey) => Signal::Rekey { generation: rekey.generation },
         Action::RekeyAck(ack) => Signal::RekeyAck { generation: ack.generation },
+        // Video calls are not offered on this client.
+        Action::VideoTrack(_) => return None,
     })
 }
 

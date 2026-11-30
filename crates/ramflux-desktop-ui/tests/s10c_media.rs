@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! Media rows of message schema v1 (S10c c04): the thumbnail policy (local
-//! opt-in, then codec, byte size, width, height, then decode), and the
-//! revoked or unavailable state an object refusal gives a row.
+//! Media rows of message schema v1: the thumbnail policy (local opt-in,
+//! then codec, byte size, width, height, then the header read under fixed
+//! limits, the same as every other received thumbnail: a JPEG or WebP still
+//! of at most 320 px whose header gives the declared sides), and the revoked
+//! or unavailable state an object refusal gives a row.
 
 mod common;
 mod sdk_fake;
@@ -44,6 +46,7 @@ fn rows(events: Vec<DomainEvent>) -> Vec<MediaView> {
     let mut moments = events.into_iter().filter_map(|event| match event {
         DomainEvent::MomentAdded(moment) => Some(*moment),
         DomainEvent::MomentUpdated { kind: Some(kind), moment_id, .. } => Some(Moment {
+            journal: None,
             id: moment_id,
             context_id: ContextId::new("c-media"),
             origin: ramflux_desktop_core::ParticipantId::new("x"),
@@ -81,6 +84,25 @@ fn png(width: u32, height: u32, len: usize) -> ramflux_protocol::message::Thumbn
     thumbnail("image/png", width, height, len)
 }
 
+/// A real JPEG of `width` x `height`, padded after its end to `len` bytes
+/// (when it is shorter).
+fn jpeg(width: u32, height: u32, len: usize) -> ramflux_protocol::message::Thumbnail {
+    let picture = image::RgbImage::from_pixel(width, height, image::Rgb([90, 120, 160]));
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80)
+        .encode_image(&picture)
+        .expect("test: jpeg");
+    if bytes.len() < len {
+        bytes.resize(len, 0);
+    }
+    ramflux_protocol::message::Thumbnail {
+        mime_type: "image/jpeg".to_owned(),
+        width,
+        height,
+        encoded_image: bytes,
+    }
+}
+
 #[test]
 fn thumbnail_off_by_default_gives_a_file_row_and_decodes_nothing() {
     let (rows, decodes, kept) = with_thumbnail(false, png(64, 64, 100));
@@ -99,21 +121,21 @@ fn unknown_codec_gives_a_file_row() {
 
 #[test]
 fn thumbnail_of_16384_bytes_is_shown() {
-    let (rows, decodes, kept) = with_thumbnail(true, png(64, 64, 16_384));
+    let (rows, decodes, kept) = with_thumbnail(true, jpeg(64, 64, 16_384));
     assert_eq!(rows[0].thumbnail.as_ref().map(|t| t.bytes.len()), Some(16_384));
     assert_eq!((decodes, kept), (1, 16_384));
 }
 
 #[test]
 fn thumbnail_of_16385_bytes_is_a_file_row_with_no_decode_and_no_bytes() {
-    let (rows, decodes, kept) = with_thumbnail(true, png(64, 64, 16_385));
+    let (rows, decodes, kept) = with_thumbnail(true, jpeg(64, 64, 16_385));
     assert!(rows[0].thumbnail.is_none(), "no thumbnail bytes in MediaView");
     assert_eq!(decodes, 0, "decode counter is 0 for 16,385 B");
     assert_eq!(kept, 0, "no thumbnail bytes kept");
 }
 
 fn refused_side(width: u32, height: u32) {
-    let (rows, decodes, kept) = with_thumbnail(true, png(width, height, 100));
+    let (rows, decodes, kept) = with_thumbnail(true, thumbnail("image/jpeg", width, height, 100));
     assert!(rows[0].thumbnail.is_none(), "{width}x{height} is a file row");
     assert_eq!((decodes, kept), (0, 0), "{width}x{height} is checked before any decode");
 }
@@ -124,8 +146,8 @@ fn thumbnail_width_0_gives_a_file_row() {
 }
 
 #[test]
-fn thumbnail_width_513_gives_a_file_row() {
-    refused_side(513, 64);
+fn thumbnail_width_321_gives_a_file_row() {
+    refused_side(321, 64);
 }
 
 #[test]
@@ -134,20 +156,37 @@ fn thumbnail_height_0_gives_a_file_row() {
 }
 
 #[test]
-fn thumbnail_height_513_gives_a_file_row() {
-    refused_side(64, 513);
+fn thumbnail_height_321_gives_a_file_row() {
+    refused_side(64, 321);
 }
 
 #[test]
-fn thumbnail_of_512_by_512_is_shown() {
-    let (rows, decodes, _) = with_thumbnail(true, png(512, 512, 100));
+fn thumbnail_of_320_by_320_is_shown() {
+    let (rows, decodes, _) = with_thumbnail(true, jpeg(320, 320, 100));
     let shown = rows[0].thumbnail.as_ref().expect("thumbnail");
-    assert_eq!((shown.width, shown.height, decodes), (512, 512, 1));
+    assert_eq!((shown.width, shown.height, decodes), (320, 320, 1));
+}
+
+#[test]
+fn a_png_thumbnail_gives_a_file_row_and_is_never_read() {
+    let (rows, decodes, kept) = with_thumbnail(true, png(64, 64, 100));
+    assert!(rows[0].thumbnail.is_none());
+    assert_eq!((decodes, kept), (0, 0));
+}
+
+#[test]
+fn a_header_unlike_the_declared_size_gives_a_file_row() {
+    // A small file whose header claims more than it declares.
+    let mut claimed = jpeg(300, 300, 100);
+    (claimed.width, claimed.height) = (32, 32);
+    let (rows, decodes, kept) = with_thumbnail(true, claimed);
+    assert!(rows[0].thumbnail.is_none(), "the header decides, not the declaration");
+    assert_eq!((decodes, kept), (1, 0));
 }
 
 #[test]
 fn bytes_that_are_not_the_declared_codec_give_a_file_row() {
-    let mut wrong = png(64, 64, 100);
+    let mut wrong = thumbnail("image/jpeg", 64, 64, 100);
     wrong.encoded_image = vec![0; 100];
     let (rows, decodes, kept) = with_thumbnail(true, wrong);
     assert!(rows[0].thumbnail.is_none());
@@ -157,7 +196,7 @@ fn bytes_that_are_not_the_declared_codec_give_a_file_row() {
 #[test]
 fn v1_media_rows_thumbnail_policy_and_revoked() {
     let mut translator = translator(true);
-    let first = media_ref("o-1", "cat.png", "image/png", 2048, Some(png(64, 64, 100)));
+    let first = media_ref("o-1", "cat.png", "image/png", 2048, Some(jpeg(64, 64, 100)));
     let second = media_ref("o-2", "notes.pdf", "application/pdf", 10, None);
     let added = apply(&mut translator, &[update(1, vec![first, second])]).events;
     let shown = rows(added);
@@ -174,6 +213,7 @@ fn v1_media_rows_thumbnail_policy_and_revoked() {
         reason_code: Some(REVOKED_REASON.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     };
     let after = rows(media_failed(&mut translator, "o-1", &revoked).events);
     assert_eq!(after[0].state, MediaState::Revoked);
@@ -195,12 +235,15 @@ fn revoked() -> BusError {
         reason_code: Some(REVOKED_REASON.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     }
 }
 
 #[test]
-fn real_png_jpeg_and_webp_thumbnails_are_shown() {
-    for mime in ["image/png", "image/jpeg", "image/webp"] {
+fn real_jpeg_and_webp_thumbnails_are_shown_and_png_is_not() {
+    let (rows, decodes, _) = with_thumbnail(true, real_thumbnail("image/png"));
+    assert!(rows[0].thumbnail.is_none() && decodes == 0, "PNG is never drawn");
+    for mime in ["image/jpeg", "image/webp"] {
         let (rows, decodes, kept) = with_thumbnail(true, real_thumbnail(mime));
         let shown = rows[0].thumbnail.as_ref().unwrap_or_else(|| panic!("{mime} thumbnail"));
         assert_eq!((shown.width, shown.height, decodes), (1, 1, 1), "{mime}");
@@ -216,7 +259,7 @@ fn thumbnails_are_off_by_default() {
         Translator::new(Scope::Account(AccountId::new("acct-main")), "/tmp/s10c-media.sock");
     let events = apply(
         &mut translator,
-        &[update(1, vec![media_ref("o-1", "cat.png", "image/png", 2048, Some(png(64, 64, 100)))])],
+        &[update(1, vec![media_ref("o-1", "cat.png", "image/png", 2048, Some(jpeg(64, 64, 100)))])],
     )
     .events;
     assert!(rows(events)[0].thumbnail.is_none());
@@ -227,7 +270,7 @@ fn thumbnails_are_off_by_default() {
 fn a_replayed_message_does_not_resurrect_a_revoked_object() {
     let mut translator = translator(true);
     let message =
-        update(1, vec![media_ref("o-1", "cat.png", "image/png", 2048, Some(png(64, 64, 100)))]);
+        update(1, vec![media_ref("o-1", "cat.png", "image/png", 2048, Some(jpeg(64, 64, 100)))]);
     apply(&mut translator, std::slice::from_ref(&message));
     media_failed(&mut translator, "o-1", &revoked());
     // The replay builds the same revoked row, so nothing is emitted: the
@@ -243,7 +286,7 @@ fn a_new_reference_to_a_revoked_object_is_revoked() {
     media_failed(&mut translator, "o-1", &revoked());
     let events = apply(
         &mut translator,
-        &[update(2, vec![media_ref("o-1", "cat.png", "image/png", 2048, Some(png(64, 64, 100)))])],
+        &[update(2, vec![media_ref("o-1", "cat.png", "image/png", 2048, Some(jpeg(64, 64, 100)))])],
     )
     .events;
     let shown = rows(events);
@@ -321,9 +364,9 @@ fn open_with_media(
     show_context(cx, handle, &shell, DM);
     let mut message = text_message("see attached", Vec::new());
     message.media = vec![
-        media_ref("o-1", "cat.png", "image/png", 2048, Some(png(64, 64, 100))),
+        media_ref("o-1", "cat.png", "image/png", 2048, Some(jpeg(64, 64, 100))),
         media_ref("o-2", "notes.pdf", "application/pdf", 10, None),
-        media_ref("o-3", "photo.jpg", "image/jpeg", 5, Some(real_thumbnail("image/png"))),
+        media_ref("o-3", "photo.jpg", "image/jpeg", 5, Some(real_thumbnail("image/webp"))),
     ];
     let update = message_update(identity(DM, &[5; 4], "dev-ana", 500, 5), message);
     assert!(sdk_fake::push_generated(&path, update), "bridge running");
@@ -343,7 +386,7 @@ fn media_rows_render_file_thumbnail_and_revoked_state(cx: &mut gpui_kit::TestApp
     assert!(!exists_in(cx, handle, row, "message-media-thumbnail-1"));
     assert!(
         exists_in(cx, handle, row, "message-media-thumbnail-2"),
-        "a JPEG attachment with a PNG preview shows the preview"
+        "a JPEG attachment with a WebP preview shows the preview"
     );
 
     let revoked = BusError::Daemon {
@@ -353,6 +396,7 @@ fn media_rows_render_file_thumbnail_and_revoked_state(cx: &mut gpui_kit::TestApp
         reason_code: Some(REVOKED_REASON.to_owned()),
         details: None,
         cause: None,
+        code_attempts: None,
     };
     assert!(sdk_fake::push_media_failure(&path, "o-1", revoked));
     wait(cx, "the revoked row", |cx| {

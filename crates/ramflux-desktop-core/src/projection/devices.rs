@@ -99,6 +99,8 @@ mod tests {
             id: DeviceId::new("web-1"),
             account_id: AccountId::new("a"),
             label: "Trusted desktop".into(),
+            platform: None,
+            linked_at: None,
             this_device: false,
             revoked: true,
             last_seen: None,

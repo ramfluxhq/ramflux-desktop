@@ -22,9 +22,13 @@ use ramflux_desktop_sdk::{Deadlines, SdkConfig, SdkHub, SdkSource};
 #[allow(unused_imports)]
 pub use fake_bus::{FakeBus, Reply, frames, socket_path};
 
-/// Fast timings for tests.
+/// Fast timings for tests, with the desktop state (settings, media) in a
+/// folder of the test's own (beside its socket), never the user's.
 pub fn config(path: &std::path::Path) -> SdkConfig {
+    let state = path.with_extension("state");
+    let _ = std::fs::create_dir_all(&state);
     SdkConfig {
+        settings_path: Some(state.join("settings.json")),
         connect_timeout: Duration::from_secs(2),
         deadlines: Deadlines::uniform(Duration::from_secs(3)),
         reconnect_backoff: Duration::from_millis(150),

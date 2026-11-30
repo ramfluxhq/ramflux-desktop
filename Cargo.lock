@@ -789,7 +789,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex 2.0.1",
- "syn 2.0.119",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -1880,9 +1880,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2070,7 +2070,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2369,7 +2369,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2850,6 +2850,12 @@ name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+
+[[package]]
+name = "futures-timer"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
 
 [[package]]
 name = "futures-util"
@@ -5673,6 +5679,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mac-usernotifications"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08adbb1b9e11709f9ce628dd7471208e5dd3ad35a245dbc81e59a36dce3f3780"
+dependencies = [
+ "block2 0.6.2",
+ "futures-channel",
+ "futures-lite",
+ "futures-timer",
+ "log",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6080,7 +6104,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6444,6 +6468,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-location"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6594,6 +6628,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-location",
  "objc2-foundation 0.3.2",
 ]
 
@@ -7634,7 +7669,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7661,7 +7696,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "ramflux-card"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -7679,7 +7714,7 @@ dependencies = [
 [[package]]
 name = "ramflux-core"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -7689,7 +7724,7 @@ dependencies = [
 [[package]]
 name = "ramflux-crypto"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "aes-gcm 0.10.3",
  "aes-gcm 0.11.1",
@@ -7792,6 +7827,7 @@ name = "ramflux-desktop-sdk"
 version = "0.2.6"
 dependencies = [
  "chrono",
+ "image",
  "parking_lot",
  "ramflux-crypto",
  "ramflux-desktop-core",
@@ -7828,11 +7864,15 @@ dependencies = [
 name = "ramflux-desktop-ui"
 version = "0.2.6"
 dependencies = [
+ "async-channel",
  "base64 0.22.1",
  "blake3",
  "chrono",
+ "futures-lite",
  "gpui-kit",
- "notify-rust",
+ "image",
+ "mac-usernotifications",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "qrcodegen",
  "ramflux-card",
@@ -7847,12 +7887,13 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "unicode-segmentation 1.13.3",
+ "zbus 5.19.0",
 ]
 
 [[package]]
 name = "ramflux-media"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "aes-gcm 0.10.3",
  "getrandom 0.3.4",
@@ -7868,7 +7909,7 @@ dependencies = [
 [[package]]
 name = "ramflux-mls"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -7889,7 +7930,7 @@ dependencies = [
 [[package]]
 name = "ramflux-protocol"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -7924,7 +7965,7 @@ dependencies = [
 [[package]]
 name = "ramflux-prx-client"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "ramflux-protocol",
  "reqwest",
@@ -7937,7 +7978,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sdk"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -7953,6 +7994,7 @@ dependencies = [
  "getrandom 0.3.4",
  "keyring",
  "mime",
+ "parking_lot",
  "poly1305 0.8.0",
  "prost",
  "prost-reflect",
@@ -7988,7 +8030,7 @@ dependencies = [
 [[package]]
 name = "ramflux-storage"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "blake3",
  "caseless",
@@ -8015,7 +8057,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sync"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "ramflux-core",
@@ -8030,7 +8072,7 @@ dependencies = [
 [[package]]
 name = "ramflux-transport"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=089f116572ace02f23b904eb868172d562d91a89#089f116572ace02f23b904eb868172d562d91a89"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=761017e7ed7e8f4eb6a54cf30cf1bd73e6885436#761017e7ed7e8f4eb6a54cf30cf1bd73e6885436"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -8752,7 +8794,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8818,7 +8860,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9759,10 +9801,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11893,7 +11935,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

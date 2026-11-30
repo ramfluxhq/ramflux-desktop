@@ -19,8 +19,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Role, SharedString, Window, div};
 use ramflux_desktop_core::projection::agents::UNAVAILABLE;
 use ramflux_desktop_core::{
-    AgentAccess, AgentAccessMode, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle,
-    AgentPersona, AgentRecord, AgentRosterState, AgentUnavailable, IntentKind,
+    AgentAccess, AgentAccessMode, AgentHostState, AgentJob, AgentJobAction, AgentJobKind,
+    AgentLifecycle, AgentPersona, AgentRecord, AgentRosterState, AgentUnavailable, IntentKind,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -29,7 +29,7 @@ use ramflux_desktop_sdk::translate::agents::refusal_key;
 use super::wizard::{self, GLYPHS, TONES};
 use super::{AgentsPanel, Form, muted};
 use crate::i18n::{tr, tr_args};
-use crate::style::{DesignButton as _, RETIRED_OPACITY};
+use crate::style::{ButtonKind, DesignButton as _, RETIRED_OPACITY};
 
 /// A muted note a reader hears and the tests read.
 fn note(id: &'static str, key: &str, cx: &App) -> AnyElement {
@@ -115,6 +115,24 @@ impl AgentsPanel {
             return self.render_wizard(cx);
         }
         let reason = self.create_reason(cx);
+        // Creating an agent needs a running runtime: until it runs, the next
+        // step is on the runtime panel (install, restart, or the start under
+        // way), so this is not the strongest button. The reason is not
+        // repeated while the runtime is already starting: the status line
+        // says so.
+        let host_state = self.host_view(cx).0;
+        let runtime_first = matches!(
+            host_state,
+            Some(
+                AgentHostState::Absent
+                    | AgentHostState::Installing
+                    | AgentHostState::Starting
+                    | AgentHostState::Stopped
+                    | AgentHostState::Unreachable
+            )
+        );
+        let runtime_reason = runtime_first && host_state != Some(AgentHostState::Starting);
+        let kind = if runtime_first { ButtonKind::Secondary } else { ButtonKind::Primary };
         v_flex()
             .gap(space(2.))
             .child(note("agent-intro", "agent.settings.intro", cx))
@@ -126,11 +144,15 @@ impl AgentsPanel {
                     .test_support()
                     .child(muted(reason, cx))
             }))
+            .children(
+                runtime_reason
+                    .then(|| note("agent-create-runtime-first", "agents.create.runtime_first", cx)),
+            )
             .child(
                 h_flex().child(crate::gate::gated(
                     Button::new("agent-create")
                         .small()
-                        .design_primary(cx)
+                        .design(kind, cx)
                         .design_label(tr("agent.settings.create"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.begin_wizard(window, cx);
@@ -146,16 +168,22 @@ impl AgentsPanel {
     pub(super) fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state(cx);
         let agents = records(self.state(cx));
-        let roster = match state.agent_roster() {
+        let roster_state = state.agent_roster();
+        // "No agent yet" is said only once the roster has loaded empty.
+        let loaded_empty = agents.is_empty() && roster_state == AgentRosterState::Ready;
+        let roster = match roster_state {
             // A loading line never sits above a loaded list.
             AgentRosterState::Loading => agents.is_empty().then(|| tr("agents.roster.loading")),
             AgentRosterState::Offline => Some(tr("agents.roster.offline")),
             AgentRosterState::Failed(refusal) => Some(tr(refusal_key(&refusal))),
             AgentRosterState::Ready => None,
         };
+        // A failure the runtime panel already shows is not shown twice.
+        let shown_above = self.host_view(cx).1.map(|refusal| refusal_key(&refusal));
         let failure = self
             .last_failure(cx)
             .filter(|message| message.starts_with("backend.agent."))
+            .filter(|message| shown_above != Some(message.as_str()))
             .map(|message| tr(&message));
         v_flex()
             .id("agent-list")
@@ -172,9 +200,7 @@ impl AgentsPanel {
                     .test_support()
                     .child(Alert::error("agent-last-failure-alert", text).small())
             }))
-            .when(agents.is_empty(), |col| {
-                col.child(note("agent-empty", "agent.settings.empty", cx))
-            })
+            .when(loaded_empty, |col| col.child(note("agent-empty", "agent.settings.empty", cx)))
             .children(agents.iter().map(|agent| self.agent_row(agent, cx)))
             .into_any_element()
     }
@@ -192,27 +218,50 @@ impl AgentsPanel {
                 .into_any_element()
         };
         let label = tr_args("agents.row.label", &[("name", &agent.persona.name)]);
-        let row = h_flex()
-            .id(ElementId::from(format!("agent-row-{anchor}")))
-            .opacity(if active { 1.0 } else { RETIRED_OPACITY })
-            .role(Role::ListItem)
-            .aria_label(label)
-            .test_support()
+        // An agent is shown like a person, plus the AI marker: its avatar
+        // (the initial of its name until the bus carries a picture) and the
+        // marker the conversation list puts after an agent's name.
+        let avatar = crate::avatar::avatar(
+            ramflux_desktop_navigation::row::initial(&agent.persona.name),
+            ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent,
+            ramflux_desktop_navigation::palette(cx),
+        );
+        // The identity line (avatar, name with its marker, state) keeps the
+        // width it needs; the actions wrap on the line under it.
+        let identity = h_flex()
             .gap(space(3.))
-            .px(space(3.))
-            .py(space(2.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
+            .items_center()
+            .child(
+                div()
+                    .id(ElementId::from(format!("agent-avatar-{anchor}")))
+                    .test_support()
+                    .child(avatar),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .text_size(text_secondary())
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(agent.persona.name.clone()),
+                        h_flex()
+                            .gap(space(2.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text_secondary())
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(agent.persona.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::from(format!("agent-ai-marker-{anchor}")))
+                                    .test_support()
+                                    .child(ramflux_desktop_navigation::row::marker_chip(
+                                        tr("stack.ai_marker"),
+                                        cx,
+                                    )),
+                            ),
                     )
                     .child(
                         div()
@@ -228,7 +277,20 @@ impl AgentsPanel {
                             .child(access_text(&agent.access)),
                     ),
             )
-            .child(state)
+            .child(state);
+        let row = v_flex()
+            .id(ElementId::from(format!("agent-row-{anchor}")))
+            .opacity(if active { 1.0 } else { RETIRED_OPACITY })
+            .role(Role::ListItem)
+            .aria_label(label)
+            .test_support()
+            .gap(space(2.))
+            .px(space(3.))
+            .py(space(2.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .child(identity)
             .children(active.then(|| self.row_actions(agent, cx)));
         let open = self.form.as_ref().is_some_and(|form| form.agent() == anchor);
         v_flex()
@@ -255,6 +317,7 @@ impl AgentsPanel {
         ];
         h_flex()
             .gap(space(1.))
+            .flex_wrap()
             .child(
                 Button::new(ElementId::from(format!("agent-{}-{}", edit.0, edit.2)))
                     .small()
@@ -311,9 +374,10 @@ impl AgentsPanel {
                     })),
             )
             .child(
+                // Removal is quiet red, like Uninstall on the runtime panel.
                 Button::new(ElementId::from(format!("agent-{}-{}", remove.0, remove.2)))
                     .small()
-                    .design_secondary(cx)
+                    .design(ButtonKind::DangerQuiet, cx)
                     .design_label(tr(remove.1))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(agent) = this.state(cx).agent(&remove.2).cloned() {
@@ -636,9 +700,16 @@ impl AgentsPanel {
         v_flex()
             .id("agent-unavailable")
             .gap(space(2.))
-            .children(UNAVAILABLE.into_iter().enumerate().map(|(ix, reason)| {
-                unavailable_line(format!("agent-unavailable-{ix}"), reason, cx)
-            }))
+            // Signed runtime updates are said once, under the runtime buttons.
+            .children(
+                UNAVAILABLE
+                    .into_iter()
+                    .filter(|reason| *reason != AgentUnavailable::RuntimeUpdate)
+                    .enumerate()
+                    .map(|(ix, reason)| {
+                        unavailable_line(format!("agent-unavailable-{ix}"), reason, cx)
+                    }),
+            )
             .into_any_element()
     }
 }

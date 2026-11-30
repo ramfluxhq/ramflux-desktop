@@ -103,7 +103,7 @@ async fn a_daemon_lock_is_read_when_it_is_due_without_a_focus_change() {
     let (mut task, mut inbox, delivered) = task(&path, Scope::Daemon);
     assert!(task.account().is_none(), "the daemon session has no account of its own");
     task.effect(lifecycle("background"));
-    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due().is_some()).await;
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
     assert_eq!(app_lock_states(&delivered).last(), Some(&AppLockState::Unlocked));
     let reads = lock_reads(&fake);
 
@@ -119,7 +119,65 @@ async fn a_daemon_lock_is_read_when_it_is_due_without_a_focus_change() {
     })
     .await;
     assert_eq!(app_lock_states(&delivered).last(), Some(&AppLockState::Locked));
-    assert!(task.app_lock_watch.next_due().is_none(), "a closed lock is not read again");
+    assert!(
+        task.app_lock_watch.next_due(Instant::now()).is_none(),
+        "a closed lock is not read again"
+    );
+}
+
+fn lock_reports(
+    delivered: &std_mpsc::Receiver<Delivery>,
+) -> Vec<(AccountId, ramflux_desktop_core::LockReport)> {
+    delivered
+        .try_iter()
+        .filter_map(|d| match d.event {
+            DomainEvent::AppLockReported { account_id, report } => Some((account_id, report)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every daemon answer that reports the lock (the lifecycle report's answer
+/// and the bridge's own planned read) is delivered with what it said and
+/// when it came, on the clock that keeps running during sleep.
+#[tokio::test(start_paused = true)]
+async fn every_lock_answer_carries_its_report() {
+    let path = socket_path("app-lock-report");
+    let armed = json!({
+        "enabled": true, "timeout_ms": 300_000, "state": "armed",
+        "reason": "authenticated", "remaining_ms": 300_000
+    });
+    let answer = armed.clone();
+    let fake = FakeBus::start(&path, move |method, _, _| match method {
+        "account.app_lock.lifecycle" | "account.app_lock.state" => Reply::Ok(answer.clone()),
+        _ => Reply::Ok(json!({})),
+    });
+    let (mut task, mut inbox, delivered) = task(&path, Scope::Daemon);
+    let check = |reports: &[(AccountId, ramflux_desktop_core::LockReport)], site: &str| {
+        let Some((account, report)) = reports.last() else {
+            panic!("{site}: the answer carries a report");
+        };
+        assert_eq!(account, &AccountId::new("acct-main"), "{site}");
+        assert!(report.unlocked && report.enabled && report.armed, "{site}");
+        assert_eq!(report.remaining_ms, 300_000, "{site}");
+        if cfg!(any(target_vendor = "apple", target_os = "linux")) {
+            assert!(report.at.is_some(), "{site}: stamped on the sleep-counting clock");
+        }
+    };
+
+    // The answer to the background report.
+    task.effect(lifecycle("background"));
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
+    check(&lock_reports(&delivered), "lifecycle answer");
+
+    // The read the bridge planned for itself (at the latest a refresh away).
+    let reads = lock_reads(&fake);
+    tokio::time::advance(crate::bridge::app_lock::REFRESH).await;
+    pump(&mut task, &mut inbox, |t| {
+        lock_reads(&fake) > reads && t.read_recovery.running.is_empty()
+    })
+    .await;
+    check(&lock_reports(&delivered), "planned read");
 }
 
 /// An open account with no deadline reports `unlocked` with 0 remaining: the
@@ -142,7 +200,7 @@ async fn an_unlocked_account_without_a_deadline_is_never_polled() {
     })
     .await;
     assert_eq!(seen.borrow().last(), Some(&AppLockState::Unlocked));
-    assert!(task.app_lock_watch.next_due().is_none());
+    assert!(task.app_lock_watch.next_due(Instant::now()).is_none());
     tokio::time::advance(Duration::from_secs(10)).await;
     task.tick();
     tokio::task::yield_now().await;
@@ -166,8 +224,11 @@ async fn every_account_keeps_its_own_read() {
         method: methods::APP_LOCK_LIFECYCLE.to_owned(),
         body: json!({"account_id": "acct-other", "state": "foreground"}),
     });
-    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due().is_some()).await;
-    assert_eq!(task.app_lock_watch.take_due(Instant::now() + Duration::from_secs(2)).len(), 2);
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
+    assert_eq!(
+        task.app_lock_watch.take_due(Instant::now() + Duration::from_secs(2), None).len(),
+        2
+    );
 }
 
 /// A refusal in an account session sends the daemon session to list and read
@@ -382,4 +443,161 @@ async fn an_account_not_open_answer_refreshes_the_daemon() {
     pump(&mut task, &mut inbox, |t| t.read_recovery.running.is_empty() && t.link == Link::Locked)
         .await;
     assert!(matches!(notices.try_recv(), Ok(crate::bridge::DaemonNotice::Refresh)));
+}
+
+/// Runs the bridge until it delivered an event `done` accepts; returns every
+/// event delivered by then.
+async fn events_until(
+    task: &mut Task,
+    inbox: &mut Inbox,
+    delivered: &std_mpsc::Receiver<Delivery>,
+    done: impl Fn(&DomainEvent) -> bool,
+) -> Vec<DomainEvent> {
+    let events = std::cell::RefCell::new(Vec::new());
+    pump(task, inbox, |_| {
+        events.borrow_mut().extend(delivered.try_iter().map(|d| d.event));
+        events.borrow().iter().any(&done)
+    })
+    .await;
+    events.into_inner()
+}
+
+/// A wrong account code shows the attempts left its refusal carried (core
+/// puts the counters in the error frame's body), at once: the count read
+/// before the attempt is never shown after it, and nothing waits for a lock
+/// read.
+#[tokio::test]
+async fn a_wrong_code_shows_the_attempts_left_its_refusal_carried() {
+    let path = socket_path("app-lock-wrong-count");
+    let fake = FakeBus::start(&path, |method, _, _| match method {
+        "account.app_lock.state" => Reply::Ok(json!({
+            "enabled": true, "state": "locked", "reason": "timeout", "generation": 3,
+            "code_attempts_before_exhausted": 9,
+        })),
+        "account.unlock" => Reply::ErrorWithBody(
+            json!({"code": "wrong_passphrase", "message": "the account code is wrong",
+                   "reason_code": "wrong_passphrase", "retry_after_ms": null}),
+            json!({"reason_code": "wrong_passphrase", "code_attempts_before_wait": 3,
+                   "code_attempts_before_exhausted": 8}),
+        ),
+        _ => Reply::Ok(json!({})),
+    });
+    let (mut task, mut inbox, delivered) = task(&path, Scope::Daemon);
+    let account = AccountId::new("acct-main");
+    task.spawn_fetches(vec![Fetch::AppLock(account.clone())]);
+    let read = events_until(&mut task, &mut inbox, &delivered, |e| {
+        matches!(e, DomainEvent::AppLockChanged { .. })
+    })
+    .await;
+    assert!(read.iter().any(|e| matches!(
+        e,
+        DomainEvent::AppLockChanged { lock, .. } if lock.code_attempts_left == Some(9)
+    )));
+    let reads = lock_reads(&fake);
+    task.effect(Effect::SecretCall {
+        method: methods::ACCOUNT_UNLOCK.to_owned(),
+        body: json!({"account_id": "acct-main"}),
+        secrets: vec![ramflux_desktop_core::SecretInput::new("wrong code")],
+    });
+    let events = events_until(&mut task, &mut inbox, &delivered, |e| {
+        matches!(e, DomainEvent::AppLockChanged { .. })
+    })
+    .await;
+    let refused = events.iter().position(|e| {
+        matches!(
+            e,
+            DomainEvent::AppLockCodeRefused {
+                refusal: ramflux_desktop_core::AppLockCodeRefusal::Wrong,
+                ..
+            }
+        )
+    });
+    let counted = events.iter().position(|e| {
+        matches!(
+            e,
+            DomainEvent::AppLockChanged { account_id, lock }
+                if *account_id == account && lock.code_attempts_left == Some(8)
+                    && lock.state == AppLockState::Locked
+        )
+    });
+    assert!(refused.is_some() && counted > refused, "the count follows the refusal: {events:?}");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            DomainEvent::AppLockChanged { lock, .. } if lock.code_attempts_left == Some(9)
+        )),
+        "the count read before the attempt is not shown again"
+    );
+    assert_eq!(lock_reads(&fake), reads, "shown before any lock read answered");
+}
+
+fn refused(code: &str) -> Result<serde_json::Value, BusError> {
+    Err(BusError::Daemon {
+        retry_after_ms: None,
+        code: code.to_owned(),
+        message: "account app lock is closed".to_owned(),
+        reason_code: Some(code.to_owned()),
+        details: None,
+        cause: None,
+        code_attempts: None,
+    })
+}
+
+/// A restore names no account; the daemon refuses it while another account
+/// on this device is locked. In an open account's window that is a failure
+/// shown under the restore form, and the open account is not marked locked.
+#[tokio::test]
+async fn a_restore_refused_for_another_locked_account_fails_and_leaves_this_one_open() {
+    let path = socket_path("app-lock-restore");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    let (tx, _notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    for method in [methods::RESTORE_VERIFY, methods::RESTORE_INSTALL] {
+        task.on_effect_done(
+            method,
+            &json!({"path": "/b/good", "job_id": "job-1"}),
+            None,
+            refused("app_locked"),
+            Vec::new(),
+        );
+        let events: Vec<_> = delivered.try_iter().map(|d| d.event).collect();
+        assert!(
+            !events.iter().any(|e| matches!(e, DomainEvent::AppLockChanged { .. })),
+            "{method}: the open account is not marked locked: {events:?}"
+        );
+        let failure = events.iter().find_map(|e| match e {
+            DomainEvent::EffectFailed(failure) => Some(failure),
+            _ => None,
+        });
+        let failure = failure.unwrap_or_else(|| panic!("{method}: a failure is raised"));
+        assert_eq!(failure.method, method);
+        assert_eq!(failure.message, "backend.backup.other_account_locked");
+    }
+}
+
+/// A refusal of a request that named its account still locks that account,
+/// in an account's window as in the daemon session.
+#[tokio::test]
+async fn an_app_locked_refusal_of_a_named_request_still_locks_its_account() {
+    let path = socket_path("app-lock-named");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let account = AccountId::new("acct-main");
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(account.clone()));
+    let (tx, _notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    task.on_effect_done(
+        methods::MESSAGE_EDIT,
+        &json!({}),
+        Some(&account),
+        refused("app_locked"),
+        Vec::new(),
+    );
+    let events: Vec<_> = delivered.try_iter().map(|d| d.event).collect();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DomainEvent::AppLockChanged { account_id, lock }
+            if *account_id == account && lock.state == AppLockState::Locked
+    )));
+    assert!(!events.iter().any(|e| matches!(e, DomainEvent::EffectFailed(_))), "{events:?}");
 }
