@@ -414,6 +414,7 @@ mod media {
                     origin: ParticipantId::new(origin),
                     at: Timestamp(0),
                     order: None,
+                    journal: None,
                     lifecycle: Lifecycle::Done,
                     kind: MomentKind::Message(MessagePayload {
                         text: caption.into(),
@@ -818,6 +819,7 @@ mod clean {
                     origin: ParticipantId::new(origin),
                     at: Timestamp(0),
                     order: None,
+                    journal: None,
                     lifecycle: Lifecycle::Done,
                     kind: MomentKind::Message(MessagePayload {
                         text: caption.into(),
