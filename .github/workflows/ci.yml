@@ -1,11 +1,11 @@
 name: CI
 
-# Runs on the promotion to main and on main only (or by hand); next is gated by real verification.
+# Runs on pushes and pull requests to main and next (or by hand).
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
-    branches: [main]
+    branches: [main, next]
   workflow_dispatch:
 
 # One group per ref: a newer push to a feature branch cancels the older run.
