@@ -64,6 +64,11 @@ pub(super) struct Entry {
     /// The user confirmed Delete for everyone.
     #[serde(default)]
     pub(super) deleting: bool,
+    /// The daemon held the message send back for an identity change the
+    /// person has not accepted: nothing sends it again by itself; only the
+    /// person's own Retry clears this.
+    #[serde(default)]
+    pub(super) blocked: bool,
     as_media: bool,
     items: Vec<Item>,
 }
@@ -107,6 +112,7 @@ impl Entry {
             created_at,
             user_paused: false,
             deleting: false,
+            blocked: false,
             as_media: job.as_media,
             items: job
                 .items

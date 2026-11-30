@@ -91,6 +91,7 @@ use super::scope::{Internal, Link, Task};
 use crate::bus::client::BusClient;
 use crate::bus::{BusError, BusRequest};
 use crate::importer::{self, Prepared};
+use crate::plan::fetch::Fetch;
 use crate::plan::media::{CHUNK, ImportJob, Job, MediaRef, SendJob};
 use crate::translate::objects::{media_code, media_reason};
 use crate::translate::reason::key;
@@ -226,6 +227,10 @@ struct SendRun {
     stopped: bool,
     /// A stop whose decision is not known yet (decided at the next open).
     stopping: Option<StopKind>,
+    /// Held back by the daemon for an identity change the person has not
+    /// accepted: no automatic path sends it again (see `spawn_send`); only
+    /// the person's own Retry (`Job::Send`) clears it.
+    blocked: bool,
 }
 
 /// Why the engine stopped a send it had issued.
@@ -255,6 +260,7 @@ impl SendRun {
             delete: None,
             stopped: false,
             stopping: None,
+            blocked: false,
         }
     }
 
@@ -472,6 +478,8 @@ impl Task {
                     *run.body.lock() = None;
                 }
                 run.job = job;
+                // The person's own Retry: the only act that lifts a block.
+                run.blocked = false;
                 run.user_paused.store(false, Ordering::SeqCst);
                 run.retried = false;
                 run.authority = Authority::Untried;
@@ -536,6 +544,13 @@ impl Task {
     /// Runs the send task of `run`. With the account closed it waits for
     /// the next open.
     fn spawn_send(&mut self, account: &str, run: &mut SendRun) {
+        // The one gate of every path that issues the message send: a send
+        // held back for an identity change goes again only after the
+        // person's own Retry (which clears the block before it gets here).
+        if run.blocked {
+            run.waiting = false;
+            return;
+        }
         let Some(folder) = self.media_folder(account) else {
             let reason = crate::translate::reason::keyed(
                 key::FILE,
@@ -596,6 +611,7 @@ impl Task {
         let prepared = run.prepared.lock().clone();
         let paused = run.user_paused.load(Ordering::SeqCst);
         let deleting = run.delete.is_some();
+        let blocked = run.blocked;
         let written = outbox::upsert(
             &dir,
             || Entry::of(&run.job, &prepares),
@@ -603,6 +619,7 @@ impl Task {
                 entry.update(&run.job, &prepares);
                 entry.user_paused = paused;
                 entry.deleting |= deleting;
+                entry.blocked = blocked;
                 if let Some(prepared) = prepared.as_deref() {
                     entry.set_prepared(&dir, prepared);
                 }
@@ -1580,6 +1597,12 @@ impl Task {
             Err(error) => {
                 let code = media_code(&error);
                 tracing_code(&error);
+                let context = json!({ "context_id": job.context.as_str() });
+                if let Some((blocked, follow)) =
+                    self.translator.identity_send_blocked(&context, Some(message), &error)
+                {
+                    return self.send_blocked(account, run, &error, blocked, follow);
+                }
                 if run.user_paused.load(Ordering::SeqCst) {
                     // Paused: it stays paused until the user resumes it.
                     run.waiting = true;
@@ -1621,6 +1644,35 @@ impl Task {
                 events
             }
         }
+    }
+
+    /// A send the daemon held back for an identity change the person has not
+    /// accepted. The block is written into the send's outbox entry before
+    /// anything shows it; the send stays held with no automatic path left
+    /// to it (`spawn_send` refuses it), and each file row offers the
+    /// person's own Retry.
+    fn send_blocked(
+        &mut self,
+        account: &str,
+        mut run: SendRun,
+        error: &BusError,
+        blocked: Vec<DomainEvent>,
+        follow: Vec<Fetch>,
+    ) -> Vec<DomainEvent> {
+        run.blocked = true;
+        run.waiting = false;
+        run.authority = Authority::Untried;
+        if self.persist_send(account, &run).is_err() {
+            // Not on disk: the block still holds in memory, and a restart
+            // never sends an entry again (the caption is not kept).
+            crate::local::app_log::warn("attachment send block not written");
+        }
+        let job = run.job.clone();
+        self.media_jobs.sends.insert(job.message.clone(), run);
+        let mut events = self.translator.media_send_failed(&job, &media_reason(error), now());
+        events.extend(blocked);
+        self.spawn_fetches(follow);
+        events
     }
 
     /// A send refused for a missing attachment authority: it waits for the
