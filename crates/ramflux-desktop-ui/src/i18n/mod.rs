@@ -73,15 +73,25 @@ pub fn system_locale() -> &'static str {
 /// The text of `key` in catalogue `tag`: for a count, the plural form when
 /// `tag` has every category of its language (else the plain key).
 fn in_catalogue(tag: &str, key: &str, count: Option<u64>) -> Option<&'static str> {
-    let form =
-        |category: plural::Category| catalog::get(tag, &format!("{key}.{}", category.name()));
+    serve(tag, key, count, catalog::get)
+}
+
+/// [`in_catalogue`] over any lookup `get(tag, key)`, so the plural rule can
+/// be checked against a deliberately incomplete catalogue.
+fn serve(
+    tag: &str,
+    key: &str,
+    count: Option<u64>,
+    get: impl Fn(&str, &str) -> Option<&'static str>,
+) -> Option<&'static str> {
+    let form = |category: plural::Category| get(tag, &format!("{key}.{}", category.name()));
     let plural = count.and_then(|n| {
         let complete = plural::categories(tag).iter().all(|c| form(*c).is_some());
         complete.then(|| form(plural::category(tag, n))).flatten()
     });
     match count {
-        Some(_) => plural.or_else(|| catalog::get(tag, key)),
-        None => catalog::get(tag, key).or_else(|| form(plural::Category::Other)),
+        Some(_) => plural.or_else(|| get(tag, key)),
+        None => get(tag, key).or_else(|| form(plural::Category::Other)),
     }
 }
 
@@ -397,9 +407,37 @@ mod tests {
         assert!(chinese.is_some() && chinese == in_catalogue("zh-CN", key, Some(7)));
         // Not translated yet: the next locale of the chain serves it.
         assert_eq!(in_catalogue("ru", key, Some(3)), None);
-        assert_eq!(in_catalogue("ar", key, Some(2)), None);
-        assert_eq!(in_catalogue("ar", "common.cancel", None), None);
+        assert_eq!(in_catalogue("ru", "common.cancel", None), None);
         assert_eq!(in_catalogue("en", "no.such.key", None), None);
+        // A complete Arabic catalogue serves each of its six categories.
+        assert_eq!(in_catalogue("ar", key, Some(2)), Some("عضوان"));
+    }
+
+    #[test]
+    fn an_incomplete_plural_set_is_not_served() {
+        let get = |missing: Option<&'static str>| {
+            move |_: &str, k: &str| -> Option<&'static str> {
+                let name = k.strip_prefix("p.")?;
+                (Some(name) != missing).then_some(match name {
+                    "zero" => "zero",
+                    "one" => "one",
+                    "two" => "two",
+                    "few" => "few",
+                    "many" => "many",
+                    "other" => "other",
+                    _ => return None,
+                })
+            }
+        };
+        // Arabic needs all six categories: the full set serves the count's form.
+        assert_eq!(serve("ar", "p", Some(2), get(None)), Some("two"));
+        assert_eq!(serve("ar", "p", Some(3), get(None)), Some("few"));
+        // With `two` missing, no plural form is served for any count, even
+        // one that falls into a present category; the plain key is absent too.
+        assert_eq!(serve("ar", "p", Some(2), get(Some("two"))), None);
+        assert_eq!(serve("ar", "p", Some(3), get(Some("two"))), None);
+        // Without a count the `other` form still serves.
+        assert_eq!(serve("ar", "p", None, get(Some("two"))), Some("other"));
     }
 
     #[test]

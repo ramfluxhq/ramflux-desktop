@@ -46,7 +46,11 @@ fn the_current_locale_drives_text_direction_and_formats() {
     // Arabic: right to left, arguments isolated, identifiers left to right.
     set_locale("ar");
     assert!(direction::is_rtl(), "Arabic lays out right to left");
-    assert_eq!(tr_count(MEMBERS, 3).as_ref(), "\u{2068}3\u{2069} members");
+    assert_eq!(
+        tr_count(MEMBERS, 3).as_ref(),
+        "\u{2068}3\u{2069} \u{623}\u{639}\u{636}\u{627}\u{621}"
+    );
+    assert_eq!(tr("common.cancel").as_ref(), "\u{625}\u{644}\u{63a}\u{627}\u{621}");
     assert_eq!(
         tr_args("identity.id.tooltip", &[("id", "rf1abc")]).matches('\u{2068}').count(),
         1,
