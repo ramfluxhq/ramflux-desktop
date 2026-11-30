@@ -156,7 +156,7 @@ jobs:
     # flaky tests; any failing repeat fails the workflow.
     name: test linux (repeat ${{ matrix.repeat }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     env:
       # Line tables keep backtraces with line numbers at a fraction of the
       # debuginfo size, so the test build fits on the hosted runner disk.
@@ -232,8 +232,10 @@ jobs:
         timeout-minutes: 15
         run: python3 scripts/check-bus-align-tests.py
 
+      # A passing repeat took about 18 minutes here; repeat 1 hit the old
+      # 25 minute limit. 35 minutes leaves roughly 40 % over a 25 minute run.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 35
         env:
           CARGO_NET_OFFLINE: "true"
         run: cargo test --workspace --no-fail-fast
@@ -246,11 +248,23 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/')
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # The hosted macOS disk filled up while linking test binaries (errno 28).
+      # Skip incremental artefacts and keep only line tables in debuginfo.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /Users/runner/Library/Android /Users/runner/.dotnet /Users/runner/hostedtoolcache/CodeQL /Library/Developer/CoreSimulator/Caches "$HOME/Library/Developer/Xcode/DerivedData" || true
+          sudo xcrun simctl delete all || true
+          df -h /
 
       - name: Cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
