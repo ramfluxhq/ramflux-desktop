@@ -1551,7 +1551,13 @@ impl Task {
             return self.emit(vec![DomainEvent::EffectFailed(failure)]);
         }
         self.read_recovery.succeeded(fetch);
-        self.on_read_inner(fetch, result)
+        let handled = self.on_read_inner(fetch, result);
+        // A stream the daemon closed for good on this account's lock opens
+        // afresh once its lock reads open again (after the account code).
+        if let Fetch::AppLock(id) = fetch {
+            self.resubscribe_after_unlock(id);
+        }
+        handled
     }
 
     fn on_read_inner(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {

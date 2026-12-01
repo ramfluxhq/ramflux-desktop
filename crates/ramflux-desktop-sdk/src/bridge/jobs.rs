@@ -129,7 +129,9 @@ impl Task {
                     | StreamEnd::Dropped
                     | StreamEnd::ResyncRequired
                     | StreamEnd::NotOpen => Some(now),
-                    StreamEnd::Lost(_) | StreamEnd::AppLocked => {
+                    // The daemon-scoped job stream closed by a lock is tried
+                    // again after the backoff, as when a lock refuses it.
+                    StreamEnd::Lost(_) | StreamEnd::AppLocked | StreamEnd::Terminated { .. } => {
                         Some(now + self.config.reconnect_backoff)
                     }
                     StreamEnd::Unsupported(_) => None,
