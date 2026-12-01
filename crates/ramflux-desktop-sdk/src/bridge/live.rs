@@ -5,7 +5,9 @@
 //!
 //! Attach subscribes before reloading at the head. Events coalesce local reads;
 //! replayed sequences are ignored. Lost or refused subscriptions reopen after
-//! reconnect backoff without data polling. Logical read retries remain bounded.
+//! reconnect backoff without data polling. A subscription the daemon dropped
+//! ([`StreamEnd::Dropped`]) reopens from the head with a bounded backoff and
+//! reloads; it never locks. Logical read retries remain bounded.
 //! SyncStatusChanged reports subscription health and the daemon's sync status.
 
 use std::collections::BTreeSet;
@@ -45,6 +47,9 @@ pub(super) struct SyncState {
     failures: u32,
     /// Refusals of the stream by the app lock in a row (the retry backs off).
     pub(super) locked_streak: u32,
+    /// Subscriptions the daemon dropped in a row with no event delivered
+    /// between them (the reopen backs off).
+    pub(super) dropped_streak: u32,
     /// The running stream connection.
     pub(super) task: Option<tokio::task::AbortHandle>,
     /// When to open the stream; `None` while it is open or not wanted.
@@ -74,6 +79,7 @@ impl SyncState {
             reload_on_open: false,
             failures: 0,
             locked_streak: 0,
+            dropped_streak: 0,
             task: None,
             open_at: None,
             opened_with: None,
@@ -237,6 +243,8 @@ impl Task {
     }
 
     fn stream_event(&mut self, seq: Option<u64>, at: Option<i64>, topic: &str, body: &Value) {
+        // A delivered entry shows the reopened stream keeps up again.
+        self.sync.dropped_streak = 0;
         if let Some(seq) = seq {
             if self.sync.cursor.is_some_and(|cursor| seq <= cursor) {
                 self.sync.duplicates += 1;
@@ -331,6 +339,22 @@ impl Task {
                 let moved = self.sync.cursor > self.sync.opened_with;
                 self.sync.open_at =
                     Some(if moved { now } else { now + self.config.reconnect_backoff });
+            }
+            StreamEnd::Dropped => {
+                // The daemon dropped the subscription (a backlog it would not
+                // keep, with or without a lag notice): what it held is gone,
+                // so the stream opens again from the head and everything is
+                // read again. Not a failure and not a lock. The first reopen
+                // is at once; drops in a row back off up to the cap.
+                self.sync.reload_on_open = true;
+                let wait = match self.sync.dropped_streak {
+                    0 => Duration::ZERO,
+                    streak => {
+                        super::app_lock::stream_backoff(self.config.reconnect_backoff, streak - 1)
+                    }
+                };
+                self.sync.dropped_streak = self.sync.dropped_streak.saturating_add(1);
+                self.sync.open_at = Some(now + wait);
             }
             StreamEnd::NotOpen => {
                 self.locked();

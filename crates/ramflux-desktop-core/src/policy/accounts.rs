@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{Decision, IntentError, Policy};
 use crate::ids::{AccountId, NodeId};
-use crate::intent::{AppLockPhase, IntentKind, SecretInput, SyncDirection, methods};
+use crate::intent::{IntentKind, SecretInput, SyncDirection, methods};
 use crate::model::{Node, PinSource, Risk};
 
 /// The longest app lock timeout the daemon accepts: one day, in milliseconds.
@@ -191,13 +191,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }),
         IntentKind::AppLockLifecycle { account_id, phase } => {
             account(p, account_id).map(|()| {
-                let state = match phase {
-                    AppLockPhase::Background => "background",
-                    AppLockPhase::Foreground => "foreground",
-                };
                 Decision::Call(
                     methods::APP_LOCK_LIFECYCLE,
-                    json!({ "account_id": account_id, "state": state }),
+                    json!({ "account_id": account_id, "state": phase.wire() }),
                 )
             })
         }

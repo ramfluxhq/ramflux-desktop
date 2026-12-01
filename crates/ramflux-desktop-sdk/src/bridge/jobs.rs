@@ -125,9 +125,10 @@ impl Task {
                 }
                 let now = Instant::now();
                 self.jobs_open_at = match end {
-                    StreamEnd::Lagged { .. } | StreamEnd::ResyncRequired | StreamEnd::NotOpen => {
-                        Some(now)
-                    }
+                    StreamEnd::Lagged { .. }
+                    | StreamEnd::Dropped
+                    | StreamEnd::ResyncRequired
+                    | StreamEnd::NotOpen => Some(now),
                     StreamEnd::Lost(_) | StreamEnd::AppLocked => {
                         Some(now + self.config.reconnect_backoff)
                     }

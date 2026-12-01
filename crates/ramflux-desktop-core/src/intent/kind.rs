@@ -26,14 +26,38 @@ pub enum SyncDirection {
     Export,
 }
 
-/// Whether the app is in the foreground, for the app lock's timer.
+/// Whether the app is in the foreground, for the app lock's timer. The
+/// daemon starts the countdown only from these reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppLockPhase {
-    /// The window lost focus or was hidden: the lock timer runs.
+    /// The window was hidden (minimized, the app hidden, covered): the lock
+    /// timer runs. A window that only lost the focus is not hidden.
     Background,
-    /// The window is in front again: the timer stops.
+    /// The window is shown again: the timer stops (a timer that ran out
+    /// locks at once).
     Foreground,
+    /// The system is going to sleep (the device locks): the timer runs, as
+    /// for [`AppLockPhase::Background`].
+    DeviceLocked,
+}
+
+impl AppLockPhase {
+    /// Whether the phase starts the countdown (`background`, `device_locked`).
+    #[must_use]
+    pub fn arms(self) -> bool {
+        matches!(self, Self::Background | Self::DeviceLocked)
+    }
+
+    /// The word the daemon takes (`account.app_lock.lifecycle` `state`).
+    #[must_use]
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Foreground => "foreground",
+            Self::DeviceLocked => "device_locked",
+        }
+    }
 }
 
 /// A host event a card node takes (`card.session.event`). Its value is a

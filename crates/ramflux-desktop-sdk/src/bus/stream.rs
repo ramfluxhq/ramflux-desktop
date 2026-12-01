@@ -12,6 +12,13 @@
 //! final `stream.lagged` and stops: the owner resubscribes from the last
 //! event it applied and loses nothing.
 //!
+//! The daemon can also drop an unread subscription whose backlog grew too
+//! large without a `stream.lagged` first: the stream connection just closes
+//! ("local bus connection closed"). That, and a `stream.lagged` whose reason
+//! is in [`RESUBSCRIBE_REASONS`] (`backlog_overflow`), ends the stream as
+//! [`StreamEnd::Dropped`]: not terminal and not a lock, the owner subscribes
+//! again from the head with a bounded backoff and reloads.
+//!
 //! Event bodies carry ids and metadata, never message content. The
 //! connection is dedicated to the stream, apart from the account's request
 //! connection.
@@ -29,6 +36,21 @@ use super::deadline::{Deadlines, deadline_ms};
 /// The topic of the daemon's last frame before it stops a stream that fell
 /// behind.
 pub const LAGGED: &str = "stream.lagged";
+
+/// `stream.lagged` reasons after which nothing can be resumed from the
+/// cursor: the owner subscribes from the head and reloads
+/// ([`StreamEnd::Dropped`]).
+pub const RESUBSCRIBE_REASONS: &[&str] = &["backlog_overflow"];
+
+/// How a `stream.lagged` frame with `body` ends the stream.
+#[must_use]
+pub fn lag_end(body: &Value) -> StreamEnd {
+    let reason = body.get("reason").and_then(Value::as_str);
+    if reason.is_some_and(|reason| RESUBSCRIBE_REASONS.contains(&reason)) {
+        return StreamEnd::Dropped;
+    }
+    StreamEnd::Lagged { last_delivered_seq: body.get("last_delivered_seq").and_then(Value::as_u64) }
+}
 
 /// What the stream reports to its owner.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +89,11 @@ pub enum StreamEnd {
         /// The last entry delivered before the daemon stopped, if it said.
         last_delivered_seq: Option<u64>,
     },
+    /// The daemon dropped the open subscription without anything to resume
+    /// from (the stream connection closed with no `stream.lagged`, or a lag
+    /// notice with a reason in [`RESUBSCRIBE_REASONS`]): subscribe again from
+    /// the head and reload. Not terminal, and never the app lock.
+    Dropped,
     /// The daemon does not offer the stream (an older daemon, or it
     /// refused the subscription): its words.
     Unsupported(String),
@@ -161,8 +188,7 @@ async fn follow(
             event = client.next_event() => match event {
                 Ok(frame) if frame.kind == LocalBusFrameKind::Event => {
                     if frame.method == LAGGED {
-                        let last = frame.body.get("last_delivered_seq").and_then(Value::as_u64);
-                        return StreamEnd::Lagged { last_delivered_seq: last };
+                        return lag_end(&frame.body);
                     }
                     let event =
                         Streamed::Event {
@@ -176,6 +202,9 @@ async fn follow(
                     }
                 }
                 Ok(_) => {}
+                // An open subscription whose connection closed was dropped
+                // by the daemon; before it opened, the connection was lost.
+                Err(_) if opened => return StreamEnd::Dropped,
                 Err(error) => return StreamEnd::Lost(BusError::from(error)),
             },
         }
@@ -205,6 +234,21 @@ mod tests {
 
     fn local(text: &str) -> SdkError {
         SdkError::LocalBus(text.to_owned())
+    }
+
+    #[test]
+    fn a_backlog_overflow_lag_is_a_drop_and_any_other_lag_resumes() {
+        assert_eq!(lag_end(&json!({ "reason": "backlog_overflow" })), StreamEnd::Dropped);
+        assert_eq!(
+            lag_end(&json!({ "last_delivered_seq": 9 })),
+            StreamEnd::Lagged { last_delivered_seq: Some(9) }
+        );
+        // The terminal app lock close is not a drop: the reopen meets the
+        // lock's refusal, which the lock screen handles.
+        assert_eq!(
+            lag_end(&json!({ "terminal": true, "reason": "app_locked" })),
+            StreamEnd::Lagged { last_delivered_seq: None }
+        );
     }
 
     #[test]

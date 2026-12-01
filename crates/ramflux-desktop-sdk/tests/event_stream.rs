@@ -285,8 +285,12 @@ fn a_cursor_below_the_floor_reloads_and_follows_from_the_head() {
     let _ = std::fs::remove_dir_all(settings.parent().expect("dir"));
 }
 
+/// A lag notice resumes from the last applied entry. A stream connection
+/// that just closes (the daemon dropped an unread backlog without a lag
+/// notice) is not a failure and not a lock: it reopens from the head and
+/// reads everything again. Either way nothing is missed.
 #[test]
-fn a_stopped_stream_resumes_from_the_cursor_and_misses_nothing() {
+fn a_stopped_stream_resumes_and_misses_nothing() {
     for lagged in [true, false] {
         let (world, path) = World::start(if lagged { "lag" } else { "close" }, true);
         let mut account = streaming(&world, config(&path));
@@ -300,12 +304,53 @@ fn a_stopped_stream_resumes_from_the_cursor_and_misses_nothing() {
         account.until("resumed", |s, _| s.context(&ContextId::new("dm-from-zoe")).is_some());
         let subscribes = world.subscribes();
         assert!(subscribes.len() >= 2, "resubscribed");
-        assert_eq!(subscribes[1].body["since_seq"], seq, "from the last applied entry");
+        if lagged {
+            assert_eq!(subscribes[1].body["since_seq"], seq, "from the last applied entry");
+        } else {
+            assert!(
+                subscribes[1].body.get("since_seq").is_none(),
+                "a dropped stream follows from the head: {:?}",
+                subscribes[1].body
+            );
+        }
+        let me = AccountId::new(ACCOUNT);
+        assert!(
+            account.store.account(&me).is_none_or(|a| a.lock_state != LockState::Locked),
+            "a dropped stream never locks the account"
+        );
         let status = account.store.sync_status().cloned().expect("status");
         assert_eq!(status.mode, SyncMode::Stream);
         drop(account);
         world.fake.shutdown();
     }
+}
+
+/// The future typed reason of a dropped backlog: a lag notice with reason
+/// `backlog_overflow` reopens from the head, as a silent close does.
+#[test]
+fn a_backlog_overflow_lag_notice_follows_from_the_head() {
+    let (world, path) = World::start("overflow", true);
+    let mut account = streaming(&world, config(&path));
+    let mark = world.mark();
+    world.fake.publish(ACCOUNT, "group.changed", json!({ "id": "o" }));
+    wait_for(&world, &mut account, mark, "group.list");
+    world.listed.store(true, Ordering::SeqCst);
+    world.fake.deliver_raw(
+        ACCOUNT,
+        None,
+        "stream.lagged",
+        &json!({ "reason": "backlog_overflow" }),
+    );
+    account.until("resubscribed", |_, _| world.subscribes().len() >= 2);
+    let subscribes = world.subscribes();
+    assert!(
+        subscribes[1].body.get("since_seq").is_none(),
+        "from the head: {:?}",
+        subscribes[1].body
+    );
+    account.until("reloaded", |s, _| s.context(&ContextId::new("dm-from-zoe")).is_some());
+    drop(account);
+    world.fake.shutdown();
 }
 
 #[test]

@@ -279,6 +279,41 @@ async fn an_app_locked_refusal_of_the_stream_refreshes_the_daemon() {
     assert!(matches!(notices.try_recv(), Ok(crate::bridge::DaemonNotice::Refresh)));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_dropped_stream_reopens_from_the_head_with_backoff_and_never_locks() {
+    let path = socket_path("dropped-stream");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    task.sync.cursor = Some(7);
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert!(app_lock_states(&delivered).is_empty(), "a dropped stream is not the app lock");
+    assert!(notices.try_recv().is_err(), "nothing asks the daemon about a lock");
+    assert!(task.sync.reload_on_open, "the reopen follows from the head and reloads");
+    assert_eq!(task.sync.open_at, Some(Instant::now()), "the first reopen is at once");
+    // Drops in a row with nothing delivered back off, up to the cap.
+    let base = task.config.reconnect_backoff;
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now() + base));
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now() + base * 2));
+    // The reopened stream starts at the head: the cursor moves there.
+    task.on_streamed(Streamed::Opened { head_seq: 40, floor_seq: 1 });
+    assert_eq!(task.sync.cursor, Some(40));
+    assert!(!task.sync.reload_on_open);
+    // A delivered entry starts the count again.
+    task.on_streamed(Streamed::Event {
+        seq: Some(41),
+        at: None,
+        topic: "x.unknown".into(),
+        body: json!({}),
+    });
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now()));
+    assert!(app_lock_states(&delivered).is_empty());
+}
+
 #[tokio::test]
 async fn a_daemon_session_refusal_names_the_account_of_its_request() {
     let path = socket_path("app-lock-effect");

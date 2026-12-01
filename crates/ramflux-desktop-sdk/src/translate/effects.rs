@@ -147,6 +147,7 @@ impl Translator {
                 let phase = match body["state"].as_str() {
                     Some("foreground") => Some(ramflux_desktop_core::AppLockPhase::Foreground),
                     Some("background") => Some(ramflux_desktop_core::AppLockPhase::Background),
+                    Some("device_locked") => Some(ramflux_desktop_core::AppLockPhase::DeviceLocked),
                     _ => None,
                 };
                 if let Some(phase) = phase {
