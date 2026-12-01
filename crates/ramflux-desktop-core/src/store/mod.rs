@@ -62,7 +62,7 @@ pub use changes::{ApplyError, Changes, Rejection};
 pub use surfaces::{SurfaceRecord, SurfaceState, UpdateRequest};
 
 use index::Indexes;
-pub use install_marks::{INSTALL_MARK_SECS, INSTALL_MARKS_FILE, InstallMarks};
+pub use install_marks::{INSTALL_MARK_SECS, INSTALL_MARKS_FILE, InstallMarks, MAX_INSTALL_MARKS};
 
 /// Maximum number of rejections kept for inspection.
 pub const MAX_REJECTIONS: usize = 64;

@@ -11,6 +11,10 @@
 //! one handle shared by every store of the process (the daemon's and each
 //! account's), so it holds across panels and session switches.
 //!
+//! The set holds every marked job, each ended on its own, up to
+//! [`MAX_INSTALL_MARKS`]; when it is full policy refuses installs of other
+//! jobs and no mark is ever dropped.
+//!
 //! The mark ends when the job is seen in any other phase than checked
 //! (installing, done, failed or cancelled), when the person discards the job
 //! (a successful cancel is such a phase), or after the 30 minutes core keeps
@@ -34,6 +38,10 @@ use crate::ids::BackupJobId;
 
 /// How long a mark lasts: the window core keeps a staged restore.
 pub const INSTALL_MARK_SECS: u64 = 30 * 60;
+
+/// How many jobs may be marked at once. When the set is full, installs of
+/// other jobs are refused (policy); a mark is never dropped to make room.
+pub const MAX_INSTALL_MARKS: usize = 16;
 
 /// File name of the mark file in the state directory.
 pub const INSTALL_MARKS_FILE: &str = "restore-install-unknown.json";
@@ -178,6 +186,16 @@ impl InstallMarks {
         inner.marks.contains_key(job)
     }
 
+    /// Whether the set holds [`MAX_INSTALL_MARKS`] jobs: no new install may
+    /// start until one ends.
+    pub fn is_full(&self) -> bool {
+        let mut inner = self.inner.lock();
+        if inner.expire(now_secs()) {
+            inner.save();
+        }
+        inner.marks.len() >= MAX_INSTALL_MARKS
+    }
+
     /// Ends the mark of `job` (it was seen past checked, or discarded).
     pub fn clear(&self, job: &BackupJobId) {
         let mut inner = self.inner.lock();
@@ -207,6 +225,23 @@ mod tests {
         assert!(other.is_marked(&id));
         other.clear(&id);
         assert!(!marks.is_marked(&id));
+    }
+
+    #[test]
+    fn marks_are_a_set_ended_one_by_one_and_never_dropped_when_full() {
+        let marks = InstallMarks::in_memory();
+        let ids: Vec<BackupJobId> =
+            (0..MAX_INSTALL_MARKS).map(|n| BackupJobId::new(format!("j-{n}"))).collect();
+        for id in &ids {
+            assert!(!marks.is_full());
+            marks.mark(id);
+        }
+        assert!(marks.is_full());
+        marks.mark(&BackupJobId::new("j-extra"));
+        assert!(ids.iter().all(|id| marks.is_marked(id)), "nothing was dropped");
+        marks.clear(&ids[3]);
+        assert!(!marks.is_marked(&ids[3]));
+        assert!(ids.iter().filter(|id| **id != ids[3]).all(|id| marks.is_marked(id)));
     }
 
     #[test]

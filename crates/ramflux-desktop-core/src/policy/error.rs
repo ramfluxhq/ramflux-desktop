@@ -288,6 +288,10 @@ pub enum IntentError {
     /// and checking the backup again is left).
     #[error("whether restore {0} started is unknown; it is not installed again")]
     InstallOutcomeUnknown(BackupJobId),
+    /// Too many restores of unknown install outcome are held: no other
+    /// install starts until one of them ends or is discarded.
+    #[error("too many restores of unknown outcome are held; discard one first")]
+    TooManyUnknownInstalls,
     /// The daemon does not offer account creation with a recovery phrase.
     #[error("account creation with a recovery phrase is not offered")]
     CeremonyNotOffered,

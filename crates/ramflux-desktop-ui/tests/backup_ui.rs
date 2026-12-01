@@ -1055,6 +1055,68 @@ fn a_restart_inside_the_window_does_not_offer_install_for_a_lost_job(cx: &mut Te
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Starts a second restore job on the daemon beside the first (as another
+/// frontend would) and checks it.
+fn second_job(cx: &mut TestAppContext, world: &Restoring) -> ramflux_desktop_core::BackupJobId {
+    world.backup.allow_concurrent_jobs();
+    let body =
+        serde_json::json!({ "input_path": "/b/personal.rfbackup", "passphrase": PASSPHRASE });
+    world.backup.handle("account.restore.verify", None, &body).expect("started");
+    world.backup.run_out();
+    wait(cx, "the second job checked", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.backup_job(&ramflux_desktop_core::BackupJobId::new("job-2"))
+                .is_some_and(|j| j.phase == BackupPhase::Verified)
+        })
+    });
+    advance(cx, 50);
+    ramflux_desktop_core::BackupJobId::new("job-2")
+}
+
+#[gpui_kit::test]
+fn two_lost_jobs_are_each_installed_once_at_most_through_either_panel_and_after_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let dir = std::env::temp_dir().join(format!("rf-ui-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let world = restoring_with(cx, "ui-backup-two-a", Some(&dir), false);
+    let first = lost_install(&world, cx);
+    let second = second_job(cx, &world);
+    let entry = entry_panel(cx, &world.shell);
+    enter_code(cx, world.handle, &entry, "483926", "483926");
+    world.backup.lose_next_install_reply();
+    let (panel, id) = (entry.clone(), second.clone());
+    in_window(cx, world.handle, move |window, cx| {
+        panel.update(cx, |panel, cx| panel.install(id, true, window, cx));
+    });
+    wait(cx, "the second install asked", |_| installs(&world) == 2);
+    wait(cx, "the second outcome unknown", |cx| {
+        cx.update(|cx| entry.read(cx).install_outcome_unknown(&second, cx))
+    });
+    assert_eq!(installs(&world), 2, "one request per job");
+    let settings = cx.update(|cx| world.shell.read(cx).settings().read(cx).backup_panel().clone());
+    for panel in [&entry, &settings] {
+        for id in [&first, &second] {
+            assert!(cx.update(|cx| panel.read(cx).install_outcome_unknown(id, cx)));
+            install_again(cx, &world, panel, id);
+        }
+    }
+    assert_eq!(installs(&world), 2, "no job is installed again from either panel");
+    world.finish();
+    // A restart: both ids come back from the state file.
+    let after = restoring_with(cx, "ui-backup-two-b", Some(&dir), false);
+    second_job(cx, &after);
+    let entry = entry_panel(cx, &after.shell);
+    for id in [&first, &second] {
+        assert!(cx.update(|cx| entry.read(cx).install_outcome_unknown(id, cx)), "{id:?}");
+        install_again(cx, &after, &entry, id);
+    }
+    assert_eq!(installs(&after), 0, "nothing is installed after a restart");
+    after.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[gpui_kit::test]
 fn a_merge_restore_never_offers_unlock_on_the_done_page(cx: &mut TestAppContext) {
     let world = restoring_with(cx, "ui-backup-entry-merge", None, true);

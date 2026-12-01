@@ -443,3 +443,60 @@ fn a_mark_loaded_from_the_state_file_refuses_in_a_new_store() {
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn two_lost_jobs_are_both_held_and_end_independently() {
+    let mut feed = feed();
+    feed.store.share_install_marks(InstallMarks::in_memory());
+    for (seq, id) in [(2, "j-1"), (3, "j-2")] {
+        feed.ok(
+            seq,
+            DomainEvent::BackupJobUpdated(Box::new(job(
+                id,
+                BackupJobKind::Restore,
+                BackupPhase::Verified,
+                1,
+            ))),
+        );
+        feed.store.install_marks().mark(&BackupJobId::new(id));
+    }
+    for id in ["j-1", "j-2"] {
+        assert!(decide(&feed.store, install_of(id, "483926")).is_err(), "{id} is held");
+    }
+    // Job 2 moves on; job 1 stays held.
+    feed.ok(
+        4,
+        DomainEvent::BackupJobUpdated(Box::new(job(
+            "j-2",
+            BackupJobKind::Restore,
+            BackupPhase::Installing,
+            2,
+        ))),
+    );
+    assert!(feed.store.install_marks().is_marked(&BackupJobId::new("j-1")));
+    assert!(!feed.store.install_marks().is_marked(&BackupJobId::new("j-2")));
+    assert_eq!(
+        decide(&feed.store, install_of("j-1", "")).unwrap_err(),
+        IntentError::InstallOutcomeUnknown(BackupJobId::new("j-1"))
+    );
+}
+
+#[test]
+fn a_full_set_refuses_new_installs_and_drops_no_mark() {
+    let mut feed = feed();
+    let marks = InstallMarks::in_memory();
+    feed.store.share_install_marks(marks.clone());
+    feed.ok(2, restore(BackupPhase::Verified, 1));
+    for n in 0..MAX_INSTALL_MARKS {
+        marks.mark(&BackupJobId::new(format!("lost-{n}")));
+    }
+    assert_eq!(
+        decide(&feed.store, install_of("j-1", "483926")).unwrap_err(),
+        IntentError::TooManyUnknownInstalls
+    );
+    for n in 0..MAX_INSTALL_MARKS {
+        assert!(marks.is_marked(&BackupJobId::new(format!("lost-{n}"))));
+    }
+    marks.clear(&BackupJobId::new("lost-0"));
+    assert!(decide(&feed.store, install_of("j-1", "483926")).is_ok());
+}

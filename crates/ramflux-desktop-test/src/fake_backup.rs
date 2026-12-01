@@ -353,6 +353,7 @@ pub struct FakeBackup {
     publisher: Mutex<Option<Publisher>>,
     available: std::sync::atomic::AtomicBool,
     lose_install: std::sync::atomic::AtomicBool,
+    concurrent: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for FakeBackup {
@@ -369,6 +370,7 @@ impl Default for FakeBackup {
             publisher: Mutex::new(None),
             available: std::sync::atomic::AtomicBool::new(true),
             lose_install: std::sync::atomic::AtomicBool::new(false),
+            concurrent: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -514,6 +516,12 @@ impl FakeBackup {
         self.lose_install.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Lets a job start while another still runs (real core runs one at a
+    /// time; a test of several restores held at once needs this).
+    pub fn allow_concurrent_jobs(&self) {
+        self.concurrent.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Answers a job request; `None` for any other method.
     pub fn handle(&self, method: &str, account: Option<&str>, body: &Value) -> Option<Reply> {
         let ours = ATTENDED_METHODS.contains(&method) || method == "account.backup.jobs";
@@ -533,9 +541,13 @@ impl FakeBackup {
             let mut inner = self.inner();
             match method {
                 "account.backup.jobs" => (Self::jobs(&inner, body), Vec::new()),
-                "account.backup.create" | "account.restore.verify" => {
-                    Self::start(&mut inner, account, method, body)
-                }
+                "account.backup.create" | "account.restore.verify" => Self::start(
+                    &mut inner,
+                    account,
+                    method,
+                    body,
+                    self.concurrent.load(std::sync::atomic::Ordering::SeqCst),
+                ),
                 _ => Self::decide(&mut inner, method, body),
             }
         };
@@ -567,6 +579,7 @@ impl FakeBackup {
         account: Option<&str>,
         method: &str,
         body: &Value,
+        concurrent: bool,
     ) -> (Reply, Vec<Value>) {
         let backup = method == "account.backup.create";
         let account = match (backup, account) {
@@ -588,7 +601,7 @@ impl FakeBackup {
             Some(Value::Bool(allow)) => *allow,
             Some(_) => return (refused("invalid_attachment_policy"), Vec::new()),
         };
-        if inner.jobs.values().any(|j| !j.ended()) {
+        if !concurrent && inner.jobs.values().any(|j| !j.ended()) {
             return (refused("busy"), Vec::new());
         }
         let found = inner.archives.get(&path).cloned();

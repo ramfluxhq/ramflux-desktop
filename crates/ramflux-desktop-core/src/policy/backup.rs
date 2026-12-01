@@ -50,6 +50,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                     // from any panel or caller.
                     return Err(IntentError::InstallOutcomeUnknown(job_id.clone()));
                 }
+                if p.store.install_marks().is_full() {
+                    return Err(IntentError::TooManyUnknownInstalls);
+                }
                 let body = json!({ "job_id": job_id });
                 if code.is_empty() {
                     // A merge into an account already here: no new code.
