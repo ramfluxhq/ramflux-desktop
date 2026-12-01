@@ -1200,8 +1200,11 @@ impl AccountSession {
         }
     }
 
-    /// Hands one effect to the source.
+    /// Hands one effect to the source. The store sees it first: an install
+    /// of a restore is marked before it leaves (rule 7), so the mark holds
+    /// whatever happens to this window while the daemon works.
     pub fn submit(&mut self, effect: Effect) {
+        self.store.before_send(&effect);
         self.source_mut().submit(effect);
     }
 
@@ -1482,6 +1485,176 @@ mod tests {
         assert_eq!(grant.state, GrantState::Approved);
         let (outcome, _) = s.dispatch(approve(Actor::Human, true));
         assert!(matches!(outcome, DispatchOutcome::Refused(_)), "a decided grant is refused");
+    }
+
+    /// Rule 7 through the session: an install is marked on disk before the
+    /// source sees it, so whatever happens to the window the daemon's work
+    /// is never answered with a second install.
+    mod install_marks {
+        use std::cell::RefCell;
+        use std::path::{Path, PathBuf};
+        use std::rc::Rc;
+
+        use ramflux_desktop_core::{
+            BackupJob, BackupJobId, BackupJobKind, BackupPhase, BackupProgress, DomainEvent,
+            Effect, EffectFailure, EventEnvelope, FailureCode, INSTALL_MARKS_FILE, InstallMarks,
+            Intent, IntentError, IntentKind, SecretInput, Source, Timestamp, methods,
+        };
+
+        use super::super::{AccountSession, DispatchOutcome};
+
+        /// What the bus saw: each method, and whether the job it names was
+        /// already in the mark file when it arrived.
+        type Log = Rc<RefCell<Vec<(String, bool)>>>;
+        type Replies = Rc<RefCell<Vec<DomainEvent>>>;
+
+        struct Bus {
+            file: PathBuf,
+            log: Log,
+            replies: Replies,
+            seq: u64,
+        }
+
+        impl Source for Bus {
+            fn submit(&mut self, effect: Effect) {
+                let job = effect.body().and_then(|b| b["job_id"].as_str()).unwrap_or_default();
+                let on_disk = std::fs::read_to_string(&self.file)
+                    .is_ok_and(|text| !job.is_empty() && text.contains(job));
+                let method = effect.method().unwrap_or_default().to_owned();
+                self.log.borrow_mut().push((method, on_disk));
+            }
+
+            fn drain(&mut self, now: Timestamp) -> Vec<EventEnvelope> {
+                self.replies
+                    .borrow_mut()
+                    .drain(..)
+                    .map(|event| {
+                        self.seq += 1;
+                        EventEnvelope::new(self.seq, now, event)
+                    })
+                    .collect()
+            }
+        }
+
+        fn checked(version: u64) -> DomainEvent {
+            DomainEvent::BackupJobUpdated(Box::new(BackupJob {
+                id: BackupJobId::new("job-1"),
+                kind: BackupJobKind::Restore,
+                path: "/b/personal.rfbackup".to_owned(),
+                phase: BackupPhase::Verified,
+                version,
+                started_at: Timestamp(1_000),
+                finished_at: None,
+                progress: BackupProgress::default(),
+                summary: None,
+                preview: None,
+                report: None,
+                failure: None,
+            }))
+        }
+
+        struct World {
+            session: AccountSession,
+            log: Log,
+            replies: Replies,
+        }
+
+        /// A session (the daemon's, or one opened after a switch or a
+        /// restart) over the mark file at `file`, the job read as checked.
+        fn world(file: &Path) -> World {
+            let log = Log::default();
+            let replies = Replies::default();
+            let bus = Bus {
+                file: file.to_path_buf(),
+                log: log.clone(),
+                replies: replies.clone(),
+                seq: 0,
+            };
+            let base = std::time::Instant::now();
+            let mut session = AccountSession::live_with_clock("marks", Box::new(bus), move || base);
+            session.share_install_marks(InstallMarks::persistent(file.to_path_buf()));
+            replies.borrow_mut().push(checked(1));
+            session.advance(0);
+            World { session, log, replies }
+        }
+
+        fn install(world: &mut World, code: &str) -> DispatchOutcome {
+            world
+                .session
+                .dispatch(Intent::human(IntentKind::InstallRestore {
+                    job_id: BackupJobId::new("job-1"),
+                    code: SecretInput::new(code),
+                }))
+                .0
+        }
+
+        fn installs(world: &World) -> Vec<bool> {
+            let log = world.log.borrow();
+            log.iter().filter(|(m, _)| m == methods::RESTORE_INSTALL).map(|(_, d)| *d).collect()
+        }
+
+        fn refused(outcome: &DispatchOutcome) -> bool {
+            matches!(
+                outcome,
+                DispatchOutcome::Refused(IntentError::InstallOutcomeUnknown(id))
+                    if id.as_str() == "job-1"
+            )
+        }
+
+        fn state_file(name: &str) -> PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("rf-session-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            dir.join(INSTALL_MARKS_FILE)
+        }
+
+        #[test]
+        fn the_mark_is_on_disk_before_the_install_reaches_the_bus() {
+            let file = state_file("order");
+            let mut first = world(&file);
+            assert!(matches!(install(&mut first, "483926"), DispatchOutcome::Submitted(_)));
+            assert_eq!(installs(&first), vec![true], "marked on disk first, then sent");
+            // No answer yet: a second install is refused, whatever the code.
+            for code in ["", "483926", "582947"] {
+                assert!(refused(&install(&mut first, code)), "code {code:?}");
+            }
+            assert_eq!(installs(&first).len(), 1);
+            // The session goes away mid-install (a switch, a closed window,
+            // a quit) and the daemon keeps working; the next session, over
+            // the same state file, refuses the job as well.
+            drop(first);
+            let mut next = world(&file);
+            assert!(refused(&install(&mut next, "483926")));
+            assert!(installs(&next).is_empty(), "no install request at all");
+            let _ = std::fs::remove_dir_all(file.parent().unwrap_or(&file));
+        }
+
+        #[test]
+        fn a_refusal_ends_the_mark_and_a_lost_reply_keeps_it() {
+            let file = state_file("answers");
+            let mut world = world(&file);
+            install(&mut world, "");
+            // The daemon asks for the new local code: nothing started, so
+            // the same job installs again once the code is given.
+            world.replies.borrow_mut().push(DomainEvent::EffectFailed(EffectFailure {
+                method: methods::RESTORE_INSTALL.to_owned(),
+                code: FailureCode::Daemon("restore_setup_required".to_owned()),
+                message: "backend.backup.restore_setup_required".to_owned(),
+            }));
+            world.session.advance(0);
+            assert!(matches!(install(&mut world, "483926"), DispatchOutcome::Submitted(_)));
+            // This time the reply is lost: the mark stays, here and on disk.
+            world.replies.borrow_mut().push(DomainEvent::EffectFailed(EffectFailure {
+                method: methods::RESTORE_INSTALL.to_owned(),
+                code: FailureCode::Transport,
+                message: "connection lost".to_owned(),
+            }));
+            world.session.advance(0);
+            assert!(refused(&install(&mut world, "483926")));
+            assert_eq!(installs(&world), vec![true, true]);
+            assert!(std::fs::read_to_string(&file).is_ok_and(|t| t.contains("job-1")));
+            let _ = std::fs::remove_dir_all(file.parent().unwrap_or(&file));
+        }
     }
 
     /// Card host events through the session: its queue, rebase and lock

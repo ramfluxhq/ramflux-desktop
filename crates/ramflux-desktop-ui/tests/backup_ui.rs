@@ -939,13 +939,9 @@ fn job_id(cx: &mut TestAppContext, world: &Restoring) -> ramflux_desktop_core::B
 }
 
 /// A restore of a fresh installation whose install reply is lost: the
-/// outcome is unknown and the job still reads checked.
+/// outcome is unknown, the job still reads checked and the account it adds
+/// is not on the device (its presence would prove the install committed).
 fn lost_install(world: &Restoring, cx: &mut TestAppContext) -> ramflux_desktop_core::BackupJobId {
-    world.state.lock().expect("state").accounts = Some(serde_json::json!({
-        "accounts": [],
-        "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
-                              "state": "locked" }],
-    }));
     let panel = entry_panel(cx, &world.shell);
     enter_code(cx, world.handle, &panel, "483926", "483926");
     world.backup.lose_next_install_reply();
@@ -1071,6 +1067,137 @@ fn a_restart_inside_the_window_does_not_offer_install_for_a_lost_job(cx: &mut Te
     });
     assert!(!file.exists(), "the mark is dropped when the job ends");
     second.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asks for the install of the checked job and holds its answer at the
+/// daemon: the request has arrived, nothing has come back. The mark must
+/// already be in the state file at that point (it is written before the
+/// request is sent, not when the reply is found lost).
+fn install_in_flight(
+    world: &Restoring,
+    cx: &mut TestAppContext,
+    file: Option<&std::path::Path>,
+) -> ramflux_desktop_core::BackupJobId {
+    let id = job_id(cx, world);
+    let panel = entry_panel(cx, &world.shell);
+    enter_code(cx, world.handle, &panel, "483926", "483926");
+    world.fake.hold_next_answer("account.restore.install");
+    click(cx, world.handle, "restore-install");
+    wait(cx, "the install at the daemon", |_| world.fake.answer_held());
+    assert_eq!(installs(world), 1);
+    if let Some(file) = file {
+        let text = std::fs::read_to_string(file).expect("the mark is on disk before any answer");
+        assert!(text.contains(id.as_str()), "{text}");
+    }
+    id
+}
+
+/// Submits an install of `id` through the intent root, as any caller may.
+fn submit_install(
+    cx: &mut TestAppContext,
+    world: &Restoring,
+    id: &ramflux_desktop_core::BackupJobId,
+    code: &str,
+) {
+    let root = cx.update(|cx| world.shell.read(cx).root().clone());
+    let kind = ramflux_desktop_core::IntentKind::InstallRestore {
+        job_id: id.clone(),
+        code: ramflux_desktop_core::SecretInput::new(code),
+    };
+    in_window(cx, world.handle, move |window, cx| {
+        root.update(cx, |root, cx| {
+            root.submit(ramflux_desktop_core::Intent::human(kind), window, cx)
+        });
+    });
+}
+
+/// The daemon lists the account as `state` and the window reads the list
+/// again (the job stream ends and is opened again, which refreshes the
+/// daemon's view); waits until the account session is open (`unlocked`) or
+/// gone (`locked`).
+fn account_seen_as(cx: &mut TestAppContext, world: &Restoring, state: &str) {
+    let open = state == "unlocked";
+    world.state.lock().expect("state").accounts = Some(serde_json::json!({
+        "accounts": [{ "id": ACCOUNT, "display_name": "Personal", "locked": !open }],
+        "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
+                              "state": state }],
+    }));
+    world.fake.end_job_streams(false);
+    wait(cx, "the account session follows the daemon", |cx| {
+        let store = store_handle(cx, &world.shell);
+        cx.update(|cx| store.read(cx).active_account().is_some()) == open
+    });
+    advance(cx, 300);
+}
+
+/// Opens the account and waits for its session to list `id` as checked.
+fn reopen_account(
+    cx: &mut TestAppContext,
+    world: &Restoring,
+    id: &ramflux_desktop_core::BackupJobId,
+) {
+    account_seen_as(cx, world, "unlocked");
+    wait(cx, "the job listed in the account session", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.backup_job(id).is_some_and(|j| j.phase == BackupPhase::Verified)
+        })
+    });
+    advance(cx, 300);
+}
+
+#[gpui_kit::test]
+fn a_session_switch_mid_install_keeps_the_mark_and_refuses_a_second_install(
+    cx: &mut TestAppContext,
+) {
+    // A merge: the account is on the device and open, so the install goes
+    // out on the account's own session.
+    let world = restoring_with(cx, "ui-backup-switch-mid-install", None, true);
+    let id = job_id(cx, &world);
+    reopen_account(cx, &world, &id);
+    world.fake.hold_next_answer("account.restore.install");
+    world.backup.lose_next_install_reply();
+    submit_install(cx, &world, &id, "");
+    wait(cx, "the install at the daemon", |_| world.fake.answer_held());
+    // The account locks while the daemon works: its session (the one that
+    // sent the install) goes away, and with it any panel hold.
+    account_seen_as(cx, &world, "locked");
+    // Only now is the reply lost, with no session left to hear it.
+    world.fake.release_held_answer();
+    let_the_bus_answer(cx);
+    // The account opens again in a new session; the job still reads checked.
+    reopen_account(cx, &world, &id);
+    let settings = cx.update(|cx| world.shell.read(cx).settings().read(cx).backup_panel().clone());
+    assert!(cx.update(|cx| settings.read(cx).install_outcome_unknown(&id, cx)));
+    for code in ["", "483926"] {
+        submit_install(cx, &world, &id, code);
+        let_the_bus_answer(cx);
+    }
+    assert_eq!(installs(&world), 1, "no second install after the switch");
+    world.finish();
+}
+
+#[gpui_kit::test]
+fn a_window_closed_mid_install_leaves_the_mark_for_the_next_start(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rf-ui-mid-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let file = dir.join(ramflux_desktop_core::INSTALL_MARKS_FILE);
+    let first = restoring_with(cx, "ui-backup-mid-install-a", Some(&dir), false);
+    let id = install_in_flight(&first, cx, Some(&file));
+    // The app quits (or its window closes) with the install still at the
+    // daemon, before any answer or failure reaches a panel; the next start
+    // reads the state file while the daemon still lists the job as checked.
+    let second = restoring_with(cx, "ui-backup-mid-install-b", Some(&dir), false);
+    assert_eq!(job_id(cx, &second), id);
+    assert!(exists(cx, second.handle, "restore-install-unknown"), "the rule-7 state");
+    assert!(!exists(cx, second.handle, "restore-install"), "no Install offered");
+    let panel = entry_panel(cx, &second.shell);
+    install_again(cx, &second, &panel, &id);
+    assert_eq!(installs(&second), 0, "no install request from the next start");
+    first.fake.release_held_answer();
+    second.finish();
+    first.finish();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

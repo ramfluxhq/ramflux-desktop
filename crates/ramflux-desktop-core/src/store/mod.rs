@@ -112,6 +112,9 @@ pub struct Store {
     /// Restores whose install outcome is unknown, shared by every store of
     /// the process (see [`InstallMarks`]).
     install_marks: InstallMarks,
+    /// The install requests this store's session sent that have no answer
+    /// yet, in sending order (see [`Store::before_send`]).
+    installs_in_flight: Vec<BackupJobId>,
     ceremony: Option<Ceremony>,
     ceremony_revision: u64,
     recovery: Option<RecoveryCeremony>,

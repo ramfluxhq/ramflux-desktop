@@ -82,6 +82,7 @@ impl Store {
                     }
                 }
                 let was = self.accounts.insert(account.id.clone(), merged);
+                self.restored_account_seen(&account.id);
                 let was_unlocked = was.is_some_and(|a| a.lock_state == LockState::Unlocked);
                 if was_unlocked && account.lock_state == LockState::Locked {
                     self.drop_bodies(changes);
@@ -279,9 +280,11 @@ impl Store {
                 }
                 self.failures.push(failure.clone());
                 self.failures_total += 1;
+                self.install_failed(failure);
                 changes.source_status = true;
             }
             DomainEvent::EffectSucceeded { method } => {
+                self.install_answered(method);
                 if method == crate::methods::GROUP_CREATE {
                     self.group_creations += 1;
                     changes.source_status = true;

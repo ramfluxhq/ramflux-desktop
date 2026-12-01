@@ -154,8 +154,10 @@ impl BackupPanel {
         let new_code_repeat = masked("settings.backup.code.repeat", window, cx);
         let mut subscriptions = vec![cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
             if let StoreEvent::Changed(_) = event
-                && this.note_lost_install(cx)
+                && this.installed.is_some()
             {
+                // The answer to the install (or its loss) changes what the
+                // review shows; the mark itself is the session's.
                 cx.notify();
             }
             if let StoreEvent::Changed(changes) = event
@@ -491,39 +493,23 @@ impl BackupPanel {
         cx.notify();
     }
 
-    /// Records an install request that got no answer (lost reply, timeout
-    /// or a broken connection after it was sent): its outcome is unknown, so
-    /// the request is never sent again for that job. Whether it is new.
-    fn note_lost_install(&mut self, cx: &App) -> bool {
-        let lost = self.refused(cx).is_some_and(|f| {
-            f.method == methods::RESTORE_INSTALL
-                && matches!(
-                    f.code,
-                    ramflux_desktop_core::FailureCode::Transport
-                        | ramflux_desktop_core::FailureCode::Timeout
-                )
-        });
-        match (&self.installed, lost) {
-            (Some(inst), true) => {
-                // The mark is the session's, in the shared store: the other
-                // panel and every caller see it, and a restart keeps it.
-                let marks = self.store.read(cx).store().install_marks();
-                let new = !marks.is_marked(&inst.id);
-                marks.mark(&inst.id);
-                new
-            }
-            _ => false,
-        }
-    }
-
     /// Whether the panel holds an installed restore (see `installed`).
     pub fn holds_install(&self) -> bool {
         self.installed.is_some()
     }
 
-    /// Whether the install of `job` got no answer, so its outcome is unknown
-    /// and the request is never sent again.
+    /// Whether the outcome of `job`'s install is unknown (its request was
+    /// sent and no answer came, here or in another session or run), so the
+    /// request is never sent again. An install still waiting for its answer
+    /// in this session is pending, not unknown.
     pub fn install_outcome_unknown(&self, job: &BackupJobId, cx: &App) -> bool {
+        let store = self.store.read(cx).store();
+        store.install_marks().is_marked(job) && !store.install_in_flight(job)
+    }
+
+    /// Whether an install of `job` was sent and its outcome is not known
+    /// (pending or lost): no second request.
+    fn install_marked(&self, job: &BackupJobId, cx: &App) -> bool {
         self.store.read(cx).store().install_marks().is_marked(job)
     }
 
@@ -569,9 +555,9 @@ impl BackupPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.note_lost_install(cx);
-        if self.install_outcome_unknown(&job_id, cx) {
-            // The outcome of the first request is unknown: never a second.
+        if self.install_marked(&job_id, cx) {
+            // The first request is pending or its outcome unknown: never a
+            // second (the session marked the job before sending it).
             return;
         }
         let code = if with_code {

@@ -1,25 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! Restores whose install request got no answer (rule 7 of the shared
+//! Restores whose install outcome is not known yet (rule 7 of the shared
 //! backup and restore glossary).
 //!
-//! When the reply to `account.restore.install` is lost (timeout, or a broken
-//! connection after the request was sent) nobody knows whether core admitted
-//! the install. The job id is marked here and policy refuses every further
-//! `InstallRestore` for it, whichever panel or caller sends it. The mark is
-//! one handle shared by every store of the process (the daemon's and each
-//! account's), so it holds across panels and session switches.
+//! The install runs in the daemon, a separate process that outlives the
+//! window, so the job id is marked here *before* `account.restore.install`
+//! is handed to the daemon (see `Store::before_send`), by the session, not
+//! by a panel. Policy refuses every further `InstallRestore` for a marked
+//! job, whichever panel or caller sends it. The mark is one handle shared by
+//! every store of the process (the daemon's and each account's), so it holds
+//! across panels, session switches, a closed window and a restart.
 //!
 //! The set holds every marked job, each ended on its own, up to
 //! [`MAX_INSTALL_MARKS`]; when it is full policy refuses installs of other
 //! jobs and no mark is ever dropped.
 //!
-//! The mark ends when the job is seen in any other phase than checked
-//! (installing, done, failed or cancelled), when the person discards the job
-//! (a successful cancel is such a phase), or after the 30 minutes core keeps
-//! a staged restore. A list read that fails or does not show the job ends
-//! nothing.
+//! The mark ends only on positive evidence: the job is seen in any other
+//! phase than checked (installing, done, failed or cancelled; a successful
+//! install or cancel answers with such a row), the daemon answered the
+//! install with a refusal (nothing started), the restored account was found
+//! on the device, or [`INSTALL_MARK_SECS`] after it was set: core fails a
+//! staged restore 30 minutes after its check, so by then the job can no
+//! longer be installed. A list read that fails or does not show the job ends
+//! nothing (an app-locked account's jobs are hidden from the list).
 //!
 //! It is also written to a small file in the application's state directory
 //! (`[{"job_id": "...", "marked_at": <unix seconds>}]`, private permissions,
@@ -36,8 +40,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::BackupJobId;
 
-/// How long a mark lasts: the window core keeps a staged restore.
-pub const INSTALL_MARK_SECS: u64 = 30 * 60;
+/// How long a mark lasts: the 30 minutes core keeps a staged restore, plus
+/// a 5-minute margin (shared rule 7).
+pub const INSTALL_MARK_SECS: u64 = 35 * 60;
 
 /// How many jobs may be marked at once. When the set is full, installs of
 /// other jobs are refused (policy); a mark is never dropped to make room.
@@ -64,7 +69,7 @@ struct Inner {
 impl Inner {
     /// Drops the marks past the window. A mark stamped in the future (a
     /// clock that went back, or a damaged file) counts as made now, so no
-    /// mark outlasts 30 minutes from the moment it is seen. Whether
+    /// mark outlasts [`INSTALL_MARK_SECS`] from the moment it is seen. Whether
     /// anything changed.
     fn expire(&mut self, now: u64) -> bool {
         let before = self.marks.len();
@@ -138,7 +143,8 @@ impl InstallMarks {
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
-    /// Marks `job`: its install request got no answer.
+    /// Marks `job`: its install request is about to be sent (or was sent
+    /// and got no answer).
     pub fn mark(&self, job: &BackupJobId) {
         self.mark_at(job, now_secs());
     }
@@ -179,7 +185,7 @@ impl InstallMarks {
         inner.marks.len() >= MAX_INSTALL_MARKS
     }
 
-    /// Ends the mark of `job` (it was seen past checked, or discarded).
+    /// Ends the mark of `job` (positive evidence of its outcome).
     pub fn clear(&self, job: &BackupJobId) {
         let mut inner = self.inner.lock();
         if inner.marks.remove(job).is_some() {
@@ -228,12 +234,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_ends_after_thirty_minutes() {
+    fn a_mark_ends_thirty_five_minutes_after_it_was_set() {
         let marks = InstallMarks::in_memory();
         let id = BackupJobId::new("j-1");
         marks.mark_at(&id, 1_000);
         assert!(marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS - 1));
         assert!(!marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS));
+        // The shared rule: core's 30-minute staging window plus 5 minutes.
+        assert_eq!(INSTALL_MARK_SECS, 35 * 60);
+        marks.mark_at(&id, 1_000);
+        assert!(marks.is_marked_at(&id, 1_000 + 34 * 60), "still held past 30 minutes");
+        assert!(!marks.is_marked_at(&id, 1_000 + 35 * 60), "gone at 35 minutes");
     }
 
     #[test]
@@ -286,7 +297,7 @@ mod tests {
             .unwrap();
         let marks = InstallMarks::persistent_at(path.clone(), 1_000);
         assert!(marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS - 1), "held until then");
-        assert!(!marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS), "gone 30 minutes on");
+        assert!(!marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS), "gone a window on");
         // The clock going back after a mark was made does the same.
         let marks = InstallMarks::in_memory();
         marks.mark_at(&id, 50_000);
