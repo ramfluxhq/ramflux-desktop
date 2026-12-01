@@ -81,9 +81,12 @@ impl Translator {
         {
             return key::OTHER_ACCOUNT_LOCKED.to_owned();
         }
+        // A refusal names its `reason_code`; a plain SDK error of the job
+        // requests (core's `restore_setup_required`) carries only its `code`.
         if crate::capabilities::BACKUP_METHODS.contains(&method)
-            && let BusError::Daemon { reason_code: Some(reason), .. } = error
-            && let Some(message) = super::backup::refusal_message(reason)
+            && let BusError::Daemon { code, reason_code, .. } = error
+            && let Some(message) =
+                super::backup::refusal_message(reason_code.as_deref().unwrap_or(code))
         {
             return message;
         }

@@ -421,6 +421,8 @@ impl BackupPanel {
     /// code is given).
     pub fn code_requested(&self, cx: &App) -> bool {
         self.refused(cx).is_some_and(|failure| {
+            // Real core answers with the error code alone (no reason), which
+            // the translator maps to this key.
             failure.method == methods::RESTORE_INSTALL
                 && failure.message == "backend.backup.restore_setup_required"
         })
@@ -464,8 +466,10 @@ impl BackupPanel {
         self.submit(IntentKind::InstallRestore { job_id, code }, window, cx);
     }
 
-    /// Cancels a job (a checked restore's staged copy is discarded).
+    /// Cancels a job (a checked restore's staged copy is discarded). Every
+    /// secret typed in the panel, the new local code included, goes with it.
     pub fn cancel(&mut self, job_id: BackupJobId, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_inputs(window, cx);
         self.submit(IntentKind::CancelBackupJob { job_id }, window, cx);
     }
 

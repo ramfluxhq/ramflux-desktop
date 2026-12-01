@@ -28,7 +28,10 @@
 //! daemon-level job stream through the publisher the test installs. The
 //! fake bus takes the four job requests only from a connection that opened
 //! that stream as an attended frontend ([`crate::fake_bus`]). A refusal is
-//! `BackupRefused` with the reason as `reason_code`.
+//! `BackupRefused` with the reason as `reason_code`, except the install
+//! errors real core answers as plain SDK errors (`restore_setup_required`,
+//! `not_six_digits`, `trivial_code`, `CustodySetupInvalid`): those carry
+//! only the error `code` and its text, no `reason_code`.
 //!
 //! A job moves one step each time the test calls [`FakeBackup::step`] (so a
 //! test or a screenshot can hold it in any phase). A backup first fetches
@@ -387,6 +390,32 @@ fn refused(reason: &'static str) -> Reply {
     }
 }
 
+/// A refusal as real core writes the plain SDK errors of an install: the
+/// error `code` and its display text, and no `reason_code`.
+fn core_error(code: &'static str, message: &str) -> Reply {
+    Reply::ErrorFrame(json!({ "code": code, "message": message, "retry_after_ms": null }))
+}
+
+/// The refusal of an install that gives no local code for a new account.
+fn setup_required() -> Reply {
+    core_error(
+        "restore_setup_required",
+        "restore_setup_required: fresh restore requires an independent local data passphrase via \
+         --new-passphrase-env",
+    )
+}
+
+/// The refusal of a local code the account code rules do not admit
+/// (`not_six_digits`, `trivial_code`).
+fn code_refused(code: &str) -> Reply {
+    let digits = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+    if digits {
+        core_error("trivial_code", "trivial_code: the code is too easy to guess")
+    } else {
+        core_error("not_six_digits", "not_six_digits: the code must be six digits")
+    }
+}
+
 /// The selectors of `count` unavailable files after `after` (a page).
 fn missing_page(count: u64, after: &str) -> (Vec<String>, Option<String>) {
     let start = after.strip_prefix("obj-").and_then(|n| n.parse::<u64>().ok()).map_or(1, |n| n + 1);
@@ -614,11 +643,17 @@ impl FakeBackup {
             // into an account already here takes none.
             let code = body["passphrase"].as_str();
             match (job.merge && !demand, code) {
-                (false, None) => return (refused("restore_setup_required"), Vec::new()),
+                (false, None) => return (setup_required(), Vec::new()),
                 (false, Some(code)) if !is_local_code(code) => {
-                    return (refused("restore_setup_required"), Vec::new());
+                    return (code_refused(code), Vec::new());
                 }
-                (true, Some(_)) => return (refused("invalid_request"), Vec::new()),
+                // Real core: an account that exists takes no new code.
+                (true, Some(_)) => {
+                    return (
+                        core_error("CustodySetupInvalid", "custody setup is invalid"),
+                        Vec::new(),
+                    );
+                }
                 _ => {}
             }
         }
@@ -778,6 +813,16 @@ mod tests {
         }
     }
 
+    fn code_of(reply: Reply) -> String {
+        match reply {
+            Reply::ErrorFrame(error) => {
+                assert!(error.get("reason_code").is_none(), "a plain SDK error has no reason");
+                error["code"].as_str().unwrap().to_owned()
+            }
+            other => panic!("expected an error frame, got {other:?}"),
+        }
+    }
+
     fn counts() -> Counts {
         Counts {
             contacts: 5,
@@ -844,14 +889,14 @@ mod tests {
         ok(fake.handle("account.restore.verify", None, &body).unwrap());
         fake.run_out();
         let id = fake.last().unwrap();
-        for bad in [
-            json!({ "job_id": id }),
-            json!({ "job_id": id, "passphrase": "12345" }),
-            json!({ "job_id": id, "passphrase": "111111" }),
-            json!({ "job_id": id, "passphrase": "123456" }),
+        for (bad, code) in [
+            (json!({ "job_id": id }), "restore_setup_required"),
+            (json!({ "job_id": id, "passphrase": "12345" }), "not_six_digits"),
+            (json!({ "job_id": id, "passphrase": "111111" }), "trivial_code"),
+            (json!({ "job_id": id, "passphrase": "123456" }), "trivial_code"),
         ] {
             let refusal = fake.handle("account.restore.install", None, &bad).unwrap();
-            assert_eq!(reason(refusal), "restore_setup_required");
+            assert_eq!(code_of(refusal), code);
             assert_eq!(fake.row(&id).unwrap()["state"], "verified");
         }
         let good = json!({ "job_id": id, "passphrase": "483926" });
@@ -870,7 +915,7 @@ mod tests {
         let id = fake.last().unwrap();
         let with_code = json!({ "job_id": id, "passphrase": "483926" });
         let refusal = fake.handle("account.restore.install", None, &with_code).unwrap();
-        assert_eq!(reason(refusal), "invalid_request");
+        assert_eq!(code_of(refusal), "CustodySetupInvalid");
         ok(fake.handle("account.restore.install", None, &json!({ "job_id": id })).unwrap());
     }
 

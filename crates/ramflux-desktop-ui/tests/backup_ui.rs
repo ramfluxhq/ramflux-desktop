@@ -278,6 +278,11 @@ fn a_file_that_does_not_match_fails_the_check_and_nothing_can_be_restored(cx: &m
     assert!(requests(&world, "account.restore.install").is_empty());
 }
 
+// Real core asks a merge for the code only when the account it merged into
+// was removed between the check and the install (the preview said merge,
+// the install finds a new account). While that account still exists, core
+// refuses a code with `CustodySetupInvalid`; the fake's `demand_local_code`
+// models the removal.
 #[gpui_kit::test]
 fn a_daemon_asking_for_the_local_code_gets_it_on_the_same_job(cx: &mut TestAppContext) {
     let world = open_backup(cx, "ui-backup-setup-required", true);
@@ -596,6 +601,59 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     if let Ok(fake) = Arc::try_unwrap(fake) {
         fake.shutdown();
     }
+}
+
+#[gpui_kit::test]
+fn the_typed_code_does_not_survive_a_discard(cx: &mut TestAppContext) {
+    // The standalone fresh-install restore panel of the entry page.
+    let world = restoring(cx, "ui-backup-discard-code");
+    let panel = entry_panel(cx, &world.shell);
+    enter_code(cx, world.handle, &panel, "483926", "483926");
+    click(cx, world.handle, "restore-discard");
+    advance(cx, 50);
+    let typed = panel.clone();
+    assert!(
+        typed.read_with(cx, |p, cx| {
+            p.code_inputs().iter().all(|i| i.read(cx).value().is_empty())
+        }),
+        "the typed code does not survive a discard"
+    );
+    assert!(
+        requests_of(&world.fake, "account.restore.install").is_empty(),
+        "a discard installs nothing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_discard_in_settings_clears_the_typed_code_too(cx: &mut TestAppContext) {
+    let world = open_backup(cx, "ui-backup-discard-settings", true);
+    world.backup.archive("/b/personal.rfbackup", archive(0));
+    world.backup.demand_local_code(true);
+    click(cx, world.handle, "restore-open");
+    choose_file(cx, &world, "/b/personal.rfbackup");
+    set_input(cx, &world, 2, PASSPHRASE);
+    click(cx, world.handle, "restore-verify");
+    wait(cx, "checking", |cx| phase(cx, &world) == Some(BackupPhase::Verifying));
+    world.backup.run_out();
+    wait(cx, "checked", |cx| phase(cx, &world) == Some(BackupPhase::Verified));
+    advance(cx, 50);
+    click(cx, world.handle, "restore-install");
+    wait(cx, "the code asked for", |cx| exists(cx, world.handle, "restore-code"));
+    let settings = panel(cx, &world);
+    let typed = settings.clone();
+    in_window(cx, world.handle, move |window, cx| {
+        for input in typed.read(cx).code_inputs().map(Clone::clone) {
+            input.update(cx, |input, cx| input.set_value("483926", window, cx));
+        }
+    });
+    cx.run_until_parked();
+    click(cx, world.handle, "restore-discard");
+    advance(cx, 50);
+    assert!(
+        settings
+            .read_with(cx, |p, cx| p.code_inputs().iter().all(|i| i.read(cx).value().is_empty())),
+        "the typed code does not survive a discard"
+    );
 }
 
 /// A fresh device whose full restore is checked and awaits Restore on the
