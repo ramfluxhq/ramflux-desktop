@@ -55,13 +55,13 @@ unicode-general-category = "1"
 unicode-width = "0.2"
 zeroize = "1.8"
 # The product SDK (local-bus client, request types), pinned by full commit.
-ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "76efcd46438b852b63054db4435188ce7cc0b0c1" }
-ramflux-protocol = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "76efcd46438b852b63054db4435188ce7cc0b0c1" }
-ramflux-crypto = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "76efcd46438b852b63054db4435188ce7cc0b0c1" }
+ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "0ae75fd48fa0520f2f7c42b0255e29a1cb1fd5dc" }
+ramflux-protocol = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "0ae75fd48fa0520f2f7c42b0255e29a1cb1fd5dc" }
+ramflux-crypto = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "0ae75fd48fa0520f2f7c42b0255e29a1cb1fd5dc" }
 # PRX agent names derived from anchors (the same rev as the product SDK).
-ramflux-prx-client = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "76efcd46438b852b63054db4435188ce7cc0b0c1" }
+ramflux-prx-client = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "0ae75fd48fa0520f2f7c42b0255e29a1cb1fd5dc" }
 # The standalone card runtime: only the test-build card gallery (feature `card-gallery`).
-ramflux-card = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "76efcd46438b852b63054db4435188ce7cc0b0c1" }
+ramflux-card = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "0ae75fd48fa0520f2f7c42b0255e29a1cb1fd5dc" }
 # Only on the SDK bridge thread; never in GPUI tasks or core.
 tokio = { version = "1.42", default-features = false, features = ["rt", "net", "sync", "time", "macros", "io-util"] }
 ramflux-desktop-core = { path = "crates/ramflux-desktop-core" }
