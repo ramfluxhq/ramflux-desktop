@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
-use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window};
+use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, Subscription, Window};
 use ramflux_desktop_core::{
     AccountId, BackupJob, BackupJobId, BackupJobKind, BackupPhase, EffectFailure, Intent,
     IntentKind, Listing, LockState, RestorePreview, SecretInput, Store, check_account_code,
@@ -53,6 +53,15 @@ pub enum Form {
     Backup,
     /// Restore from a backup file.
     Restore,
+}
+
+/// What the panel asks of the page that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupEvent {
+    /// The user confirmed recovering the networking of the account a restore
+    /// added: the phrase recovery of that account starts (nothing is sent
+    /// by the panel itself).
+    RecoverNetworking(AccountId),
 }
 
 /// A part of the section, rendered by its setting item.
@@ -114,8 +123,15 @@ pub struct BackupPanel {
     /// Rendered on its own (the entry page): restore only, its form always
     /// open, no account needed.
     standalone: bool,
+    /// The "Recover networking" confirmation is open on the result.
+    confirming_recovery: bool,
+    /// Accounts a restore added here: their networking waits for the phrase
+    /// recovery (it does not update by itself).
+    restored_pending: BTreeSet<AccountId>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<BackupEvent> for BackupPanel {}
 
 impl BackupPanel {
     /// The panel over `store`, submitting through `root`.
@@ -168,6 +184,8 @@ impl BackupPanel {
             last_followed: None,
             allow_missing: None,
             standalone: false,
+            confirming_recovery: false,
+            restored_pending: BTreeSet::new(),
             _subscriptions: subscriptions,
         };
         panel.follow_jobs(cx);
@@ -187,6 +205,37 @@ impl BackupPanel {
         panel.standalone = true;
         panel.form = Some(Form::Restore);
         panel
+    }
+
+    /// Whether `account` was added here by a restore: its networking waits
+    /// for the recovery phrase.
+    pub fn restored_pending(&self, account: &AccountId, cx: &App) -> bool {
+        self.restored_pending.contains(account)
+            || self.displayed(cx).is_some_and(|job| {
+                job.kind == BackupJobKind::Restore
+                    && job.phase == BackupPhase::Done
+                    && job.preview.as_ref().is_some_and(|p| !p.merge && &p.account_id == account)
+            })
+    }
+
+    /// Opens the "Recover networking" confirmation: recovery may sign out
+    /// the account's other devices, so it asks first.
+    pub fn ask_recovery(&mut self, cx: &mut Context<Self>) {
+        self.confirming_recovery = true;
+        cx.notify();
+    }
+
+    /// Closes the confirmation; nothing starts.
+    pub fn decline_recovery(&mut self, cx: &mut Context<Self>) {
+        self.confirming_recovery = false;
+        cx.notify();
+    }
+
+    /// The user confirmed: the page starts the phrase recovery of `account`.
+    pub fn confirm_recovery(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        self.confirming_recovery = false;
+        cx.emit(BackupEvent::RecoverNetworking(account));
+        cx.notify();
     }
 
     /// Whether a job is shown (running, or ended and not closed yet).
@@ -251,6 +300,12 @@ impl BackupPanel {
         }
         if let Some(job) = self.shown(store).filter(|job| self.followed.contains(&job.id)) {
             self.last_followed = Some(job.clone());
+            if job.kind == BackupJobKind::Restore
+                && job.phase == BackupPhase::Done
+                && let Some(preview) = job.preview.as_ref().filter(|p| !p.merge)
+            {
+                self.restored_pending.insert(preview.account_id.clone());
+            }
         }
         if let Some(id) = new {
             self.followed.insert(id);
@@ -475,6 +530,7 @@ impl BackupPanel {
 
     /// Closes a finished job's result.
     pub fn dismiss(&mut self, job_id: BackupJobId, cx: &mut Context<Self>) {
+        self.confirming_recovery = false;
         if self.installed.as_ref().is_some_and(|i| i.id == job_id) {
             self.installed = None;
         }
@@ -530,6 +586,11 @@ impl BackupPanel {
         self.installed.as_ref().is_some_and(|inst| !self.dismissed.contains(&inst.id))
             && !handle.store().is_listed(Listing::BackupJobs)
             && handle.daemon_unreachable()
+    }
+
+    /// Whether the job held for the session that takes over still runs.
+    pub fn held_running(&self, cx: &App) -> bool {
+        self.held_job(cx).is_some_and(|job| running(job.phase))
     }
 
     /// The installed restore's result as last seen, for the interval in

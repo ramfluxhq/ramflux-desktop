@@ -21,7 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
     AccountCodeProblem, AttachmentCheck, BackupFailure, BackupJob, BackupJobKind, BackupPhase,
-    BackupProgress, check_account_code,
+    BackupProgress, LockState, check_account_code,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_secondary};
@@ -294,6 +294,8 @@ impl BackupPanel {
         };
         let hint_color =
             if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
+        // "Usable" is never shown together with the mismatch line.
+        let show_hint = !typed.is_empty() && (problem.is_some() || !mismatch);
         let secret = |input: &gpui_kit::Entity<InputState>, id: &'static str, key: &'static str| {
             crate::settings::presentation::field(
                 tr(key),
@@ -309,18 +311,18 @@ impl BackupPanel {
             .gap(space(2.))
             .child(muted(tr("settings.backup.code.help"), cx))
             .child(secret(&self.new_code, "restore-new-code", "settings.backup.code.label"))
-            .child(secret(
-                &self.new_code_repeat,
-                "restore-new-code-repeat",
-                "settings.backup.code.repeat",
-            ))
-            .children((!typed.is_empty()).then(|| {
+            .children(show_hint.then(|| {
                 status_text(
                     "restore-code-hint",
                     hint.clone(),
                     div().text_size(text_secondary()).text_color(hint_color).child(hint.clone()),
                 )
             }))
+            .child(secret(
+                &self.new_code_repeat,
+                "restore-new-code-repeat",
+                "settings.backup.code.repeat",
+            ))
             .children(mismatch.then(|| {
                 let text = tr("ceremony.code.mismatch");
                 div()
@@ -365,15 +367,14 @@ impl BackupPanel {
                         div().id("restore-networking-pending").test_support().child(
                             Alert::info(
                                 "restore-networking-alert",
-                                format!(
-                                    "{} {}",
-                                    tr("settings.backup.done.networking"),
-                                    tr("settings.backup.done.unlock")
-                                ),
+                                tr("settings.backup.done.networking"),
                             )
                             .small(),
                         ),
                     );
+                }
+                if self.confirming_recovery {
+                    body = body.child(self.render_recovery_confirm(job, cx));
                 }
                 if report.kept_newer.items() > 0 {
                     body = body.child(
@@ -439,18 +440,99 @@ impl BackupPanel {
             let job = job.clone();
             Button::new("backup-job-retry")
                 .small()
-                .label(tr("settings.backup.failed.retry"))
+                .design_primary(cx)
+                .design_label(tr("settings.backup.failed.retry"))
                 .on_click(cx.listener(move |this, _, window, cx| this.retry(&job, window, cx)))
         });
+        // A restore that added an account, on the entry page: recovering its
+        // networking, and entering it. The primary action is the trailing one.
+        let added = job.kind == BackupJobKind::Restore
+            && job.phase == BackupPhase::Done
+            && self.standalone
+            && job.preview.as_ref().is_some_and(|p| !p.merge);
+        let recover = added.then(|| {
+            Button::new("restore-recover-networking")
+                .small()
+                .design_secondary(cx)
+                .design_label(tr("settings.backup.recover.button"))
+                .on_click(cx.listener(|this, _, _, cx| this.ask_recovery(cx)))
+        });
+        let unlock = (self.standalone
+            && job.kind == BackupJobKind::Restore
+            && job.phase == BackupPhase::Done
+            && self.store.read(cx).store().accounts().any(|a| a.lock_state == LockState::Unlocked))
+        .then(|| {
+            let id = job.id.clone();
+            Button::new("entry-open-account")
+                .small()
+                .design_primary(cx)
+                .design_label(tr("entry.restore.open_account"))
+                .on_click(cx.listener(move |this, _, _, cx| this.dismiss(id.clone(), cx)))
+        });
         body.child(
-            h_flex().gap(space(2.)).children(retry).child(
-                Button::new("backup-job-close")
-                    .small()
-                    .design_secondary(cx)
-                    .design_label(tr(if failed { "common.close" } else { "settings.backup.close" }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss(close.clone(), cx))),
-            ),
+            h_flex()
+                .flex_wrap()
+                .gap(space(2.))
+                .child(
+                    Button::new("backup-job-close")
+                        .small()
+                        .design_secondary(cx)
+                        .design_label(tr(if failed {
+                            "common.close"
+                        } else {
+                            "settings.backup.close"
+                        }))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.dismiss(close.clone(), cx)),
+                        ),
+                )
+                .children(recover)
+                .children(retry)
+                .children(unlock),
         )
         .into_any_element()
+    }
+
+    /// The question before recovery starts: it uses the recovery phrase and
+    /// may sign out the account's other devices.
+    fn render_recovery_confirm(&self, job: &BackupJob, cx: &mut Context<Self>) -> AnyElement {
+        let account = job.preview.as_ref().map(|p| p.account_id.clone());
+        let text = tr("settings.backup.recover.confirm");
+        div()
+            .id("restore-recover-confirm")
+            .role(Role::Alert)
+            .aria_label(text.clone())
+            .test_support()
+            .child(
+                v_flex()
+                    .gap(space(2.))
+                    .child(Alert::warning("restore-recover-confirm-alert", text).small())
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(space(2.))
+                            .child(
+                                Button::new("restore-recover-decline")
+                                    .small()
+                                    .design_secondary(cx)
+                                    .design_label(tr("common.cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.decline_recovery(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("restore-recover-continue")
+                                    .small()
+                                    .design_primary(cx)
+                                    .design_label(tr("settings.backup.recover.continue"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(account) = account.clone() {
+                                            this.confirm_recovery(account, cx);
+                                        }
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 }

@@ -363,10 +363,16 @@ fn a_restore_is_checked_reviewed_then_merged_with_its_attachment_check(cx: &mut 
     wait(cx, "installing", |cx| phase(cx, &world) == Some(BackupPhase::Installing));
     advance(cx, 50);
     assert!(!exists(cx, world.handle, "backup-job-cancel"), "installing cannot be cancelled");
+    assert!(!exists(cx, world.handle, "backup-result"), "installing shows only its progress");
+    assert!(!exists(cx, world.handle, "backup-job-close"), "no Done while installing");
     world.backup.run_out();
     wait(cx, "restored", |cx| phase(cx, &world) == Some(BackupPhase::Done));
     advance(cx, 50);
     assert!(exists(cx, world.handle, "backup-result"));
+    // A merge never offers unlock or recover networking (rule 5).
+    assert!(!exists(cx, world.handle, "restore-recover-networking"));
+    assert!(!exists(cx, world.handle, "restore-networking-pending"));
+    assert!(!exists(cx, world.handle, "entry-open-account"));
     assert!(exists(cx, world.handle, "restore-files"));
     // The matched files are counted among the available ones, so the line
     // does not contradict the unavailable files named under it.
@@ -570,7 +576,16 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
             "nothing is sent for code {code:?} / {repeat:?}"
         );
     }
+    // A mismatch says so under the repeat field and never together with
+    // "This code can be used."
+    enter_code(cx, handle, &panel, "483926", "483927");
+    advance(cx, 50);
+    assert!(exists(cx, handle, "restore-code-mismatch"));
+    assert!(!exists(cx, handle, "restore-code-hint"), "no 'usable' line beside the mismatch");
     enter_code(cx, handle, &panel, "483926", "483926");
+    advance(cx, 50);
+    assert!(!exists(cx, handle, "restore-code-mismatch"));
+    assert!(exists(cx, handle, "restore-code-hint"), "usable once both match");
     click(cx, handle, "restore-install");
     wait(cx, "installing", |cx| {
         with_store(cx, &shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
@@ -598,6 +613,24 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     );
     // The account is on the picker; its row opens its lock page.
     assert!(exists(cx, handle, &format!("account-{ACCOUNT}")), "and the account can be unlocked");
+    // Recover networking asks first (it may sign out other devices), and
+    // only the confirmation starts the phrase recovery of that account.
+    let recovery_open =
+        |cx: &mut TestAppContext| cx.update(|cx| shell.read(cx).entry().read(cx).recovery_open());
+    assert!(exists(cx, handle, "restore-recover-networking"));
+    click(cx, handle, "restore-recover-networking");
+    advance(cx, 50);
+    assert!(exists(cx, handle, "restore-recover-confirm"), "it asks before starting");
+    assert!(!recovery_open(cx), "nothing starts before the confirmation");
+    click(cx, handle, "restore-recover-decline");
+    advance(cx, 50);
+    assert!(!exists(cx, handle, "restore-recover-confirm"));
+    assert!(!recovery_open(cx));
+    click(cx, handle, "restore-recover-networking");
+    advance(cx, 50);
+    click(cx, handle, "restore-recover-continue");
+    advance(cx, 50);
+    assert!(recovery_open(cx), "the existing phrase recovery of the account opens");
     if let Ok(fake) = Arc::try_unwrap(fake) {
         fake.shutdown();
     }
@@ -821,7 +854,11 @@ fn the_restore_result_stays_in_view_when_the_daemon_reopens_the_account(cx: &mut
         "the banner reads the daemon's own status"
     );
     assert_eq!(source_shown(cx, &world), None, "the daemon is connected");
-    assert!(exists(cx, world.handle, "backup-result"), "the last seen result stays in view");
+    // Only the finishing line shows: neither "Content restored" nor an
+    // active "Done" before the job is done and listed.
+    assert!(exists(cx, world.handle, "entry-restore-finishing-line"));
+    assert!(!exists(cx, world.handle, "backup-result"), "no result while finishing");
+    assert!(!exists(cx, world.handle, "backup-job-close"), "no Done while finishing");
     assert!(!exists(cx, world.handle, "passphrase"), "no unlock form for an open account");
     account_jobs.open();
     wait(cx, "the jobs listed", |cx| {
@@ -835,6 +872,8 @@ fn the_restore_result_stays_in_view_when_the_daemon_reopens_the_account(cx: &mut
     assert!(!exists(cx, world.handle, "entry-restore-finishing"));
     assert!(exists(cx, world.handle, "backup-result"), "counts, kept-newer and the file check");
     assert!(exists(cx, world.handle, "entry-open-account"));
+    assert!(exists(cx, world.handle, "restore-recover-networking"));
+    assert!(exists(cx, world.handle, "restore-networking-pending"));
     click(cx, world.handle, "entry-open-account");
     wait(cx, "the workspace", |cx| page(cx, &world.shell) == Page::Workspace);
     world.finish();

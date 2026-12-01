@@ -20,8 +20,8 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable a
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, SharedString, Window, div};
 use ramflux_desktop_core::{
-    Account, AccountId, AccountKind, BackupPhase, IntentKind, LockState, Networking, NodeId,
-    SecretInput, Store, methods,
+    Account, AccountId, AccountKind, IntentKind, LockState, Networking, NodeId, SecretInput, Store,
+    methods,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
@@ -352,7 +352,12 @@ impl EntryPage {
 
     /// The user asked to recover `account` with its recovery phrase: the
     /// recovery screens open (nothing is sent yet).
-    fn open_recovery(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_recovery(
+        &mut self,
+        account: AccountId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.lock_notice = None;
         self.removed_notice = None;
         self.recovery.update(cx, |panel, cx| panel.open(account, window, cx));
@@ -373,15 +378,24 @@ impl EntryPage {
             // The session that took over is empty until its first jobs
             // listing: the restore result as last seen (or a plain line)
             // stays, never an earlier step or an unlock form.
-            let held = self.full_restore.read(cx).held_job(cx).is_some();
+            // Only its progress shows while it runs; "Content restored" and
+            // "Done" wait for the job to report done and the listing.
+            let held = self.full_restore.read(cx).held_running(cx);
             v_flex()
                 .id("entry-restore-finishing")
                 .test_support()
                 .gap(space(3.))
+                .children((!held).then(|| {
+                    div()
+                        .text_size(text_secondary())
+                        .font_semibold()
+                        .child(tr("settings.backup.job.installing"))
+                }))
                 .children(held.then(|| self.full_restore.clone()))
                 .child(
                     h_flex()
                         .id("entry-restore-finishing-line")
+                        .test_support()
                         .gap(space(2.))
                         .items_center()
                         .text_size(text_secondary())
@@ -413,27 +427,11 @@ impl EntryPage {
             // is listed now) stays in view until closed: above the unlock
             // when the account is locked; with "Open account" when the
             // daemon reopened it already (the shell holds this page).
+            // The restore's own action row carries "Unlock with new code".
             let shown = self.full_restore.read(cx).followed_job(cx);
-            let open = shown.as_ref().filter(|job| {
-                job.phase == BackupPhase::Done
-                    && accounts.iter().any(|a| a.lock_state == LockState::Unlocked)
-            });
-            let open_account = open.map(|job| {
-                let id = job.id.clone();
-                h_flex().child(
-                    Button::new("entry-open-account")
-                        .design_primary(cx)
-                        .design_label(tr("entry.restore.open_account"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let id = id.clone();
-                            this.full_restore.update(cx, |panel, cx| panel.dismiss(id, cx));
-                        })),
-                )
-            });
             v_flex()
                 .gap(space(4.))
                 .children(shown.is_some().then(|| self.full_restore.clone()))
-                .children(open_account)
                 .child(self.render_picker(&accounts, cx))
                 .into_any_element()
         };
@@ -675,12 +673,20 @@ impl EntryPage {
                             })),
                     )
                     .children((account.networking == Networking::Pending).then(|| {
+                        // An account a restore added waits for its recovery
+                        // phrase: it does not update by itself.
+                        let restored = self.full_restore.read(cx).restored_pending(&account.id, cx);
+                        let (label, text) = if restored {
+                            ("networking.restored_pending", "networking.restored_pending_text")
+                        } else {
+                            ("networking.pending", "networking.pending_text")
+                        };
                         div()
                             .id(domain_id("account-networking", &account.id))
                             .role(gpui_kit::Role::Status)
-                            .aria_label(tr("networking.pending_text"))
+                            .aria_label(tr(text))
                             .test_support()
-                            .child(Tag::warning().small().child(tr("networking.pending")))
+                            .child(Tag::warning().small().child(tr(label)))
                     }))
                     .child(div().text_size(text_caption()).text_color(muted).child(state.clone()));
                 if held {

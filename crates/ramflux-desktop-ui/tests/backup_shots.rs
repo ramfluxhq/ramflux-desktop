@@ -386,6 +386,12 @@ mod shots {
         });
         run.settle();
         run.shot("f22_21_restored_networking_pending");
+        // Recover networking asks before it starts.
+        run.click("restore-recover-networking");
+        run.settle();
+        run.shot("f22_23_recover_networking_confirm");
+        run.click("restore-recover-decline");
+        run.settle();
         // The account locks and opens again, and its new session never
         // answers: past the bound the page says so and offers a way out.
         set_account(&state, "locked");
@@ -567,6 +573,25 @@ mod shots {
         backup.run_out();
         run.wait_phase(BackupPhase::Failed);
         run.shot("f22_12_truncated");
+        run.click("backup-job-close");
+
+        // A merge the daemon turns into a new account between the check and
+        // the install: the same job asks for the new account code.
+        backup.demand_local_code(true);
+        run.click("restore-open");
+        run.set_file("/Users/me/Documents/ramflux-backup-2026-10-20.rfbackup");
+        run.settle();
+        run.set_input(2, PASSPHRASE);
+        run.click("restore-verify");
+        run.wait_phase(BackupPhase::Verifying);
+        backup.run_out();
+        run.wait_phase(BackupPhase::Verified);
+        run.click("restore-install");
+        run.until("the code asked for", |r| r.window(|w, _| w.try_find("restore-code").is_some()));
+        run.settle();
+        run.shot("f22_22_restore_setup_required");
+        run.click("restore-discard");
+        run.settle();
 
         if let Ok(fake) = Arc::try_unwrap(fake) {
             fake.shutdown();

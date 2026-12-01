@@ -205,6 +205,14 @@ impl EntryPage {
             cx.observe(&full_restore, |_, _, cx| cx.notify()),
             cx.observe(&ceremony, |_, _, cx| cx.notify()),
             cx.observe(&recovery, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &full_restore,
+                window,
+                |this, _, event: &crate::settings::backup::BackupEvent, window, cx| {
+                    let crate::settings::backup::BackupEvent::RecoverNetworking(account) = event;
+                    this.open_recovery(account.clone(), window, cx);
+                },
+            ),
             cx.subscribe_in(&recovery, window, |this, panel, event: &RecoveryEvent, window, cx| {
                 match event {
                     RecoveryEvent::Closed => {
