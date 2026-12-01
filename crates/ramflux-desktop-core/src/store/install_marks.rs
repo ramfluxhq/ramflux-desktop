@@ -43,6 +43,9 @@ pub const INSTALL_MARK_SECS: u64 = 30 * 60;
 /// other jobs are refused (policy); a mark is never dropped to make room.
 pub const MAX_INSTALL_MARKS: usize = 16;
 
+/// The largest mark file read (16 rows fit in far less).
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+
 /// File name of the mark file in the state directory.
 pub const INSTALL_MARKS_FILE: &str = "restore-install-unknown.json";
 
@@ -59,10 +62,21 @@ struct Inner {
 }
 
 impl Inner {
+    /// Drops the marks past the window. A mark stamped in the future (a
+    /// clock that went back, or a damaged file) counts as made now, so no
+    /// mark outlasts 30 minutes from the moment it is seen. Whether
+    /// anything changed.
     fn expire(&mut self, now: u64) -> bool {
         let before = self.marks.len();
+        let mut changed = false;
+        for at in self.marks.values_mut() {
+            if *at > now {
+                *at = now;
+                changed = true;
+            }
+        }
         self.marks.retain(|_, at| now.saturating_sub(*at) < INSTALL_MARK_SECS);
-        self.marks.len() != before
+        changed || self.marks.len() != before
     }
 
     /// Writes the file (best effort: a failed write leaves the memory mark,
@@ -79,41 +93,8 @@ impl Inner {
             .map(|(job_id, marked_at)| Row { job_id: job_id.clone(), marked_at: *marked_at })
             .collect();
         let Ok(text) = serde_json::to_vec(&rows) else { return };
-        write_private(path, &text);
+        super::private_file::write_private(path, &text);
     }
-}
-
-#[cfg(unix)]
-fn write_private(path: &std::path::Path, bytes: &[u8]) {
-    use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
-    }
-    let temp = path.with_extension("tmp");
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            file.sync_all()
-        });
-    if written.is_ok() && std::fs::rename(&temp, path).is_ok() {
-        return;
-    }
-    let _ = std::fs::remove_file(&temp);
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &std::path::Path, bytes: &[u8]) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path, bytes);
 }
 
 fn now_secs() -> u64 {
@@ -141,9 +122,11 @@ impl InstallMarks {
 
     /// [`Self::persistent`] with the current time given in unix seconds.
     pub fn persistent_at(path: PathBuf, now: u64) -> Self {
-        let rows: Vec<Row> = std::fs::read(&path)
-            .ok()
+        // Only a small regular file is read (no symlink is followed), and
+        // one holding more rows than the set allows is refused whole.
+        let rows: Vec<Row> = super::private_file::read_regular(&path, MAX_FILE_BYTES)
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|rows: &Vec<Row>| rows.len() <= MAX_INSTALL_MARKS)
             .unwrap_or_default();
         let mut inner = Inner {
             marks: rows.into_iter().map(|row| (row.job_id, row.marked_at)).collect(),
@@ -289,6 +272,74 @@ mod tests {
         assert!(!path.exists());
         std::fs::write(&path, b"not json").unwrap();
         assert!(!InstallMarks::persistent_at(path, 10).is_marked_at(&id, 10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_future_stamp_counts_as_now_so_no_mark_outlasts_the_window() {
+        let dir = dir("future");
+        let path = dir.join(INSTALL_MARKS_FILE);
+        let id = BackupJobId::new("j-f");
+        std::fs::create_dir_all(&dir).unwrap();
+        let day = 86_400;
+        std::fs::write(&path, format!(r#"[{{"job_id":"j-f","marked_at":{}}}]"#, 1_000 + day))
+            .unwrap();
+        let marks = InstallMarks::persistent_at(path.clone(), 1_000);
+        assert!(marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS - 1), "held until then");
+        assert!(!marks.is_marked_at(&id, 1_000 + INSTALL_MARK_SECS), "gone 30 minutes on");
+        // The clock going back after a mark was made does the same.
+        let marks = InstallMarks::in_memory();
+        marks.mark_at(&id, 50_000);
+        assert!(marks.is_marked_at(&id, 10_000));
+        assert!(!marks.is_marked_at(&id, 10_000 + INSTALL_MARK_SECS));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_or_oversized_or_overfull_file_is_refused() {
+        let dir = dir("refuse");
+        std::fs::create_dir_all(&dir).unwrap();
+        let row = r#"[{"job_id":"j-1","marked_at":10}]"#;
+        let id = BackupJobId::new("j-1");
+        // A symlink to a valid file is not followed.
+        let real = dir.join("real.json");
+        std::fs::write(&real, row).unwrap();
+        let link = dir.join(INSTALL_MARKS_FILE);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(!InstallMarks::persistent_at(link.clone(), 10).is_marked_at(&id, 10));
+        std::fs::remove_file(&link).unwrap();
+        // The same content as a plain file is read.
+        std::fs::write(&link, row).unwrap();
+        assert!(InstallMarks::persistent_at(link.clone(), 10).is_marked_at(&id, 10));
+        // Larger than the cap: refused, though every row is valid.
+        let pad = " ".repeat(usize::try_from(MAX_FILE_BYTES).unwrap());
+        std::fs::write(&link, format!("{row}{pad}")).unwrap();
+        assert!(!InstallMarks::persistent_at(link.clone(), 10).is_marked_at(&id, 10));
+        // More rows than the set holds: refused whole.
+        let rows: Vec<String> = (0..=MAX_INSTALL_MARKS)
+            .map(|n| format!(r#"{{"job_id":"j-{n}","marked_at":10}}"#))
+            .collect();
+        std::fs::write(&link, format!("[{}]", rows.join(","))).unwrap();
+        assert!(!InstallMarks::persistent_at(link, 10).is_marked_at(&id, 10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_never_goes_through_a_planted_link_and_tightens_the_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = dir("plant");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let path = dir.join(INSTALL_MARKS_FILE);
+        std::os::unix::fs::symlink(&victim, path.with_extension("tmp")).unwrap();
+        InstallMarks::persistent_at(path.clone(), 10).mark_at(&BackupJobId::new("j-1"), 10);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file());
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

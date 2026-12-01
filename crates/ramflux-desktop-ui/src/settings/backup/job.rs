@@ -222,7 +222,9 @@ impl BackupPanel {
             1,
         );
         let unavailable = preview.attachments.unavailable_at_source;
-        let effect = if preview.merge {
+        // A merge the daemon turned into a new account (it asks for the new
+        // code) is no longer a merge: the merge banner would be false.
+        let effect = if preview.merge && !self.code_requested(cx) {
             tr("settings.backup.verified.merge")
         } else {
             tr("settings.backup.verified.add")
@@ -258,6 +260,9 @@ impl BackupPanel {
                 .into_any_element();
         }
         let needs_code = self.needs_code(&preview, cx);
+        // Too many restores of unknown outcome are held: policy refuses this
+        // install, so the page says why and offers no Install.
+        let capped = self.install_cap_reached(cx);
         let code_ready = !needs_code || self.code_ready(cx);
         v_flex()
             .id("backup-review")
@@ -281,6 +286,12 @@ impl BackupPanel {
                     .child(Alert::info("backup-review-effect-alert", effect).small()),
             )
             .children(needs_code.then(|| self.render_code_entry(cx)))
+            .children(capped.then(|| {
+                div().id("restore-install-cap").test_support().child(
+                    Alert::warning("restore-install-cap-alert", tr("settings.backup.install_cap"))
+                        .small(),
+                )
+            }))
             .children(self.refusal(cx))
             .child(
                 h_flex()
@@ -300,7 +311,7 @@ impl BackupPanel {
                             .small()
                             .design_primary(cx)
                             .design_label(tr("settings.backup.verified.install"))
-                            .design_disabled(!code_ready, cx)
+                            .design_disabled(!code_ready || capped, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.install(install.clone(), needs_code, window, cx);
                             })),

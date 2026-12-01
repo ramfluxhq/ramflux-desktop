@@ -1404,6 +1404,7 @@
   "settings.backup.failed.unchanged": "لم يتغيّر شيء على هذا الجهاز.",
   "settings.backup.install_unknown": null,
   "settings.backup.install_unknown_discard": null,
+  "settings.backup.install_cap": null,
   "settings.backup.failed.retry": "حاول مرة أخرى…",
   "settings.backup.missing.allow": "النسخ الاحتياطي بدونها…",
   "settings.backup.missing.help": "يُنسخ كل ملف احتياطيًا افتراضيًا. فتح هذه الملفات في محادثاتها يجلبها؛ أو انسخ احتياطيًا بدونها لتُسجَّل كمفقودة.",

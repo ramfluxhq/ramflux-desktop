@@ -705,6 +705,12 @@ fn restoring(cx: &mut TestAppContext, name: &str) -> Restoring {
     restoring_with(cx, name, None, false)
 }
 
+/// [`restoring`] with a short budget for local requests (the install
+/// included), the others unchanged.
+fn restoring_short_local(cx: &mut TestAppContext, name: &str) -> Restoring {
+    restoring_full(cx, name, None, false, Some(std::time::Duration::from_secs(1)))
+}
+
 /// The entry page's restore checked and waiting for Install. `state_dir`: the
 /// application state directory (the restore marks are kept there, so a second
 /// world over the same one is a restart). `merge`: the account is already on
@@ -714,6 +720,16 @@ fn restoring_with(
     name: &str,
     state_dir: Option<&std::path::Path>,
     merge: bool,
+) -> Restoring {
+    restoring_full(cx, name, state_dir, merge, None)
+}
+
+fn restoring_full(
+    cx: &mut TestAppContext,
+    name: &str,
+    state_dir: Option<&std::path::Path>,
+    merge: bool,
+    local_budget: Option<std::time::Duration>,
 ) -> Restoring {
     let (fake, state, path) = sdk_fake::start(name);
     fake.enable_stream();
@@ -734,6 +750,9 @@ fn restoring_with(
     if let ramflux_desktop_ui::shell::SourceChoice::Rfd(config) = &mut options.source {
         config.deadlines =
             ramflux_desktop_sdk::Deadlines::uniform(std::time::Duration::from_secs(120));
+        if let Some(budget) = local_budget {
+            config.deadlines.local = budget;
+        }
     }
     if let Some(dir) = state_dir {
         options.launch.owned =
@@ -1474,4 +1493,76 @@ fn a_daemon_without_the_job_api_gates_the_full_restore(cx: &mut TestAppContext) 
     let gated = in_window(cx, handle, |window, _| window.find("restore-verify").disabled());
     assert_eq!(gated, Some(true));
     fake.shutdown();
+}
+
+#[gpui_kit::test]
+fn a_merge_restore_whose_account_reads_closed_never_offers_unlock(cx: &mut TestAppContext) {
+    let world = restoring_with(cx, "ui-backup-entry-merge-closed", None, true);
+    // The merged account was closed while the install ran (a lock from
+    // another frontend): the done page of a merge still offers no unlock.
+    world.state.lock().expect("state").accounts = Some(serde_json::json!({
+        "accounts": [],
+        "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
+                              "state": "locked" }],
+    }));
+    click(cx, world.handle, "restore-install");
+    world.backup.run_out();
+    wait(cx, "merged, the account closed", |cx| {
+        with_store(cx, &world.shell, |s| {
+            selectors::latest_backup_job(s).map(|j| j.phase) == Some(BackupPhase::Done)
+                && s.accounts().next().map(|a| a.lock_state) == Some(LockState::Locked)
+        })
+    });
+    advance(cx, 300);
+    assert!(exists(cx, world.handle, "backup-result"), "the merge result is in view");
+    assert!(exists(cx, world.handle, "backup-job-close"), "done stays");
+    assert!(!exists(cx, world.handle, "entry-open-account"), "a merge never offers unlock");
+    world.finish();
+}
+
+#[gpui_kit::test]
+fn an_install_that_times_out_is_held_like_a_lost_reply(cx: &mut TestAppContext) {
+    let world = restoring_short_local(cx, "ui-backup-entry-timeout");
+    world.state.lock().expect("state").accounts = Some(serde_json::json!({
+        "accounts": [],
+        "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
+                              "state": "locked" }],
+    }));
+    let panel = entry_panel(cx, &world.shell);
+    enter_code(cx, world.handle, &panel, "483926", "483926");
+    // The reply comes after the 1 s budget: the client gives up first.
+    world.backup.stall_next_install_reply(std::time::Duration::from_secs(3));
+    click(cx, world.handle, "restore-install");
+    wait(cx, "the unknown outcome said", |cx| exists(cx, world.handle, "restore-install-unknown"));
+    let failure = with_store(cx, &world.shell, |s| {
+        s.failures()
+            .iter()
+            .find(|f| f.method == ramflux_desktop_core::methods::RESTORE_INSTALL)
+            .map(|f| f.code.clone())
+    });
+    assert_eq!(failure, Some(ramflux_desktop_core::FailureCode::Timeout), "a timeout, not a loss");
+    assert_eq!(installs(&world), 1);
+    let id = job_id(cx, &world);
+    assert!(cx.update(|cx| panel.read(cx).install_outcome_unknown(&id, cx)));
+    assert!(!exists(cx, world.handle, "restore-install"), "no install button");
+    install_again(cx, &world, &panel, &id);
+    assert_eq!(installs(&world), 1, "no second install");
+    world.finish();
+}
+
+#[gpui_kit::test]
+fn a_full_set_of_held_restores_says_so_and_offers_no_install(cx: &mut TestAppContext) {
+    let world = restoring(cx, "ui-backup-entry-cap");
+    let marks = with_store(cx, &world.shell, |s| s.install_marks().clone());
+    for n in 0..ramflux_desktop_core::MAX_INSTALL_MARKS {
+        marks.mark(&ramflux_desktop_core::BackupJobId::new(format!("held-{n}")));
+    }
+    advance(cx, 300);
+    let panel = entry_panel(cx, &world.shell);
+    assert!(cx.update(|cx| panel.read(cx).install_cap_reached(cx)));
+    in_window(cx, world.handle, |_, _| {});
+    advance(cx, 300);
+    assert!(exists(cx, world.handle, "restore-install-cap"), "the cap is said in words");
+    assert_eq!(installs(&world), 0);
+    world.finish();
 }

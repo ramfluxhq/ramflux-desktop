@@ -353,6 +353,7 @@ pub struct FakeBackup {
     publisher: Mutex<Option<Publisher>>,
     available: std::sync::atomic::AtomicBool,
     lose_install: std::sync::atomic::AtomicBool,
+    stall_install_ms: std::sync::atomic::AtomicU64,
     concurrent: std::sync::atomic::AtomicBool,
 }
 
@@ -370,6 +371,7 @@ impl Default for FakeBackup {
             publisher: Mutex::new(None),
             available: std::sync::atomic::AtomicBool::new(true),
             lose_install: std::sync::atomic::AtomicBool::new(false),
+            stall_install_ms: std::sync::atomic::AtomicU64::new(0),
             concurrent: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -516,6 +518,14 @@ impl FakeBackup {
         self.lose_install.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// The next `account.restore.install` is answered only after `wait`:
+    /// a client whose budget is shorter gives up first (a timeout, with the
+    /// outcome unknown).
+    pub fn stall_next_install_reply(&self, wait: std::time::Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1);
+        self.stall_install_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Lets a job start while another still runs (real core runs one at a
     /// time; a test of several restores held at once needs this).
     pub fn allow_concurrent_jobs(&self) {
@@ -536,6 +546,15 @@ impl FakeBackup {
             && self.lose_install.swap(false, std::sync::atomic::Ordering::SeqCst)
         {
             return Some(Reply::Lost(serde_json::json!({})));
+        }
+        if method == "account.restore.install" {
+            let ms = self.stall_install_ms.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if ms > 0 {
+                return Some(Reply::Slow(
+                    std::time::Duration::from_millis(ms),
+                    serde_json::json!({}),
+                ));
+            }
         }
         let (reply, rows) = {
             let mut inner = self.inner();

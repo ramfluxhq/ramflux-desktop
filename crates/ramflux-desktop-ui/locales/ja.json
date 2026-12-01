@@ -1289,6 +1289,7 @@
   "settings.backup.failed.unchanged": "このデバイスでは何も変更されていません。",
   "settings.backup.install_unknown": "復元が始まったかどうか、まだ確認できません。しばらくお待ちいただくか、この復元を破棄してバックアップをもう一度確認してください。",
   "settings.backup.install_unknown_discard": "破棄してもう一度確認",
+  "settings.backup.install_cap": "結果を待っている復元が多すぎます。どれかが終わるまでお待ちいただくか、どれかを破棄してから、このバックアップを復元してください。",
   "settings.backup.failed.retry": "再試行…",
   "settings.backup.missing.allow": "それらを除いてバックアップ…",
   "settings.backup.missing.help": "デフォルトではすべてのファイルがバックアップされます。会話内でそれらのファイルを開くと取得されます。または、欠落として記録して、それらを除いてバックアップできます。",

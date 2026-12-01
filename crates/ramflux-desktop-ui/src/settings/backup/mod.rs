@@ -527,6 +527,12 @@ impl BackupPanel {
         self.store.read(cx).store().install_marks().is_marked(job)
     }
 
+    /// Whether the set of restores of unknown outcome is full, so policy
+    /// refuses the install of any other job.
+    pub fn install_cap_reached(&self, cx: &App) -> bool {
+        self.store.read(cx).store().install_marks().is_full()
+    }
+
     /// Whether the daemon refused the last install for want of the new
     /// local code (the job stays checked: the same job installs once the
     /// code is given).

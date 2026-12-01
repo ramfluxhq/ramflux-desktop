@@ -604,6 +604,36 @@ mod shots {
         run.click("restore-discard");
         run.settle();
 
+        // Rule 7: the install request got no answer. The restore is not
+        // installed again; the review page says so and offers only
+        // "Discard and check again".
+        backup.demand_local_code(false);
+        if run.window(|w, _| w.try_find("backup-job-close").is_some()) {
+            run.click("backup-job-close");
+        }
+        run.settle();
+        run.click("restore-open");
+        run.set_file("/Users/me/Documents/ramflux-backup-2026-10-20.rfbackup");
+        run.settle();
+        run.set_input(2, PASSPHRASE);
+        run.click("restore-verify");
+        run.wait_phase(BackupPhase::Verifying);
+        backup.run_out();
+        run.wait_phase(BackupPhase::Verified);
+        backup.lose_next_install_reply();
+        run.click("restore-install");
+        run.until("the unknown outcome said", |r| {
+            r.window(|w, _| w.try_find("restore-install-unknown").is_some())
+        });
+        run.settle();
+        assert!(
+            run.window(|w, _| w.try_find("restore-install").is_none()),
+            "no install button in the unknown state"
+        );
+        run.shot("f22_24_restore_install_unknown");
+        run.click("restore-discard");
+        run.settle();
+
         if let Ok(fake) = Arc::try_unwrap(fake) {
             fake.shutdown();
         }

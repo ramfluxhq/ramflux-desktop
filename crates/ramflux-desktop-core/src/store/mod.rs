@@ -33,6 +33,7 @@ mod changes;
 mod contact_requests;
 mod index;
 mod install_marks;
+pub mod private_file;
 mod recovery;
 mod reducer;
 mod surface_events;

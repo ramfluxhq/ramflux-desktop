@@ -1289,6 +1289,7 @@
   "settings.backup.failed.unchanged": "이 기기에서 변경된 것은 없어요.",
   "settings.backup.install_unknown": "복원이 시작되었는지 아직 확인할 수 없어요. 잠시 기다리거나, 이 복원을 취소하고 백업을 다시 확인해 주세요.",
   "settings.backup.install_unknown_discard": "취소하고 다시 확인",
+  "settings.backup.install_cap": "결과를 기다리는 복원이 너무 많아요. 하나가 끝날 때까지 기다리거나 하나를 취소한 뒤에 이 백업을 복원해 주세요.",
   "settings.backup.failed.retry": "다시 시도…",
   "settings.backup.missing.allow": "해당 파일 없이 백업…",
   "settings.backup.missing.help": "기본적으로 모든 파일이 백업돼요. 대화에서 해당 파일을 열면 가져오고, 아니면 누락된 것으로 기록하고 해당 파일 없이 백업할 수 있어요.",
