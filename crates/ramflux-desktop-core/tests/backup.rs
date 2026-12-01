@@ -241,7 +241,10 @@ fn starting_a_job_carries_the_passphrase_as_a_secret_one_job_at_a_time() {
 fn only_a_verified_restore_installs_and_cancelling_ends_before_installing() {
     let mut feed = feed();
     let id = BackupJobId::new("j-1");
-    let install = || IntentKind::InstallRestore { job_id: BackupJobId::new("j-1") };
+    let install = || IntentKind::InstallRestore {
+        job_id: BackupJobId::new("j-1"),
+        code: SecretInput::new(""),
+    };
     let cancel = || IntentKind::CancelBackupJob { job_id: BackupJobId::new("j-1") };
     assert_eq!(
         decide(&feed.store, install()).unwrap_err(),
@@ -270,8 +273,34 @@ fn only_a_verified_restore_installs_and_cancelling_ends_before_installing() {
             1,
         ))),
     );
-    let install_backup = IntentKind::InstallRestore { job_id: BackupJobId::new("j-2") };
+    let install_backup =
+        IntentKind::InstallRestore { job_id: BackupJobId::new("j-2"), code: SecretInput::new("") };
     assert!(matches!(decide(&feed.store, install_backup), Err(IntentError::BackupJobPhase(_))));
+}
+
+#[test]
+fn a_fresh_install_carries_a_six_digit_local_code_as_a_secret_a_merge_none() {
+    let mut feed = feed();
+    feed.ok(2, restore(BackupPhase::Verified, 1));
+    let with = |code: &str| IntentKind::InstallRestore {
+        job_id: BackupJobId::new("j-1"),
+        code: SecretInput::new(code),
+    };
+    for bad in ["12345", "1234567", "12345a", "111111", "123456", "654321"] {
+        assert_eq!(decide(&feed.store, with(bad)).unwrap_err(), IntentError::InvalidLocalCode);
+    }
+    let effects = decide(&feed.store, with("483926")).unwrap();
+    let Effect::SecretCall { method, body, secrets } = &effects[0] else {
+        panic!("a secret call");
+    };
+    assert_eq!(method, methods::RESTORE_INSTALL);
+    assert_eq!(body["job_id"], "j-1");
+    assert!(!body.to_string().contains("483926"), "the code never rides in the body");
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].expose(), "483926");
+    // A merge sends none.
+    let effects = decide(&feed.store, with("")).unwrap();
+    assert!(matches!(effects[0], Effect::Call { .. }));
 }
 
 #[test]
@@ -293,7 +322,7 @@ fn agents_never_back_up_or_restore() {
     for kind in [
         create("/b/x", "pw"),
         IntentKind::VerifyRestore { path: "/b/x".into(), secret: SecretInput::new("pw") },
-        IntentKind::InstallRestore { job_id: BackupJobId::new("j-1") },
+        IntentKind::InstallRestore { job_id: BackupJobId::new("j-1"), code: SecretInput::new("") },
         IntentKind::CancelBackupJob { job_id: BackupJobId::new("j-1") },
     ] {
         assert!(matches!(agent(kind), Err(IntentError::AgentForbidden(_))));

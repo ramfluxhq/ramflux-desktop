@@ -203,7 +203,6 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AnswerCall { .. } => "AnswerCall",
         IntentKind::RejectCall { .. } => "RejectCall",
         IntentKind::HangUpCall { .. } => "HangUpCall",
-        IntentKind::InstallRestore { .. } => "InstallRestore",
         IntentKind::CancelBackupJob { .. } => "CancelBackupJob",
         IntentKind::BeginCeremony { .. } => "BeginCeremony",
         IntentKind::ShowRecoveryPhrase => "ShowRecoveryPhrase",
@@ -232,11 +231,12 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         | IntentKind::ConfirmCeremony { .. }
         | IntentKind::ConfirmRecovery { .. }
         | IntentKind::RotatePassphrase { .. }
+        | IntentKind::InstallRestore { .. }
         | IntentKind::ClaimUsername { .. } => "secret",
     }
 }
-/// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 104;
+/// Serializable intent variants (all but the eight secret-carrying kinds).
+const SERIALIZABLE_INTENT_VARIANTS: usize = 103;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -1118,7 +1118,6 @@ fn all_intent_kinds() -> Vec<IntentKind> {
         IntentKind::AnswerCall { call_id: "k-1".into() },
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
-        IntentKind::InstallRestore { job_id: "j-1".into() },
         IntentKind::CancelBackupJob { job_id: "j-1".into() },
         IntentKind::BeginCeremony { label: "Alex".into() },
         IntentKind::ShowRecoveryPhrase,
@@ -1385,6 +1384,7 @@ fn secret_intents_refuse_to_serialize() {
             allow_missing_attachments: false,
         },
         IntentKind::VerifyRestore { path: "/tmp/b".into(), secret: secret() },
+        IntentKind::InstallRestore { job_id: "j-1".into(), code: secret() },
         IntentKind::ClaimUsername {
             account_id: AccountId::new("a-1"),
             name: "ana".into(),
@@ -1403,6 +1403,7 @@ fn secret_intents_refuse_to_serialize() {
         "RotatePassphrase",
         "CreateBackup",
         "VerifyRestore",
+        "InstallRestore",
         "ClaimUsername",
     ] {
         let text = format!(r#"{{"{name}":{{"account_id":"a-1"}}}}"#);

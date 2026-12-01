@@ -11,8 +11,10 @@
 //!   allow_missing_attachments}` (account scoped) → `{job}`, `preparing`;
 //! - `account.restore.verify {input_path, passphrase}` → `{job}`,
 //!   `verifying`;
-//! - `account.restore.install {job_id}` → `{job}`, `installing` (only a
-//!   `verified` restore);
+//! - `account.restore.install {job_id[, passphrase]}` → `{job}`,
+//!   `installing` (only a `verified` restore; a fresh installation needs
+//!   its six-digit local code in `passphrase`, else `restore_setup_required`
+//!   and the job stays `verified`; a merge takes none);
 //! - `account.backup.cancel {job_id}` → `{job}`, `cancelled` (until a
 //!   restore installs);
 //! - `account.backup.jobs {}` → `{jobs: [rows]}`, newest first; with
@@ -336,6 +338,8 @@ struct Inner {
     local_pending: BTreeMap<String, u64>,
     /// Free disk space, when short.
     free_space: Option<u64>,
+    /// The daemon asks for a local code even where the restore merges.
+    demand_code: bool,
     next: u64,
     clock: i64,
 }
@@ -362,6 +366,16 @@ impl Default for FakeBackup {
             available: std::sync::atomic::AtomicBool::new(true),
         }
     }
+}
+
+/// Six ASCII digits that are neither all equal nor a straight run.
+fn is_local_code(code: &str) -> bool {
+    let digits = code.as_bytes();
+    if digits.len() != 6 || !digits.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let steps: Vec<i16> = digits.windows(2).map(|w| i16::from(w[1]) - i16::from(w[0])).collect();
+    ![0_i16, 1, -1].iter().any(|step| steps.iter().all(|s| s == step))
 }
 
 fn refused(reason: &'static str) -> Reply {
@@ -430,6 +444,12 @@ impl FakeBackup {
     /// The archive at `path`, if the fake holds one (one it wrote, too).
     pub fn archive_at(&self, path: &str) -> Option<Archive> {
         self.inner().archives.get(path).cloned()
+    }
+
+    /// Makes the daemon ask for the new local code of every install, a
+    /// merge included (then it takes the code it asks for).
+    pub fn demand_local_code(&self, demand: bool) {
+        self.inner().demand_code = demand;
     }
 
     /// Makes disk space short (`Some(bytes)` free) or plentiful (`None`).
@@ -584,9 +604,24 @@ impl FakeBackup {
     fn decide(inner: &mut Inner, method: &str, body: &Value) -> (Reply, Vec<Value>) {
         let id = body["job_id"].as_str().unwrap_or_default().to_owned();
         let now = inner.clock;
+        let demand = inner.demand_code;
         let Some(job) = inner.jobs.get_mut(&id) else {
             return (refused("unknown_job"), Vec::new());
         };
+        if method == "account.restore.install" && job.state == "verified" {
+            // A fresh installation needs its own six-digit local code (the
+            // job stays verified and the same job resumes with it); a merge
+            // into an account already here takes none.
+            let code = body["passphrase"].as_str();
+            match (job.merge && !demand, code) {
+                (false, None) => return (refused("restore_setup_required"), Vec::new()),
+                (false, Some(code)) if !is_local_code(code) => {
+                    return (refused("restore_setup_required"), Vec::new());
+                }
+                (true, Some(_)) => return (refused("invalid_request"), Vec::new()),
+                _ => {}
+            }
+        }
         match (method, job.state) {
             ("account.restore.install", "verified") => job.state = "installing",
             ("account.backup.cancel", "preparing" | "writing" | "verifying" | "verified") => {
@@ -799,6 +834,44 @@ mod tests {
         let done = fake.row(&fake.last().unwrap()).unwrap();
         assert_eq!(done["state"], "done");
         assert_eq!(fake.archive_at("/b/x").unwrap().unavailable_at_source, 70);
+    }
+
+    #[test]
+    fn a_fresh_install_needs_its_local_code_and_the_same_job_resumes_with_it() {
+        let fake = FakeBackup::default();
+        fake.archive("/b/x", Archive::new("p", "a", "A", counts()));
+        let body = json!({ "input_path": "/b/x", "passphrase": "p" });
+        ok(fake.handle("account.restore.verify", None, &body).unwrap());
+        fake.run_out();
+        let id = fake.last().unwrap();
+        for bad in [
+            json!({ "job_id": id }),
+            json!({ "job_id": id, "passphrase": "12345" }),
+            json!({ "job_id": id, "passphrase": "111111" }),
+            json!({ "job_id": id, "passphrase": "123456" }),
+        ] {
+            let refusal = fake.handle("account.restore.install", None, &bad).unwrap();
+            assert_eq!(reason(refusal), "restore_setup_required");
+            assert_eq!(fake.row(&id).unwrap()["state"], "verified");
+        }
+        let good = json!({ "job_id": id, "passphrase": "483926" });
+        ok(fake.handle("account.restore.install", None, &good).unwrap());
+        assert_eq!(fake.row(&id).unwrap()["state"], "installing");
+    }
+
+    #[test]
+    fn a_merge_takes_no_local_code() {
+        let fake = FakeBackup::default();
+        fake.account("a", counts());
+        fake.archive("/b/x", Archive::new("p", "a", "A", counts()));
+        let body = json!({ "input_path": "/b/x", "passphrase": "p" });
+        ok(fake.handle("account.restore.verify", None, &body).unwrap());
+        fake.run_out();
+        let id = fake.last().unwrap();
+        let with_code = json!({ "job_id": id, "passphrase": "483926" });
+        let refusal = fake.handle("account.restore.install", None, &with_code).unwrap();
+        assert_eq!(reason(refusal), "invalid_request");
+        ok(fake.handle("account.restore.install", None, &json!({ "job_id": id })).unwrap());
     }
 
     #[test]

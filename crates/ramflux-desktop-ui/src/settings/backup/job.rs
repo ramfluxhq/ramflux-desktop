@@ -14,12 +14,14 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
-    AttachmentCheck, BackupFailure, BackupJob, BackupJobKind, BackupPhase, BackupProgress,
+    AccountCodeProblem, AttachmentCheck, BackupFailure, BackupJob, BackupJobKind, BackupPhase,
+    BackupProgress, check_account_code,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_secondary};
@@ -226,6 +228,8 @@ impl BackupPanel {
             tr("settings.backup.verified.add")
         };
         let (install, discard) = (job.id.clone(), job.id.clone());
+        let needs_code = self.needs_code(&preview, cx);
+        let code_ready = !needs_code || self.code_ready(cx);
         v_flex()
             .id("backup-review")
             .test_support()
@@ -247,6 +251,8 @@ impl BackupPanel {
                     .test_support()
                     .child(Alert::info("backup-review-effect-alert", effect).small()),
             )
+            .children(needs_code.then(|| self.render_code_entry(cx)))
+            .children(self.refusal(cx))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -265,11 +271,67 @@ impl BackupPanel {
                             .small()
                             .design_primary(cx)
                             .design_label(tr("settings.backup.verified.install"))
+                            .design_disabled(!code_ready, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.install(install.clone(), window, cx);
+                                this.install(install.clone(), needs_code, window, cx);
                             })),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// The new six-digit local code of a fresh installation, typed twice.
+    /// It is not the backup passphrase.
+    fn render_code_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let typed = self.new_code.read(cx).value();
+        let repeated = self.new_code_repeat.read(cx).value();
+        let problem = check_account_code(&typed).err();
+        let mismatch = !repeated.is_empty() && repeated != typed;
+        let hint = match problem {
+            Some(AccountCodeProblem::NotSixDigits) => tr("ceremony.code.not_six_digits"),
+            Some(AccountCodeProblem::Trivial) => tr("ceremony.code.trivial"),
+            None => tr("ceremony.code.ok"),
+        };
+        let hint_color =
+            if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
+        let secret = |input: &gpui_kit::Entity<InputState>, id: &'static str, key: &'static str| {
+            crate::settings::presentation::field(
+                tr(key),
+                crate::secret_field::no_copy(
+                    Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
+                ),
+                cx,
+            )
+        };
+        v_flex()
+            .id("restore-code")
+            .test_support()
+            .gap(space(2.))
+            .child(muted(tr("settings.backup.code.help"), cx))
+            .child(secret(&self.new_code, "restore-new-code", "settings.backup.code.label"))
+            .child(secret(
+                &self.new_code_repeat,
+                "restore-new-code-repeat",
+                "settings.backup.code.repeat",
+            ))
+            .children((!typed.is_empty()).then(|| {
+                status_text(
+                    "restore-code-hint",
+                    hint.clone(),
+                    div().text_size(text_secondary()).text_color(hint_color).child(hint.clone()),
+                )
+            }))
+            .children(mismatch.then(|| {
+                let text = tr("ceremony.code.mismatch");
+                div()
+                    .id("restore-code-mismatch")
+                    .role(Role::Alert)
+                    .aria_label(text.clone())
+                    .test_support()
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().danger)
+                    .child(text)
+            }))
             .into_any_element()
     }
 
@@ -295,6 +357,24 @@ impl BackupPanel {
                     .children(file_notes(&files, cx))
                     .child(text::counts(DescriptionList::new().columns(1), &report.restored));
                 let merged = job.preview.as_ref().is_some_and(|p| p.merge);
+                if job.preview.as_ref().is_some_and(|p| !p.merge) {
+                    // A new installation: its content is here, but it is not
+                    // on the network until the account is unlocked with the
+                    // new code (no networking is started by a restore).
+                    body = body.child(
+                        div().id("restore-networking-pending").test_support().child(
+                            Alert::info(
+                                "restore-networking-alert",
+                                format!(
+                                    "{} {}",
+                                    tr("settings.backup.done.networking"),
+                                    tr("settings.backup.done.unlock")
+                                ),
+                            )
+                            .small(),
+                        ),
+                    );
+                }
                 if report.kept_newer.items() > 0 {
                     body = body.child(
                         v_flex()

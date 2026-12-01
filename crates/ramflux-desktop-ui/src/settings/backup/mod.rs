@@ -30,7 +30,8 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window};
 use ramflux_desktop_core::{
     AccountId, BackupJob, BackupJobId, BackupJobKind, BackupPhase, EffectFailure, Intent,
-    IntentKind, Listing, LockState, SecretInput, Store, methods, selectors,
+    IntentKind, Listing, LockState, RestorePreview, SecretInput, Store, check_account_code,
+    methods, selectors,
 };
 
 use crate::app::{StoreEvent, StoreHandle};
@@ -84,6 +85,10 @@ pub struct BackupPanel {
     passphrase: Entity<InputState>,
     repeat: Entity<InputState>,
     restore_secret: Entity<InputState>,
+    /// The new six-digit local code of a fresh installation, and its
+    /// repetition (the review step of a restore that adds an account).
+    new_code: Entity<InputState>,
+    new_code_repeat: Entity<InputState>,
     /// The failed effects counted when a form was submitted: a later
     /// failure of a backup request is shown in the form.
     failures_mark: Option<u64>,
@@ -126,6 +131,8 @@ impl BackupPanel {
         let passphrase = masked("settings.backup.passphrase", window, cx);
         let repeat = masked("settings.backup.repeat", window, cx);
         let restore_secret = masked("settings.backup.passphrase", window, cx);
+        let new_code = masked("settings.backup.code.label", window, cx);
+        let new_code_repeat = masked("settings.backup.code.repeat", window, cx);
         let mut subscriptions = vec![cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
             if let StoreEvent::Changed(changes) = event
                 && (changes.touches_settings() || changes.touches_listings())
@@ -134,7 +141,7 @@ impl BackupPanel {
                 cx.notify();
             }
         })];
-        for input in [&passphrase, &repeat, &restore_secret] {
+        for input in [&passphrase, &repeat, &restore_secret, &new_code, &new_code_repeat] {
             subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -151,6 +158,8 @@ impl BackupPanel {
             passphrase,
             repeat,
             restore_secret,
+            new_code,
+            new_code_repeat,
             failures_mark: None,
             followed: BTreeSet::new(),
             asked: None,
@@ -195,6 +204,22 @@ impl BackupPanel {
         [&self.passphrase, &self.repeat, &self.restore_secret]
     }
 
+    /// Every masked input the panel holds: cleared together.
+    fn typed_inputs(&self) -> [&Entity<InputState>; 5] {
+        [
+            &self.passphrase,
+            &self.repeat,
+            &self.restore_secret,
+            &self.new_code,
+            &self.new_code_repeat,
+        ]
+    }
+
+    /// The new-code inputs: the code and its repetition.
+    pub fn code_inputs(&self) -> [&Entity<InputState>; 2] {
+        [&self.new_code, &self.new_code_repeat]
+    }
+
     /// Follows a running job: its result is shown when it ends, and the
     /// form that started it closes.
     fn follow_jobs(&mut self, cx: &App) {
@@ -210,6 +235,11 @@ impl BackupPanel {
             .or_else(seen_running)
             .filter(|job| !self.followed.contains(&job.id))
             .map(|job| job.id.clone());
+        if self.code_requested(cx) {
+            // Refused for want of the code: nothing is installing, so
+            // nothing is held for a session to take over.
+            self.installed = None;
+        }
         if let Some(inst) = &mut self.installed {
             if !store.is_listed(Listing::BackupJobs) {
                 inst.seen_unlisted = true;
@@ -266,7 +296,7 @@ impl BackupPanel {
         self.form = Some(form);
         self.failures_mark = None;
         self.allow_missing = None;
-        for input in [&self.passphrase, &self.repeat, &self.restore_secret] {
+        for input in self.typed_inputs() {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
@@ -275,7 +305,7 @@ impl BackupPanel {
     /// Clears the typed passphrases (leaving the section, locking the account
     /// or switching accounts); the open form stays as it is.
     pub fn clear_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.passphrase, &self.repeat, &self.restore_secret] {
+        for input in self.typed_inputs() {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
@@ -287,7 +317,7 @@ impl BackupPanel {
         self.form = self.standalone.then_some(Form::Restore);
         self.failures_mark = None;
         self.allow_missing = None;
-        for input in [&self.passphrase, &self.repeat, &self.restore_secret] {
+        for input in self.typed_inputs() {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
@@ -386,10 +416,52 @@ impl BackupPanel {
         cx.notify();
     }
 
-    /// Installs a checked backup the user reviewed.
-    pub fn install(&mut self, job_id: BackupJobId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the daemon refused the last install for want of the new
+    /// local code (the job stays checked: the same job installs once the
+    /// code is given).
+    pub fn code_requested(&self, cx: &App) -> bool {
+        self.refused(cx).is_some_and(|failure| {
+            failure.method == methods::RESTORE_INSTALL
+                && failure.message == "backend.backup.restore_setup_required"
+        })
+    }
+
+    /// Whether the review asks for the new local code: the backup adds an
+    /// account (a merge into one already here takes none), or the daemon
+    /// asked for it.
+    pub fn needs_code(&self, preview: &RestorePreview, cx: &App) -> bool {
+        !preview.merge || self.code_requested(cx)
+    }
+
+    /// Whether the new code is acceptable (six digits the daemon admits)
+    /// and typed twice the same.
+    pub fn code_ready(&self, cx: &App) -> bool {
+        let typed = self.new_code.read(cx).value();
+        check_account_code(&typed).is_ok() && typed == self.new_code_repeat.read(cx).value()
+    }
+
+    /// Installs a checked backup the user reviewed. `with_code`: it adds an
+    /// account, so the new local code leaves the inputs now and goes with
+    /// the request (never anywhere else).
+    pub fn install(
+        &mut self,
+        job_id: BackupJobId,
+        with_code: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let code = if with_code {
+            if !self.code_ready(cx) {
+                return;
+            }
+            let code = Self::take(&self.new_code, window, cx);
+            self.new_code_repeat.update(cx, |input, cx| input.set_value("", window, cx));
+            code
+        } else {
+            SecretInput::new("")
+        };
         self.installed = Some(Installed { id: job_id.clone(), seen_unlisted: false });
-        self.submit(IntentKind::InstallRestore { job_id }, window, cx);
+        self.submit(IntentKind::InstallRestore { job_id, code }, window, cx);
     }
 
     /// Cancels a job (a checked restore's staged copy is discarded).

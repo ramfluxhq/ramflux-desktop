@@ -215,6 +215,7 @@ fn take_secrets(kind: IntentKind) -> Vec<SecretInput> {
         | IntentKind::VerifyRestore { secret, .. }
         | IntentKind::ClaimUsername { secret, .. }
         | IntentKind::AnswerAppLockCode { secret, .. } => vec![secret],
+        IntentKind::InstallRestore { code, .. } if !code.is_empty() => vec![code],
         IntentKind::ConfirmCeremony { words, passphrase } => {
             let mut secrets = words;
             secrets.push(passphrase);

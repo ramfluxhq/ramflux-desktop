@@ -74,7 +74,7 @@ impl std::fmt::Debug for CardInput {
 /// Every intent kind.
 ///
 /// Kinds that carry a [`SecretInput`] (unlock, restore,
-/// backup export, full backup and restore verification, passphrase
+/// backup export, full backup and restore verification and installation, passphrase
 /// rotation, username claim, app lock code answer) are excluded from serde: serializing them is an
 /// error and they cannot be deserialized.
 #[derive(Debug, Serialize, Deserialize)]
@@ -633,10 +633,17 @@ pub enum IntentKind {
         secret: SecretInput,
     },
     /// Install a verified backup the user reviewed: added as a new account,
-    /// or merged into the account already here (the newer item wins).
+    /// or merged into the account already here (the newer item wins). A new
+    /// installation also carries the six-digit local code chosen for it
+    /// (independent of the archive passphrase); a merge carries none (an
+    /// empty `code`). Not serializable.
+    #[serde(skip)]
     InstallRestore {
         /// The verified restore job.
         job_id: BackupJobId,
+        /// The new six-digit local code of a fresh installation; empty for
+        /// a merge into an account already here.
+        code: SecretInput,
     },
     /// Cancel a running backup, or a restore before it installs (its
     /// staged copy is discarded).

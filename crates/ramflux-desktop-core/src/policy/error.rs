@@ -52,6 +52,9 @@ pub enum IntentError {
     /// Text or path is empty.
     #[error("{0} must not be empty")]
     Empty(&'static str),
+    /// The new local code of a restore is not six digits the daemon admits.
+    #[error("the local code is not an acceptable six-digit code")]
+    InvalidLocalCode,
     /// Grant already decided.
     #[error("grant {0} is not pending")]
     GrantNotPending(GrantId),

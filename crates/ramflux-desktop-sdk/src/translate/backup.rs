@@ -61,7 +61,7 @@ pub const RESTORED_TOPIC: &str = "account.restored";
 
 /// The typed error codes of a job and the reasons a job request is refused
 /// with (`reason_code`), each with its locale key.
-pub const ERROR_KEYS: [(&str, &str); 18] = [
+pub const ERROR_KEYS: [(&str, &str); 19] = [
     ("wrong_passphrase", "backend.backup.wrong_passphrase"),
     ("tampered", "backend.backup.tampered"),
     ("truncated", "backend.backup.truncated"),
@@ -80,6 +80,7 @@ pub const ERROR_KEYS: [(&str, &str); 18] = [
     ("account_locked", "backend.backup.account_locked"),
     ("unknown_job", "backend.backup.unknown_job"),
     ("invalid_job_phase", "backend.backup.invalid_job_phase"),
+    ("restore_setup_required", "backend.backup.restore_setup_required"),
 ];
 
 fn kind(row: &Value) -> Option<BackupJobKind> {

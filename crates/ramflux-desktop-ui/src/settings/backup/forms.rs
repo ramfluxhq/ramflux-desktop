@@ -55,7 +55,7 @@ impl BackupPanel {
         crate::gate::reason(self.store.read(cx).store(), method)
     }
 
-    fn refusal(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn refusal(&self, cx: &App) -> Option<AnyElement> {
         self.refused(cx).map(|failure| {
             let why = text::refusal(&failure.message);
             div()

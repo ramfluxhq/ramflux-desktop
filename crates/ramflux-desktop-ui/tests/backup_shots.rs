@@ -349,6 +349,24 @@ mod shots {
         run.wait_phase(BackupPhase::Verifying);
         backup.run_out();
         run.wait_phase(BackupPhase::Verified);
+        // A fresh installation asks for its own six-digit code, twice.
+        run.settle();
+        run.shot("f22_18_restore_code_review");
+        let typed = panel.clone();
+        run.window(move |window, cx| {
+            let [first, second] = typed.read(cx).code_inputs().map(Clone::clone);
+            first.update(cx, |input, cx| input.set_value("483926", window, cx));
+            second.update(cx, |input, cx| input.set_value("483927", window, cx));
+        });
+        run.settle();
+        run.shot("f22_19_restore_code_mismatch");
+        let typed = panel.clone();
+        run.window(move |window, cx| {
+            let second = typed.read(cx).code_inputs()[1].clone();
+            second.update(cx, |input, cx| input.set_value("483926", window, cx));
+        });
+        run.settle();
+        run.shot("f22_20_restore_code_ready");
         // The daemon installs, reopens the account, unlocked.
         {
             let state = state.lock().expect("state");
@@ -366,6 +384,8 @@ mod shots {
         run.until("the jobs listed", |r| {
             r.store(|s| s.is_listed(ramflux_desktop_core::Listing::BackupJobs))
         });
+        run.settle();
+        run.shot("f22_21_restored_networking_pending");
         // The account locks and opens again, and its new session never
         // answers: past the bound the page says so and offers a way out.
         set_account(&state, "locked");

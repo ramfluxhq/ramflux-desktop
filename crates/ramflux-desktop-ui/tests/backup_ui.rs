@@ -133,6 +133,10 @@ fn input_empty(cx: &mut TestAppContext, world: &World, index: usize) -> bool {
     cx.update(|cx| panel.read(cx).inputs()[index].read(cx).value().is_empty())
 }
 
+fn requests_of(fake: &FakeBus, method: &str) -> Vec<serde_json::Value> {
+    fake.seen().into_iter().filter(|s| s.method == method).map(|s| s.body).collect()
+}
+
 fn requests(world: &World, method: &str) -> Vec<serde_json::Value> {
     world.fake.seen().into_iter().filter(|s| s.method == method).map(|s| s.body).collect()
 }
@@ -275,6 +279,54 @@ fn a_file_that_does_not_match_fails_the_check_and_nothing_can_be_restored(cx: &m
 }
 
 #[gpui_kit::test]
+fn a_daemon_asking_for_the_local_code_gets_it_on_the_same_job(cx: &mut TestAppContext) {
+    let world = open_backup(cx, "ui-backup-setup-required", true);
+    world.backup.archive("/b/personal.rfbackup", archive(0));
+    world.backup.demand_local_code(true);
+    click(cx, world.handle, "restore-open");
+    choose_file(cx, &world, "/b/personal.rfbackup");
+    set_input(cx, &world, 2, PASSPHRASE);
+    click(cx, world.handle, "restore-verify");
+    wait(cx, "checking", |cx| phase(cx, &world) == Some(BackupPhase::Verifying));
+    world.backup.run_out();
+    wait(cx, "checked", |cx| phase(cx, &world) == Some(BackupPhase::Verified));
+    advance(cx, 50);
+    let id = job(cx, &world).unwrap().id;
+    assert!(!exists(cx, world.handle, "restore-code"), "a merge asks for no code at first");
+    click(cx, world.handle, "restore-install");
+    wait(cx, "the daemon asked for the code", |_cx| {
+        !requests(&world, "account.restore.install").is_empty()
+    });
+    advance(cx, 50);
+    assert!(requests(&world, "account.restore.install")[0].get("passphrase").is_none());
+    assert!(exists(cx, world.handle, "backup-refused"), "the refusal is said in the review");
+    assert!(exists(cx, world.handle, "restore-code"), "and the code is asked for again");
+    assert_eq!(phase(cx, &world), Some(BackupPhase::Verified), "the same job stays checked");
+    assert_eq!(disabled(cx, &world, "restore-install"), Some(true), "not before a good code");
+    let settings = panel(cx, &world);
+    let typed = settings.clone();
+    in_window(cx, world.handle, move |window, cx| {
+        for input in typed.read(cx).code_inputs().map(Clone::clone) {
+            input.update(cx, |input, cx| input.set_value("483926", window, cx));
+        }
+    });
+    cx.run_until_parked();
+    click(cx, world.handle, "restore-install");
+    wait(cx, "installing", |cx| phase(cx, &world) == Some(BackupPhase::Installing));
+    let sent = requests(&world, "account.restore.install");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        (&sent[1]["passphrase"], &sent[1]["job_id"]),
+        (&"483926".into(), &id.as_str().into())
+    );
+    assert!(
+        settings
+            .read_with(cx, |p, cx| p.code_inputs().iter().all(|i| i.read(cx).value().is_empty())),
+        "the code leaves the inputs at once"
+    );
+}
+
+#[gpui_kit::test]
 fn a_restore_is_checked_reviewed_then_merged_with_its_attachment_check(cx: &mut TestAppContext) {
     let world = open_backup(cx, "ui-backup-restore", true);
     let recorded = Archive { unavailable_at_source: 3, ..archive(0) };
@@ -293,6 +345,7 @@ fn a_restore_is_checked_reviewed_then_merged_with_its_attachment_check(cx: &mut 
     advance(cx, 50);
     assert!(exists(cx, world.handle, "backup-review"));
     assert!(exists(cx, world.handle, "backup-review-effect"), "it says it merges, newer wins");
+    assert!(!exists(cx, world.handle, "restore-code"), "a merge takes no new code");
     assert!(exists(cx, world.handle, "backup-review-unavailable"), "recorded omissions named");
     // The preview counts the matched files among the available ones too, so
     // the row does not contradict the note under it. Read through the
@@ -368,6 +421,24 @@ fn entry_panel(
     shell: &gpui_kit::Entity<Shell>,
 ) -> gpui_kit::Entity<BackupPanel> {
     cx.update(|cx| shell.read(cx).entry().read(cx).full_restore().clone())
+}
+
+/// Types the new local code and its repetition into the review of a fresh
+/// installation.
+fn enter_code(
+    cx: &mut TestAppContext,
+    handle: Handle,
+    panel: &gpui_kit::Entity<BackupPanel>,
+    code: &'static str,
+    repeat: &'static str,
+) {
+    let panel = panel.clone();
+    in_window(cx, handle, move |window, cx| {
+        let [first, second] = panel.read(cx).code_inputs().map(Clone::clone);
+        first.update(cx, |input, cx| input.set_value(code, window, cx));
+        second.update(cx, |input, cx| input.set_value(repeat, window, cx));
+    });
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -454,8 +525,9 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     click(cx, handle, "restore-choose-file");
     cx.simulate_path_prompt_response(|_| Some(vec!["/b/personal.rfbackup".into()]));
     cx.run_until_parked();
+    let typed_into = panel.clone();
     in_window(cx, handle, move |window, cx| {
-        let input = panel.read(cx).inputs()[2].clone();
+        let input = typed_into.read(cx).inputs()[2].clone();
         input.update(cx, |input, cx| input.set_value(PASSPHRASE, window, cx));
     });
     click(cx, handle, "restore-verify");
@@ -480,7 +552,29 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
         "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
                               "state": "locked" }],
     }));
+    // A fresh installation asks for its own six-digit code, twice, and sends
+    // nothing until the code is acceptable and typed the same both times.
+    assert!(exists(cx, handle, "restore-code"), "a new account asks for its local code");
+    for (code, repeat) in [("", ""), ("12345", "12345"), ("111111", "111111"), ("483926", "483927")]
+    {
+        enter_code(cx, handle, &panel, code, repeat);
+        click(cx, handle, "restore-install");
+        advance(cx, 50);
+        assert!(
+            requests_of(&fake, "account.restore.install").is_empty(),
+            "nothing is sent for code {code:?} / {repeat:?}"
+        );
+    }
+    enter_code(cx, handle, &panel, "483926", "483926");
     click(cx, handle, "restore-install");
+    wait(cx, "installing", |cx| {
+        with_store(cx, &shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
+            == Some(BackupPhase::Installing)
+    });
+    let sent = requests_of(&fake, "account.restore.install");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["passphrase"], "483926", "the new code travels as the passphrase");
+    assert_ne!(sent[0]["passphrase"], PASSPHRASE, "never the archive passphrase");
     backup.run_out();
     wait(cx, "restored", |cx| {
         with_store(cx, &shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
@@ -493,6 +587,10 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     advance(cx, 50);
     assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Account));
     assert!(exists(cx, handle, "backup-result"), "the result stays in view");
+    assert!(
+        exists(cx, handle, "restore-networking-pending"),
+        "content restored, networking pending, unlock with the new code"
+    );
     // The account is on the picker; its row opens its lock page.
     assert!(exists(cx, handle, &format!("account-{ACCOUNT}")), "and the account can be unlocked");
     if let Ok(fake) = Arc::try_unwrap(fake) {
@@ -619,6 +717,8 @@ impl Restoring {
         self.set_account(cx, "unlocked");
         let account_jobs = self.state.lock().expect("state").account_jobs.clone();
         account_jobs.close();
+        let panel = entry_panel(cx, &self.shell);
+        enter_code(cx, self.handle, &panel, "483926", "483926");
         click(cx, self.handle, "restore-install");
         self.backup.run_out();
         wait(cx, "the account's own session", |cx| {

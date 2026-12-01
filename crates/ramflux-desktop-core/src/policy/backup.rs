@@ -39,13 +39,23 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 Ok(Decision::SecretCall(methods::RESTORE_VERIFY, json!({ "path": path })))
             })
         }
-        IntentKind::InstallRestore { job_id } => p.human_only("restore a backup").and_then(|()| {
-            let job = job(p, job_id)?;
-            if job.kind != BackupJobKind::Restore || job.phase != BackupPhase::Verified {
-                return Err(IntentError::BackupJobPhase(job_id.clone()));
-            }
-            Ok(Decision::Call(methods::RESTORE_INSTALL, json!({ "job_id": job_id })))
-        }),
+        IntentKind::InstallRestore { job_id, code } => {
+            p.human_only("restore a backup").and_then(|()| {
+                let job = job(p, job_id)?;
+                if job.kind != BackupJobKind::Restore || job.phase != BackupPhase::Verified {
+                    return Err(IntentError::BackupJobPhase(job_id.clone()));
+                }
+                let body = json!({ "job_id": job_id });
+                if code.is_empty() {
+                    // A merge into an account already here: no new code.
+                    return Ok(Decision::Call(methods::RESTORE_INSTALL, body));
+                }
+                if crate::model::check_account_code(code.expose()).is_err() {
+                    return Err(IntentError::InvalidLocalCode);
+                }
+                Ok(Decision::SecretCall(methods::RESTORE_INSTALL, body))
+            })
+        }
         IntentKind::CancelBackupJob { job_id } => {
             p.human_only("cancel a backup or restore").and_then(|()| {
                 if !job(p, job_id)?.phase.is_cancellable() {
