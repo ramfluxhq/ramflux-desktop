@@ -384,7 +384,18 @@ mod shots {
         run.until("the jobs listed", |r| {
             r.store(|s| s.is_listed(ramflux_desktop_core::Listing::BackupJobs))
         });
+        // The restored account stays closed until it is unlocked with the
+        // new local code: the done page offers "Unlock with new code".
+        set_account(&state, "locked");
+        run.lifecycle(false);
+        run.until("the restored account closed", |r| {
+            r.store(|s| s.accounts().next().map(|a| a.lock_state) == Some(LockState::Locked))
+        });
         run.settle();
+        assert!(
+            run.window(|w, _| w.try_find("entry-open-account").is_some()),
+            "unlock is offered for the closed restored account"
+        );
         run.shot("f22_21_restored_networking_pending");
         // Recover networking asks before it starts.
         run.click("restore-recover-networking");

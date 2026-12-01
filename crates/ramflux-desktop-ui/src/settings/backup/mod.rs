@@ -62,6 +62,9 @@ pub enum BackupEvent {
     /// added: the phrase recovery of that account starts (nothing is sent
     /// by the panel itself).
     RecoverNetworking(AccountId),
+    /// The user chose "Unlock with new code" for the account a restore
+    /// added, which stays closed until it is unlocked: its lock page opens.
+    Unlock(AccountId),
 }
 
 /// A part of the section, rendered by its setting item.
@@ -113,6 +116,12 @@ pub struct BackupPanel {
     /// takes over has listed the jobs: the entry page holds its result in
     /// view meanwhile (see [`Self::awaits_listing`]).
     installed: Option<Installed>,
+    /// Restores whose install request got no answer (lost reply, timeout or
+    /// a broken connection after it was sent): the outcome is unknown, so
+    /// `account.restore.install` is never sent again for them. The job is
+    /// followed through the job list; only Discard (cancel) is offered while
+    /// it still reads checked.
+    install_unknown: BTreeSet<BackupJobId>,
     /// The followed job as last seen, kept to show while its row is not in
     /// the (still empty) store of the session that took over.
     last_followed: Option<BackupJob>,
@@ -150,6 +159,11 @@ impl BackupPanel {
         let new_code = masked("settings.backup.code.label", window, cx);
         let new_code_repeat = masked("settings.backup.code.repeat", window, cx);
         let mut subscriptions = vec![cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
+            if let StoreEvent::Changed(_) = event
+                && this.note_lost_install(cx)
+            {
+                cx.notify();
+            }
             if let StoreEvent::Changed(changes) = event
                 && (changes.touches_settings() || changes.touches_listings())
             {
@@ -181,6 +195,7 @@ impl BackupPanel {
             asked: None,
             dismissed: BTreeSet::new(),
             installed: None,
+            install_unknown: BTreeSet::new(),
             last_followed: None,
             allow_missing: None,
             standalone: false,
@@ -223,6 +238,18 @@ impl BackupPanel {
     pub fn ask_recovery(&mut self, cx: &mut Context<Self>) {
         self.confirming_recovery = true;
         cx.notify();
+    }
+
+    /// "Unlock with new code": the restore result is closed and the page
+    /// opens the lock page of `account`.
+    pub fn unlock_restored(
+        &mut self,
+        job_id: BackupJobId,
+        account: AccountId,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss(job_id, cx);
+        cx.emit(BackupEvent::Unlock(account));
     }
 
     /// Closes the confirmation; nothing starts.
@@ -471,6 +498,35 @@ impl BackupPanel {
         cx.notify();
     }
 
+    /// Records an install request that got no answer (lost reply, timeout
+    /// or a broken connection after it was sent): its outcome is unknown, so
+    /// the request is never sent again for that job. Whether it is new.
+    fn note_lost_install(&mut self, cx: &App) -> bool {
+        let lost = self.refused(cx).is_some_and(|f| {
+            f.method == methods::RESTORE_INSTALL
+                && matches!(
+                    f.code,
+                    ramflux_desktop_core::FailureCode::Transport
+                        | ramflux_desktop_core::FailureCode::Timeout
+                )
+        });
+        match (&self.installed, lost) {
+            (Some(inst), true) => self.install_unknown.insert(inst.id.clone()),
+            _ => false,
+        }
+    }
+
+    /// Whether the panel holds an installed restore (see `installed`).
+    pub fn holds_install(&self) -> bool {
+        self.installed.is_some()
+    }
+
+    /// Whether the install of `job` got no answer, so its outcome is unknown
+    /// and the request is never sent again.
+    pub fn install_outcome_unknown(&self, job: &BackupJobId) -> bool {
+        self.install_unknown.contains(job)
+    }
+
     /// Whether the daemon refused the last install for want of the new
     /// local code (the job stays checked: the same job installs once the
     /// code is given).
@@ -507,6 +563,11 @@ impl BackupPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_lost_install(cx);
+        if self.install_unknown.contains(&job_id) {
+            // The outcome of the first request is unknown: never a second.
+            return;
+        }
         let code = if with_code {
             if !self.code_ready(cx) {
                 return;
@@ -524,6 +585,10 @@ impl BackupPanel {
     /// Cancels a job (a checked restore's staged copy is discarded). Every
     /// secret typed in the panel, the new local code included, goes with it.
     pub fn cancel(&mut self, job_id: BackupJobId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.installed.as_ref().is_some_and(|i| i.id == job_id) {
+            // Discarding ends the hold on a restore of unknown outcome.
+            self.installed = None;
+        }
         self.clear_inputs(window, cx);
         self.submit(IntentKind::CancelBackupJob { job_id }, window, cx);
     }

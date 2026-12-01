@@ -832,6 +832,83 @@ impl Restoring {
 }
 
 #[gpui_kit::test]
+fn a_restored_account_left_closed_is_unlocked_from_the_done_page(cx: &mut TestAppContext) {
+    let world = restoring(cx, "ui-backup-entry-closed");
+    // The daemon installs the account and leaves it closed, as the contract
+    // says: it opens only with the new local code.
+    world.state.lock().expect("state").accounts = Some(serde_json::json!({
+        "accounts": [],
+        "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
+                              "state": "locked" }],
+    }));
+    let panel = entry_panel(cx, &world.shell);
+    enter_code(cx, world.handle, &panel, "483926", "483926");
+    click(cx, world.handle, "restore-install");
+    world.backup.run_out();
+    wait(cx, "restored, the account closed", |cx| {
+        with_store(cx, &world.shell, |s| {
+            selectors::latest_backup_job(s).map(|j| j.phase) == Some(BackupPhase::Done)
+                && s.accounts().next().map(|a| a.lock_state) == Some(LockState::Locked)
+        })
+    });
+    advance(cx, 300);
+    assert!(exists(cx, world.handle, "backup-result"));
+    assert!(exists(cx, world.handle, "restore-recover-networking"), "recover stays");
+    assert!(exists(cx, world.handle, "backup-job-close"), "done stays");
+    assert!(exists(cx, world.handle, "entry-open-account"), "unlock is offered");
+    click(cx, world.handle, "entry-open-account");
+    advance(cx, 300);
+    assert!(!exists(cx, world.handle, "backup-result"), "the result gives way to the lock page");
+    let target = cx.update(|cx| world.shell.read(cx).entry().read(cx).unlock_target(cx));
+    assert_eq!(target.as_ref().map(|id| id.as_str()), Some(ACCOUNT), "that account's page");
+    world.finish();
+}
+
+#[gpui_kit::test]
+fn a_lost_install_reply_is_never_answered_with_a_second_install(cx: &mut TestAppContext) {
+    let world = restoring(cx, "ui-backup-entry-lost");
+    world.state.lock().expect("state").accounts = Some(serde_json::json!({
+        "accounts": [],
+        "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
+                              "state": "locked" }],
+    }));
+    let panel = entry_panel(cx, &world.shell);
+    enter_code(cx, world.handle, &panel, "483926", "483926");
+    world.backup.lose_next_install_reply();
+    click(cx, world.handle, "restore-install");
+    wait(cx, "the unknown outcome said", |cx| exists(cx, world.handle, "restore-install-unknown"));
+    let installs = |world: &Restoring| requests_of(&world.fake, "account.restore.install").len();
+    assert_eq!(installs(&world), 1);
+    // The job still reads checked, yet nothing offers or sends an install.
+    assert_eq!(
+        with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.phase)),
+        Some(BackupPhase::Verified)
+    );
+    assert!(!exists(cx, world.handle, "restore-install"), "no install button");
+    assert!(!exists(cx, world.handle, "restore-code"), "no new code to type");
+    assert!(exists(cx, world.handle, "restore-discard"), "discard is the way out");
+    let id =
+        with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.id.clone()))
+            .expect("job");
+    let held = panel.clone();
+    in_window(cx, world.handle, move |window, cx| {
+        held.update(cx, |panel, cx| panel.install(id.clone(), true, window, cx));
+    });
+    advance(cx, 300);
+    assert_eq!(installs(&world), 1, "no second install, whatever the caller does");
+    assert!(cx.update(|cx| panel.read(cx).holds_install()), "the job id stays held");
+    click(cx, world.handle, "restore-discard");
+    wait(cx, "cancelled", |cx| {
+        with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
+            == Some(BackupPhase::Cancelled)
+    });
+    assert!(!cx.update(|cx| panel.read(cx).holds_install()), "discard clears the hold");
+    assert_eq!(requests_of(&world.fake, "account.backup.cancel").len(), 1);
+    assert_eq!(installs(&world), 1);
+    world.finish();
+}
+
+#[gpui_kit::test]
 fn the_restore_result_stays_in_view_when_the_daemon_reopens_the_account(cx: &mut TestAppContext) {
     let world = restoring(cx, "ui-backup-entry-open");
     let account_jobs = world.install_and_hold(cx);

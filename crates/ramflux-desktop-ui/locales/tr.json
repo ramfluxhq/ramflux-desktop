@@ -1310,6 +1310,8 @@
   "settings.backup.failed.backup": "Yedekleme başarısız",
   "settings.backup.failed.restore": "Geri yükleme başarısız",
   "settings.backup.failed.unchanged": "Bu cihazda hiçbir şey değiştirilmedi.",
+  "settings.backup.install_unknown": null,
+  "settings.backup.install_unknown_discard": null,
   "settings.backup.failed.retry": "Tekrar dene…",
   "settings.backup.missing.allow": "Onlar olmadan yedekle…",
   "settings.backup.missing.help": "Varsayılan olarak her dosya yedeklenir. Bu dosyaları sohbetlerinde açmak onları alır; ya da onlar olmadan yedekleyip eksik olarak kaydedin.",

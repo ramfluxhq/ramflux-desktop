@@ -352,6 +352,7 @@ pub struct FakeBackup {
     inner: Mutex<Inner>,
     publisher: Mutex<Option<Publisher>>,
     available: std::sync::atomic::AtomicBool,
+    lose_install: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for FakeBackup {
@@ -367,6 +368,7 @@ impl Default for FakeBackup {
             inner: Mutex::new(inner),
             publisher: Mutex::new(None),
             available: std::sync::atomic::AtomicBool::new(true),
+            lose_install: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -505,6 +507,13 @@ impl FakeBackup {
         }
     }
 
+    /// The next `account.restore.install` loses its reply: the connection
+    /// closes with no answer and the job stays as it is (an unknown outcome
+    /// for the client).
+    pub fn lose_next_install_reply(&self) {
+        self.lose_install.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Answers a job request; `None` for any other method.
     pub fn handle(&self, method: &str, account: Option<&str>, body: &Value) -> Option<Reply> {
         let ours = ATTENDED_METHODS.contains(&method) || method == "account.backup.jobs";
@@ -514,6 +523,11 @@ impl FakeBackup {
         if !self.available.load(std::sync::atomic::Ordering::SeqCst) {
             let message = format!("unsupported local bus method: {method}");
             return Some(Reply::Error("LocalBus", message));
+        }
+        if method == "account.restore.install"
+            && self.lose_install.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Some(Reply::Lost(serde_json::json!({})));
         }
         let (reply, rows) = {
             let mut inner = self.inner();

@@ -1287,6 +1287,8 @@
   "settings.backup.failed.backup": null,
   "settings.backup.failed.restore": null,
   "settings.backup.failed.unchanged": null,
+  "settings.backup.install_unknown": null,
+  "settings.backup.install_unknown_discard": null,
   "settings.backup.failed.retry": null,
   "settings.backup.missing.allow": null,
   "settings.backup.missing.help": null,

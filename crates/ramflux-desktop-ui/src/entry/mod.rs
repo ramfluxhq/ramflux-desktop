@@ -208,9 +208,13 @@ impl EntryPage {
             cx.subscribe_in(
                 &full_restore,
                 window,
-                |this, _, event: &crate::settings::backup::BackupEvent, window, cx| {
-                    let crate::settings::backup::BackupEvent::RecoverNetworking(account) = event;
-                    this.open_recovery(account.clone(), window, cx);
+                |this, _, event: &crate::settings::backup::BackupEvent, window, cx| match event {
+                    crate::settings::backup::BackupEvent::RecoverNetworking(account) => {
+                        this.open_recovery(account.clone(), window, cx);
+                    }
+                    crate::settings::backup::BackupEvent::Unlock(account) => {
+                        this.choose_account(account.clone(), window, cx);
+                    }
                 },
             ),
             cx.subscribe_in(&recovery, window, |this, panel, event: &RecoveryEvent, window, cx| {

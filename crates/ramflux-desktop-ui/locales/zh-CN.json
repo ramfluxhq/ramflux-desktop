@@ -1287,6 +1287,8 @@
   "settings.backup.failed.backup": "备份失败",
   "settings.backup.failed.restore": "恢复失败",
   "settings.backup.failed.unchanged": "本设备上的数据未作任何更改。",
+  "settings.backup.install_unknown": "暂时无法确认恢复是否已开始。请稍候，或放弃本次恢复并重新检查备份。",
+  "settings.backup.install_unknown_discard": "放弃并重新检查",
   "settings.backup.failed.retry": "重试…",
   "settings.backup.missing.allow": "不含这些文件继续备份…",
   "settings.backup.missing.help": "默认会备份所有文件。可在会话中打开这些文件以获取它们；或者不含这些文件继续备份，并将其记录为缺失。",

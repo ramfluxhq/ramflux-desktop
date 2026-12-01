@@ -1310,6 +1310,8 @@
   "settings.backup.failed.backup": "बैकअप विफल",
   "settings.backup.failed.restore": "रीस्टोर विफल",
   "settings.backup.failed.unchanged": "इस डिवाइस पर कुछ नहीं बदला गया।",
+  "settings.backup.install_unknown": null,
+  "settings.backup.install_unknown_discard": null,
   "settings.backup.failed.retry": "फिर कोशिश करें…",
   "settings.backup.missing.allow": "इनके बिना बैकअप लें…",
   "settings.backup.missing.help": "डिफ़ॉल्ट रूप से हर फ़ाइल का बैकअप लिया जाता है। उन फ़ाइलों को उनकी बातचीत में खोलने पर वे लाई जाती हैं; या इनके बिना बैकअप लें और इन्हें गायब दर्ज करें।",

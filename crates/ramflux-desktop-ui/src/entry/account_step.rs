@@ -128,7 +128,7 @@ impl EntryPage {
     }
 
     /// The account the lock or unlock form unlocks (see [`bound_account`]).
-    pub(super) fn unlock_target(&self, cx: &App) -> Option<AccountId> {
+    pub fn unlock_target(&self, cx: &App) -> Option<AccountId> {
         let rule = self.rule(cx);
         bound_account(self.store.read(cx).entry_store(), &rule, self.lock_choice.as_ref())
     }
@@ -219,7 +219,12 @@ impl EntryPage {
     }
 
     /// The user picked `account` on the picker: its lock page opens.
-    fn choose_account(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_account(
+        &mut self,
+        account: AccountId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.lock_notice = None;
         self.removed_notice = None;

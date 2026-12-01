@@ -1310,6 +1310,8 @@
   "settings.backup.failed.backup": "Backup failed",
   "settings.backup.failed.restore": "Restore failed",
   "settings.backup.failed.unchanged": "Nothing on this device was changed.",
+  "settings.backup.install_unknown": "We don't know yet whether the restore started. Wait, or discard it and check the backup again.",
+  "settings.backup.install_unknown_discard": "Discard and check again",
   "settings.backup.failed.retry": "Try again…",
   "settings.backup.missing.allow": "Back up without them…",
   "settings.backup.missing.help": "Every file is backed up by default. Opening those files in their conversations fetches them; or back up without them, recording them as missing.",

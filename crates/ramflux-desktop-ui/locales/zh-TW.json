@@ -1287,6 +1287,8 @@
   "settings.backup.failed.backup": "備份失敗",
   "settings.backup.failed.restore": "還原失敗",
   "settings.backup.failed.unchanged": "此裝置上的資料未做任何變更。",
+  "settings.backup.install_unknown": "暫時無法確認還原是否已開始。請稍候，或放棄本次還原並重新檢查備份。",
+  "settings.backup.install_unknown_discard": "放棄並重新檢查",
   "settings.backup.failed.retry": "再試一次…",
   "settings.backup.missing.allow": "不含這些檔案繼續備份…",
   "settings.backup.missing.help": "預設會備份所有檔案。你可以在對話中開啟這些檔案以取得它們；或不含這些檔案繼續備份，並將其記錄為遺失。",

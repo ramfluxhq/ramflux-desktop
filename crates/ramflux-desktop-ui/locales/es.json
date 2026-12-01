@@ -1333,6 +1333,8 @@
   "settings.backup.failed.backup": "La copia de seguridad falló",
   "settings.backup.failed.restore": "La restauración falló",
   "settings.backup.failed.unchanged": "No se cambió nada de este dispositivo.",
+  "settings.backup.install_unknown": "Todavía no sabemos si la restauración ha empezado. Espera o descártala y vuelve a comprobar la copia de seguridad.",
+  "settings.backup.install_unknown_discard": "Descartar y comprobar de nuevo",
   "settings.backup.failed.retry": "Intentar de nuevo…",
   "settings.backup.missing.allow": "Hacer copia sin ellos…",
   "settings.backup.missing.help": "Por defecto se incluye cada archivo. Abrir esos archivos en sus conversaciones los obtiene; o haz la copia sin ellos, registrándolos como ausentes.",
