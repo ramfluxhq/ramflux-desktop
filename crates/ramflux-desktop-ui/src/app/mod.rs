@@ -124,6 +124,8 @@ pub struct StoreHandle {
     cards_locked: bool,
     /// The resumed cards of the whole process, counted across accounts.
     card_budget: ramflux_desktop_core::ResumedBudget,
+    /// Restores whose install outcome is unknown, shared by every store.
+    install_marks: ramflux_desktop_core::InstallMarks,
     /// Cards waiting for another card to free a slot before they are tried
     /// again, once.
     card_waits: Vec<CardWait>,
@@ -189,6 +191,7 @@ impl StoreHandle {
         Self {
             cards_locked: false,
             card_budget: ramflux_desktop_core::ResumedBudget::new(),
+            install_marks: ramflux_desktop_core::InstallMarks::in_memory(),
             card_waits: Vec::new(),
             resume_hold: resume_hold::ResumeHold::default(),
             presented: None,
@@ -215,6 +218,19 @@ impl StoreHandle {
             ringer: None,
             ringing: false,
             agent_sync: agent_sync::AgentSync::default(),
+        }
+    }
+
+    /// Uses `marks` for the restores whose install outcome is unknown: every
+    /// store of the process, the daemon's and each account's, shares it.
+    /// Call before the daemon is attached.
+    pub fn set_install_marks(&mut self, marks: ramflux_desktop_core::InstallMarks) {
+        self.install_marks = marks;
+        for session in self.sessions.values_mut() {
+            session.share_install_marks(self.install_marks.clone());
+        }
+        if let Some(link) = self.live.as_mut() {
+            link.daemon_mut().share_install_marks(self.install_marks.clone());
         }
     }
 
@@ -285,6 +301,7 @@ impl StoreHandle {
     /// session enters the handle here.
     fn install_session(&mut self, id: AccountId, mut session: AccountSession) {
         session.set_serial(self.mint_serial());
+        session.share_install_marks(self.install_marks.clone());
         self.sessions.insert(id, session);
     }
 

@@ -55,6 +55,17 @@ impl Store {
             let next = self.backup_order.values().max().map_or(1, |last| last + 1);
             self.backup_order.insert(job.id.clone(), next);
         }
+        if matches!(
+            job.phase,
+            BackupPhase::Installing
+                | BackupPhase::Done
+                | BackupPhase::Failed
+                | BackupPhase::Cancelled
+        ) {
+            // The job moved past checked (or was discarded): the outcome is
+            // known. Reading it as checked again, or not at all, ends nothing.
+            self.install_marks.clear(&job.id);
+        }
         self.backup_jobs.insert(job.id.clone(), job.clone());
         Ok(())
     }

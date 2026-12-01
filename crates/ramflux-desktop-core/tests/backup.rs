@@ -350,3 +350,96 @@ fn a_backend_without_the_job_api_refuses_every_backup_intent() {
         Err(IntentError::UnsupportedByBackend { method: "backup.create", .. })
     ));
 }
+
+fn install_of(job: &str, code: &str) -> IntentKind {
+    IntentKind::InstallRestore { job_id: BackupJobId::new(job), code: SecretInput::new(code) }
+}
+
+#[test]
+fn a_marked_restore_is_never_installed_again_by_any_store_sharing_the_mark() {
+    let marks = InstallMarks::in_memory();
+    let mut first = feed();
+    first.store.share_install_marks(marks.clone());
+    first.ok(2, restore(BackupPhase::Verified, 1));
+    // Another store of the process (an account session beside the daemon's).
+    let mut second = feed();
+    second.store.share_install_marks(marks.clone());
+    second.ok(2, restore(BackupPhase::Verified, 1));
+    assert!(decide(&second.store, install_of("j-1", "483926")).is_ok());
+    marks.mark(&BackupJobId::new("j-1"));
+    let id = BackupJobId::new("j-1");
+    for store in [&first.store, &second.store] {
+        for code in ["", "483926", "582947"] {
+            assert_eq!(
+                decide(store, install_of("j-1", code)).unwrap_err(),
+                IntentError::InstallOutcomeUnknown(id.clone()),
+                "code {code:?}"
+            );
+        }
+    }
+    // Another job is not held.
+    second.ok(
+        3,
+        DomainEvent::BackupJobUpdated(Box::new(job(
+            "j-2",
+            BackupJobKind::Restore,
+            BackupPhase::Verified,
+            1,
+        ))),
+    );
+    assert!(decide(&second.store, install_of("j-2", "483926")).is_ok());
+}
+
+#[test]
+fn the_mark_ends_when_the_job_reads_installing_done_failed_or_cancelled_not_otherwise() {
+    for end in
+        [BackupPhase::Installing, BackupPhase::Done, BackupPhase::Failed, BackupPhase::Cancelled]
+    {
+        let mut feed = feed();
+        feed.store.share_install_marks(InstallMarks::in_memory());
+        feed.ok(2, restore(BackupPhase::Verified, 1));
+        let id = BackupJobId::new("j-1");
+        feed.store.install_marks().mark(&id);
+        // A listing that shows nothing of the job, or the same checked
+        // state again, ends nothing.
+        feed.ok(
+            3,
+            DomainEvent::BackupJobUpdated(Box::new(job(
+                "j-9",
+                BackupJobKind::Restore,
+                BackupPhase::Verifying,
+                1,
+            ))),
+        );
+        assert!(feed.store.install_marks().is_marked(&id), "{end:?}: unrelated update");
+        if end == BackupPhase::Done {
+            // A list read after a restart shows it done at first sight.
+            let mut late = Feed::new();
+            late.store.share_install_marks(feed.store.install_marks().clone());
+            late.ok(1, restore(end, 3));
+        } else {
+            feed.ok(4, restore(end, 2));
+        }
+        assert!(!feed.store.install_marks().is_marked(&id), "{end:?} ends the mark");
+    }
+}
+
+#[test]
+fn a_mark_loaded_from_the_state_file_refuses_in_a_new_store() {
+    let dir = std::env::temp_dir().join(format!("rf-marks-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join(INSTALL_MARKS_FILE);
+    InstallMarks::persistent(path.clone()).mark(&BackupJobId::new("j-1"));
+    // A restart: a new process state, a new store, the mark read from disk.
+    let mut after = feed();
+    after.store.share_install_marks(InstallMarks::persistent(path.clone()));
+    after.ok(2, restore(BackupPhase::Verified, 1));
+    assert_eq!(
+        decide(&after.store, install_of("j-1", "483926")).unwrap_err(),
+        IntentError::InstallOutcomeUnknown(BackupJobId::new("j-1"))
+    );
+    // Discarding (the job ends cancelled) clears the file too.
+    after.ok(3, restore(BackupPhase::Cancelled, 2));
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

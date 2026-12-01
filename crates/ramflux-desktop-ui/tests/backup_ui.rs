@@ -702,6 +702,19 @@ struct Restoring {
 }
 
 fn restoring(cx: &mut TestAppContext, name: &str) -> Restoring {
+    restoring_with(cx, name, None, false)
+}
+
+/// The entry page's restore checked and waiting for Install. `state_dir`: the
+/// application state directory (the restore marks are kept there, so a second
+/// world over the same one is a restart). `merge`: the account is already on
+/// the device, so the restore merges into it.
+fn restoring_with(
+    cx: &mut TestAppContext,
+    name: &str,
+    state_dir: Option<&std::path::Path>,
+    merge: bool,
+) -> Restoring {
     let (fake, state, path) = sdk_fake::start(name);
     fake.enable_stream();
     let fake = Arc::new(fake);
@@ -721,6 +734,13 @@ fn restoring(cx: &mut TestAppContext, name: &str) -> Restoring {
     if let ramflux_desktop_ui::shell::SourceChoice::Rfd(config) = &mut options.source {
         config.deadlines =
             ramflux_desktop_sdk::Deadlines::uniform(std::time::Duration::from_secs(120));
+    }
+    if let Some(dir) = state_dir {
+        options.launch.owned =
+            ramflux_desktop_sdk::local::OwnedDaemonFile::at(dir.join("owned-daemon.json"));
+    }
+    if merge {
+        backup.account(ACCOUNT, holdings());
     }
     let (handle, shell) = open_sized(cx, options, 900.);
     wait(cx, "the entry page", |cx| matches!(page(cx, &shell), Page::Entry(_)));
@@ -820,6 +840,22 @@ impl Restoring {
         account_jobs
     }
 
+    /// Merges (no new code); the account is open, its session's first jobs
+    /// listing is held back.
+    fn install_and_hold_merge(&self, cx: &mut TestAppContext) -> Arc<sdk_fake::Latch> {
+        self.set_account(cx, "unlocked");
+        let account_jobs = self.state.lock().expect("state").account_jobs.clone();
+        account_jobs.close();
+        click(cx, self.handle, "restore-install");
+        self.backup.run_out();
+        wait(cx, "the account's own session", |cx| {
+            let store = store_handle(cx, &self.shell);
+            cx.update(|cx| store.read(cx).active_account().is_some())
+        });
+        advance(cx, 300);
+        account_jobs
+    }
+
     fn step(&self, cx: &mut TestAppContext) -> EntryStep {
         cx.update(|cx| self.shell.read(cx).entry().read(cx).step(cx))
     }
@@ -864,9 +900,28 @@ fn a_restored_account_left_closed_is_unlocked_from_the_done_page(cx: &mut TestAp
     world.finish();
 }
 
-#[gpui_kit::test]
-fn a_lost_install_reply_is_never_answered_with_a_second_install(cx: &mut TestAppContext) {
-    let world = restoring(cx, "ui-backup-entry-lost");
+/// Waits in real time, long enough for a request the guard failed to stop to
+/// reach the fake bus (the bus runs on its own thread), then lets the window
+/// take in what came back.
+fn let_the_bus_answer(cx: &mut TestAppContext) {
+    for _ in 0..300 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        advance(cx, 50);
+    }
+}
+
+fn installs(world: &Restoring) -> usize {
+    requests_of(&world.fake, "account.restore.install").len()
+}
+
+fn job_id(cx: &mut TestAppContext, world: &Restoring) -> ramflux_desktop_core::BackupJobId {
+    with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.id.clone()))
+        .expect("job")
+}
+
+/// A restore of a fresh installation whose install reply is lost: the
+/// outcome is unknown and the job still reads checked.
+fn lost_install(world: &Restoring, cx: &mut TestAppContext) -> ramflux_desktop_core::BackupJobId {
     world.state.lock().expect("state").accounts = Some(serde_json::json!({
         "accounts": [],
         "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
@@ -877,8 +932,36 @@ fn a_lost_install_reply_is_never_answered_with_a_second_install(cx: &mut TestApp
     world.backup.lose_next_install_reply();
     click(cx, world.handle, "restore-install");
     wait(cx, "the unknown outcome said", |cx| exists(cx, world.handle, "restore-install-unknown"));
-    let installs = |world: &Restoring| requests_of(&world.fake, "account.restore.install").len();
-    assert_eq!(installs(&world), 1);
+    assert_eq!(installs(world), 1);
+    job_id(cx, world)
+}
+
+/// Types a valid code again into `panel` and asks it to install `id`; the
+/// code is ready, so only the rule-7 guard can stop the request.
+fn install_again(
+    cx: &mut TestAppContext,
+    world: &Restoring,
+    panel: &gpui_kit::Entity<BackupPanel>,
+    id: &ramflux_desktop_core::BackupJobId,
+) {
+    enter_code(cx, world.handle, panel, "582947", "582947");
+    assert!(cx.update(|cx| panel.read(cx).code_ready(cx)), "a valid code is typed again");
+    let (held, id) = (panel.clone(), id.clone());
+    in_window(cx, world.handle, move |window, cx| {
+        held.update(cx, |panel, cx| panel.install(id, true, window, cx));
+    });
+    let_the_bus_answer(cx);
+}
+
+fn code_left_in_inputs(cx: &mut TestAppContext, panel: &gpui_kit::Entity<BackupPanel>) -> bool {
+    cx.update(|cx| panel.read(cx).code_inputs().iter().all(|i| !i.read(cx).value().is_empty()))
+}
+
+#[gpui_kit::test]
+fn a_lost_install_reply_is_never_answered_with_a_second_install(cx: &mut TestAppContext) {
+    let world = restoring(cx, "ui-backup-entry-lost");
+    let id = lost_install(&world, cx);
+    let panel = entry_panel(cx, &world.shell);
     // The job still reads checked, yet nothing offers or sends an install.
     assert_eq!(
         with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.phase)),
@@ -887,24 +970,110 @@ fn a_lost_install_reply_is_never_answered_with_a_second_install(cx: &mut TestApp
     assert!(!exists(cx, world.handle, "restore-install"), "no install button");
     assert!(!exists(cx, world.handle, "restore-code"), "no new code to type");
     assert!(exists(cx, world.handle, "restore-discard"), "discard is the way out");
-    let id =
-        with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.id.clone()))
-            .expect("job");
-    let held = panel.clone();
-    in_window(cx, world.handle, move |window, cx| {
-        held.update(cx, |panel, cx| panel.install(id.clone(), true, window, cx));
-    });
-    advance(cx, 300);
+    assert!(cx.update(|cx| panel.read(cx).install_outcome_unknown(&id, cx)));
+    // The code is typed AGAIN, valid, and the caller asks anyway.
+    install_again(cx, &world, &panel, &id);
     assert_eq!(installs(&world), 1, "no second install, whatever the caller does");
+    assert!(code_left_in_inputs(cx, &panel), "a refused install does not take the code");
     assert!(cx.update(|cx| panel.read(cx).holds_install()), "the job id stays held");
+    // The same through the intent root, with no panel in between: policy
+    // refuses a marked job whoever sends it.
+    for code in ["", "483926"] {
+        let root = cx.update(|cx| world.shell.read(cx).root().clone());
+        let kind = ramflux_desktop_core::IntentKind::InstallRestore {
+            job_id: id.clone(),
+            code: ramflux_desktop_core::SecretInput::new(code),
+        };
+        in_window(cx, world.handle, move |window, cx| {
+            root.update(cx, |root, cx| {
+                root.submit(ramflux_desktop_core::Intent::human(kind), window, cx)
+            });
+        });
+        let_the_bus_answer(cx);
+        assert_eq!(installs(&world), 1, "policy refuses code {code:?}");
+    }
     click(cx, world.handle, "restore-discard");
     wait(cx, "cancelled", |cx| {
         with_store(cx, &world.shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
             == Some(BackupPhase::Cancelled)
     });
     assert!(!cx.update(|cx| panel.read(cx).holds_install()), "discard clears the hold");
+    assert!(!cx.update(|cx| panel.read(cx).install_outcome_unknown(&id, cx)), "and the mark");
     assert_eq!(requests_of(&world.fake, "account.backup.cancel").len(), 1);
     assert_eq!(installs(&world), 1);
+    world.finish();
+}
+
+#[gpui_kit::test]
+fn the_other_panel_refuses_the_install_of_a_job_the_first_lost(cx: &mut TestAppContext) {
+    let world = restoring(cx, "ui-backup-entry-lost-other");
+    let id = lost_install(&world, cx);
+    // The Settings panel is another instance over the same store and root.
+    let other = cx.update(|cx| world.shell.read(cx).settings().read(cx).backup_panel().clone());
+    assert!(
+        cx.update(|cx| other.read(cx).install_outcome_unknown(&id, cx)),
+        "it reads the session's mark and renders the rule-7 state"
+    );
+    install_again(cx, &world, &other, &id);
+    assert_eq!(installs(&world), 1, "the second panel sends no second install");
+    assert!(code_left_in_inputs(cx, &other), "and does not take the code");
+    world.finish();
+}
+
+#[gpui_kit::test]
+fn a_restart_inside_the_window_does_not_offer_install_for_a_lost_job(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rf-ui-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let first = restoring_with(cx, "ui-backup-restart-a", Some(&dir), false);
+    let id = lost_install(&first, cx);
+    let file = dir.join(ramflux_desktop_core::INSTALL_MARKS_FILE);
+    let text = std::fs::read_to_string(&file).expect("the mark is on disk");
+    assert!(text.contains(id.as_str()) && text.contains("marked_at"), "{text}");
+    first.finish();
+    // A new process: a new store loading the state file. The daemon still
+    // lists the job as checked (job-1 again).
+    let second = restoring_with(cx, "ui-backup-restart-b", Some(&dir), false);
+    assert_eq!(job_id(cx, &second), id);
+    assert_eq!(
+        with_store(cx, &second.shell, |s| selectors::latest_backup_job(s).map(|j| j.phase)),
+        Some(BackupPhase::Verified)
+    );
+    assert!(exists(cx, second.handle, "restore-install-unknown"), "the rule-7 state");
+    assert!(!exists(cx, second.handle, "restore-install"), "no Install after a restart");
+    let panel = entry_panel(cx, &second.shell);
+    install_again(cx, &second, &panel, &id);
+    assert_eq!(installs(&second), 0, "no install request at all");
+    // Discard ends it, and the file goes with it.
+    click(cx, second.handle, "restore-discard");
+    wait(cx, "cancelled", |cx| {
+        with_store(cx, &second.shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
+            == Some(BackupPhase::Cancelled)
+    });
+    assert!(!file.exists(), "the mark is dropped when the job ends");
+    second.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn a_merge_restore_never_offers_unlock_on_the_done_page(cx: &mut TestAppContext) {
+    let world = restoring_with(cx, "ui-backup-entry-merge", None, true);
+    assert!(!exists(cx, world.handle, "restore-code"), "a merge asks for no new code");
+    // The account the restore merges into is open, as core requires.
+    let account_jobs = world.install_and_hold_merge(cx);
+    account_jobs.open();
+    wait(cx, "the jobs listed", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.is_listed(ramflux_desktop_core::Listing::BackupJobs)
+                && s.accounts().next().map(|a| a.lock_state) == Some(LockState::Unlocked)
+                && selectors::latest_backup_job(s).map(|j| j.phase) == Some(BackupPhase::Done)
+        })
+    });
+    advance(cx, 300);
+    assert!(exists(cx, world.handle, "backup-result"), "the merge result is in view");
+    assert!(exists(cx, world.handle, "backup-job-close"));
+    assert!(!exists(cx, world.handle, "entry-open-account"), "a merge never offers unlock");
+    assert!(!exists(cx, world.handle, "restore-recover-networking"));
     world.finish();
 }
 
@@ -948,10 +1117,12 @@ fn the_restore_result_stays_in_view_when_the_daemon_reopens_the_account(cx: &mut
     assert_eq!(page(cx, &world.shell), Page::Entry(EntryStep::Account), "the result is held");
     assert!(!exists(cx, world.handle, "entry-restore-finishing"));
     assert!(exists(cx, world.handle, "backup-result"), "counts, kept-newer and the file check");
-    assert!(exists(cx, world.handle, "entry-open-account"));
+    // The daemon reopened the account: nothing to unlock (rule 5), the
+    // result closes with Done.
+    assert!(!exists(cx, world.handle, "entry-open-account"));
     assert!(exists(cx, world.handle, "restore-recover-networking"));
     assert!(exists(cx, world.handle, "restore-networking-pending"));
-    click(cx, world.handle, "entry-open-account");
+    click(cx, world.handle, "backup-job-close");
     wait(cx, "the workspace", |cx| page(cx, &world.shell) == Page::Workspace);
     world.finish();
 }

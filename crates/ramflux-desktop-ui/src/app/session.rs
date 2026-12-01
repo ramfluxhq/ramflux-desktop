@@ -608,7 +608,9 @@ impl AccountSession {
     pub fn seek(&mut self, ms: u64) -> Applied {
         let Backing::Mock { source, .. } = &mut self.backing else { return Applied::default() };
         source.rewind();
+        let marks = self.store.install_marks().clone();
         self.store = Store::new();
+        self.store.share_install_marks(marks);
         if let Some(budget) = self.card_budget.clone() {
             self.store.share_card_budget(budget);
         }
@@ -713,6 +715,11 @@ impl AccountSession {
     /// owner are refused.
     pub fn bind_account(&mut self, id: ramflux_desktop_core::AccountId) {
         self.store.bind_account(id);
+    }
+
+    /// Hands the process-wide restore marks to this session's store.
+    pub fn share_install_marks(&mut self, marks: ramflux_desktop_core::InstallMarks) {
+        self.store.share_install_marks(marks);
     }
 
     /// Hands the process budget of resumed cards to this account's store.

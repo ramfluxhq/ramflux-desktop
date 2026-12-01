@@ -228,7 +228,7 @@ impl BackupPanel {
             tr("settings.backup.verified.add")
         };
         let (install, discard) = (job.id.clone(), job.id.clone());
-        if self.install_outcome_unknown(&job.id) {
+        if self.install_outcome_unknown(&job.id, cx) {
             // Rule 7: no second install, with no code to type and no install
             // button; the job is followed through the job list.
             return v_flex()
@@ -487,34 +487,30 @@ impl BackupPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.ask_recovery(cx)))
         });
         // The restored account stays closed until it is unlocked with the
-        // new local code: "Unlock with new code" opens its lock page. When
-        // the daemon reopened it already, the same button enters it.
-        let restored = job.preview.as_ref().filter(|p| !p.merge).map(|p| p.account_id.clone());
-        let state = restored
-            .as_ref()
-            .and_then(|id| self.store.read(cx).store().account(id).map(|a| a.lock_state));
+        // new local code: "Unlock with new code" opens its lock page. Only a
+        // new-account restore whose account is closed offers it (rule 5): a
+        // merge never does, and neither does an account the daemon already
+        // reopened.
+        let locked =
+            job.preview.as_ref().filter(|p| !p.merge).map(|p| p.account_id.clone()).filter(|id| {
+                self.store.read(cx).store().account(id).map(|a| a.lock_state)
+                    == Some(LockState::Locked)
+            });
         let unlock = (self.standalone
             && job.kind == BackupJobKind::Restore
-            && job.phase == BackupPhase::Done
-            && (state == Some(LockState::Locked)
-                || self
-                    .store
-                    .read(cx)
-                    .store()
-                    .accounts()
-                    .any(|a| a.lock_state == LockState::Unlocked)))
-        .then(|| {
-            let id = job.id.clone();
-            let locked = restored.filter(|_| state == Some(LockState::Locked));
-            Button::new("entry-open-account")
-                .small()
-                .design_primary(cx)
-                .design_label(tr("entry.restore.open_account"))
-                .on_click(cx.listener(move |this, _, _, cx| match locked.clone() {
-                    Some(account) => this.unlock_restored(id.clone(), account, cx),
-                    None => this.dismiss(id.clone(), cx),
-                }))
-        });
+            && job.phase == BackupPhase::Done)
+            .then_some(locked)
+            .flatten()
+            .map(|account| {
+                let id = job.id.clone();
+                Button::new("entry-open-account")
+                    .small()
+                    .design_primary(cx)
+                    .design_label(tr("entry.restore.open_account"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.unlock_restored(id.clone(), account.clone(), cx);
+                    }))
+            });
         body.child(
             h_flex()
                 .flex_wrap()

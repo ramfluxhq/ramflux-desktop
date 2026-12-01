@@ -203,6 +203,19 @@ impl Shell {
         let store = cx.new(|cx| {
             let mut store = StoreHandle::new();
             store.set_wall_clock_anchor(options.wall_clock);
+            // The restores whose install outcome is unknown outlive a restart
+            // inside the staging window: kept next to the daemon record in the
+            // state directory (memory only when there is none).
+            store.set_install_marks(
+                options.launch.owned.path().and_then(std::path::Path::parent).map_or_else(
+                    ramflux_desktop_core::InstallMarks::in_memory,
+                    |dir| {
+                        ramflux_desktop_core::InstallMarks::persistent(
+                            dir.join(ramflux_desktop_core::INSTALL_MARKS_FILE),
+                        )
+                    },
+                ),
+            );
             match &options.source {
                 #[cfg(feature = "demo")]
                 SourceChoice::Mock => {

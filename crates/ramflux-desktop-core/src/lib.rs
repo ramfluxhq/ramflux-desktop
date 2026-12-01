@@ -80,8 +80,9 @@ pub use selectors::{AttentionItem, AttentionReason, CONTEXT_STACK_CAP, GrantFilt
 pub use serde_json::Value as JsonValue;
 pub use source::Source;
 pub use store::{
-    ApplyError, BodyCache, CardDue, CardRecord, Changes, MAX_AUDIT, MAX_BODIES, MAX_FAILURES,
-    MAX_REJECTIONS, Rejection, ResumedBudget, Store, SurfaceRecord, SurfaceState, UpdateRequest,
+    ApplyError, BodyCache, CardDue, CardRecord, Changes, INSTALL_MARK_SECS, INSTALL_MARKS_FILE,
+    InstallMarks, MAX_AUDIT, MAX_BODIES, MAX_FAILURES, MAX_REJECTIONS, Rejection, ResumedBudget,
+    Store, SurfaceRecord, SurfaceState, UpdateRequest,
 };
 pub use surface_hash::SurfaceHash;
 pub use typing::{TYPING_MAX_MS, TypingStore};

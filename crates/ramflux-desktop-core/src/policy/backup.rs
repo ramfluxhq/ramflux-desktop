@@ -45,6 +45,11 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 if job.kind != BackupJobKind::Restore || job.phase != BackupPhase::Verified {
                     return Err(IntentError::BackupJobPhase(job_id.clone()));
                 }
+                if p.store.install_marks().is_marked(job_id) {
+                    // Rule 7: the first request got no answer. Never a second,
+                    // from any panel or caller.
+                    return Err(IntentError::InstallOutcomeUnknown(job_id.clone()));
+                }
                 let body = json!({ "job_id": job_id });
                 if code.is_empty() {
                     // A merge into an account already here: no new code.

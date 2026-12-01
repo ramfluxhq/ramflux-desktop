@@ -116,12 +116,6 @@ pub struct BackupPanel {
     /// takes over has listed the jobs: the entry page holds its result in
     /// view meanwhile (see [`Self::awaits_listing`]).
     installed: Option<Installed>,
-    /// Restores whose install request got no answer (lost reply, timeout or
-    /// a broken connection after it was sent): the outcome is unknown, so
-    /// `account.restore.install` is never sent again for them. The job is
-    /// followed through the job list; only Discard (cancel) is offered while
-    /// it still reads checked.
-    install_unknown: BTreeSet<BackupJobId>,
     /// The followed job as last seen, kept to show while its row is not in
     /// the (still empty) store of the session that took over.
     last_followed: Option<BackupJob>,
@@ -195,7 +189,6 @@ impl BackupPanel {
             asked: None,
             dismissed: BTreeSet::new(),
             installed: None,
-            install_unknown: BTreeSet::new(),
             last_followed: None,
             allow_missing: None,
             standalone: false,
@@ -511,7 +504,14 @@ impl BackupPanel {
                 )
         });
         match (&self.installed, lost) {
-            (Some(inst), true) => self.install_unknown.insert(inst.id.clone()),
+            (Some(inst), true) => {
+                // The mark is the session's, in the shared store: the other
+                // panel and every caller see it, and a restart keeps it.
+                let marks = self.store.read(cx).store().install_marks();
+                let new = !marks.is_marked(&inst.id);
+                marks.mark(&inst.id);
+                new
+            }
             _ => false,
         }
     }
@@ -523,8 +523,8 @@ impl BackupPanel {
 
     /// Whether the install of `job` got no answer, so its outcome is unknown
     /// and the request is never sent again.
-    pub fn install_outcome_unknown(&self, job: &BackupJobId) -> bool {
-        self.install_unknown.contains(job)
+    pub fn install_outcome_unknown(&self, job: &BackupJobId, cx: &App) -> bool {
+        self.store.read(cx).store().install_marks().is_marked(job)
     }
 
     /// Whether the daemon refused the last install for want of the new
@@ -564,7 +564,7 @@ impl BackupPanel {
         cx: &mut Context<Self>,
     ) {
         self.note_lost_install(cx);
-        if self.install_unknown.contains(&job_id) {
+        if self.install_outcome_unknown(&job_id, cx) {
             // The outcome of the first request is unknown: never a second.
             return;
         }

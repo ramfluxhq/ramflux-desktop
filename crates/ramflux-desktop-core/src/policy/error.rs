@@ -283,6 +283,11 @@ pub enum IntentError {
     /// has ended, installing a backup).
     #[error("backup job {0} cannot do this in its current phase")]
     BackupJobPhase(BackupJobId),
+    /// The install request of this restore got no answer, so whether it
+    /// started is unknown: it is never sent again (only discarding the job
+    /// and checking the backup again is left).
+    #[error("whether restore {0} started is unknown; it is not installed again")]
+    InstallOutcomeUnknown(BackupJobId),
     /// The daemon does not offer account creation with a recovery phrase.
     #[error("account creation with a recovery phrase is not offered")]
     CeremonyNotOffered,

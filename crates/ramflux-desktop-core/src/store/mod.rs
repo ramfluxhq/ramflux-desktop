@@ -32,6 +32,7 @@ mod ceremony;
 mod changes;
 mod contact_requests;
 mod index;
+mod install_marks;
 mod recovery;
 mod reducer;
 mod surface_events;
@@ -61,6 +62,7 @@ pub use changes::{ApplyError, Changes, Rejection};
 pub use surfaces::{SurfaceRecord, SurfaceState, UpdateRequest};
 
 use index::Indexes;
+pub use install_marks::{INSTALL_MARK_SECS, INSTALL_MARKS_FILE, InstallMarks};
 
 /// Maximum number of rejections kept for inspection.
 pub const MAX_REJECTIONS: usize = 64;
@@ -106,6 +108,9 @@ pub struct Store {
     /// The order in which each job was first seen (the daemon's times are
     /// whole seconds, so two jobs can start in the same one).
     backup_order: BTreeMap<BackupJobId, u64>,
+    /// Restores whose install outcome is unknown, shared by every store of
+    /// the process (see [`InstallMarks`]).
+    install_marks: InstallMarks,
     ceremony: Option<Ceremony>,
     ceremony_revision: u64,
     recovery: Option<RecoveryCeremony>,
@@ -178,6 +183,16 @@ pub struct Store {
 }
 
 impl Store {
+    /// The restores whose install outcome is unknown.
+    pub fn install_marks(&self) -> &InstallMarks {
+        &self.install_marks
+    }
+
+    /// Uses `marks`, the handle every store of the process shares.
+    pub fn share_install_marks(&mut self, marks: InstallMarks) {
+        self.install_marks = marks;
+    }
+
     /// Creates an empty store.
     pub fn new() -> Self {
         Self::default()
