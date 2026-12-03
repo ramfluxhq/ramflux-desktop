@@ -2175,7 +2175,6 @@
   "group.join.cancel_body": "保留中の参加申請は取り下げられます。",
   "group.invite.dm_card_title": "グループへの招待",
   "group.invite.dm_card_join": "グループに参加",
-  "group.invite.send_dm": "連絡先に送信",
   "group.avatar.change": "写真を変更",
   "group.avatar.clear": "写真を削除",
   "group.message.edit": "編集",

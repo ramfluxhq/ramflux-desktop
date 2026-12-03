@@ -263,9 +263,8 @@ impl MlsConfirm {
             MlsPanel::ConfirmResetAgent { group_id, anchor, display } => {
                 let store = self.store.read(cx).store();
                 let label = display.unwrap_or_else(|| tr("group.member.unnamed").to_string());
-                if !store.mls_mentions(&group_id).iter().any(|(a, _)| a == anchor.expose()) {
-                    store.mls_toggle_mention(&group_id, anchor.expose(), &label);
-                }
+                store.mls_mentions_spent(&group_id);
+                store.mls_toggle_mention(&group_id, anchor.expose(), &label);
                 let ctx = ramflux_desktop_core::mls_group::context_id(&group_id);
                 self.sink.scoped(Scope::Context(ctx)).emit(
                     UiEventKind::SubmitMessage { text: "/new".to_owned() },
@@ -526,15 +525,20 @@ impl Render for MlsConfirm {
                     this.close(cx);
                 }
             }));
+        let is_dissolve = matches!(&panel, MlsPanel::ConfirmDissolve { .. });
         let dissolve_expected = match &panel {
             MlsPanel::ConfirmDissolve { group_id } => {
                 self.store.read(cx).store().mls_group(group_id).map(|g| g.name.clone())
             }
             _ => None,
         };
-        let dissolve_ready = dissolve_expected
-            .as_ref()
-            .is_none_or(|expected| self.dissolve_input.read(cx).value().trim() == expected.trim());
+        let dissolve_ready = if is_dissolve {
+            dissolve_expected.as_ref().is_some_and(|expected| {
+                self.dissolve_input.read(cx).value().trim() == expected.trim()
+            })
+        } else {
+            true
+        };
         let ok = {
             let button = Button::new("mls-confirm-ok");
             let button =

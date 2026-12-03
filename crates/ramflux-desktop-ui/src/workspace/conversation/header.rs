@@ -314,8 +314,8 @@ fn call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> 
         .icon(gpui_kit::assets::IconName::Phone)
         .label(tr("call.start"))
         .accessibility_label(tr_args("call.start_a11y", &[("name", &name)]))
-        .disabled(blocked.is_some())
-        .when_some(blocked.or(gate_note), |button, reason| button.tooltip(reason))
+        .disabled(changed.is_none() && blocked.is_some())
+        .when_some(gate_note.or(blocked), |button, reason| button.tooltip(reason))
         .on_click(crate::identity::call_gate(changed.map(|(id, _)| id), sink))
         .into_any_element()
 }

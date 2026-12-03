@@ -144,6 +144,13 @@ fn is_secret_field(name: &str) -> bool {
 }
 
 fn redact_word(word: &str) -> String {
+    const JOIN_PREFIX: &str = "ramflux://group/join?";
+    if let Some(at) = word.find(JOIN_PREFIX) {
+        let prefix = &word[..at + JOIN_PREFIX.len()];
+        let rest = &word[at + JOIN_PREFIX.len()..];
+        let suffix = rest.find(['"', '\'', ',', ';', ')', ']', '}']).map_or("", |end| &rest[end..]);
+        return format!("{prefix}[redacted]{suffix}");
+    }
     for sep in ['=', ':'] {
         if let Some((name, value)) = word.split_once(sep)
             && !value.is_empty()
@@ -231,6 +238,9 @@ mod tests {
         let json = redact(r#"{"key": "c2VjcmV0IGtleSBtYXRlcmlhbA", "node": "n-1"}"#);
         assert!(!json.contains("c2VjcmV0"), "{json}");
         assert!(json.contains("\"n-1\""), "{json}");
+        let join = redact(r#"join failed url="ramflux://group/join?l=secret-invite-token""#);
+        assert!(!join.contains("secret-invite-token"), "{join}");
+        assert!(join.contains("ramflux://group/join?[redacted]"), "{join}");
     }
 
     #[test]

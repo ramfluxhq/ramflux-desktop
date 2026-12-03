@@ -2222,7 +2222,6 @@
   "group.join.cancel_body": "Your pending request to join this group will be withdrawn.",
   "group.invite.dm_card_title": "Group invite",
   "group.invite.dm_card_join": "Join group",
-  "group.invite.send_dm": "Send to contact",
   "group.avatar.change": "Change photo",
   "group.avatar.clear": "Remove photo",
   "group.message.edit": "Edit",

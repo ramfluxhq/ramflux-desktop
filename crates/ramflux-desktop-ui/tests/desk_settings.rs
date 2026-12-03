@@ -879,7 +879,7 @@ fn a_runtime_confirmation_is_declined_when_its_account_is_left_or_locked(cx: &mu
     advance(cx, 1000);
     // The workspace keeps its conversation across the switch below, so
     // nothing but the switch itself can decline the confirmation.
-    open_new_group_sheet(cx, handle, &shell);
+    open_draft_conversation(cx, handle, &shell);
     show(cx, &shell, SettingsSection::Agents);
     let store = store_handle(cx, &shell);
     let root = cx.update(|cx| shell.read(cx).root().clone());
@@ -1087,16 +1087,22 @@ fn confirm_pressed(
     cx.emit(ramflux_desktop_ui::confirm::ConfirmEvent::Confirmed);
 }
 
-/// Opens the New group sheet: while it is open the workspace keeps its
-/// conversation whatever the rendered account holds.
-fn open_new_group_sheet(
+/// Opens a draft direct conversation: while it is open the workspace keeps its
+/// conversation (`None`) whatever the rendered account holds.
+fn open_draft_conversation(
     cx: &mut TestAppContext,
     handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
     shell: &Entity<Shell>,
 ) {
     let workspace = workspace(cx, shell);
     in_window(cx, handle, move |window, cx| {
-        workspace.update(cx, |w, cx| w.open_new_group(window, cx));
+        workspace.update(cx, |w, cx| {
+            w.open_conversation_with(
+                ramflux_desktop_core::ParticipantId::new("p-draft"),
+                window,
+                cx,
+            );
+        });
     });
 }
 
@@ -1107,7 +1113,7 @@ fn a_pending_uninstall_is_declined_by_a_switch_that_keeps_the_conversation(
     let _locale = locale_guard();
     let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
     advance(cx, 1000);
-    open_new_group_sheet(cx, handle, &shell);
+    open_draft_conversation(cx, handle, &shell);
     show(cx, &shell, SettingsSection::Agents);
     let first = active_account(cx, &shell);
     let other = other_account(cx, &shell);

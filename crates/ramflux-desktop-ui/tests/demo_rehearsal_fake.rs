@@ -123,7 +123,7 @@ fn every_step_passes_on_a_node_that_behaves(cx: &mut TestAppContext) {
     assert!(notes(4).contains("from the contact card Bob's desktop shows"), "{}", notes(4));
     assert!(notes(4).contains("by principal id"), "{}", notes(4));
     assert!(notes(4).contains("reachable at once"), "{}", notes(4));
-    assert!(notes(7).contains("GROUP-MLS-UI"), "{}", notes(7));
+    assert!(notes(7).contains("MLS group"), "{}", notes(7));
     assert!(notes(5).contains("started from the contacts dock"), "{}", notes(5));
     assert!(
         notes(5).contains("rf dm read"),

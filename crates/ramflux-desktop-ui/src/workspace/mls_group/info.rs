@@ -321,7 +321,7 @@ impl Render for MlsInfo {
                                     .child(
                                         h_flex()
                                             .gap(space(2.))
-                                            .child(
+                                            .children(admin.then(|| {
                                                 Button::new("mls-info-hint-invite")
                                                     .design_secondary(cx)
                                                     .design_label(tr("group.hint.agent.invite"))
@@ -335,8 +335,8 @@ impl Render for MlsInfo {
                                                                 cx,
                                                             );
                                                         },
-                                                    )),
-                                            )
+                                                    ))
+                                            }))
                                             .child(
                                                 Button::new("mls-info-hint-agents")
                                                     .design_secondary(cx)

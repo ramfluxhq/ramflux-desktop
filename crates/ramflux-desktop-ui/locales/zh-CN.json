@@ -2175,7 +2175,6 @@
   "group.join.cancel_body": "你待审批的入群申请将被撤回。",
   "group.invite.dm_card_title": "群组邀请",
   "group.invite.dm_card_join": "加入群组",
-  "group.invite.send_dm": "发送给联系人",
   "group.avatar.change": "更换头像",
   "group.avatar.clear": "移除头像",
   "group.message.edit": "编辑",

@@ -74,11 +74,13 @@ impl Effect {
     }
 }
 
-/// The body with the invite link (if any) replaced, for `Debug`.
+/// The body with any invite link/secret replaced, for `Debug`.
 fn redacted(body: &Value) -> Value {
     let mut body = body.clone();
-    if let Some(link) = body.get_mut("link") {
-        *link = Value::from("<redacted>");
+    for key in ["link", "invite"] {
+        if let Some(secret) = body.get_mut(key) {
+            *secret = Value::from("<redacted>");
+        }
     }
     body
 }

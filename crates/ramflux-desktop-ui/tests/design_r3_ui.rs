@@ -108,7 +108,7 @@ fn the_dock_panel_switches_tools_by_its_tabs_and_closes(cx: &mut TestAppContext)
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 3_000);
-    show_context(cx, handle, &shell, "c-alex");
+    show_context(cx, handle, &shell, "c-lena");
     click(cx, handle, "rail-objects");
     let open = |cx: &mut TestAppContext| {
         let w = workspace(cx, &shell);

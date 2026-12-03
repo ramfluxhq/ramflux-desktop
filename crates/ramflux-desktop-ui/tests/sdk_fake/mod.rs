@@ -548,6 +548,27 @@ pub fn start_with_custody(
                     Some(groups) => json!({ "groups": groups, "next_cursor": null }),
                     None => fixture(),
                 },
+                "group.members" => json!({
+                    "rows": [
+                        {
+                            "anchor": "principal-me",
+                            "display": "Me",
+                            "role": "owner",
+                            "ai_flag": false,
+                            "devices": 1,
+                            "is_me": true
+                        },
+                        {
+                            "anchor": "principal-bo",
+                            "display": "Orbit",
+                            "role": "member",
+                            "ai_flag": true,
+                            "devices": 1,
+                            "is_me": false
+                        }
+                    ],
+                    "cursor": null
+                }),
                 "conversation.directory" => {
                     let mut frame = fixture();
                     let rows = frame["conversations"].as_array_mut().expect("rows");

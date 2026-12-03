@@ -179,6 +179,7 @@ impl Render for MlsInvites {
         };
         let handle = self.store.read(cx);
         let store = handle.store();
+        let admin = store.mls_is_admin(&group);
         let now = handle.session().map(|s| s.now()).unwrap_or_default();
         let invites: Vec<Invite> = store.mls_invites(&group).to_vec();
         let failure = store
@@ -225,30 +226,6 @@ impl Render for MlsInvites {
                                     this.copy(&for_copy, cx);
                                 })),
                         )
-                        .children({
-                            let dm_target = self
-                                .store
-                                .read(cx)
-                                .store()
-                                .contexts()
-                                .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
-                                .map(|c| c.id.clone());
-                            let link_for_dm = invite.link.clone();
-                            dm_target.map(|dm_id| {
-                                Button::new("mls-invite-send-dm")
-                                    .design_secondary(cx)
-                                    .design_label(tr("group.invite.send_dm"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.sink.scoped(Scope::Context(dm_id.clone())).emit(
-                                            UiEventKind::SubmitMessage {
-                                                text: link_for_dm.expose().to_owned(),
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                            })
-                        })
                         .children(copied.then(|| {
                             div()
                                 .id("mls-invite-copied")
@@ -301,25 +278,32 @@ impl Render for MlsInvites {
                 )
             }),
         );
-        let create = v_flex()
-            .gap(space(2.))
-            .child(
-                div()
-                    .text_size(text_caption())
-                    .text_color(muted)
-                    .child(tr("group.invite.duration")),
-            )
-            .child(ttl_row)
-            .child(div().text_size(text_caption()).text_color(muted).child(tr("group.invite.uses")))
-            .child(uses_row)
-            .child(
-                h_flex().child(
-                    Button::new("mls-invite-new")
-                        .design_primary(cx)
-                        .design_label(tr("group.invite.new"))
-                        .on_click(cx.listener(|this, _, window, cx| this.new_link(window, cx))),
-                ),
-            );
+        let create = admin.then(|| {
+            v_flex()
+                .gap(space(2.))
+                .child(
+                    div()
+                        .text_size(text_caption())
+                        .text_color(muted)
+                        .child(tr("group.invite.duration")),
+                )
+                .child(ttl_row)
+                .child(
+                    div()
+                        .text_size(text_caption())
+                        .text_color(muted)
+                        .child(tr("group.invite.uses")),
+                )
+                .child(uses_row)
+                .child(
+                    h_flex().child(
+                        Button::new("mls-invite-new")
+                            .design_primary(cx)
+                            .design_label(tr("group.invite.new"))
+                            .on_click(cx.listener(|this, _, window, cx| this.new_link(window, cx))),
+                    ),
+                )
+        });
         let rows = invites.iter().map(|invite| {
             let expired = invite.expires_at <= now && !invite.revoked;
             let badge = if invite.revoked {
@@ -363,7 +347,7 @@ impl Render for MlsInvites {
                 .children(
                     badge.map(|text| div().text_size(text_caption()).text_color(muted).child(text)),
                 )
-                .children((!invite.revoked && !expired).then(|| {
+                .children((admin && !invite.revoked && !expired).then(|| {
                     Button::new(SharedString::from(format!(
                         "mls-invite-revoke-{}",
                         invite.invite_id
@@ -394,7 +378,7 @@ impl Render for MlsInvites {
             .gap(space(4.))
             .children(note)
             .children(link_block)
-            .child(create)
+            .children(create)
             .children(failure.map(|text| {
                 div()
                     .id("mls-invite-error")

@@ -175,27 +175,15 @@ fn an_authenticated_rename_is_a_line_in_the_conversation(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn members_carry_their_kind_mark(cx: &mut TestAppContext) {
     let world = open_profiles(cx, "ui-kind-members");
-    show_context(cx, world.handle, &world.shell, "thread-team");
-    click(cx, world.handle, "rail-members");
-    assert!(exists(cx, world.handle, "dock-content-members"));
-    let seen = with_store(cx, &world.shell, |s| {
-        let context = s.context(&ContextId::new("thread-team")).cloned();
-        let members: Vec<String> = context
-            .iter()
-            .flat_map(|c| ramflux_desktop_core::selectors::participants(s, &c.id))
-            .map(|p| format!("{}:{:?}", p.id, p.kind_claim))
-            .collect();
-        format!("{context:?} members {members:?}")
-    });
-    wait(cx, &format!("the members ({seen})"), |cx| {
-        exists(cx, world.handle, "member-principal-bo")
-    });
-    let claimed_ai = kind_text(KindClaim::Asserted(PeerKind::HeadlessAi)).expect("a kind");
+    show_context(cx, world.handle, &world.shell, "mls:g-team");
+    click(cx, world.handle, "mls-header-members-button");
+    wait(cx, "the MLS members", |cx| exists(cx, world.handle, "mls-member-principal-bo"));
+    let ai_label = ramflux_desktop_ui::i18n::peer_kind(PeerKind::HeadlessAi);
     assert_eq!(
-        label_in(cx, &world, "member-principal-bo", "member-kind").as_deref(),
-        Some(claimed_ai.as_ref())
+        label_in(cx, &world, "mls-member-principal-bo", "mls-member-ai").as_deref(),
+        Some(ai_label.as_ref())
     );
-    assert!(label_in(cx, &world, "member-principal-bo", "member-name-warning").is_none());
+    assert!(label_in(cx, &world, "mls-member-principal-me", "mls-member-ai").is_none());
     world.fake.shutdown();
 }
 
