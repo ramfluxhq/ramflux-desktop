@@ -17,6 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FocusHandle, Window, div};
 use ramflux_desktop_core::{AccountId, IntentKind, methods};
+use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::EntryPage;
@@ -167,21 +168,32 @@ impl EntryPage {
             .id("lock-remove-body")
             .gap(space(3.))
             .child(
-                v_flex()
+                h_flex()
                     .id("lock-remove-account")
+                    .gap(space(2.))
+                    .items_center()
+                    .child(super::person_avatar(
+                        self.store.read(cx).entry_store().account(&dialog.account),
+                        cx,
+                    ))
                     .child(
-                        div()
-                            .id("lock-remove-name")
-                            .text_size(text_secondary())
-                            .font_semibold()
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .id("lock-remove-short-id")
-                            .text_size(text_caption())
-                            .text_color(cx.theme().muted_foreground)
-                            .child(short),
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("lock-remove-name")
+                                    .text_size(text_secondary())
+                                    .font_semibold()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .id("lock-remove-short-id")
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_size(text_caption())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(short),
+                            ),
                     ),
             )
             .child(div().text_size(text_secondary()).child(tr("entry.remove.body")))

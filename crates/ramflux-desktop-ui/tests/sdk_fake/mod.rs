@@ -144,7 +144,7 @@ pub struct State {
     /// set (a roster or signed name changed by sync).
     pub groups: Option<Vec<Value>>,
     /// While set, group changes (`group.member.*`, `group.role.set`,
-    /// `group.name.set`) are refused `transfer_requires_sync` with this
+    /// `group.settings.set`) are refused `transfer_requires_sync` with this
     /// `reason_code`, as the daemon does while an ownership transfer holds
     /// the group's head (product `check_group_transfer_lease`).
     pub group_refusal: Option<&'static str>,
@@ -435,7 +435,7 @@ pub fn start_with_custody(
                 account_jobs.pass();
             }
             if (method.starts_with("group.member.")
-                || matches!(method, "group.role.set" | "group.name.set"))
+                || matches!(method, "group.role.set" | "group.settings.set"))
                 && let Some(reason_code) = state.lock().expect("state").group_refusal
             {
                 return Reply::Refused {

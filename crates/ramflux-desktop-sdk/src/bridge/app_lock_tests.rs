@@ -279,6 +279,41 @@ async fn an_app_locked_refusal_of_the_stream_refreshes_the_daemon() {
     assert!(matches!(notices.try_recv(), Ok(crate::bridge::DaemonNotice::Refresh)));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_dropped_stream_reopens_from_the_head_with_backoff_and_never_locks() {
+    let path = socket_path("dropped-stream");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    task.sync.cursor = Some(7);
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert!(app_lock_states(&delivered).is_empty(), "a dropped stream is not the app lock");
+    assert!(notices.try_recv().is_err(), "nothing asks the daemon about a lock");
+    assert!(task.sync.reload_on_open, "the reopen follows from the head and reloads");
+    assert_eq!(task.sync.open_at, Some(Instant::now()), "the first reopen is at once");
+    // Drops in a row with nothing delivered back off, up to the cap.
+    let base = task.config.reconnect_backoff;
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now() + base));
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now() + base * 2));
+    // The reopened stream starts at the head: the cursor moves there.
+    task.on_streamed(Streamed::Opened { head_seq: 40, floor_seq: 1 });
+    assert_eq!(task.sync.cursor, Some(40));
+    assert!(!task.sync.reload_on_open);
+    // A delivered entry starts the count again.
+    task.on_streamed(Streamed::Event {
+        seq: Some(41),
+        at: None,
+        topic: "x.unknown".into(),
+        body: json!({}),
+    });
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now()));
+    assert!(app_lock_states(&delivered).is_empty());
+}
+
 #[tokio::test]
 async fn a_daemon_session_refusal_names_the_account_of_its_request() {
     let path = socket_path("app-lock-effect");
@@ -600,4 +635,140 @@ async fn an_app_locked_refusal_of_a_named_request_still_locks_its_account() {
             if *account_id == account && lock.state == AppLockState::Locked
     )));
     assert!(!events.iter().any(|e| matches!(e, DomainEvent::EffectFailed(_))), "{events:?}");
+}
+
+/// The daemon closed the account stream for good (terminal `stream.lagged`,
+/// reason `app_locked`), naming the account or not: the lock screen takes
+/// over for it, no retry is planned while it stays locked, and a fresh
+/// subscription (from the head, with a reload) opens only once its lock
+/// reads open again.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_close_holds_the_stream_until_the_lock_reads_open() {
+    for named in [Some("acct-main".to_owned()), None] {
+        let path = socket_path(if named.is_some() { "terminal-named" } else { "terminal-own" });
+        let open = Arc::new(AtomicBool::new(false));
+        let answer = open.clone();
+        let fake = FakeBus::start(&path, move |method, _, _| match method {
+            "account.app_lock.state" if answer.load(Ordering::SeqCst) => Reply::Ok(
+                json!({"enabled": true, "state": "unlocked", "remaining_ms": 0, "generation": 9}),
+            ),
+            "account.app_lock.state" => Reply::Ok(
+                json!({"enabled": true, "state": "locked", "reason": "manual", "generation": 8}),
+            ),
+            _ => Reply::Ok(json!({})),
+        });
+        let (mut task, mut inbox, delivered) =
+            task(&path, Scope::Account(AccountId::new("acct-main")));
+        let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        task.daemon_refresh = Some(tx);
+        task.sync.cursor = Some(41);
+        task.on_streamed(Streamed::Ended(StreamEnd::Terminated {
+            locked_account_id: named.clone(),
+        }));
+        assert_eq!(app_lock_states(&delivered), vec![AppLockState::Locked], "{named:?}");
+        assert!(task.sync.terminated, "the subscription is marked terminated");
+        assert_eq!(task.sync.open_at, None, "no retry while locked");
+        assert!(matches!(notices.try_recv(), Ok(crate::bridge::DaemonNotice::Refresh)));
+        // A read that finds the lock still closed keeps the stream closed.
+        task.request_reads(vec![Fetch::AppLock(AccountId::new("acct-main"))]);
+        pump(&mut task, &mut inbox, |t| t.read_recovery.running.is_empty()).await;
+        task.tick();
+        assert!(task.sync.terminated && task.sync.open_at.is_none() && task.sync.task.is_none());
+        assert!(!fake.seen().iter().any(|r| r.method == "bus.subscribe"));
+        // The account code opened it: the daemon says so, the lock reads open,
+        // and a fresh subscription is planned at once, from the head.
+        open.store(true, Ordering::SeqCst);
+        task.app_lock_changed(Some("acct-main"), &json!({"state": "unlocked", "remaining_ms": 0}));
+        pump(&mut task, &mut inbox, |t| t.read_recovery.running.is_empty()).await;
+        assert!(!task.sync.terminated);
+        // Planned at once; the pump's tick may already have opened it.
+        assert!(task.sync.open_at == Some(Instant::now()) || task.sync.task.is_some());
+        assert!(task.sync.reload_on_open, "the fresh subscription starts at the head");
+        task.tick();
+        assert!(task.sync.task.is_some(), "the stream is opened");
+        let mut subscribe = None;
+        for _ in 0..200 {
+            subscribe = fake.seen().into_iter().find(|r| r.method == "bus.subscribe");
+            if subscribe.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let subscribe = subscribe.expect("a fresh subscription");
+        assert!(subscribe.body.get("since_seq").is_none(), "no cursor is resumed");
+        task.sync.stop();
+    }
+}
+
+/// The resubscribe path after a drop (`StreamEnd::Dropped`: a closed stream
+/// or a `backlog_overflow` lag) reopens with its backoff; a terminal
+/// `app_locked` close is never reopened by it, not by a backoff deadline
+/// that was already planned and not by a late drop, until the lock reads
+/// open again.
+#[tokio::test(start_paused = true)]
+async fn the_drop_backoff_reopens_a_dropped_stream_but_never_a_terminal_close() {
+    let path = socket_path("terminal-vs-drop");
+    let fake = FakeBus::start(&path, |method, _, _| match method {
+        "account.app_lock.state" => Reply::Ok(
+            json!({"enabled": true, "state": "locked", "reason": "manual", "generation": 8}),
+        ),
+        _ => Reply::Ok(json!({})),
+    });
+    let (mut task, mut inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    let base = task.config.reconnect_backoff;
+    // Two drops in a row: a reopen at once, then one after the backoff.
+    task.on_streamed(Streamed::Ended(crate::bus::stream::lag_end(
+        &json!({"reason": "backlog_overflow"}),
+    )));
+    assert_eq!(task.sync.open_at, Some(Instant::now()));
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, Some(Instant::now() + base), "the drop backoff is planned");
+    // The terminal close arrives: the planned reopen is cancelled.
+    task.on_streamed(Streamed::Ended(crate::bus::stream::lag_end(
+        &json!({"reason": "app_locked", "terminal": true, "resubscribe": true,
+            "last_delivered_seq": null, "locked_account_id": "acct-main"}),
+    )));
+    assert_eq!(app_lock_states(&delivered), vec![AppLockState::Locked]);
+    assert!(task.sync.terminated);
+    assert_eq!(task.sync.open_at, None, "no backoff reopen after a terminal close");
+    // A late drop plans nothing either.
+    task.on_streamed(Streamed::Ended(StreamEnd::Dropped));
+    assert_eq!(task.sync.open_at, None, "a late drop does not reopen a terminal close");
+    // Past every backoff step (the cap is 30 s) nothing has subscribed.
+    pump(&mut task, &mut inbox, |t| t.read_recovery.running.is_empty()).await;
+    tokio::time::advance(Duration::from_secs(31)).await;
+    task.tick();
+    assert!(task.sync.terminated && task.sync.task.is_none() && task.sync.open_at.is_none());
+    assert!(!fake.seen().iter().any(|r| r.method == "bus.subscribe"));
+}
+
+/// A terminal close that names another account leaves this account open:
+/// no lock is applied here, and its stream reopens at once.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_close_of_another_account_leaves_this_account_open() {
+    let path = socket_path("terminal-other");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    task.daemon_refresh = Some(tx);
+    task.on_streamed(Streamed::Ended(StreamEnd::Terminated {
+        locked_account_id: Some("acct-other".to_owned()),
+    }));
+    assert!(app_lock_states(&delivered).is_empty());
+    assert!(!task.sync.terminated);
+    assert_eq!(task.sync.open_at, Some(Instant::now()));
+    assert!(matches!(notices.try_recv(), Ok(crate::bridge::DaemonNotice::Refresh)));
+}
+
+/// An ordinary lag keeps its old handling: no lock, a resume planned.
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_lag_is_not_a_terminal_close() {
+    let path = socket_path("terminal-lag");
+    let _fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut task, _inbox, delivered) = task(&path, Scope::Account(AccountId::new("acct-main")));
+    task.on_streamed(Streamed::Ended(StreamEnd::Lagged { last_delivered_seq: Some(3) }));
+    assert!(app_lock_states(&delivered).is_empty());
+    assert!(!task.sync.terminated);
+    assert!(task.sync.open_at.is_some());
 }

@@ -1196,17 +1196,49 @@ fn pending_shared_leave(
                 .inject(0, ramflux_desktop_core::DomainEvent::ContextUpserted(shared))
         })
     });
+    let shared_contact = ramflux_desktop_core::Participant {
+        id: ramflux_desktop_core::ParticipantId::new("p-shared"),
+        kind: ramflux_desktop_core::ParticipantKind::Human,
+        display: "Shared".to_owned(),
+        link: ramflux_desktop_core::ContactLink::Accepted,
+        identity: ramflux_desktop_core::IdentityState::Verified,
+        pending_change: None,
+        ai_flag: false,
+        kind_claim: ramflux_desktop_core::KindClaim::default(),
+        root_source: None,
+        contact: true,
+        reachable: Some(true),
+        name_warnings: ramflux_desktop_core::NameWarnings::default(),
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut().expect("a mock source").inject(
+                0,
+                ramflux_desktop_core::DomainEvent::ParticipantUpserted(shared_contact.clone()),
+            )
+        })
+    });
     advance(cx, 100);
     switch_to(cx, shell, &first);
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut()
+                .expect("a mock source")
+                .inject(0, ramflux_desktop_core::DomainEvent::ParticipantUpserted(shared_contact))
+        })
+    });
     advance(cx, 100);
     show_context(cx, handle, shell, "c-family");
     assert_eq!(current_context(cx, shell), Some(family.clone()));
     let root = cx.update(|cx| shell.read(cx).root().clone());
     in_window(cx, handle, move |window, cx| {
-        let kind = IntentKind::LeaveGroup { context_id: family };
+        let kind = IntentKind::Contact {
+            participant_id: ramflux_desktop_core::ParticipantId::new("p-shared"),
+            action: ramflux_desktop_core::ContactAction::Block,
+        };
         root.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
     });
-    assert!(strip_open(cx, shell), "leaving a group asks for a confirmation");
+    assert!(strip_open(cx, shell), "blocking a contact asks for a confirmation");
     (first, other)
 }
 
@@ -1233,8 +1265,10 @@ fn assert_leave_declined_by_switch(
     press_confirm(cx, shell);
     advance(cx, 1000);
     assert!(
-        !effects(cx, shell).iter().any(|label| label == ramflux_desktop_core::methods::GROUP_LEAVE),
-        "no account leaves the group"
+        !effects(cx, shell)
+            .iter()
+            .any(|label| label == ramflux_desktop_core::methods::CONTACT_BLOCK),
+        "no account blocks the contact"
     );
 }
 

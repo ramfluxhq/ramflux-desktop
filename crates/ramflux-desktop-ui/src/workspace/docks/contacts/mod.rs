@@ -398,14 +398,6 @@ impl Render for ContactsDock {
             })
             .child(section("dock.contacts.card.title", cx))
             .child(card)
-            .when(!store.group_invitations().is_empty(), |col| {
-                col.child(section("dock.contacts.invitations", cx)).children(
-                    store
-                        .group_invitations()
-                        .iter()
-                        .map(|invitation| requests::invitation_row(invitation, &self.sink, cx)),
-                )
-            })
             .when(!blocked.is_empty(), |col| {
                 col.child(section("dock.contacts.blocked", cx))
                     .children(blocked.iter().map(|c| rows::blocked_row(c, &self.sink, cx)))

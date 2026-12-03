@@ -31,7 +31,7 @@ use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, tex
 
 use super::{RecoveryPanel, RecoveryPending, Screen};
 use crate::actions::RECOVERY_CONTEXT;
-use crate::entry::parts::{announced, clock, muted, ringed, short_id, warning};
+use crate::entry::parts::{announced, clock, muted, short_id, status_line_body};
 use crate::i18n::{tr, tr_args};
 
 /// The fingerprint in groups of four, for reading it under the details.
@@ -67,10 +67,9 @@ impl RecoveryPanel {
                 .test_support()
                 .gap(space(2.))
                 .items_center()
-                .child(crate::avatar::avatar(
-                    ramflux_desktop_navigation::row::initial(&name),
-                    ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
-                    ramflux_desktop_navigation::palette(cx),
+                .child(crate::entry::person_avatar(
+                    self.store.read(cx).entry_store().account(id),
+                    cx,
                 ))
                 .child(
                     v_flex()
@@ -133,24 +132,21 @@ impl RecoveryPanel {
             .into_any_element()
     }
 
-    fn heading(&self, text: SharedString, window: &Window, cx: &App) -> AnyElement {
-        ringed(
-            div()
-                .id("recovery-heading")
-                .role(Role::Heading)
-                .aria_label(text.clone())
-                .track_focus(&self.heading_focus)
-                .test_support()
-                .px(space(1.))
-                .rounded(cx.theme().radius)
-                .text_size(text_subheading())
-                .font_semibold()
-                .child(text),
-            self.heading_focus.is_focused(window),
-            window,
-            cx,
-        )
-        .into_any_element()
+    /// The screen's heading. It takes programmatic focus when the screen
+    /// opens, so a screen reader starts there; it draws no focus ring (it is
+    /// not something to type in or press).
+    fn heading(&self, text: SharedString) -> AnyElement {
+        div()
+            .id("recovery-heading")
+            .role(Role::Heading)
+            .aria_label(text.clone())
+            .track_focus(&self.heading_focus)
+            .test_support()
+            .px(space(1.))
+            .text_size(text_subheading())
+            .font_semibold()
+            .child(text)
+            .into_any_element()
     }
 
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
@@ -175,20 +171,28 @@ impl RecoveryPanel {
             .into_any_element()
     }
 
-    fn intro_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn intro_screen(&self, cx: &mut Context<Self>) -> AnyElement {
         let waiting = self.pending == Some(RecoveryPending::Begin) || self.abandon.is_some();
         v_flex()
             .id("recovery-intro")
             .test_support()
             .gap(space(3.))
-            .child(self.heading(tr("recovery.intro.title"), window, cx))
+            .child(self.heading(tr("recovery.intro.title")))
             .children(self.account_row(cx))
-            .child(warning("recovery-warning", "recovery.intro.warning"))
+            // The instruction, then the caution: two plain paragraphs in the
+            // secondary colour, no banner and no icon. Error styling is for a
+            // real refusal only.
             .child(announced(
                 "recovery-help",
                 Role::Status,
                 tr("recovery.intro.help"),
                 muted(tr("recovery.intro.help"), cx),
+            ))
+            .child(announced(
+                "recovery-warning",
+                Role::Status,
+                tr("recovery.intro.warning"),
+                muted(tr("recovery.intro.warning"), cx),
             ))
             .children(waiting.then(|| {
                 announced(
@@ -217,12 +221,7 @@ impl RecoveryPanel {
             .into_any_element()
     }
 
-    fn check_screen(
-        &self,
-        record: &RecoveryCeremony,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn check_screen(&self, record: &RecoveryCeremony, cx: &mut Context<Self>) -> AnyElement {
         // The phrase is read while it is typed, to count and to name the
         // first word that cannot be one; nothing of it is kept.
         let check = check_phrase(self.phrase.read(cx).value().as_ref());
@@ -265,7 +264,7 @@ impl RecoveryPanel {
             .id("recovery-check")
             .test_support()
             .gap(space(3.))
-            .child(self.heading(tr("recovery.check.title"), window, cx))
+            .child(self.heading(tr("recovery.check.title")))
             .children(self.account_row(cx))
             .child(field("recovery.phrase.label", &self.phrase, "recovery-phrase-input"))
             .children(phrase_line)
@@ -291,14 +290,14 @@ impl RecoveryPanel {
 
     /// The one attempt was sent: nothing is typed any more, and the answer
     /// is awaited.
-    fn checking_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn checking_screen(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .id("recovery-checking")
             .test_support()
             .gap(space(3.))
-            .child(self.heading(tr("recovery.check.title"), window, cx))
+            .child(self.heading(tr("recovery.check.title")))
             .children(self.account_row(cx))
-            .child(ringed(
+            .child(
                 div()
                     .id("recovery-checking-text")
                     .role(Role::Status)
@@ -306,7 +305,6 @@ impl RecoveryPanel {
                     .track_focus(&self.status_focus)
                     .test_support()
                     .p(space(1.))
-                    .rounded(cx.theme().radius)
                     .child(
                         h_flex()
                             .gap(space(2.))
@@ -316,19 +314,11 @@ impl RecoveryPanel {
                             .child(Spinner::new().small())
                             .child(tr("recovery.confirming")),
                     ),
-                self.status_focus.is_focused(window),
-                window,
-                cx,
-            ))
+            )
             .into_any_element()
     }
 
-    fn done_screen(
-        &self,
-        account: &CeremonyAccount,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn done_screen(&self, account: &CeremonyAccount, cx: &mut Context<Self>) -> AnyElement {
         let live = account.networking == Networking::Live;
         let (state, state_text) = if live {
             ("ceremony.done.live_state", "ceremony.done.live_state_text")
@@ -340,7 +330,7 @@ impl RecoveryPanel {
             .id("recovery-done")
             .test_support()
             .gap(space(3.))
-            .child(self.heading(tr("recovery.done.title"), window, cx))
+            .child(self.heading(tr("recovery.done.title")))
             .children(self.account_row(cx))
             .child(announced(
                 "recovery-state",
@@ -370,32 +360,30 @@ impl RecoveryPanel {
     }
 
     /// The recovery ended without a change.
-    fn ended_screen(
-        &self,
-        key: &'static str,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn ended_screen(&self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let text = tr(key);
+        // A recovery the user cancelled is no refusal: plain text. Every
+        // other end is one line in the error colour with its icon.
+        let line = if key == "recovery.ended.cancelled" {
+            muted(text.clone(), cx)
+        } else {
+            status_line_body(text.clone(), cx).into_any_element()
+        };
         v_flex()
             .id("recovery-ended")
             .test_support()
             .gap(space(3.))
+            .child(self.heading(tr("recovery.intro.title")))
             .children(self.account_row(cx))
-            .child(ringed(
+            .child(
                 div()
                     .id("recovery-ended-text")
                     .role(Role::Alert)
-                    .aria_label(text.clone())
+                    .aria_label(text)
                     .track_focus(&self.alert_focus)
                     .test_support()
-                    .p(space(1.))
-                    .rounded(cx.theme().radius)
-                    .child(Alert::error("recovery-ended-alert", text).small()),
-                self.alert_focus.is_focused(window),
-                window,
-                cx,
-            ))
+                    .child(line),
+            )
             .child(
                 h_flex()
                     .justify_row_end()
@@ -451,22 +439,20 @@ impl Render for RecoveryPanel {
             // The five minutes passed: the expiry stays, whatever the
             // recovery became since it was let go.
             Some(_) if self.expired => {
-                (Screen::Ended, self.ended_screen("recovery.ended.expired", window, cx))
+                (Screen::Ended, self.ended_screen("recovery.ended.expired", cx))
             }
-            None => (Screen::Intro, self.intro_screen(window, cx)),
+            None => (Screen::Intro, self.intro_screen(cx)),
             Some(record) => match record.phase.clone() {
                 RecoveryPhase::Prepared if self.pending == Some(RecoveryPending::Confirm) => {
-                    (Screen::Checking, self.checking_screen(window, cx))
+                    (Screen::Checking, self.checking_screen(cx))
                 }
-                RecoveryPhase::Prepared => (Screen::Check, self.check_screen(&record, window, cx)),
-                RecoveryPhase::Recovered(account) => {
-                    (Screen::Done, self.done_screen(&account, window, cx))
-                }
+                RecoveryPhase::Prepared => (Screen::Check, self.check_screen(&record, cx)),
+                RecoveryPhase::Recovered(account) => (Screen::Done, self.done_screen(&account, cx)),
                 RecoveryPhase::Failed(failure) => {
-                    (Screen::Ended, self.ended_screen(failure_key(failure), window, cx))
+                    (Screen::Ended, self.ended_screen(failure_key(failure), cx))
                 }
                 RecoveryPhase::Cancelled => {
-                    (Screen::Ended, self.ended_screen("recovery.ended.cancelled", window, cx))
+                    (Screen::Ended, self.ended_screen("recovery.ended.cancelled", cx))
                 }
             },
         };

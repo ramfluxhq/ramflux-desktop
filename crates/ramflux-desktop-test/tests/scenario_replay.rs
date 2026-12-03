@@ -4,9 +4,7 @@
 //! End-to-end replay of every bundled scenario through the store, with one
 //! scenario-specific end-state assertion each.
 
-use ramflux_desktop_core::selectors::{
-    attention, context_stack, in_flight, participants, timeline,
-};
+use ramflux_desktop_core::selectors::{attention, context_stack, in_flight, timeline};
 use ramflux_desktop_core::*;
 use ramflux_desktop_test::{
     DEFAULT_EPOCH, SCENARIO_NAMES, ScenarioPlayer, fixtures_dir, load_fixture,
@@ -67,8 +65,6 @@ fn every_fixture_parses_and_is_listed() {
             expected.push(companion.scenario.clone());
         }
     }
-    // Variants only the UI tests play (not bundled scenarios).
-    expected.push("s05_group_safety".to_owned());
     on_disk.sort();
     expected.sort();
     assert_eq!(on_disk, expected, "every fixture is listed, a companion or a test variant");
@@ -197,50 +193,6 @@ fn s04_identity_change_waits_until_the_user_accepts_it() {
     p.advance(200);
     assert!(attention_ids(&p).is_empty());
     assert!(p.store().participant(&ParticipantId::new("p-noor")).is_some_and(|n| n.contact));
-}
-
-fn garden(op: GovernanceOp, confirmed: bool) -> Intent {
-    confirmed_if(
-        Intent::human(IntentKind::Governance { context_id: ContextId::new("c-garden"), op }),
-        confirmed,
-    )
-}
-
-fn members(p: &ScenarioPlayer) -> Vec<String> {
-    participants(p.store(), &ContextId::new("c-garden")).iter().map(|m| m.id.to_string()).collect()
-}
-
-#[test]
-fn s05_governance_runs_through_intents_and_confirmation() {
-    let mut p = player("s05_group_governance");
-    p.advance(500);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-tomas"]);
-
-    let add = GovernanceOp::AddMember { participant_id: "p-mira".into(), role: Role::Member };
-    assert!(p.dispatch(garden(add, false)).expect("add").is_empty(), "adding is low risk");
-    p.advance(1500);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-tomas", "p-mira"]);
-
-    let promote = GovernanceOp::SetRole { participant_id: "p-lena".into(), role: Role::Admin };
-    let pending = p.dispatch(garden(promote.clone(), false)).expect("set role");
-    assert!(matches!(pending.as_slice(), [Effect::RequireConfirmation { .. }]));
-    let kick = GovernanceOp::Kick { participant_id: "p-tomas".into() };
-    let pending = p.dispatch(garden(kick.clone(), false)).expect("kick");
-    assert!(matches!(pending.as_slice(), [Effect::RequireConfirmation { .. }]));
-    let calls = p.source().effects().len();
-    p.advance(500);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-tomas", "p-mira"], "nothing applied unconfirmed");
-    assert_eq!(p.source().effects().len(), calls);
-
-    assert!(p.dispatch(garden(promote, true)).expect("set role").is_empty());
-    assert!(p.dispatch(garden(kick, true)).expect("kick").is_empty());
-    p.advance(500);
-
-    assert_clean(&p);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-mira"]);
-    let role = p.store().moment(&MomentId::new("m-role")).expect("role moment");
-    assert!(matches!(&role.kind, MomentKind::Governance(g) if g.role == Some(Role::Admin)));
-    assert!(p.store().moment(&MomentId::new("m-removed")).is_some());
 }
 
 #[test]

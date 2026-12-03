@@ -15,6 +15,11 @@ pub const MESSAGE_REPLY: &str = "message.reply";
 pub const MESSAGE_EDIT: &str = "message.edit";
 /// Delete a message for everyone in the conversation.
 pub const MESSAGE_DELETE: &str = "message.delete";
+/// Ask PRX again to erase its copy of a conversation after the daemon gave
+/// up (`prx.history.erase.changed` `failed_final`): the delete for everyone
+/// that started the erase is sent again under its own retry key, which
+/// re-arms the daemon's erase.
+pub const PRX_HISTORY_ERASE_RETRY: &str = "prx.history.erase.retry";
 /// Start a direct conversation with a contact by sending its first message.
 pub const CONVERSATION_START: &str = "conversation.start";
 /// Send an object.
@@ -117,24 +122,6 @@ pub const IDENTITY_STATUS: &str = "identity.status";
 pub const IDENTITY_ACCEPT_CHANGE: &str = "identity.accept_change";
 /// Read a direct conversation's security (`conversation.security`).
 pub const CONVERSATION_SECURITY: &str = "conversation.security";
-/// Create a group with its conversation and first members.
-pub const GROUP_CREATE: &str = "group.create";
-/// Rename a group conversation (the name this account keeps for it).
-pub const CONTEXT_RENAME: &str = "conversation.rename";
-/// Add a group member.
-pub const GROUP_ADD_MEMBER: &str = "group.add_member";
-/// Remove a group member.
-pub const GROUP_REMOVE_MEMBER: &str = "group.remove_member";
-/// Kick a group member.
-pub const GROUP_KICK: &str = "group.kick";
-/// Change a member's role.
-pub const GROUP_SET_ROLE: &str = "group.set_role";
-/// Leave a group (this account removes itself).
-pub const GROUP_LEAVE: &str = "group.leave";
-/// Accept an invitation to a group.
-pub const GROUP_INVITATION_ACCEPT: &str = "group.invitation.accept";
-/// Decline an invitation to a group.
-pub const GROUP_INVITATION_DECLINE: &str = "group.invitation.decline";
 /// List this account's MLS groups (wire `group.list`).
 pub const MLS_GROUP_LIST: &str = "mls_group.list";
 /// Read one MLS group (wire `group.info`).

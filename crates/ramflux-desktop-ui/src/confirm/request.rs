@@ -6,8 +6,8 @@
 
 use gpui_kit::SharedString;
 use ramflux_desktop_core::{
-    Actor, AgentRuntimeAction, ContactAction, DeleteScope, GovernanceOp, Intent, IntentKind,
-    MomentKind, ParticipantId, RequestAnswer, Risk, Store,
+    Actor, AgentRuntimeAction, ContactAction, DeleteScope, Intent, IntentKind, MomentKind,
+    ParticipantId, RequestAnswer, Risk, Store,
 };
 
 use crate::i18n::{tr, tr_args};
@@ -62,7 +62,6 @@ impl ConfirmRequest {
             &intent.kind,
             IntentKind::Approve { .. }
                 | IntentKind::SurfaceAction { .. }
-                | IntentKind::Governance { .. }
                 | IntentKind::ConfirmNode { .. }
                 | IntentKind::AgentApprovalDecide { approved: true, .. }
                 | IntentKind::AgentRuntime { action: AgentRuntimeAction::Install, .. }
@@ -74,9 +73,6 @@ impl ConfirmRequest {
             IntentKind::OpenObject { .. } => false,
             IntentKind::ConfirmNode { node_id, .. } => {
                 store.node(node_id).is_some_and(|n| n.key_changed)
-            }
-            IntentKind::Governance { op, .. } => {
-                matches!(op, GovernanceOp::Kick { .. } | GovernanceOp::RemoveMember { .. })
             }
             _ if grants_authority => false,
             _ => risk.requires_confirmation(),
@@ -344,19 +340,6 @@ fn describe_other(
                 action.map_or((action_id.clone(), Risk::High), |a| (a.label, a.risk));
             (tr_args("confirm.surface_action", &[("action", &label)]), None, risk)
         }
-        IntentKind::Governance { context_id, op } => {
-            let group = store
-                .context(context_id)
-                .map_or_else(|| context_id.to_string(), |c| c.title.clone());
-            let target = op.target().map(|id| display_name(store, id)).unwrap_or_default();
-            let key = match op {
-                GovernanceOp::Kick { .. } => "confirm.governance.kick",
-                GovernanceOp::SetRole { .. } => "confirm.governance.set_role",
-                GovernanceOp::AddMember { .. } => "confirm.governance.add_member",
-                GovernanceOp::RemoveMember { .. } => "confirm.governance.remove_member",
-            };
-            (tr_args(key, &[("member", &target), ("group", &group)]), None, op.risk())
-        }
         IntentKind::DeleteMessage { moment_id, scope } => {
             let excerpt = store.body(moment_id).map(ramflux_desktop_navigation::row::list_text);
             let key = match scope {
@@ -388,12 +371,6 @@ fn describe_other(
             let name = store.object(object_id).map(ramflux_desktop_core::Object::label);
             let detail = name.map(|name| tr_args("confirm.media.open_detail", &[("name", &name)]));
             (tr("confirm.media.open"), detail, Risk::High)
-        }
-        IntentKind::LeaveGroup { context_id } => {
-            let group = store
-                .context(context_id)
-                .map_or_else(|| context_id.to_string(), |c| c.title.clone());
-            (tr_args("confirm.group.leave", &[("group", &group)]), None, Risk::High)
         }
         IntentKind::Reveal { moment_id } => {
             let label = store

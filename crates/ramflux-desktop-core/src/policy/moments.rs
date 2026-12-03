@@ -65,6 +65,30 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }),
         IntentKind::Deny { grant_id } => open_grant(p, grant_id)
             .map(|_| Decision::Call(methods::GRANT_DENY, json!({ "grant_id": grant_id }))),
+        IntentKind::RevokeGrant { grant_id } => p
+            .store
+            .grant(grant_id)
+            .ok_or_else(|| IntentError::UnknownGrant(grant_id.clone()))
+            .and_then(|grant| {
+                if grant.state != GrantState::Approved {
+                    return Err(IntentError::GrantNotApproved(grant_id.clone()));
+                }
+                Ok(p.gated(Risk::High, methods::GRANT_REVOKE, json!({ "grant_id": grant_id })))
+            }),
+        IntentKind::RevokeStandingApproval { approval_id } => p
+            .store
+            .standing_approval(approval_id)
+            .ok_or_else(|| IntentError::UnknownStandingApproval(approval_id.clone()))
+            .and_then(|approval| {
+                if approval.revoked {
+                    return Err(IntentError::StandingAlreadyRevoked(approval_id.clone()));
+                }
+                Ok(p.gated(
+                    Risk::High,
+                    methods::STANDING_REVOKE,
+                    json!({ "approval_id": approval_id }),
+                ))
+            }),
         IntentKind::Reveal { moment_id } => p.moment(moment_id).and_then(|moment| {
             let MomentKind::PrivacyReveal(payload) = &moment.kind else {
                 return Err(wrong_kind(moment_id, "PrivacyReveal"));

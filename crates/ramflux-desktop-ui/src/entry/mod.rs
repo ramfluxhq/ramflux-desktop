@@ -51,7 +51,7 @@ use crate::root::{ConfirmHost, IntentRoot};
 use crate::route::{EntryStep, Page, page_for};
 use crate::settings::backup::BackupPanel;
 
-pub(crate) use account_step::display_name;
+pub(crate) use account_step::{display_name, person_avatar};
 pub use ceremony::{CeremonyEvent, CeremonyPanel, Held, Pending};
 pub use daemon_step::failure_text as daemon_failure_text;
 pub use node_card::NodeCard;
@@ -167,6 +167,12 @@ pub struct EntryPage {
     code_clock: std::rc::Rc<std::cell::Cell<Option<(u64, std::time::Instant)>>>,
     /// Whether a refresh for the lock page countdown is already scheduled.
     code_ticking: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Whether the user began typing a new code after the last refusal: the
+    /// refusal line is no longer shown then (the daemon's state is kept).
+    code_edited: bool,
+    /// The wait line a screen reader was already given: the countdown is
+    /// announced once, not on each tick.
+    wait_announced: std::rc::Rc<std::cell::RefCell<Option<&'static str>>>,
     /// The store's failure count when a node was last looked up; a node
     /// lookup failure after it is shown under the add-node form.
     node_lookup: Option<u64>,
@@ -199,6 +205,18 @@ impl EntryPage {
             cx.observe(&full_restore, |_, _, cx| cx.notify()),
             cx.observe(&ceremony, |_, _, cx| cx.notify()),
             cx.observe(&recovery, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &full_restore,
+                window,
+                |this, _, event: &crate::settings::backup::BackupEvent, window, cx| match event {
+                    crate::settings::backup::BackupEvent::RecoverNetworking(account) => {
+                        this.open_recovery(account.clone(), window, cx);
+                    }
+                    crate::settings::backup::BackupEvent::Unlock(account) => {
+                        this.choose_account(account.clone(), window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&recovery, window, |this, panel, event: &RecoveryEvent, window, cx| {
                 match event {
                     RecoveryEvent::Closed => {
@@ -271,8 +289,18 @@ impl EntryPage {
             cx.observe(&root, |_, _, cx| cx.notify()),
             cx.observe(&launcher, |_, _, cx| cx.notify()),
             cx.subscribe_in(&inputs.passphrase, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.unlock(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.unlock(window, cx),
+                    // Typing a new code clears the line of the last refusal;
+                    // emptying the field after a submit does not.
+                    InputEvent::Change => {
+                        let typed = !this.inputs.passphrase.read(cx).value().is_empty();
+                        if typed && !this.code_edited {
+                            this.code_edited = true;
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
                 }
             }),
             cx.subscribe_in(&inputs.node_url, window, |this, _, event, window, cx| {
@@ -329,6 +357,8 @@ impl EntryPage {
             lock_mark: None,
             code_clock: std::rc::Rc::default(),
             code_ticking: std::rc::Rc::default(),
+            wait_announced: std::rc::Rc::default(),
+            code_edited: false,
             node_lookup: None,
             session_wait: SessionWait::Idle,
             lock_view: None,
@@ -566,6 +596,12 @@ impl EntryPage {
             EntryStep::Account => 2,
         };
         let adding = self.adding_account && step == EntryStep::Account;
+        // A page that failed to load an account is not part of setting up:
+        // no stepper there either.
+        // The recovered account's result is no part of setting up either:
+        // the page is titled for the recovery, with no stepper or setup text.
+        let recovered = self.holds_recovery(cx);
+        let setting_up = !adding && !self.session_failed(cx) && !recovered;
         let content = match step {
             EntryStep::Daemon => self.render_daemon(cx).into_any_element(),
             EntryStep::Node => self.render_node_step(cx).into_any_element(),
@@ -607,12 +643,17 @@ impl EntryPage {
                                 .text_color(palette.text),
                         )
                         .child(
-                            div()
-                                .text_size(rems(palette.size_page / 15.0))
-                                .font_semibold()
-                                .child(tr("entry.title")),
+                            div().text_size(rems(palette.size_page / 15.0)).font_semibold().child(
+                                tr(if adding {
+                                    "entry.accounts.add"
+                                } else if recovered {
+                                    "recovery.intro.title"
+                                } else {
+                                    "entry.title"
+                                }),
+                            ),
                         )
-                        .when(!adding, |header| {
+                        .when(!adding && !recovered, |header| {
                             header.child(
                                 div()
                                     .text_size(rems(palette.size_secondary / 15.0))
@@ -624,7 +665,7 @@ impl EntryPage {
                 // Design A01: the three steps as chips, the current one filled.
                 // Adding another account next to existing ones has done the
                 // first two already: no stepper then (P1-16).
-                .when(!adding, |column| {
+                .when(setting_up, |column| {
                     column.child({
                         let palette = ramflux_desktop_navigation::palette(cx);
                         h_flex()

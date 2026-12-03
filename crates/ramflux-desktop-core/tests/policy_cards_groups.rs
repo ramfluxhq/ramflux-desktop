@@ -56,14 +56,6 @@ fn call(effects: &[Effect]) -> (&str, &serde_json::Value) {
     }
 }
 
-fn create(title: &str, members: &[&str]) -> IntentKind {
-    IntentKind::CreateGroup {
-        context_id: ContextId::new("g-new"),
-        title: title.to_owned(),
-        members: members.iter().map(|m| ParticipantId::new(*m)).collect(),
-    }
-}
-
 #[test]
 fn a_card_is_imported_trimmed_by_the_human_only() {
     let store = store();
@@ -143,69 +135,6 @@ fn the_own_card_is_exported_for_the_human_and_kept_in_the_store() {
 }
 
 #[test]
-fn a_group_is_created_with_its_name_and_each_member_once() {
-    let store = store();
-    let effects =
-        human(&store, create("  Weekend trip ", &["p-ana", "p-bo", "p-ana"])).expect("ok");
-    let (method, body) = call(&effects);
-    assert_eq!(method, methods::GROUP_CREATE);
-    assert_eq!(body["context_id"], "g-new");
-    assert_eq!(body["title"], "Weekend trip");
-    assert_eq!(body["members"], serde_json::json!(["p-ana", "p-bo"]));
-    assert_eq!(
-        check_create_group(&store, " Trip ", &[ParticipantId::new("p-bo")]),
-        Ok(("Trip", vec![ParticipantId::new("p-bo")]))
-    );
-}
-
-#[test]
-fn group_creation_is_refused_with_the_reason() {
-    let store = store();
-    let refused = |kind| human(&store, kind).expect_err("refused");
-    assert_eq!(
-        refused(create(" ", &["p-ana"])),
-        IntentError::InvalidGroup(GroupProblem::EmptyTitle)
-    );
-    assert_eq!(
-        refused(create(&"t".repeat(MAX_GROUP_TITLE_LEN + 1), &["p-ana"])),
-        IntentError::InvalidGroup(GroupProblem::TitleTooLong)
-    );
-    assert_eq!(
-        refused(create("a\u{7}b", &["p-ana"])),
-        IntentError::InvalidGroup(GroupProblem::TitleControl)
-    );
-    assert_eq!(refused(create("Trip", &[])), IntentError::InvalidGroup(GroupProblem::NoMembers));
-    let many: Vec<String> = (0..=MAX_GROUP_MEMBERS).map(|i| format!("p-{i}")).collect();
-    let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    assert_eq!(
-        refused(create("Trip", &many)),
-        IntentError::InvalidGroup(GroupProblem::TooManyMembers)
-    );
-    assert_eq!(
-        refused(create("Trip", &["p-ana", "p-who"])),
-        IntentError::UnknownParticipant(ParticipantId::new("p-who"))
-    );
-    assert!(matches!(
-        refused(create("Trip", &["p-eve"])),
-        IntentError::ContactLinkState { link: ContactLink::Outgoing, .. }
-    ));
-    assert_eq!(
-        refused(create("Trip", &["p-dee"])),
-        IntentError::NotReachable(ParticipantId::new("p-dee"))
-    );
-    let existing = IntentKind::CreateGroup {
-        context_id: ContextId::new("g-existing"),
-        title: "Trip".to_owned(),
-        members: vec![ParticipantId::new("p-ana")],
-    };
-    assert_eq!(refused(existing), IntentError::ContextExists(ContextId::new("g-existing")));
-    assert!(matches!(
-        agent(&store, create("Trip", &["p-ana"])),
-        Err(IntentError::AgentForbidden(_))
-    ));
-}
-
-#[test]
 fn an_unreachable_contact_cannot_be_messaged_yet() {
     let store = store();
     assert_eq!(
@@ -216,33 +145,5 @@ fn an_unreachable_contact_cannot_be_messaged_yet() {
         check_start_conversation(&store, &ParticipantId::new("p-bo")),
         Ok(()),
         "not reported"
-    );
-}
-
-#[test]
-fn only_a_group_is_renamed_and_never_to_a_blank_name() {
-    let store = store();
-    let rename = |context: &str, title: &str| IntentKind::RenameContext {
-        context_id: ContextId::new(context),
-        title: title.to_owned(),
-    };
-    let effects = human(&store, rename("g-existing", " Crew ")).expect("allowed");
-    let (method, body) = call(&effects);
-    assert_eq!(method, methods::CONTEXT_RENAME);
-    assert_eq!(
-        (body["context_id"].as_str(), body["title"].as_str()),
-        (Some("g-existing"), Some("Crew"))
-    );
-    assert_eq!(
-        human(&store, rename("dm-ana", "Ana")).expect_err("refused"),
-        IntentError::NotAGroup(ContextId::new("dm-ana"))
-    );
-    assert_eq!(
-        human(&store, rename("g-existing", "  ")).expect_err("refused"),
-        IntentError::InvalidGroup(GroupProblem::EmptyTitle)
-    );
-    assert_eq!(
-        human(&store, rename("g-gone", "Crew")).expect_err("refused"),
-        IntentError::UnknownContext(ContextId::new("g-gone"))
     );
 }

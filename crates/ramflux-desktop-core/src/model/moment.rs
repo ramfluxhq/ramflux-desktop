@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::conversation::{PeerKind, Role};
+use super::conversation::PeerKind;
 use super::grant::Risk;
 use super::message_v1::{
     DeleteScope, ForwardRef, MediaView, ReactionCount, ReplyRef, TextSpan, UnsupportedInfo,
@@ -190,39 +190,6 @@ pub struct SecurityNoticePayload {
     pub epoch: u64,
 }
 
-/// Group governance action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GovernanceAction {
-    /// Invitation sent.
-    Invited,
-    /// Member joined.
-    Joined,
-    /// Member left.
-    Left,
-    /// Member removed.
-    Removed,
-    /// Member banned.
-    Banned,
-    /// Member role changed.
-    RoleChanged,
-}
-
-/// Payload of a [`MomentKind::Governance`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernancePayload {
-    /// Action.
-    pub action: GovernanceAction,
-    /// Affected member.
-    pub target: ParticipantId,
-    /// New role, for invitations and role changes.
-    #[serde(default)]
-    pub role: Option<Role>,
-    /// The record comes from a signed group state, which names the group's
-    /// writer and not who asked for the change: the line names no author.
-    #[serde(default)]
-    pub unattributed: bool,
-}
-
 /// Payload of a [`MomentKind::ContactRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactRequestPayload {
@@ -293,18 +260,6 @@ pub struct TaskEventPayload {
 pub struct NameChangePayload {
     /// The renamed participant.
     pub participant_id: ParticipantId,
-    /// The name before.
-    pub old_name: String,
-    /// The name now.
-    pub new_name: String,
-}
-
-/// Payload of a [`MomentKind::GroupRename`]: the group's signed name changed
-/// (the creator's, or an admin's request the creator applied), as the daemon
-/// lists it after a sync. The moment has no author: the signed state names
-/// the group's writer, not who asked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GroupRenamePayload {
     /// The name before.
     pub old_name: String,
     /// The name now.
@@ -402,6 +357,17 @@ pub struct FallbackPayload {
     pub unsupported: Option<UnsupportedInfo>,
 }
 
+/// The texts of the system moments that follow a PRX history erase (the
+/// daemon's `prx.history.erase.changed`): one per conversation and agent.
+pub mod history_erase {
+    /// The erase is running; the user is told when it ends.
+    pub const IN_PROGRESS: &str = "backend.prx.history_erase.in_progress";
+    /// PRX erased its copy (a local notification is raised).
+    pub const COMPLETED: &str = "backend.prx.history_erase.completed";
+    /// The daemon gave up; the moment offers Retry.
+    pub const FAILED: &str = "backend.prx.history_erase.failed";
+}
+
 /// Severity of a system moment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SystemLevel {
@@ -439,8 +405,6 @@ pub enum MomentKind {
     IdentityChange(IdentityChangePayload),
     /// A warning about the conversation's encryption.
     SecurityNotice(SecurityNoticePayload),
-    /// Group governance.
-    Governance(GovernancePayload),
     /// Contact request.
     ContactRequest(ContactRequestPayload),
     /// Multi-step task progress.
@@ -461,8 +425,6 @@ pub enum MomentKind {
     System(SystemPayload),
     /// A voice call's record (derived by the store from the call).
     Call(CallPayload),
-    /// The group's signed name changed.
-    GroupRename(GroupRenamePayload),
     /// A service line of an MLS group (membership, settings, void, a
     /// deleted message, the floor).
     MlsService(super::mls_group::MlsServiceLine),

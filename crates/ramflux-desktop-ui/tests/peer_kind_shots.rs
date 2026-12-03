@@ -112,7 +112,7 @@ mod shots {
             let workspace = self.cx.update(|cx| self.shell.read(cx).workspace().clone());
             self.cx
                 .update_window(self.handle.into(), |_, window, cx| {
-                    workspace.update(cx, |w, cx| w.show_group(id, window, cx));
+                    workspace.update(cx, |w, cx| w.show_mls_group(id, window, cx));
                 })
                 .expect("window");
             self.cx.run_until_parked();

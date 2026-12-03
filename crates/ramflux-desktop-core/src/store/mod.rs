@@ -37,8 +37,10 @@ mod changes;
 mod contact_requests;
 mod identity;
 mod index;
+mod install_marks;
 mod mls_admin;
 mod mls_group;
+pub mod private_file;
 mod recovery;
 mod reducer;
 mod surface_events;
@@ -68,6 +70,7 @@ pub use changes::{ApplyError, Changes, Rejection};
 pub use surfaces::{SurfaceRecord, SurfaceState, UpdateRequest};
 
 use index::Indexes;
+pub use install_marks::{INSTALL_MARK_SECS, INSTALL_MARKS_FILE, InstallMarks, MAX_INSTALL_MARKS};
 
 /// Maximum number of rejections kept for inspection.
 pub const MAX_REJECTIONS: usize = 64;
@@ -121,6 +124,12 @@ pub struct Store {
     /// The order in which each job was first seen (the daemon's times are
     /// whole seconds, so two jobs can start in the same one).
     backup_order: BTreeMap<BackupJobId, u64>,
+    /// Restores whose install outcome is unknown, shared by every store of
+    /// the process (see [`InstallMarks`]).
+    install_marks: InstallMarks,
+    /// The install requests this store's session sent that have no answer
+    /// yet, in sending order (see [`Store::before_send`]).
+    installs_in_flight: Vec<BackupJobId>,
     ceremony: Option<Ceremony>,
     ceremony_revision: u64,
     recovery: Option<RecoveryCeremony>,
@@ -163,9 +172,6 @@ pub struct Store {
     request_policy: Option<RequestPolicy>,
     request_floors: Option<RequestFloors>,
     request_read_error: Option<String>,
-    group_invitations: Vec<crate::GroupInvitation>,
-    /// Group conversations whose creation has not finished.
-    creating: BTreeSet<ContextId>,
     username: Option<crate::UsernameStatus>,
     /// The last `@name` lookup's answer of each account (`None`: a lookup
     /// made with no account open).
@@ -174,7 +180,6 @@ pub struct Store {
     username_claims: BTreeMap<AccountId, crate::UsernameClaim>,
     failures: Vec<EffectFailure>,
     failures_total: u64,
-    group_creations: u64,
     pin_order: Vec<ContextId>,
     listed: BTreeSet<Listing>,
     needs_me_since: BTreeMap<MomentId, Timestamp>,
@@ -195,6 +200,16 @@ pub struct Store {
 }
 
 impl Store {
+    /// The restores whose install outcome is unknown.
+    pub fn install_marks(&self) -> &InstallMarks {
+        &self.install_marks
+    }
+
+    /// Uses `marks`, the handle every store of the process shares.
+    pub fn share_install_marks(&mut self, marks: InstallMarks) {
+        self.install_marks = marks;
+    }
+
     /// Creates an empty store.
     pub fn new() -> Self {
         Self::default()
@@ -508,17 +523,6 @@ impl Store {
         self.contact_requests.values().find(|r| r.id == id)
     }
 
-    /// The group invitations waiting for an answer.
-    pub fn group_invitations(&self) -> &[crate::GroupInvitation] {
-        &self.group_invitations
-    }
-
-    /// Whether the group conversation is still being created: its members
-    /// are being added, so it takes no messages yet.
-    pub fn is_creating(&self, context: &ContextId) -> bool {
-        self.creating.contains(context)
-    }
-
     /// This account's username as last reported.
     pub fn username(&self) -> Option<&crate::UsernameStatus> {
         self.username.as_ref()
@@ -563,13 +567,6 @@ impl Store {
     /// past [`MAX_FAILURES`]), so a view can tell which failures are new.
     pub fn failures_total(&self) -> u64 {
         self.failures_total
-    }
-
-    /// How many group creations (`group.create`, which runs the group and
-    /// then every member add) finished successfully since the store was
-    /// created, so a view can tell its own creation is complete.
-    pub fn group_creations(&self) -> u64 {
-        self.group_creations
     }
 
     /// The failures recorded after the count was `since`, oldest first

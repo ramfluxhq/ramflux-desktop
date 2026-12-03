@@ -52,12 +52,10 @@ impl AttentionReason {
             MomentKind::Call(_) => Self::IncomingCall,
             MomentKind::Message(_)
             | MomentKind::ObjectTransfer(_)
-            | MomentKind::Governance(_)
             | MomentKind::PrivacyReveal(_)
             | MomentKind::Fallback(_)
             | MomentKind::TaskEvent(_)
             | MomentKind::NameChange(_)
-            | MomentKind::GroupRename(_)
             | MomentKind::IdentityChange(_)
             | MomentKind::SecurityNotice(_)
             | MomentKind::MlsService(_)

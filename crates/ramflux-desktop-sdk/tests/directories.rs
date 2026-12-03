@@ -10,12 +10,11 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use ramflux_desktop_core::{
-    AccountId, ContextId, DomainEvent, Effect, FailureCode, GrantId, Lifecycle, Listing, MomentId,
-    Receipt, Source as _, methods,
+    AccountId, ContextId, Effect, FailureCode, GrantId, Lifecycle, Listing, MomentId, Source as _,
+    methods,
 };
 use serde_json::{Value, json};
 
@@ -108,7 +107,6 @@ fn a_group_send_with_unresolved_members_fails_and_names_them() {
         s.context(&ContextId::new("thread-team")).is_some()
             && s.participant(&"principal-bo".into()).is_some()
     });
-    let before = account.envelopes.len();
     account.source.submit(call(
         methods::SEND_MESSAGE,
         json!({ "context_id": "thread-team", "text": "hello all" }),
@@ -123,45 +121,7 @@ fn a_group_send_with_unresolved_members_fails_and_names_them() {
         "every unreachable member, by name when known"
     );
     let send = fake.seen().into_iter().find(|s| s.method == "group.send").expect("send");
-    assert_eq!(
-        (send.body["group_id"].as_str(), send.body["conversation_id"].as_str()),
-        (Some("g-team"), Some("thread-team"))
-    );
-    assert!(send.body["target_delivery_id"].is_null(), "the daemon resolves every route");
-    // The optimistic row is Sending before the refusal, then terminal Failed.
-    // It must never look accepted or be scheduled as a networking wait.
-    let failed: Vec<_> = account
-        .store
-        .moments()
-        .filter(|m| {
-            m.context_id.as_str() == "thread-team" && account.store.body(&m.id) == Some("hello all")
-        })
-        .collect();
-    assert_eq!(failed.len(), 1, "one optimistic message retains its identity");
-    let failed = failed[0];
-    assert_eq!(failed.lifecycle, Lifecycle::Failed);
-    assert!(account.envelopes[before..].iter().any(|e| matches!(&e.event,
-        DomainEvent::MomentAdded(m) if m.id == failed.id
-            && matches!(&m.kind, ramflux_desktop_core::MomentKind::Message(p) if p.receipt == Receipt::Sending))),
-        "the initial row is Sending, not an accepted message");
-    assert!(matches!(&failed.kind, ramflux_desktop_core::MomentKind::Message(p)
-        if p.receipt == Receipt::Failed { retryable: false }));
-    for event in &account.envelopes[before..] {
-        let payload = match &event.event {
-            DomainEvent::MomentAdded(m) if m.id == failed.id => Some(&m.kind),
-            DomainEvent::MomentUpdated { moment_id, kind, .. } if *moment_id == failed.id => {
-                kind.as_ref()
-            }
-            _ => None,
-        };
-        if let Some(ramflux_desktop_core::MomentKind::Message(p)) = payload {
-            assert!(
-                matches!(p.receipt, Receipt::Sending | Receipt::Failed { retryable: false }),
-                "an unresolved route is never sent or waiting: {:?}",
-                p.receipt
-            );
-        }
-    }
+    assert_eq!(send.body, json!({ "group_id": "g-team", "text": "hello all" }));
     assert_eq!(fake.seen().iter().filter(|s| s.method == "group.send").count(), 1);
     fake.shutdown();
 }
@@ -249,52 +209,6 @@ fn a_direct_message_goes_out_over_the_listed_route() {
     assert!(submit.operation_id.is_some());
     account.settle(200);
     assert!(account.store.failures().is_empty(), "{:?}", account.store.failures());
-    fake.shutdown();
-}
-
-#[test]
-fn adding_a_member_on_several_devices_reports_how_far_it_got() {
-    let path = socket_path("adds");
-    let adds = Arc::new(AtomicUsize::new(0));
-    let counter = adds.clone();
-    let fake = FakeBus::start(&path, move |method, _, _| match method {
-        "group.member.add" if counter.fetch_add(1, Ordering::SeqCst) == 0 => {
-            Reply::Ok(json!({ "group_id": "g-team" }))
-        }
-        "group.member.add" => {
-            Reply::Error("ValidationFailed", "local bus error: member limit".to_owned())
-        }
-        _ => fixture(method),
-    });
-    let hub = hub(&path);
-    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
-    account.until("identities", |s, _| {
-        s.context(&ContextId::new("thread-team")).is_some()
-            && s.participant(&"principal-cy".into()).is_some()
-    });
-    account.source.submit(call(
-        methods::GROUP_ADD_MEMBER,
-        json!({ "context_id": "thread-team", "participant_id": "principal-cy", "role": "Member" }),
-    ));
-    account.until("failed", |s, _| !s.failures().is_empty());
-    let failure = account.store.failures()[0].clone();
-    let (key, args) = failure.message.split_once(' ').expect("a key with arguments");
-    assert_eq!(key, "backend.failure.partial");
-    assert_eq!(
-        serde_json::from_str::<Value>(args).expect("arguments"),
-        json!({ "done": "1", "total": "2", "reason": "local bus error: member limit" })
-    );
-    let sent: Vec<Value> = fake
-        .seen()
-        .into_iter()
-        .filter(|s| s.method == "group.member.add")
-        .map(|s| s.body)
-        .collect();
-    assert_eq!(sent.len(), 2, "stopped at the failure");
-    assert_eq!(
-        (sent[0]["member_id"].as_str(), sent[1]["member_id"].as_str()),
-        (Some("device-cy-1"), Some("device-cy-2"))
-    );
     fake.shutdown();
 }
 

@@ -584,7 +584,7 @@ pub fn plan(key: &str) -> Option<Plan> {
                     daily(run)?;
                     run.route(WorkspaceRoute::Groups)?;
                     run.workspace(|w, window, cx| {
-                        w.show_group(ContextId::new("c-product"), window, cx)
+                        w.show_mls_group(ContextId::new("c-product"), window, cx)
                     })?;
                     run.workspace(|w, window, cx| w.open_new_group(window, cx))
                 }
@@ -597,7 +597,9 @@ pub fn plan(key: &str) -> Option<Plan> {
             |run| {
                 daily(run)?;
                 run.route(WorkspaceRoute::Groups)?;
-                run.workspace(|w, window, cx| w.show_group(ContextId::new("c-product"), window, cx))
+                run.workspace(|w, window, cx| {
+                    w.show_mls_group(ContextId::new("c-product"), window, cx)
+                })
             }
         ),
         "C32" => {

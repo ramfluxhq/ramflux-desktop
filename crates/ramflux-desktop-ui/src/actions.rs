@@ -60,8 +60,6 @@ gpui_kit::actions!(
         ToggleObjectsDock,
         /// Open or close the contacts dock.
         ToggleContactsDock,
-        /// Open or close the members dock.
-        ToggleMembersDock,
         /// Open or close the approvals dock.
         ToggleApprovalsDock,
         /// Open or close the evidence dock.
@@ -121,7 +119,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-6", SelectStackEntry6, None),
         KeyBinding::new("secondary-alt-1", ToggleObjectsDock, None),
         KeyBinding::new("secondary-alt-2", ToggleContactsDock, None),
-        KeyBinding::new("secondary-alt-3", ToggleMembersDock, None),
         KeyBinding::new("secondary-alt-4", ToggleApprovalsDock, None),
         KeyBinding::new("secondary-alt-5", ToggleEvidenceDock, None),
         KeyBinding::new("escape", CloseDock, Some(DOCK_CONTEXT)),

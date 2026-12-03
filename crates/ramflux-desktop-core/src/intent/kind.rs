@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ContactAction, GovernanceOp, SecretInput};
+use super::{ContactAction, SecretInput};
 use crate::card_event::CardSlotOutcome;
 use crate::ids::{
     AccountId, BackupJobId, CallId, ContextId, DeviceId, GrantId, MomentId, NodeId, ObjectId,
@@ -26,14 +26,38 @@ pub enum SyncDirection {
     Export,
 }
 
-/// Whether the app is in the foreground, for the app lock's timer.
+/// Whether the app is in the foreground, for the app lock's timer. The
+/// daemon starts the countdown only from these reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppLockPhase {
-    /// The window lost focus or was hidden: the lock timer runs.
+    /// The window was hidden (minimized, the app hidden, covered): the lock
+    /// timer runs. A window that only lost the focus is not hidden.
     Background,
-    /// The window is in front again: the timer stops.
+    /// The window is shown again: the timer stops (a timer that ran out
+    /// locks at once).
     Foreground,
+    /// The system is going to sleep (the device locks): the timer runs, as
+    /// for [`AppLockPhase::Background`].
+    DeviceLocked,
+}
+
+impl AppLockPhase {
+    /// Whether the phase starts the countdown (`background`, `device_locked`).
+    #[must_use]
+    pub fn arms(self) -> bool {
+        matches!(self, Self::Background | Self::DeviceLocked)
+    }
+
+    /// The word the daemon takes (`account.app_lock.lifecycle` `state`).
+    #[must_use]
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Foreground => "foreground",
+            Self::DeviceLocked => "device_locked",
+        }
+    }
 }
 
 /// A host event a card node takes (`card.session.event`). Its value is a
@@ -74,7 +98,7 @@ impl std::fmt::Debug for CardInput {
 /// Every intent kind.
 ///
 /// Kinds that carry a [`SecretInput`] (unlock, restore,
-/// backup export, full backup and restore verification, passphrase
+/// backup export, full backup and restore verification and installation, passphrase
 /// rotation, username claim, app lock code answer) are excluded from serde: serializing them is an
 /// error and they cannot be deserialized.
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,6 +107,12 @@ pub enum IntentKind {
     /// Retry a send that expired before acceptance.
     RetryMessage {
         /// Failed message.
+        moment_id: MomentId,
+    },
+    /// Ask PRX again to erase its copy of the conversation of a failed
+    /// erase notice.
+    RetryHistoryErase {
+        /// The failed erase notice.
         moment_id: MomentId,
     },
     /// Send a text message.
@@ -113,18 +143,6 @@ pub enum IntentKind {
         moment_id: MomentId,
         /// Where the message is erased.
         scope: DeleteScope,
-    },
-    /// Leave a group (needs a confirmation).
-    LeaveGroup {
-        /// The group conversation.
-        context_id: ContextId,
-    },
-    /// Accept or decline a group invitation.
-    AnswerGroupInvitation {
-        /// The group.
-        group_id: String,
-        /// Accept (true) or decline.
-        accept: bool,
     },
     /// Add a contact by username.
     AddContactByUsername {
@@ -542,32 +560,7 @@ pub enum IntentKind {
         object_id: ObjectId,
     },
 
-    // Governance and approvals.
-    /// Create a group: its conversation (under a fresh id chosen by the
-    /// caller, so a retry names the same one), its name, and the accepted
-    /// contacts added as its first members. Human only.
-    CreateGroup {
-        /// The new group conversation's id.
-        context_id: ContextId,
-        /// The group's name.
-        title: String,
-        /// Contacts to add as members.
-        members: Vec<ParticipantId>,
-    },
-    /// Rename a group conversation.
-    RenameContext {
-        /// Group conversation.
-        context_id: ContextId,
-        /// New name.
-        title: String,
-    },
-    /// Change group or space membership or roles.
-    Governance {
-        /// Group or space.
-        context_id: ContextId,
-        /// Operation.
-        op: GovernanceOp,
-    },
+    // Approvals.
     /// Revoke an approved, unused grant (needs a confirmation).
     RevokeGrant {
         /// Grant.
@@ -648,10 +641,17 @@ pub enum IntentKind {
         secret: SecretInput,
     },
     /// Install a verified backup the user reviewed: added as a new account,
-    /// or merged into the account already here (the newer item wins).
+    /// or merged into the account already here (the newer item wins). A new
+    /// installation also carries the six-digit local code chosen for it
+    /// (independent of the archive passphrase); a merge carries none (an
+    /// empty `code`). Not serializable.
+    #[serde(skip)]
     InstallRestore {
         /// The verified restore job.
         job_id: BackupJobId,
+        /// The new six-digit local code of a fresh installation; empty for
+        /// a merge into an account already here.
+        code: SecretInput,
     },
     /// Cancel a running backup, or a restore before it installs (its
     /// staged copy is discarded).

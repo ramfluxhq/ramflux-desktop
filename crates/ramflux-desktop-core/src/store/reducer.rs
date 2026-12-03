@@ -82,6 +82,7 @@ impl Store {
                     }
                 }
                 let was = self.accounts.insert(account.id.clone(), merged);
+                self.restored_account_seen(&account.id);
                 let was_unlocked = was.is_some_and(|a| a.lock_state == LockState::Unlocked);
                 if was_unlocked && account.lock_state == LockState::Locked {
                     self.drop_bodies(changes);
@@ -341,13 +342,11 @@ impl Store {
                 }
                 self.failures.push(failure.clone());
                 self.failures_total += 1;
+                self.install_failed(failure);
                 changes.source_status = true;
             }
             DomainEvent::EffectSucceeded { method } => {
-                if method == crate::methods::GROUP_CREATE {
-                    self.group_creations += 1;
-                    changes.source_status = true;
-                }
+                self.install_answered(method);
                 // A node confirmed or added clears what its earlier steps
                 // reported (a probe, the first add before the key check).
                 let node = method.starts_with("node.");
@@ -356,22 +355,6 @@ impl Store {
                     .retain(|f| f.method != *method && !(node && f.method.starts_with("node.")));
                 if self.failures.len() != before {
                     changes.source_status = true;
-                }
-            }
-            DomainEvent::GroupCreation { context_id, creating } => {
-                let changed = if *creating {
-                    self.creating.insert(context_id.clone())
-                } else {
-                    self.creating.remove(context_id)
-                };
-                if changed {
-                    changes.contexts.insert(context_id.clone());
-                }
-            }
-            DomainEvent::GroupInvitationsListed(invitations) => {
-                if self.group_invitations != *invitations {
-                    self.group_invitations.clone_from(invitations);
-                    changes.contact_requests = true;
                 }
             }
             DomainEvent::UsernameStatusUpdated(status) => {
@@ -674,11 +657,6 @@ impl Store {
     fn drop_bodies(&mut self, changes: &mut Changes) {
         if self.bodies.clear() {
             changes.bodies_cleared = true;
-        }
-        // A creation that was running under the lock or the reset store is
-        // no longer tracked: its outcome is answered to nobody here.
-        for context in std::mem::take(&mut self.creating) {
-            changes.contexts.insert(context);
         }
         self.drop_request_content(changes);
     }

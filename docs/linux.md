@@ -174,7 +174,7 @@ the server interprets markup.
 
 **When a notification is raised**: for a message in a direct or group
 conversation that the daemon announces as received from the network
-(`message.received`, `group.message.received`), once per message, while the
+(`message.received`, `group.event`), once per message, while the
 window is not the active one. A message that only changes (an edit, a
 reaction, a receipt) or that is read from history never raises one, so
 history, a restart, a reconnect and a reload of an account stay silent,

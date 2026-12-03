@@ -18,10 +18,10 @@ use ramflux_desktop_core::{
 use ramflux_desktop_sdk::Scope;
 use ramflux_desktop_sdk::translate::Translator;
 use ramflux_desktop_sdk::translate::v1::call::{
-    MAX_CALLS, MAX_RETIRED, Signal, counts, generations, set_self_principal, signal_of,
+    MAX_CALLS, MAX_RETIRED, Signal, counts, set_self_principal, signal_of,
 };
 use ramflux_desktop_sdk::translate::v1::candidate::apply;
-use ramflux_desktop_test::v1_call_fixtures::{CallSpec, SECRET_KEY, action, all_actions, rekey};
+use ramflux_desktop_test::v1_call_fixtures::{CallSpec, action, all_actions};
 use ramflux_desktop_test::v1_fixtures::{identity, message_update, text_message};
 use ramflux_protocol::message::MessageUpdate;
 
@@ -69,24 +69,20 @@ fn calls(t: &mut Translator, updates: &[MessageUpdate]) -> Vec<Call> {
 
 #[test]
 fn v1_call_projection_all_actions() {
-    // The wire action maps to its own signal: thirteen rows, none shared.
+    // The wire action maps to its own signal: nine rows, none shared.
     let expected = [
         ("invite", Signal::Invite),
         ("ringing", Signal::Ringing),
         ("answer", Signal::Answer),
-        ("ack", Signal::Ack),
-        ("ready", Signal::Ready),
         ("reject", Signal::Reject),
         ("busy", Signal::Busy),
         ("hangup", Signal::Hangup),
         ("timeout", Signal::Timeout),
         ("failed", Signal::Failed),
         ("answered_elsewhere", Signal::AnsweredElsewhere),
-        ("rekey", Signal::Rekey { generation: 1 }),
-        ("rekey_ack", Signal::RekeyAck { generation: 1 }),
     ];
     let actions = all_actions();
-    assert_eq!(actions.len(), 13);
+    assert_eq!(actions.len(), 9);
     for ((name, wire), (row, signal)) in actions.iter().zip(expected) {
         assert_eq!(*name, row);
         assert_eq!(signal_of(wire), Some(signal), "{row}");
@@ -103,7 +99,7 @@ fn v1_call_projection_all_actions() {
     let incoming = spec(ANA, ME);
     let invite = || control(&incoming, ANA, 1, "invite");
     let answered = || control(&incoming, ME, 2, "answer");
-    let rows: [(&str, Vec<MessageUpdate>, Vec<State>); 11] = [
+    let rows: [(&str, Vec<MessageUpdate>, Vec<State>); 9] = [
         ("invite", vec![invite()], vec![State::IncomingRinging]),
         (
             "ringing",
@@ -111,16 +107,6 @@ fn v1_call_projection_all_actions() {
             vec![State::IncomingRinging],
         ),
         ("answer", vec![invite(), answered()], vec![State::IncomingRinging, State::Connecting]),
-        (
-            "ack",
-            vec![invite(), answered(), control(&incoming, ANA, 2, "ack")],
-            vec![State::IncomingRinging, State::Connecting],
-        ),
-        (
-            "ready",
-            vec![invite(), answered(), control(&incoming, ANA, 2, "ready")],
-            vec![State::IncomingRinging, State::Connecting, State::Active],
-        ),
         (
             "reject",
             vec![invite(), control(&incoming, ME, 2, "reject")],
@@ -179,49 +165,6 @@ fn v1_call_projection_all_actions() {
         let got = states(&mut translator(), &updates);
         assert_eq!(got.last(), Some(&last), "outgoing {row}");
     }
-
-    // Rekey proposes a generation; its ack answers exactly that one.
-    let mut t = translator();
-    let setup = [invite(), answered()];
-    let _ = states(&mut t, &setup);
-    let id = CallId::new("call-1");
-    assert_eq!(generations(&t, &id), Some((0, 0)));
-    assert!(states(&mut t, &[control(&incoming, ANA, 3, "rekey")]).is_empty());
-    assert_eq!(generations(&t, &id), Some((1, 0)), "rekey proposes");
-    assert!(states(&mut t, &[control(&incoming, ME, 3, "rekey_ack")]).is_empty());
-    assert_eq!(generations(&t, &id), Some((1, 1)), "its ack accepts");
-}
-
-#[test]
-fn rekey_generations_only_rise_and_acks_answer_a_proposal() {
-    let incoming = spec(ANA, ME);
-    let mut t = translator();
-    let _ = states(
-        &mut t,
-        &[control(&incoming, ANA, 1, "invite"), control(&incoming, ME, 2, "answer")],
-    );
-    let id = CallId::new("call-1");
-    let send = |t: &mut Translator, sender: &str, seq: u64, generation: u64, ack: bool| {
-        let n = u8::try_from(seq).expect("small");
-        let update = incoming.control(
-            identity(DM, &[n; 4], "dev-x", seq * 10, seq),
-            sender,
-            seq,
-            1_000,
-            rekey(generation, ack),
-        );
-        let _ = apply(t, &[update]);
-    };
-    send(&mut t, ME, 3, 1, true);
-    assert_eq!(generations(&t, &id), Some((0, 0)), "an ack with no proposal is ignored");
-    send(&mut t, ANA, 3, 2, false);
-    send(&mut t, ANA, 4, 1, false);
-    assert_eq!(generations(&t, &id), Some((2, 0)), "a lower proposal never replaces");
-    send(&mut t, ME, 4, 1, true);
-    assert_eq!(generations(&t, &id), Some((2, 0)), "an ack of another generation is ignored");
-    send(&mut t, ME, 5, 2, true);
-    send(&mut t, ME, 6, 2, true);
-    assert_eq!(generations(&t, &id), Some((2, 2)));
 }
 
 #[test]
@@ -251,7 +194,7 @@ fn senders_replays_and_ended_calls_are_checked() {
     let ended = control(&incoming, ME, 2, "reject");
     assert_eq!(states(&mut t, &[ended.clone(), ended]), vec![State::Ended(End::Declined)]);
     assert!(states(&mut t, &[control(&incoming, ME, 3, "answer")]).is_empty(), "no revival");
-    assert!(states(&mut t, &[control(&incoming, ANA, 4, "ready")]).is_empty(), "no revival");
+    assert!(states(&mut t, &[control(&incoming, ANA, 4, "hangup")]).is_empty(), "no revival");
     // A control that disagrees with the call's endpoints is ignored.
     let mut t = translator();
     let _ = states(&mut t, &[invite()]);
@@ -277,25 +220,15 @@ fn retained_calls_are_bounded_and_cleared_on_lock_and_nothing_secret_is_emitted(
     assert_eq!(states(&mut t, &[control(&incoming, ANA, 1, "invite")]).len(), 1);
 
     let mut t = translator();
-    let all: Vec<MessageUpdate> = [
-        (ANA, 1, "invite"),
-        (ME, 2, "ringing"),
-        (ME, 3, "answer"),
-        (ANA, 4, "ack"),
-        (ANA, 5, "ready"),
-        (ANA, 6, "rekey"),
-        (ME, 7, "rekey_ack"),
-        (ANA, 8, "hangup"),
-    ]
-    .into_iter()
-    .map(|(sender, seq, name)| control(&incoming, sender, seq, name))
-    .collect();
+    let all: Vec<MessageUpdate> =
+        [(ANA, 1, "invite"), (ME, 2, "ringing"), (ME, 3, "answer"), (ANA, 4, "hangup")]
+            .into_iter()
+            .map(|(sender, seq, name)| control(&incoming, sender, seq, name))
+            .collect();
     let events = apply(&mut t, &all).events;
     assert!(!events.is_empty());
     let text = serde_json::to_string(&events).expect("events serialize");
-    for secret in
-        [SECRET_KEY, "SECRET-SIGNATURE", "root-principal", "base_key", "allocation", "consent"]
-    {
+    for secret in ["SECRET-SIGNATURE", "root-principal"] {
         assert!(!text.contains(secret), "`{secret}` reached a model");
     }
 }

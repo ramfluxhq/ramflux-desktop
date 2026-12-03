@@ -21,8 +21,8 @@ mod resolve_fake;
 mod sdk_fake;
 
 use common::*;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{MouseButton, TestAppContext, WindowHandle};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{TestAppContext, WindowHandle};
 use ramflux_desktop_core::{
     ContactLink, ContextId, ContextKind, IdentityState, KindClaim, ParticipantId, PeerKind,
     RootSource,
@@ -32,7 +32,6 @@ use ramflux_desktop_ui::identity::kind_text;
 use ramflux_desktop_ui::route::Page;
 use ramflux_desktop_ui::workspace::docks::contacts::add_form::FormNote;
 use ramflux_desktop_ui::workspace::docks::contacts::my_card::CardView;
-use ramflux_desktop_ui::workspace::new_group::Phase;
 use serde_json::json;
 
 type Handle = WindowHandle<gpui_kit::base::Root>;
@@ -56,15 +55,6 @@ fn open_with_home(
     });
     click(cx, handle, "nav-contacts");
     (handle, shell, state, fake)
-}
-
-fn click_label(cx: &mut TestAppContext, handle: Handle, label: &str) {
-    let label = label.to_owned();
-    in_window(cx, handle, move |window, cx| {
-        let at = window.find_by_label(&label).bounds().center();
-        gpui_kit::test::TestEventExt::pointer_down(window, at, MouseButton::Left, cx);
-        gpui_kit::test::TestEventExt::pointer_up(window, at, MouseButton::Left, cx);
-    });
 }
 
 fn clear(cx: &mut TestAppContext, handle: Handle, id: &'static str) {
@@ -308,134 +298,6 @@ fn the_own_card_is_shown_as_a_qr_code_and_copied(cx: &mut TestAppContext) {
     );
     click(cx, handle, "contact-card-hide");
     assert_eq!(cx.update(|cx| dock.read(cx).card_view(cx)), CardView::Hidden);
-    fake.shutdown();
-}
-
-#[gpui_kit::test]
-fn a_new_group_is_created_with_its_members_named_and_renamed(cx: &mut TestAppContext) {
-    let (handle, shell, state, fake) = open(cx, "f14-group");
-    add(cx, handle, "principal-kai");
-    wait(cx, "kai", |cx| {
-        contact(cx, &shell, "principal-kai").is_some_and(|p| p.reachable == Some(true))
-    });
-    add(cx, handle, "principal-lu");
-    wait(cx, "lu", |cx| contact(cx, &shell, "principal-lu").is_some());
-    click(cx, handle, "nav-messages");
-
-    click(cx, handle, "stack-new");
-    click_label(cx, handle, &tr("stack.new_group"));
-    let form = {
-        let workspace = workspace(cx, &shell);
-        cx.update(|cx| workspace.read(cx).new_group().clone())
-    };
-    assert!(cx.update(|cx| form.read(cx).is_open()));
-    assert!(exists(cx, handle, "new-group-name"), "the form is a dialog over the window");
-
-    // Refusals before anything is sent.
-    click(cx, handle, "new-group-create");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).phase().clone()),
-        Phase::Failed(tr("group.new.error.empty_name"))
-    );
-    type_into(cx, handle, "new-group-name", "Weekend trip");
-    click(cx, handle, "new-group-create");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).phase().clone()),
-        Phase::Failed(tr("group.new.error.no_members"))
-    );
-    click(cx, handle, "new-group-member-principal-lu");
-    assert!(
-        cx.update(|cx| form.read(cx).members().is_empty()),
-        "an unreachable contact cannot be chosen"
-    );
-    click(cx, handle, "new-group-member-principal-kai");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).members().to_vec()),
-        vec![ParticipantId::new("principal-kai")]
-    );
-    assert!(seen(&state, "group.create").is_empty());
-
-    let id = cx.update(|cx| form.read(cx).context_id().cloned()).expect("an id");
-    click(cx, handle, "new-group-create");
-    wait(cx, "the group shown", |cx| current(cx, &shell) == Some(id.clone()));
-    let created = seen(&state, "group.create");
-    assert_eq!(created.len(), 1);
-    assert_eq!(created[0]["conversation_id"], id.as_str());
-    assert_eq!(created[0]["title"], "Weekend trip");
-    assert_eq!(created[0]["creator_id"], "device-me");
-    let added = seen(&state, "group.member.add");
-    assert_eq!(added.len(), 1);
-    assert_eq!(
-        (added[0]["member_id"].as_str(), added[0]["role"].as_str()),
-        (Some("device-kai"), Some("member"))
-    );
-    let context = with_store(cx, &shell, |s| s.context(&id).cloned()).expect("context");
-    assert_eq!((context.kind, context.title.as_str()), (ContextKind::Group, "Weekend trip"));
-    assert!(context.participants.contains(&ParticipantId::new("principal-kai")));
-
-    // Messages flow; the group keeps its name.
-    type_into(cx, handle, "composer-input", "Who brings the tent?");
-    click(cx, handle, "composer-send");
-    wait(cx, "the group message", |cx| {
-        with_store(cx, &shell, |s| s.context_moment_count(&id) == 1)
-    });
-    for _ in 0..10 {
-        advance(cx, 100);
-    }
-    assert_eq!(
-        with_store(cx, &shell, |s| s.context(&id).map(|c| c.title.clone())).as_deref(),
-        Some("Weekend trip")
-    );
-
-    // Rename in place.
-    click(cx, handle, "conversation-more");
-    click_label(cx, handle, &tr("group.rename.action"));
-    assert!(exists(cx, handle, "conversation-rename-input"));
-    clear(cx, handle, "conversation-rename-input");
-    click(cx, handle, "conversation-rename-save");
-    assert_eq!(
-        label(cx, handle, "conversation-rename-status").as_deref(),
-        Some(tr("group.new.error.empty_name").as_ref()),
-        "a blank name is refused in place"
-    );
-    type_into(cx, handle, "conversation-rename-input", "Lake trip");
-    in_window(cx, handle, |window, cx| window.press("enter", cx));
-    wait(cx, "the new name", |cx| {
-        with_store(cx, &shell, |s| s.context(&id).is_some_and(|c| c.title == "Lake trip"))
-    });
-    assert!(!exists(cx, handle, "conversation-rename-input"), "the field closes once renamed");
-    for _ in 0..10 {
-        advance(cx, 100);
-    }
-    assert_eq!(
-        with_store(cx, &shell, |s| s.context(&id).map(|c| c.title.clone())).as_deref(),
-        Some("Lake trip"),
-        "later group reads keep it"
-    );
-    fake.shutdown();
-}
-
-#[gpui_kit::test]
-fn a_direct_conversation_has_no_rename_and_cancel_leaves_no_group(cx: &mut TestAppContext) {
-    let (handle, shell, state, fake) = open(cx, "f14-cancel");
-    click(cx, handle, "nav-messages");
-    show_context(cx, handle, &shell, "dm-ana");
-    click(cx, handle, "conversation-more");
-    assert!(
-        !has_label(cx, handle, &tr("group.rename.action")),
-        "a direct conversation is named after the contact"
-    );
-    in_window(cx, handle, |window, cx| window.press("escape", cx));
-    let workspace = workspace(cx, &shell);
-    in_window(cx, handle, |window, cx| workspace.update(cx, |w, cx| w.open_new_group(window, cx)));
-    assert!(
-        exists(cx, handle, "new-group-no-contacts"),
-        "with no contacts the form says what to do"
-    );
-    click(cx, handle, "new-group-cancel");
-    assert!(!exists(cx, handle, "new-group"));
-    assert!(current(cx, &shell).is_some(), "a conversation is shown again");
-    assert!(seen(&state, "group.create").is_empty());
     fake.shutdown();
 }
 

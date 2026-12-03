@@ -26,17 +26,24 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 json!({"context_id":moment.context_id,"text":text,"retry_moment":moment_id}),
             ))
         }),
-        IntentKind::SendMessage { context_id, text } => p.context(context_id).and_then(|context| {
+        IntentKind::RetryHistoryErase { moment_id } => {
+            p.moment(moment_id).and_then(|moment| match &moment.kind {
+                crate::MomentKind::System(note)
+                    if note.text == crate::model::history_erase::FAILED =>
+                {
+                    Ok(Decision::Call(
+                        methods::PRX_HISTORY_ERASE_RETRY,
+                        json!({ "context_id": moment.context_id }),
+                    ))
+                }
+                _ => Err(IntentError::NotActionable(moment_id.clone())),
+            })
+        }
+        IntentKind::SendMessage { context_id, text } => p.context(context_id).and_then(|_| {
             if text.trim().is_empty() {
                 return Err(IntentError::Empty("message text"));
             }
-            let scoped = methods::in_context(methods::SEND_MESSAGE, context.kind);
-            if let Some(reason) = p.store.unsupported_reason(&scoped) {
-                return Err(IntentError::UnsupportedByBackend {
-                    method: methods::SEND_MESSAGE,
-                    reason: reason.to_owned(),
-                });
-            }
+            supported_in(p, context_id, methods::SEND_MESSAGE)?;
             Ok(Decision::Call(
                 methods::SEND_MESSAGE,
                 json!({ "context_id": context_id, "text": text }),
@@ -47,6 +54,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 if text.trim().is_empty() {
                     return Err(IntentError::Empty("message text"));
                 }
+                supported_in(p, &moment.context_id, methods::MESSAGE_REPLY)?;
                 Ok(Decision::Call(
                     methods::MESSAGE_REPLY,
                     json!({"context_id":moment.context_id,"moment_id":moment_id,"text":text}),
@@ -61,6 +69,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 if !own(p, moment) || !payload.media.is_empty() {
                     return Err(IntentError::NotActionable(moment_id.clone()));
                 }
+                supported_in(p, &moment.context_id, methods::MESSAGE_EDIT)?;
                 Ok(Decision::Call(
                     methods::MESSAGE_EDIT,
                     json!({"context_id":moment.context_id,"moment_id":moment_id,"text":text}),
@@ -78,6 +87,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                         "everyone"
                     }
                 };
+                supported_in(p, &moment.context_id, methods::MESSAGE_DELETE)?;
                 Ok(p.gated(
                     crate::model::Risk::High,
                     methods::MESSAGE_DELETE,
@@ -85,34 +95,20 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
-        IntentKind::AttachObject { context_id, path } => {
-            p.context(context_id).and_then(|context| {
-                non_empty(path, "path")?;
-                let scoped = methods::in_context(methods::ATTACH_OBJECT, context.kind);
-                if let Some(reason) = p.store.unsupported_reason(&scoped) {
-                    return Err(IntentError::UnsupportedByBackend {
-                        method: methods::ATTACH_OBJECT,
-                        reason: reason.to_owned(),
-                    });
-                }
-                Ok(Decision::Call(
-                    methods::ATTACH_OBJECT,
-                    json!({ "context_id": context_id, "path": path }),
-                ))
-            })
-        }
+        IntentKind::AttachObject { context_id, path } => p.context(context_id).and_then(|_| {
+            non_empty(path, "path")?;
+            supported_in(p, context_id, methods::ATTACH_OBJECT)?;
+            Ok(Decision::Call(
+                methods::ATTACH_OBJECT,
+                json!({ "context_id": context_id, "path": path }),
+            ))
+        }),
         IntentKind::AttachMedia { context_id, paths, caption } => {
-            p.context(context_id).and_then(|context| {
+            p.context(context_id).and_then(|_| {
                 if paths.is_empty() || paths.iter().any(|path| path.trim().is_empty()) {
                     return Err(IntentError::Empty("path"));
                 }
-                let scoped = methods::in_context(methods::ATTACH_OBJECT, context.kind);
-                if let Some(reason) = p.store.unsupported_reason(&scoped) {
-                    return Err(IntentError::UnsupportedByBackend {
-                        method: methods::ATTACH_OBJECT,
-                        reason: reason.to_owned(),
-                    });
-                }
+                supported_in(p, context_id, methods::ATTACH_OBJECT)?;
                 Ok(Decision::Call(
                     methods::ATTACH_OBJECT,
                     json!({ "context_id": context_id, "paths": paths, "text": caption }),
@@ -129,18 +125,22 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 Ok(Decision::Call(method, json!({ "context_id": context_id })))
             })
         }
-        IntentKind::MuteContext { context_id, muted } => p.context(context_id).map(|_| {
-            Decision::Call(
+        IntentKind::MuteContext { context_id, muted } => p.context(context_id).and_then(|_| {
+            supported_in(p, context_id, methods::CONTEXT_MUTE)?;
+            Ok(Decision::Call(
                 methods::CONTEXT_MUTE,
                 json!({ "context_id": context_id, "muted": muted }),
-            )
+            ))
         }),
-        IntentKind::SetDisappearing { context_id, seconds } => p.context(context_id).map(|_| {
-            Decision::Call(
-                methods::CONTEXT_DISAPPEARING,
-                json!({ "context_id": context_id, "seconds": seconds }),
-            )
-        }),
+        IntentKind::SetDisappearing { context_id, seconds } => {
+            p.context(context_id).and_then(|_| {
+                supported_in(p, context_id, methods::CONTEXT_DISAPPEARING)?;
+                Ok(Decision::Call(
+                    methods::CONTEXT_DISAPPEARING,
+                    json!({ "context_id": context_id, "seconds": seconds }),
+                ))
+            })
+        }
         IntentKind::PullObject { object_id } => object(p, object_id).and_then(|object| {
             let pullable = object.direction == Direction::Inbound
                 && matches!(object.transfer, TransferState::Queued);
@@ -280,6 +280,21 @@ fn message_target<'a>(
         return Err(IntentError::NotActionable(moment_id.clone()));
     }
     Ok((moment, payload))
+}
+
+/// Refuses `method` when the attached backend declared it unavailable for the
+/// kind of `context_id` (for example `message.reply@Group`).
+fn supported_in(
+    p: &Policy<'_>,
+    context_id: &crate::ids::ContextId,
+    method: &'static str,
+) -> Result<(), IntentError> {
+    if let Some(context) = p.store.context(context_id)
+        && let Some(reason) = p.store.unsupported_reason(&methods::in_context(method, context.kind))
+    {
+        return Err(IntentError::UnsupportedByBackend { method, reason: reason.to_owned() });
+    }
+    Ok(())
 }
 
 /// Whether this account wrote `moment` (only its author edits or deletes a

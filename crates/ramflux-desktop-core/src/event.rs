@@ -250,7 +250,7 @@ pub enum DomainEvent {
         sequence: u64,
     },
     /// The daemon announced a message it received from the network (its
-    /// `message.received` or `group.message.received` event): the only
+    /// `message.received` or `group.event` post event): the only
     /// thing that may raise a system notification. A row that reaches the
     /// store by any other route (a page, a change read after an edit, a
     /// reaction or a receipt) is never announced. Not stored.
@@ -384,17 +384,6 @@ pub enum DomainEvent {
     EffectSucceeded {
         /// Contract method of the effect.
         method: String,
-    },
-    /// The group invitations waiting for an answer (the whole list).
-    GroupInvitationsListed(Vec<crate::GroupInvitation>),
-    /// A group conversation is being created: its creation has not finished
-    /// (`creating: true`), or it has (`false`, on success or failure). A
-    /// creating group takes no messages yet.
-    GroupCreation {
-        /// The conversation being created.
-        context_id: crate::ContextId,
-        /// Whether the creation is still running.
-        creating: bool,
     },
     /// This account's username, or why the directory cannot be used.
     UsernameStatusUpdated(crate::UsernameStatus),

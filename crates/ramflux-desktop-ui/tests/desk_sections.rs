@@ -13,7 +13,7 @@ use ramflux_desktop_core::{
 };
 use ramflux_desktop_test::load_fixture;
 use ramflux_desktop_ui::Shell;
-use ramflux_desktop_ui::workspace::{DockTool, WorkspaceRoute};
+use ramflux_desktop_ui::workspace::WorkspaceRoute;
 
 type Handle = gpui_kit::WindowHandle<gpui_kit::base::Root>;
 
@@ -22,39 +22,6 @@ fn navigate(cx: &mut TestAppContext, handle: Handle, shell: &Entity<Shell>, rout
     in_window(cx, handle, |window, cx| {
         workspace.update(cx, |w, cx| w.navigate(route, window, cx));
     });
-}
-
-#[gpui_kit::test]
-fn a_group_chosen_in_the_directory_opens_its_conversation_and_member_panel(
-    cx: &mut TestAppContext,
-) {
-    let _locale = locale_guard();
-    let (handle, shell) = open(cx, "s05_group_governance");
-    advance(cx, 1000);
-    navigate(cx, handle, &shell, WorkspaceRoute::Groups);
-    // On the mock the route lists the MLS groups (the old directory is shown
-    // on a live daemon until the pin batch); the old directory still backs
-    // `show_group`, which this test drives.
-    assert!(exists(cx, handle, "mls-groups-section"), "the groups route lists groups");
-    assert!(
-        exists(cx, handle, "groups-detail-empty"),
-        "no group is shown until one is chosen (C05)"
-    );
-    let workspace = workspace(cx, &shell);
-    let first = cx
-        .update(|cx| workspace.read(cx).group_directory().read(cx).entry_ids(cx))
-        .into_iter()
-        .next()
-        .expect("test: the scenario has a group");
-    in_window(cx, handle, |window, cx| {
-        workspace.update(cx, |w, cx| w.show_group(first.clone(), window, cx));
-    });
-    assert_eq!(
-        cx.update(|cx| workspace.read(cx).open_tool_kind()),
-        Some(DockTool::Members),
-        "a chosen group shows its member panel beside the conversation (C02)"
-    );
-    assert!(exists(cx, handle, "group-profile"), "the member panel is headed by the profile");
 }
 
 #[gpui_kit::test]

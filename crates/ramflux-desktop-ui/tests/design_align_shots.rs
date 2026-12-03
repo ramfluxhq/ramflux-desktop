@@ -497,35 +497,23 @@ mod shots {
         );
         // Round 5 (G3-2): the Contacts column's group invitation and blocked
         // sections, with one of each.
-        run.inject(vec![
-            DomainEvent::ParticipantUpserted(ramflux_desktop_core::Participant {
-                id: ParticipantId::new("principal-Qz8vTn3wBlk1"),
-                kind: ramflux_desktop_core::ParticipantKind::Human,
-                display: "Ren Halvorsen".to_owned(),
-                identity: ramflux_desktop_core::IdentityState::Tofu,
-                pending_change: None,
-                ai_flag: false,
-                contact: false,
-                link: ramflux_desktop_core::ContactLink::Blocked,
-                reachable: None,
-                kind_claim: ramflux_desktop_core::KindClaim::None,
-                name_warnings: ramflux_desktop_core::NameWarnings::default(),
-                root_source: None,
-            }),
-            DomainEvent::GroupInvitationsListed(vec![ramflux_desktop_core::GroupInvitation {
-                group_id: "g-garden".into(),
-                name: Some("Garden club".into()),
-                inviter: None,
-                expires_at: None,
-            }]),
-        ]);
+        run.inject(vec![DomainEvent::ParticipantUpserted(ramflux_desktop_core::Participant {
+            id: ParticipantId::new("principal-Qz8vTn3wBlk1"),
+            kind: ramflux_desktop_core::ParticipantKind::Human,
+            display: "Ren Halvorsen".to_owned(),
+            identity: ramflux_desktop_core::IdentityState::Tofu,
+            pending_change: None,
+            ai_flag: false,
+            contact: false,
+            link: ramflux_desktop_core::ContactLink::Blocked,
+            reachable: None,
+            kind_claim: ramflux_desktop_core::KindClaim::None,
+            name_warnings: ramflux_desktop_core::NameWarnings::default(),
+            root_source: None,
+        })]);
         run.shot(
-            "r5_contacts_invitation_and_blocked",
-            &[
-                "dock-contacts",
-                "group-invitation-g-garden",
-                "contacts-blocked-principal-Qz8vTn3wBlk1",
-            ],
+            "r5_contacts_blocked",
+            &["dock-contacts", "contacts-blocked-principal-Qz8vTn3wBlk1"],
         );
         // Board F17 / I26: strangers, one request chosen.
         run.route(WorkspaceRoute::Strangers);

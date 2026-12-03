@@ -45,9 +45,6 @@ pub fn timer_label(seconds: Option<u32>) -> SharedString {
     )
 }
 
-/// A command run with the window.
-pub type Command = std::rc::Rc<dyn Fn(&mut gpui_kit::Window, &mut App)>;
-
 /// The header's trailing controls: while no dock tool is open, the tool
 /// switcher (design H01).
 pub struct Controls {
@@ -55,21 +52,11 @@ pub struct Controls {
     pub tools: Option<AnyElement>,
 }
 
-/// What renaming adds to the header: the inline field while a rename is
-/// open, and the Rename… command.
-pub struct Renaming {
-    /// The field shown in place of the title.
-    pub field: Option<AnyElement>,
-    /// Rename… chosen.
-    pub start: Command,
-}
-
 /// Renders the header for `context`, emitting through the context sink.
 pub fn render(
     store: &Store,
     context: Option<&Context>,
     sink: Option<EventSink>,
-    renaming: Renaming,
     controls: Controls,
     cx: &App,
 ) -> AnyElement {
@@ -117,20 +104,28 @@ pub fn render(
     let menu_sink = sink.clone();
     let muted_color = cx.theme().muted_foreground;
     let is_group = context.kind == ContextKind::Group;
-    let Renaming { field, start } = renaming;
+    let gated_in = |method: &str| {
+        store.unsupported_reason(method).is_some()
+            || store
+                .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                    method,
+                    context.kind,
+                ))
+                .is_some()
+    };
+    let mute_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_MUTE);
+    let timer_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING);
     let palette = ramflux_desktop_navigation::palette(cx);
     let peer_agent =
         peer.as_ref().is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
-    let title = field.unwrap_or_else(|| {
-        div()
-            .id("conversation-title")
-            .test_support()
-            .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
-            .font_semibold()
-            .text_color(palette.text)
-            .child(selectors::context_title(store, context))
-            .into_any_element()
-    });
+    let title = div()
+        .id("conversation-title")
+        .test_support()
+        .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
+        .font_semibold()
+        .text_color(palette.text)
+        .child(selectors::context_title(store, context))
+        .into_any_element();
     // A fact is clipped with an ellipsis before it reaches the rail.
     let fact = |text: SharedString| {
         div()
@@ -231,28 +226,13 @@ pub fn render(
                             }),
                         )
                         .separator();
-                    let menu = if is_group {
-                        let start = start.clone();
-                        let leave = menu_sink.clone();
-                        menu.item(
-                            PopupMenuItem::new(tr("group.rename.action"))
-                                .on_click(move |_, window, cx| start(window, cx)),
-                        )
-                        .item(PopupMenuItem::new(tr("group.leave.action")).on_click(
-                            move |_, window, cx| {
-                                leave.emit(UiEventKind::LeaveGroupPressed, window, cx);
-                            },
-                        ))
-                        .separator()
-                    } else {
-                        menu
-                    };
                     let mut menu = menu.item(
                         PopupMenuItem::new(tr(if muted {
                             "conversation.unmute"
                         } else {
                             "conversation.mute"
                         }))
+                        .disabled(mute_gated)
                         .on_click(move |_, window, cx| {
                             mute.emit(UiEventKind::MuteToggled { muted: !muted }, window, cx);
                         }),
@@ -263,15 +243,16 @@ pub fn render(
                     for (seconds, key) in TIMERS {
                         let sink = menu_sink.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(tr(key)).checked(timer == seconds).on_click(
-                                move |_, window, cx| {
+                            PopupMenuItem::new(tr(key))
+                                .checked(timer == seconds)
+                                .disabled(timer_gated)
+                                .on_click(move |_, window, cx| {
                                     sink.emit(
                                         UiEventKind::DisappearingChosen { seconds },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         );
                     }
                     menu

@@ -165,13 +165,11 @@ fn account_methods_map_to_daemon_requests() {
     );
     let (m, _, b, r) =
         mapped(call(methods::SEND_MESSAGE, json!({ "context_id": "thread-team", "text": "hi" })));
-    assert_eq!(m, "group.send");
+    assert_eq!((m.as_str(), b), ("group.send", json!({ "group_id": "g-team", "text": "hi" })));
     assert_eq!(
-        (b["group_id"].clone(), b["conversation_id"].clone(), b["sender_id"].clone()),
-        (json!("g-team"), json!("thread-team"), json!("device-me"))
+        r,
+        vec![Fetch::GroupHistory(ContextId::new("thread-team")), Fetch::first(Paged::Groups)]
     );
-    assert_eq!(b["plaintext_body_base64"], "aGk");
-    assert_eq!(r, vec![Fetch::Messages(ContextId::new("thread-team"))]);
     let (m, _, b, r) =
         mapped(call(methods::SEND_MESSAGE, json!({ "context_id": "dm-ana", "text": "hi" })));
     assert_eq!(
@@ -182,32 +180,6 @@ fn account_methods_map_to_daemon_requests() {
         r,
         vec![Fetch::Messages(ContextId::new("dm-ana")), Fetch::first(Paged::Conversations)]
     );
-    for (method, daemon) in [
-        (methods::GROUP_KICK, "group.member.kick"),
-        (methods::GROUP_REMOVE_MEMBER, "group.member.remove"),
-    ] {
-        let (m, _, b, _) = mapped(call(
-            method,
-            json!({ "context_id": "thread-team", "participant_id": "principal-bo" }),
-        ));
-        assert_eq!(
-            (m.as_str(), b),
-            (
-                daemon,
-                json!({ "group_id": "g-team", "actor_id": "device-me", "member_id": "device-bo" })
-            )
-        );
-    }
-    let (m, _, b, _) = mapped(call(
-        methods::GROUP_SET_ROLE,
-        json!({ "context_id": "thread-team", "participant_id": "principal-bo", "role": "Admin" }),
-    ));
-    assert_eq!((m.as_str(), b["role"].clone()), ("group.role.set", json!("admin")));
-    let (_, _, b, _) = mapped(call(
-        methods::GROUP_SET_ROLE,
-        json!({ "context_id": "thread-team", "participant_id": "principal-bo", "role": "Bot" }),
-    ));
-    assert_eq!(b["role"], "bot");
 }
 
 #[test]
@@ -243,37 +215,31 @@ fn local_and_unsupported_methods_never_reach_the_daemon() {
         unrouted.plan,
         Plan::Refuse { code: FailureCode::UnsupportedByBackend, ref message } if message == "backend.gap.no_route"
     ));
-    let unknown_role = plan(
-        Some(&account),
-        call(
-            methods::GROUP_SET_ROLE,
-            json!({ "context_id": "thread-team", "participant_id": "principal-bo", "role": "Guest" }),
-        ),
-        &fake(),
-    );
-    assert!(
-        matches!(unknown_role.plan, Plan::Refuse { code: FailureCode::Daemon(_), .. }),
-        "the desktop has exactly the daemon's roles"
-    );
     let no_account = plan(None, call(methods::GRANT_APPROVE, json!({ "grant_id": "a" })), &fake());
     assert!(matches!(no_account.plan, Plan::Refuse { .. }));
 }
 
 #[test]
 fn voice_call_methods_map_to_the_call_api_with_retry_keys() {
-    let (m, a, b, refresh) = mapped(call(
-        methods::CALL_INVITE,
-        json!({ "context_id": "dm-ana", "peer": "principal-ana", "proposed_by": "Human" }),
-    ));
-    assert_eq!(
-        (m.as_str(), a.as_deref(), b, refresh),
-        ("call.invite", Some("acct-main"), json!({ "conversation_id": "dm-ana" }), Vec::new())
-    );
-    for (method, daemon) in [
-        (methods::CALL_ANSWER, "call.answer"),
-        (methods::CALL_REJECT, "call.reject"),
-        (methods::CALL_HANGUP, "call.hangup"),
+    // Starting and answering wait for the new call transport (CALL-TRANSPORT).
+    let account = AccountId::new("acct-main");
+    for (method, body) in [
+        (
+            methods::CALL_INVITE,
+            json!({ "context_id": "dm-ana", "peer": "principal-ana", "proposed_by": "Human" }),
+        ),
+        (methods::CALL_ANSWER, json!({ "call_id": "call-1" })),
     ] {
+        let refused = plan(Some(&account), call(method, body), &fake());
+        assert!(
+            matches!(&refused.plan, Plan::Refuse { code: FailureCode::UnsupportedByBackend, message }
+                if message == capabilities::reason::CALL_TRANSPORT),
+            "{method}"
+        );
+    }
+    for (method, daemon) in
+        [(methods::CALL_REJECT, "call.reject"), (methods::CALL_HANGUP, "call.hangup")]
+    {
         let (m, _, b, _) = mapped(call(method, json!({ "call_id": "call-1" })));
         assert_eq!((m.as_str(), b), (daemon, json!({ "call_id": "call-1" })));
         let account = AccountId::new("acct-main");
@@ -292,5 +258,10 @@ fn voice_call_methods_map_to_the_call_api_with_retry_keys() {
         assert_eq!(declared.unsupported_reason(method), Some(capabilities::reason::CALLS));
     }
     let calls = capabilities::Found { calls: true, ..Default::default() };
-    assert!(capabilities::capabilities(calls).unsupported_reason(methods::CALL_INVITE).is_none());
+    let found = capabilities::capabilities(calls);
+    assert_eq!(
+        found.unsupported_reason(methods::CALL_INVITE),
+        Some(capabilities::reason::CALL_TRANSPORT)
+    );
+    assert!(found.unsupported_reason(methods::CALL_HANGUP).is_none());
 }

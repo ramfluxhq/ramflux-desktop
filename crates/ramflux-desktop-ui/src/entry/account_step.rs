@@ -20,10 +20,10 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable a
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, SharedString, Window, div};
 use ramflux_desktop_core::{
-    Account, AccountId, AccountKind, BackupPhase, IntentKind, LockState, Networking, NodeId,
-    SecretInput, Store, methods,
+    Account, AccountId, AccountKind, IntentKind, LockState, Networking, NodeId, SecretInput, Store,
+    methods,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
 
 use super::remove::LockNotice;
@@ -39,18 +39,36 @@ fn take_secret(input: &Entity<InputState>, window: &mut Window, cx: &mut App) ->
     secret
 }
 
+/// The name the daemon reports for `account`, when it is one: a label that
+/// is empty, the account's own id or the shape of a core id is no name.
+fn listed_name(account: Option<&Account>) -> Option<&str> {
+    account.map(|a| a.label.trim()).filter(|label| {
+        !label.is_empty()
+            && account.is_none_or(|a| *label != a.id.as_str())
+            && !is_ceremony_id(label)
+    })
+}
+
 /// The name `account` is shown by: its display name, else "Account". A label
 /// the daemon did not report stands in as the account's own id; that is no
 /// name, so it is never shown.
 pub(crate) fn display_name(account: Option<&Account>) -> SharedString {
-    account
-        .map(|a| a.label.trim())
-        .filter(|label| {
-            !label.is_empty()
-                && account.is_none_or(|a| *label != a.id.as_str())
-                && !is_ceremony_id(label)
-        })
+    listed_name(account)
         .map_or_else(|| tr("entry.account.fallback"), |label| SharedString::from(label.to_owned()))
+}
+
+/// The avatar of a person account: the initial of its display name, or the
+/// person glyph when it has none (the fallback word gives no initial).
+pub(crate) fn person_avatar(account: Option<&Account>, cx: &App) -> gpui_kit::Div {
+    let theme = ramflux_desktop_navigation::palette(cx);
+    match listed_name(account) {
+        Some(name) => crate::avatar::avatar(
+            ramflux_desktop_navigation::row::initial(name),
+            ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+            theme,
+        ),
+        None => crate::avatar::person_glyph(theme),
+    }
 }
 
 /// Whether `label` has the shape of a core account id: `account-` and 43
@@ -110,7 +128,7 @@ impl EntryPage {
     }
 
     /// The account the lock or unlock form unlocks (see [`bound_account`]).
-    pub(super) fn unlock_target(&self, cx: &App) -> Option<AccountId> {
+    pub fn unlock_target(&self, cx: &App) -> Option<AccountId> {
         let rule = self.rule(cx);
         bound_account(self.store.read(cx).entry_store(), &rule, self.lock_choice.as_ref())
     }
@@ -201,7 +219,12 @@ impl EntryPage {
     }
 
     /// The user picked `account` on the picker: its lock page opens.
-    fn choose_account(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_account(
+        &mut self,
+        account: AccountId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.lock_notice = None;
         self.removed_notice = None;
@@ -312,6 +335,7 @@ impl EntryPage {
         let Some(account_id) = account.filter(|_| !secret.is_empty()) else { return };
         self.lock_notice = None;
         self.removed_notice = None;
+        self.code_edited = false;
         self.submitted = Some(account_id.clone());
         // Once open, the account is the one the window shows (10.17).
         let preferred = account_id.clone();
@@ -333,7 +357,12 @@ impl EntryPage {
 
     /// The user asked to recover `account` with its recovery phrase: the
     /// recovery screens open (nothing is sent yet).
-    fn open_recovery(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_recovery(
+        &mut self,
+        account: AccountId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.lock_notice = None;
         self.removed_notice = None;
         self.recovery.update(cx, |panel, cx| panel.open(account, window, cx));
@@ -354,15 +383,24 @@ impl EntryPage {
             // The session that took over is empty until its first jobs
             // listing: the restore result as last seen (or a plain line)
             // stays, never an earlier step or an unlock form.
-            let held = self.full_restore.read(cx).held_job(cx).is_some();
+            // Only its progress shows while it runs; "Content restored" and
+            // "Done" wait for the job to report done and the listing.
+            let held = self.full_restore.read(cx).held_running(cx);
             v_flex()
                 .id("entry-restore-finishing")
                 .test_support()
                 .gap(space(3.))
+                .children((!held).then(|| {
+                    div()
+                        .text_size(text_secondary())
+                        .font_semibold()
+                        .child(tr("settings.backup.job.installing"))
+                }))
                 .children(held.then(|| self.full_restore.clone()))
                 .child(
                     h_flex()
                         .id("entry-restore-finishing-line")
+                        .test_support()
                         .gap(space(2.))
                         .items_center()
                         .text_size(text_secondary())
@@ -394,27 +432,11 @@ impl EntryPage {
             // is listed now) stays in view until closed: above the unlock
             // when the account is locked; with "Open account" when the
             // daemon reopened it already (the shell holds this page).
+            // The restore's own action row carries "Unlock with new code".
             let shown = self.full_restore.read(cx).followed_job(cx);
-            let open = shown.as_ref().filter(|job| {
-                job.phase == BackupPhase::Done
-                    && accounts.iter().any(|a| a.lock_state == LockState::Unlocked)
-            });
-            let open_account = open.map(|job| {
-                let id = job.id.clone();
-                h_flex().child(
-                    Button::new("entry-open-account")
-                        .design_primary(cx)
-                        .design_label(tr("entry.restore.open_account"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let id = id.clone();
-                            this.full_restore.update(cx, |panel, cx| panel.dismiss(id, cx));
-                        })),
-                )
-            });
             v_flex()
                 .gap(space(4.))
                 .children(shown.is_some().then(|| self.full_restore.clone()))
-                .children(open_account)
                 .child(self.render_picker(&accounts, cx))
                 .into_any_element()
         };
@@ -543,6 +565,19 @@ impl EntryPage {
                     .test_support()
                     .child(Alert::error("entry-session-failed-alert", text)),
             )
+            // The same short id line as the lock pages, so two accounts the
+            // daemon did not name can be told apart.
+            .children(account.as_ref().map(|id| {
+                let short = SharedString::from(super::parts::short_id(id.as_str()));
+                div()
+                    .id("entry-session-short-id")
+                    .aria_label(short.clone())
+                    .test_support()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_size(text_caption())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(short)
+            }))
             // The way out, then "Try again" as the primary action, rightmost.
             .child(
                 h_flex().gap(space(2.)).child(div().flex_1()).child(way_out).child(
@@ -604,11 +639,15 @@ impl EntryPage {
                     .w_full()
                     .gap(space(3.))
                     .items_center()
-                    .child(crate::avatar::avatar(
-                        ramflux_desktop_navigation::row::initial(&name),
-                        kind,
-                        palette,
-                    ))
+                    .child(if account.kind != AccountKind::HeadlessAi {
+                        person_avatar(Some(account), cx)
+                    } else {
+                        crate::avatar::avatar(
+                            ramflux_desktop_navigation::row::initial(&name),
+                            kind,
+                            palette,
+                        )
+                    })
                     .child(
                         v_flex()
                             .flex_1()
@@ -620,7 +659,13 @@ impl EntryPage {
                                     .font_semibold()
                                     .child(name.clone()),
                             )
-                            .child(div().text_size(text_caption()).text_color(muted).child(detail))
+                            .child(
+                                div()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_size(text_caption())
+                                    .text_color(muted)
+                                    .child(detail),
+                            )
                             .children((account.kind == AccountKind::HeadlessAi).then(|| {
                                 div()
                                     .id(domain_id("account-agent", &account.id))
@@ -633,12 +678,20 @@ impl EntryPage {
                             })),
                     )
                     .children((account.networking == Networking::Pending).then(|| {
+                        // An account a restore added waits for its recovery
+                        // phrase: it does not update by itself.
+                        let restored = self.full_restore.read(cx).restored_pending(&account.id, cx);
+                        let (label, text) = if restored {
+                            ("networking.restored_pending", "networking.restored_pending_text")
+                        } else {
+                            ("networking.pending", "networking.pending_text")
+                        };
                         div()
                             .id(domain_id("account-networking", &account.id))
                             .role(gpui_kit::Role::Status)
-                            .aria_label(tr("networking.pending_text"))
+                            .aria_label(tr(text))
                             .test_support()
-                            .child(Tag::warning().small().child(tr("networking.pending")))
+                            .child(Tag::warning().small().child(tr(label)))
                     }))
                     .child(div().text_size(text_caption()).text_color(muted).child(state.clone()));
                 if held {
@@ -732,15 +785,20 @@ impl EntryPage {
             .into_iter()
             .map(|(id, label)| {
                 let chosen = Some(&id) == target.as_ref();
-                Button::new(domain_id("entry-node-choice", &id))
-                    .small()
-                    .design_secondary(cx)
-                    .selected(chosen)
-                    .design_label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                // The node new accounts bind to is the filled chip with a
+                // check; the others are outlined.
+                let chip = Button::new(domain_id("entry-node-choice", &id)).small();
+                let chip = if chosen {
+                    chip.design_primary(cx).icon(IconName::Check)
+                } else {
+                    chip.design_secondary(cx)
+                };
+                chip.selected(chosen).design_label(label).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         this.node = Some(id.clone());
                         cx.notify();
-                    }))
+                    },
+                ))
             })
             .collect();
         v_flex()
@@ -796,8 +854,11 @@ impl EntryPage {
             } else {
                 "entry.lock.back"
             };
-        let back = h_flex().child(
-            Button::new("account-add-back").design_text(cx).design_label(tr(key)).on_click(
+        // The way back lines up with the content's left edge: the button's
+        // own inset is taken back.
+        let back = h_flex()
+            .margin_start(ramflux_desktop_navigation::scale::design_px(-12.0))
+            .child(Button::new("account-add-back").design_text(cx).design_label(tr(key)).on_click(
                 cx.listener(|this, _, window, cx| {
                     if this.path == AccountPath::Restore {
                         this.path = AccountPath::Create;
@@ -806,8 +867,9 @@ impl EntryPage {
                         this.back_to_accounts(window, cx);
                     }
                 }),
-            ),
-        );
+            ));
+        // With no usable node "Create account" waits for one.
+        let no_node = self.target_node(store).is_none();
         let body = match self.path {
             AccountPath::Restore => self.render_restore(cx),
             AccountPath::Create => v_flex()
@@ -821,6 +883,14 @@ impl EntryPage {
                         .child(tr("ceremony.entry.help")),
                 )
                 .child(self.render_node_choice(store, cx))
+                .children(no_node.then(|| {
+                    div()
+                        .id("account-add-no-node")
+                        .test_support()
+                        .text_size(text_secondary())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(tr("entry.node.add_first"))
+                }))
                 .child(
                     h_flex()
                         .gap(space(2.))
@@ -838,6 +908,7 @@ impl EntryPage {
                             Button::new("account-create-phrase")
                                 .design_primary(cx)
                                 .design_label(tr("entry.path.create"))
+                                .design_disabled(no_node, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_ceremony(window, cx);
                                 })),
@@ -970,10 +1041,12 @@ impl EntryPage {
                     .id("lock-account")
                     .gap(space(2.))
                     .items_center()
-                    .child(crate::avatar::avatar(
-                        ramflux_desktop_navigation::row::initial(&name),
-                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
-                        ramflux_desktop_navigation::palette(cx),
+                    .child(person_avatar(
+                        {
+                            let handle = self.store.read(cx);
+                            handle.entry_store().account(id).or_else(|| handle.store().account(id))
+                        },
+                        cx,
                     ))
                     .child(
                         div()
@@ -1034,7 +1107,8 @@ impl EntryPage {
             // The typed refusal of the code, and the daemon's wait or exhaustion.
             let refusal =
                 target.as_ref().and_then(|id| store.app_lock_refusal(id)).filter(|_| !unlocking);
-            let wrong_code = refusal == Some(ramflux_desktop_core::AppLockCodeRefusal::Wrong);
+            let wrong_code = refusal == Some(ramflux_desktop_core::AppLockCodeRefusal::Wrong)
+                && !self.code_edited;
             let lock_state = target.as_ref().and_then(|id| store.app_lock(id));
             // Exhaustion is the daemon's state, never a stale refusal.
             let exhausted = lock_state.is_some_and(|lock| lock.code_attempts_exhausted);
@@ -1055,7 +1129,7 @@ impl EntryPage {
                     .detach();
             }
             let blocked = unlocking || waiting || exhausted;
-            let refused_text = last_refusal.filter(|_| !unlocking);
+            let refused_text = last_refusal.filter(|_| !unlocking && !self.code_edited);
             // One status line, never stacked: the wait, else the wrong code,
             // else a refusal the daemon did not type (the generic sentence).
             // The notice of a wrong code at the recovery belongs to the
@@ -1085,15 +1159,23 @@ impl EntryPage {
             } else {
                 None
             };
+            // A wait is announced once, when it starts; later ticks keep the
+            // line's text current for a reader who moves to it, silently.
             let status_line = status.map(|(id, text)| {
-                div()
-                    .id(id)
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .text_size(text_caption())
-                    .text_color(cx.theme().danger)
-                    .child(text)
+                let announced = waiting && {
+                    let mut kept = self.wait_announced.borrow_mut();
+                    let said = *kept == Some(id);
+                    *kept = Some(id);
+                    said
+                };
+                if !waiting {
+                    *self.wait_announced.borrow_mut() = None;
+                }
+                super::parts::status_line(id, text, announced, cx)
             });
+            if status_line.is_none() {
+                *self.wait_announced.borrow_mut() = None;
+            }
             if bound.is_some() && !exhausted {
                 column = column
                     .child(
@@ -1118,16 +1200,6 @@ impl EntryPage {
                         .child(tr("entry.app_lock.locked")),
                 );
             }
-            if exhausted && self.lock_notice == Some(LockNotice::WrongCode) {
-                column = column.child(
-                    div()
-                        .id("lock-recovery-wrong-code")
-                        .role(gpui_kit::Role::Status)
-                        .text_size(text_caption())
-                        .text_color(cx.theme().danger)
-                        .child(tr("recovery.ended.wrong_code")),
-                );
-            }
             if exhausted {
                 // No code field: the account is recovered with its recovery
                 // phrase and account code, or removed from this device.
@@ -1147,10 +1219,21 @@ impl EntryPage {
                             .id("lock-code-exhausted")
                             .test_support()
                             .role(gpui_kit::Role::Status)
+                            .aria_label(tr("entry.app_lock.exhausted_body"))
                             .text_size(text_caption())
-                            .text_color(cx.theme().danger)
+                            .text_color(muted)
                             .child(tr("entry.app_lock.exhausted_body")),
                     )
+                    // The one further try after an accepted phrase failed:
+                    // one status line directly above Recover.
+                    .children((self.lock_notice == Some(LockNotice::WrongCode)).then(|| {
+                        super::parts::status_line(
+                            "lock-recovery-wrong-code",
+                            tr("recovery.ended.wrong_code"),
+                            false,
+                            cx,
+                        )
+                    }))
                     .children(recover_target.map(|account| {
                         Button::new("lock-restore")
                             .design_primary(cx)

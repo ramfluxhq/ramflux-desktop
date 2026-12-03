@@ -92,7 +92,8 @@ pub(super) fn is_message_read(fetch: &Fetch) -> bool {
         | Fetch::Surface(_)
         | Fetch::Tasks(..)
         | Fetch::Task(..)
-        | Fetch::GroupInvitations
+        | Fetch::GroupHistory(_)
+        | Fetch::GroupHistoryBefore(..)
         | Fetch::Calls => true,
         _ => false,
     }

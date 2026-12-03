@@ -505,18 +505,11 @@ fn read_model_requests() -> Vec<ramflux_desktop_sdk::bus::BusRequest> {
     .into_iter()
     .map(|paged| Fetch::first(paged).request(Some("acct-none")))
     .collect();
-    for (method, body) in [
-        (methods::SEND_MESSAGE, json!({ "context_id": "dm-ana", "text": "hi" })),
-        (
-            methods::GROUP_ADD_MEMBER,
-            json!({ "context_id": "dm-ana", "participant_id": "principal-ana", "role": "Member" }),
-        ),
-    ] {
-        let effect = Effect::Call { method: method.to_owned(), body };
-        match plan(Some(&account), effect, &known).plan {
-            Plan::Call { request, .. } => requests.push(request),
-            other => panic!("{method}: expected one request, got {other:?}"),
-        }
+    let (method, body) = (methods::SEND_MESSAGE, json!({ "context_id": "dm-ana", "text": "hi" }));
+    let effect = Effect::Call { method: method.to_owned(), body };
+    match plan(Some(&account), effect, &known).plan {
+        Plan::Call { request, .. } => requests.push(request),
+        other => panic!("{method}: expected one request, got {other:?}"),
     }
     requests
 }

@@ -38,7 +38,7 @@ pub enum Weight {
 }
 
 /// Methods that reach a node, or derive keys from a passphrase.
-const NETWORK: [&str; 49] = [
+const NETWORK: &[&str] = &[
     "account.create",
     "account.backup.create",
     "account.restore.verify",
@@ -52,11 +52,6 @@ const NETWORK: [&str; 49] = [
     "device.revoke",
     "message.receive",
     "group.send",
-    "group.name.set",
-    "group.member.kick",
-    "group.member.remove",
-    "group.role.set",
-    "group.member.add",
     "message.submit",
     "object.get",
     // A card image fetch (one attempt may import for up to a minute).
@@ -67,14 +62,11 @@ const NETWORK: [&str; 49] = [
     "call.answer",
     "call.reject",
     "call.hangup",
-    "call.media.session",
     "conversation.reply",
     "conversation.edit",
     "conversation.delete",
     "message.receipt.read",
     "group.leave",
-    "group.invitation.accept",
-    "group.invitation.decline",
     "username.status",
     "username.contact.add",
     "username.mutate",
@@ -96,7 +88,7 @@ const NETWORK: [&str; 49] = [
 ];
 
 /// Methods that only read.
-const READS: [&str; 28] = [
+const READS: &[&str] = &[
     "daemon.status",
     "node.list",
     "account.list",

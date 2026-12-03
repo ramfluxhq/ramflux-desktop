@@ -1551,7 +1551,13 @@ impl Task {
             return self.emit(vec![DomainEvent::EffectFailed(failure)]);
         }
         self.read_recovery.succeeded(fetch);
-        self.on_read_inner(fetch, result)
+        let handled = self.on_read_inner(fetch, result);
+        // A stream the daemon closed for good on this account's lock opens
+        // afresh once its lock reads open again (after the account code).
+        if let Fetch::AppLock(id) = fetch {
+            self.resubscribe_after_unlock(id);
+        }
+        handled
     }
 
     fn on_read_inner(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {
@@ -1649,30 +1655,21 @@ impl Task {
         }
     }
 
-    /// Reads a call's media session for the engine. Its secrets go
-    /// straight to the source that asked: never to the translator, an
-    /// event or a log.
+    /// A call's media session for the engine: the pinned daemon has none
+    /// (call media moves to the call transport methods, batch
+    /// CALL-TRANSPORT), so the engine is told why at once and nothing is
+    /// asked of the daemon.
     fn call_media(
         &self,
         call_id: ramflux_desktop_core::CallId,
         reply: crate::completion::CompletionSender<super::MediaAnswer>,
     ) {
-        let account = match self.account() {
-            Some(account) if self.found.calls => account,
-            _ => {
-                let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
-                return;
-            }
+        let reason = if self.account().is_some() && self.found.calls {
+            capabilities::reason::CALL_TRANSPORT
+        } else {
+            capabilities::reason::CALLS
         };
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            let request = crate::plan::call::media_session(&account, call_id.as_str());
-            let answer = match client.call(&request).await {
-                Ok(answer) => crate::translate::calls::call_media(&call_id, answer),
-                Err(error) => Err(error.message()),
-            };
-            let _ = reply.send((call_id, answer));
-        });
+        let _ = reply.send((call_id, Err(reason.to_owned())));
     }
 
     fn command(&mut self, command: ScopeCommand) {

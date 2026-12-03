@@ -25,7 +25,7 @@ use crate::actions::{
     OpenDiagnosticsSettings, OpenPalette, OpenSettings, PreviousSettingsSection, SelectStackEntry1,
     SelectStackEntry2, SelectStackEntry3, SelectStackEntry4, SelectStackEntry5, SelectStackEntry6,
     StartLocalDaemon, StopLocalDaemon, ToggleApprovalsDock, ToggleContactsDock, ToggleDevPanel,
-    ToggleEvidenceDock, ToggleMembersDock, ToggleObjectsDock, TogglePinContext, ToggleTheme,
+    ToggleEvidenceDock, ToggleObjectsDock, TogglePinContext, ToggleTheme,
 };
 use crate::app::{StoreEvent, StoreHandle};
 #[cfg(feature = "demo")]
@@ -203,6 +203,19 @@ impl Shell {
         let store = cx.new(|cx| {
             let mut store = StoreHandle::new();
             store.set_wall_clock_anchor(options.wall_clock);
+            // The restores whose install outcome is unknown outlive a restart
+            // inside the staging window: kept next to the daemon record in the
+            // state directory (memory only when there is none).
+            store.set_install_marks(
+                options.launch.owned.path().and_then(std::path::Path::parent).map_or_else(
+                    ramflux_desktop_core::InstallMarks::in_memory,
+                    |dir| {
+                        ramflux_desktop_core::InstallMarks::persistent(
+                            dir.join(ramflux_desktop_core::INSTALL_MARKS_FILE),
+                        )
+                    },
+                ),
+            );
             match &options.source {
                 #[cfg(feature = "demo")]
                 SourceChoice::Mock => {
@@ -806,9 +819,6 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ToggleContactsDock, w, cx| {
                 this.toggle_dock(DockTool::Contacts, w, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleMembersDock, w, cx| {
-                this.toggle_dock(DockTool::Members, w, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleApprovalsDock, w, cx| {
                 this.toggle_dock(DockTool::Approvals, w, cx)

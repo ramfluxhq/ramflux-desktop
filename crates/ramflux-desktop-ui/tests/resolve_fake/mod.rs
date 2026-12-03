@@ -20,8 +20,7 @@
 //!   roots, until `replace_provisional_root` names the looked-up root.
 //! - `contact.card.export` answers this account's card and link.
 //! - `group.create` records the group with its creator, conversation and
-//!   name; `group.member.add` adds a member device; `group.list` and
-//!   `conversation.directory` list them. `group.name.set` sets the shared
+//!   name; `group.list` and `conversation.directory` list them.
 //!   name. `group.send` stores the message; `message.read` answers the
 //!   stored ones as the read model.
 //! - `message.submit` starts a direct conversation with a resolved contact.
@@ -278,13 +277,6 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
             );
             json!({ "group_id": id, "group_epoch": 1, "members": ["device-me"] })
         }
-        "group.member.add" => {
-            let Some(group) = state.groups.get_mut(&text(body, "group_id")) else {
-                return Reply::Error("ValidationFailed", "no such group".to_owned());
-            };
-            group.members.push(text(body, "member_id"));
-            json!({ "added": true })
-        }
         "group.list" => {
             let rows: Vec<Value> = state.groups.iter().map(|(id, g)| group_row(id, g)).collect();
             json!({ "groups": rows, "next_cursor": null })
@@ -299,14 +291,6 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
                 "deleted": false, "created_at": 1_790_000_600, "receipts": [],
             }));
             json!({ "message_id": body["message_id"] })
-        }
-        // The shared group name.
-        "group.name.set" => {
-            let Some(group) = state.groups.get_mut(&text(body, "group_id")) else {
-                return Reply::Error("ValidationFailed", "no such group".to_owned());
-            };
-            group.title = body.get("name").cloned().unwrap_or(Value::Null);
-            json!({ "name": group.title })
         }
         "conversation.directory" => {
             let mut frame = fixture();

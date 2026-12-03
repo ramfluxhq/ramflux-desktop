@@ -76,14 +76,16 @@ fn a_pending_confirmation_is_declined_when_the_daemon_moves_to_another_account(
         })
     });
     show_context(cx, handle, &shell, sdk_fake::GROUP);
-    // Leave group, as the conversation header's menu asks for it.
+    // Block a contact present on both accounts, which asks for confirmation.
     let root = cx.update(|cx| shell.read(cx).root().clone());
-    let leave = group.clone();
     in_window(cx, handle, move |window, cx| {
-        let kind = IntentKind::LeaveGroup { context_id: leave };
+        let kind = IntentKind::Contact {
+            participant_id: ramflux_desktop_core::ParticipantId::new("principal-ana"),
+            action: ramflux_desktop_core::ContactAction::Block,
+        };
         root.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
     });
-    assert!(strip_open(cx, &shell), "leaving the group asks for a confirmation");
+    assert!(strip_open(cx, &shell), "blocking a contact asks for a confirmation");
     // The daemon reports the first account locked: its session closes and
     // the window moves to the other account, which is in the same group.
     state.lock().expect("state").accounts = Some(two_accounts(false));
@@ -116,8 +118,8 @@ fn a_pending_confirmation_is_declined_when_the_daemon_moves_to_another_account(
     });
     advance(cx, 500);
     assert!(
-        !fake.seen().iter().any(|sent| sent.method == methods::GROUP_LEAVE),
-        "no account left the group"
+        !fake.seen().iter().any(|sent| sent.method == methods::CONTACT_BLOCK),
+        "no account blocked the contact"
     );
     fake.shutdown();
 }
@@ -186,9 +188,17 @@ fn the_way_out_of_a_session_that_never_loads_declines_the_confirmation(cx: &mut 
     if cx.update(|cx| store.read(cx).active_account().cloned()) != Some(main.clone()) {
         cx.update(|cx| store.update(cx, |s, cx| s.set_active_account(&main, cx)));
     }
-    wait(cx, "the session never loads", |cx| {
-        cx.update(|cx| shell.read(cx).entry().read(cx).session_failed(cx))
-    });
+    // The entry page bounds the wait on the test clock (five seconds). Cross
+    // the bound in one step: stepping it 50 ms at a time lets the real-time
+    // timeouts of the SDK's own held reads (an unreadable app lock closes the
+    // account on the lock page, a daemon status answer marks the session
+    // connected) fire first on a slow runner, and the page then leaves the
+    // loading state for good.
+    advance(cx, 6_000);
+    assert!(
+        cx.update(|cx| shell.read(cx).entry().read(cx).session_failed(cx)),
+        "the bound passed with the session still empty"
+    );
     wait(cx, "the way to the other account", |cx| exists(cx, handle, "entry-session-accounts"));
     // A confirmation raised on the first account's session.
     let uninstall = IntentKind::AgentRuntime {

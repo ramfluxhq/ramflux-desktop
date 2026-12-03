@@ -55,13 +55,13 @@ unicode-general-category = "1"
 unicode-width = "0.2"
 zeroize = "1.8"
 # The product SDK (local-bus client, request types), pinned by full commit.
-ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "761017e7ed7e8f4eb6a54cf30cf1bd73e6885436" }
-ramflux-protocol = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "761017e7ed7e8f4eb6a54cf30cf1bd73e6885436" }
-ramflux-crypto = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "761017e7ed7e8f4eb6a54cf30cf1bd73e6885436" }
+ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }
+ramflux-protocol = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }
+ramflux-crypto = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }
 # PRX agent names derived from anchors (the same rev as the product SDK).
-ramflux-prx-client = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "761017e7ed7e8f4eb6a54cf30cf1bd73e6885436" }
+ramflux-prx-client = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }
 # The standalone card runtime: only the test-build card gallery (feature `card-gallery`).
-ramflux-card = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "761017e7ed7e8f4eb6a54cf30cf1bd73e6885436" }
+ramflux-card = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }
 # Only on the SDK bridge thread; never in GPUI tasks or core.
 tokio = { version = "1.42", default-features = false, features = ["rt", "net", "sync", "time", "macros", "io-util"] }
 ramflux-desktop-core = { path = "crates/ramflux-desktop-core" }
@@ -71,3 +71,8 @@ ramflux-desktop-sdk = { path = "crates/ramflux-desktop-sdk" }
 ramflux-desktop-test = { path = "crates/ramflux-desktop-test" }
 # Without its default `demo` feature: the app crate decides (feature `demo`).
 ramflux-desktop-ui = { path = "crates/ramflux-desktop-ui", default-features = false }
+
+# Vendored WebRTC crates carried as workspace members in the pinned core repo.
+[patch.crates-io]
+rtc-rtp = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }
+rtc-media = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "bd16a383d76330455151b15062796e9039d300e7" }

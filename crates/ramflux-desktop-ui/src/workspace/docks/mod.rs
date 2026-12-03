@@ -12,7 +12,6 @@
 //!
 //! - [`objects`]: transfers in a table, with their actions.
 //! - [`contacts`]: contacts, request and safety state, verification.
-//! - [`members`]: members and roles of the current group, governance.
 //! - [`approvals`]: pending grants, grants, standing approvals, audit.
 //! - [`profile`]: the open conversation's peer, with the evidence as
 //!   "Technical details".
@@ -22,7 +21,6 @@ pub mod approvals;
 pub mod contacts;
 pub mod evidence;
 pub mod layout;
-pub mod members;
 pub mod objects;
 pub mod prefs;
 pub mod profile;
@@ -49,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::{
     CloseDock, DOCK_CONTEXT, ToggleApprovalsDock, ToggleContactsDock, ToggleEvidenceDock,
-    ToggleMembersDock, ToggleObjectsDock,
+    ToggleObjectsDock,
 };
 use crate::i18n::tr;
 
@@ -60,8 +58,6 @@ pub enum DockTool {
     Objects,
     /// Contacts.
     Contacts,
-    /// Members of the current context.
-    Members,
     /// Approvals and grants.
     Approvals,
     /// Security and audit evidence.
@@ -70,8 +66,7 @@ pub enum DockTool {
 
 impl DockTool {
     /// Every tool in rail order.
-    pub const ALL: [Self; 5] =
-        [Self::Objects, Self::Contacts, Self::Members, Self::Approvals, Self::Evidence];
+    pub const ALL: [Self; 4] = [Self::Objects, Self::Contacts, Self::Approvals, Self::Evidence];
 
     /// The tools the conversation header offers for `context`, in rail
     /// order: Files; Profile in a direct conversation; Members in a group;
@@ -91,13 +86,11 @@ impl DockTool {
                 .any(|grant| store.grant_presenters(&grant.id).any(|m| m.context_id == context.id))
             || store.agent_approvals().iter().any(|a| a.conversation_id == context.id.as_str());
         let direct = context.kind == ContextKind::Direct;
-        let group = context.kind == ContextKind::Group;
         Self::ALL
             .into_iter()
             .filter(|tool| match tool {
                 Self::Objects => true,
                 Self::Contacts => direct,
-                Self::Members => group,
                 Self::Approvals => approvals,
                 Self::Evidence => false,
             })
@@ -109,7 +102,6 @@ impl DockTool {
         match self {
             Self::Objects => "objects",
             Self::Contacts => "contacts",
-            Self::Members => "members",
             Self::Approvals => "approvals",
             Self::Evidence => "evidence",
         }
@@ -120,7 +112,6 @@ impl DockTool {
         match self {
             Self::Objects => "ObjectsPanel",
             Self::Contacts => "ContactsPanel",
-            Self::Members => "MembersPanel",
             Self::Approvals => "ApprovalsPanel",
             Self::Evidence => "EvidencePanel",
         }
@@ -136,7 +127,6 @@ impl DockTool {
         tr(match self {
             Self::Objects => "dock.title.objects",
             Self::Contacts => "dock.title.contacts",
-            Self::Members => "dock.title.members",
             Self::Approvals => "dock.title.approvals",
             Self::Evidence => "dock.title.evidence",
         })
@@ -147,7 +137,6 @@ impl DockTool {
         match self {
             Self::Objects => Box::new(ToggleObjectsDock),
             Self::Contacts => Box::new(ToggleContactsDock),
-            Self::Members => Box::new(ToggleMembersDock),
             Self::Approvals => Box::new(ToggleApprovalsDock),
             Self::Evidence => Box::new(ToggleEvidenceDock),
         }
@@ -156,11 +145,10 @@ impl DockTool {
     /// Rail icon.
     pub fn icon(self) -> gpui_kit::assets::IconName {
         use gpui_kit::assets::IconName as Catalog;
-        // Design H01–H05: folder, user, users, circle-check, scroll-text.
+        // Design H01–H05: folder, user, circle-check, scroll-text.
         match self {
             Self::Objects => Catalog::Folder,
             Self::Contacts => Catalog::User,
-            Self::Members => Catalog::Users,
             Self::Approvals => Catalog::CircleCheck,
             Self::Evidence => Catalog::ScrollText,
         }

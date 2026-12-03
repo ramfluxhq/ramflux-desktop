@@ -7,24 +7,10 @@
 mod common;
 
 use common::*;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{MouseButton, TestAppContext};
+use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
 use ramflux_desktop_core::{ContextId, GrantId, GrantState, MomentId, methods};
 use ramflux_desktop_ui::workspace::DockTool;
-
-/// Clicks the menu item labeled `label` (popup menus are labeled rows).
-fn click_label(
-    cx: &mut TestAppContext,
-    handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
-    label: &str,
-) {
-    let label = label.to_owned();
-    in_window(cx, handle, move |window, cx| {
-        let at = window.find_by_label(&label).bounds().center();
-        gpui_kit::test::TestEventExt::pointer_down(window, at, MouseButton::Left, cx);
-        gpui_kit::test::TestEventExt::pointer_up(window, at, MouseButton::Left, cx);
-    });
-}
 
 #[gpui_kit::test]
 fn objects_dock_lists_transfers_and_pulls(cx: &mut TestAppContext) {
@@ -53,51 +39,6 @@ fn contacts_dock_answers_requests(cx: &mut TestAppContext) {
         window.within("contacts-request-m-noor").click("accept", cx)
     });
     assert_eq!(last_body(cx, &shell, methods::CONTACT_ACCEPT)["moment_id"], "m-noor");
-}
-
-#[gpui_kit::test]
-fn members_dock_kicks_through_the_confirm_strip(cx: &mut TestAppContext) {
-    let (handle, shell) = open(cx, "s05_group_governance");
-    advance(cx, 500);
-    click(cx, handle, "rail-members");
-    assert!(exists(cx, handle, "dock-content-members"));
-
-    in_window(cx, handle, |window, cx| window.within("member-add-p-mira").click("add", cx));
-    let body = last_body(cx, &shell, methods::GROUP_ADD_MEMBER);
-    assert_eq!(body["participant_id"], "p-mira", "adding a contact is low risk: no confirmation");
-    advance(cx, 1_200);
-
-    in_window(cx, handle, |window, cx| window.within("member-p-tomas").click("member-actions", cx));
-    click_label(cx, handle, &ramflux_desktop_ui::i18n::tr("dock.members.kick"));
-    assert!(strip_open(cx, &shell), "kicking needs the confirmation");
-    assert!(!effects(cx, &shell).contains(&methods::GROUP_KICK.to_owned()));
-    tap_confirm(cx, handle);
-    let body = last_body(cx, &shell, methods::GROUP_KICK);
-    assert_eq!(body["participant_id"], "p-tomas");
-    assert_eq!(body["context_id"], "c-garden");
-    assert_eq!(body["confirmed_by"]["gesture"], "Tap");
-    advance(cx, 300);
-    let members = with_store(cx, &shell, |s| {
-        s.context(&ContextId::new("c-garden")).map(|c| c.participants.len())
-    });
-    assert_eq!(members, Some(3));
-    assert!(
-        exists_in(cx, handle, "moment-m-removed", "governance-record"),
-        "the governance moment"
-    );
-
-    let store = store_handle(cx, &shell);
-    let path = cx.update(|cx| {
-        store.read(cx).inspector().root_intents().find_map(|entry| match entry {
-            ramflux_desktop_ui::app::InspectorEntry::UiEvent {
-                path,
-                kind: "GovernanceRequested",
-                ..
-            } => Some(path.clone()),
-            _ => None,
-        })
-    });
-    assert_eq!(path.as_deref(), Some("Workspace > Context(c-garden) > Panel(dock.members)"));
 }
 
 #[gpui_kit::test]

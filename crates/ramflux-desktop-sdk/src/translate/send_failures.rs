@@ -81,9 +81,12 @@ impl Translator {
         {
             return key::OTHER_ACCOUNT_LOCKED.to_owned();
         }
+        // A refusal names its `reason_code`; a plain SDK error of the job
+        // requests (core's `restore_setup_required`) carries only its `code`.
         if crate::capabilities::BACKUP_METHODS.contains(&method)
-            && let BusError::Daemon { reason_code: Some(reason), .. } = error
-            && let Some(message) = super::backup::refusal_message(reason)
+            && let BusError::Daemon { code, reason_code, .. } = error
+            && let Some(message) =
+                super::backup::refusal_message(reason_code.as_deref().unwrap_or(code))
         {
             return message;
         }
@@ -169,7 +172,8 @@ mod tests {
             cause: None,
             code_attempts: None,
         };
-        let sync = |reason| translator.failure_message(methods::GROUP_KICK, &held(reason));
+        let sync =
+            |reason| translator.failure_message(methods::MLS_GROUP_MEMBER_BAN, &held(reason));
         assert_eq!(sync(Some("head_check_pending")), key::GROUP_SYNC_PENDING);
         assert_eq!(sync(Some("head_or_removal_floor_mismatch")), key::GROUP_HANDOVER_STALE);
         assert_eq!(sync(Some("directory_unavailable")), key::GROUP_NOT_READY);
@@ -179,7 +183,7 @@ mod tests {
         assert!(!held(None).is_retryable() && !held(None).is_connection_lost());
         let group = BusError::daemon("GroupStateCapacity", "RemovalFences");
         assert_eq!(
-            translator.failure_message(methods::GROUP_ADD_MEMBER, &group),
+            translator.failure_message(methods::MLS_GROUP_MEMBER_REMOVE, &group),
             key::GROUP_STATE_CAPACITY
         );
     }

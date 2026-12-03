@@ -17,6 +17,9 @@ use crate::bus::BusRequest;
 /// Rows asked for per page (the daemon's maximum).
 pub const PAGE_LIMIT: u32 = 100;
 
+/// Rows asked for per `group.history` page (the daemon rejects above 200).
+pub const GROUP_PAGE_LIMIT: u32 = 100;
+
 /// A paged list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Paged {
@@ -104,8 +107,11 @@ pub enum Fetch {
     /// and recent). Its answer also tells whether the daemon has the full
     /// backup API.
     BackupJobs,
-    /// `group.invitations.list`: groups waiting for this account's answer.
-    GroupInvitations,
+    /// `group.history` of one MLS group (its newest page): the context of
+    /// a group is named by its group id.
+    GroupHistory(ContextId),
+    /// `group.history` of the page older than log position `before`.
+    GroupHistoryBefore(ContextId, u64),
     /// `username.status`: this account's username, or why the directory
     /// cannot be used.
     /// A claim's own operation id asks for that operation's state; `None`
@@ -183,9 +189,18 @@ impl Fetch {
                 BusRequest::new(account, "contact", "contact.requests.list", empty)
             }
             Self::BackupJobs => BusRequest::new(account, "account", "account.backup.jobs", empty),
-            Self::GroupInvitations => {
-                BusRequest::new(account, "group", "group.invitations.list", empty)
-            }
+            Self::GroupHistory(group) => BusRequest::new(
+                account,
+                "group",
+                "group.history",
+                json!({ "group_id": group, "limit": GROUP_PAGE_LIMIT }),
+            ),
+            Self::GroupHistoryBefore(group, before) => BusRequest::new(
+                account,
+                "group",
+                "group.history",
+                json!({ "group_id": group, "before_log_seq": before, "limit": GROUP_PAGE_LIMIT }),
+            ),
             Self::AgentList => BusRequest::new(
                 account,
                 "agent",
@@ -310,7 +325,6 @@ impl Fetch {
             Self::StandingApprovals,
             Self::McpTools,
             Self::first(Paged::McpServers),
-            Self::GroupInvitations,
             Self::UsernameStatus(None),
         ]
     }

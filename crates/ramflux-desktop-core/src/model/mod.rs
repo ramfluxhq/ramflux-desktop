@@ -95,9 +95,9 @@ pub use contact_request::{
     ContactRequest, RequestAnswer, RequestDirection, RequestFloors, RequestPolicy, RequestState,
 };
 pub use conversation::{
-    ContactCard, ContactLink, Context, ContextKind, ContextPreview, Disappearing, GroupInvitation,
-    KindClaim, NameWarnings, Participant, ParticipantKind, PeerKind, Role, RootSource,
-    UsernameClaim, UsernameLookup, UsernameStatus,
+    ContactCard, ContactLink, Context, ContextKind, ContextPreview, Disappearing, KindClaim,
+    NameWarnings, Participant, ParticipantKind, PeerKind, Role, RootSource, UsernameClaim,
+    UsernameLookup, UsernameStatus,
 };
 pub use grant::{AuditEntry, Grant, GrantFailure, GrantState, Risk, StandingApproval};
 pub use identity::{
@@ -112,11 +112,11 @@ pub use message_v1::{
 };
 pub use moment::{
     AgentSurfacePayload, CallPayload, ConflictPayload, ConflictResolution, ConflictSide,
-    ContactRequestPayload, FallbackPayload, GovernanceAction, GovernancePayload,
-    GroupRenamePayload, HandoffPayload, IdentityChangeKind, IdentityChangePayload,
-    InterventionPayload, Lifecycle, MessagePayload, Moment, MomentKind, NameChangePayload,
-    ObjectTransferPayload, PrivacyRevealPayload, Receipt, RevealRecord, SecurityNoticePayload,
-    SystemLevel, SystemPayload, TaskEventKind, TaskEventPayload, TaskProgressPayload,
+    ContactRequestPayload, FallbackPayload, HandoffPayload, IdentityChangeKind,
+    IdentityChangePayload, InterventionPayload, Lifecycle, MessagePayload, Moment, MomentKind,
+    NameChangePayload, ObjectTransferPayload, PrivacyRevealPayload, Receipt, RevealRecord,
+    SecurityNoticePayload, SystemLevel, SystemPayload, TaskEventKind, TaskEventPayload,
+    TaskProgressPayload, history_erase,
 };
 pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
 pub use order::OrderKey;

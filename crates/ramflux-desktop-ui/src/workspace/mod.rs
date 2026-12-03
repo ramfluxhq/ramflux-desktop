@@ -24,7 +24,6 @@ pub mod identity_change;
 pub mod mls_group;
 mod navigation;
 pub mod new_conversation;
-pub mod new_group;
 pub mod sections;
 mod status_strip;
 
@@ -62,19 +61,14 @@ pub use docks::prefs::{DockPrefs, LAYOUT_SCHEMA, PrefsStore};
 pub use docks::{DockRail, DockTool, DockToolEvent, DockToolPanel};
 pub use navigation::{WorkspaceRoute, rail_item};
 pub use new_conversation::{NewConversation, NewConversationEvent};
-pub use new_group::{NewGroup, NewGroupEvent};
 pub use status_strip::StatusStrip;
 
 use sections::contact_profile::{ContactProfile, ContactProfileEvent};
-use sections::{
-    ContactsDirectory, ContactsDirectoryEvent, GroupDirectory, GroupDirectoryEvent, StrangersArea,
-    StrangersEvent,
-};
+use sections::{ContactsDirectory, ContactsDirectoryEvent, StrangersArea, StrangersEvent};
 
 use docks::approvals::ApprovalsDock;
 use docks::contacts::{ContactsDock, ContactsDockEvent};
 use docks::evidence::EvidenceDock;
-use docks::members::{MembersDock, MembersDockEvent};
 use docks::objects::ObjectsDock;
 use docks::profile::ProfileDock;
 
@@ -176,19 +170,16 @@ pub struct Workspace {
     conversation: Entity<Conversation>,
     composer: Entity<Composer>,
     new_conversation: Entity<NewConversation>,
-    new_group: Entity<NewGroup>,
     identity_sheet: Entity<identity_change::IdentitySheet>,
     mls: MlsViews,
     dock_area: Entity<DockArea>,
     tools: Vec<ToolSlot>,
     objects: Entity<ObjectsDock>,
     contacts: Entity<ContactsDock>,
-    members: Entity<MembersDock>,
     evidence: Entity<EvidenceDock>,
     profile: Entity<ProfileDock>,
     call_bar: Entity<CallBar>,
     incoming_call: Entity<IncomingCall>,
-    groups: Entity<GroupDirectory>,
     contact_directory: Entity<ContactsDirectory>,
     contact_profile: Entity<ContactProfile>,
     strangers: Entity<StrangersArea>,
@@ -227,7 +218,6 @@ impl Workspace {
         let sink = IntentRoot::sink(&root);
         let composer = cx.new(|cx| Composer::new(store.clone(), window, cx));
         let new_conversation = cx.new(|cx| NewConversation::new(store.clone(), cx));
-        let new_group = cx.new(|cx| NewGroup::new(store.clone(), window, cx));
         let identity_sheet = cx
             .new(|cx| identity_change::IdentitySheet::new(store.clone(), sink.clone(), window, cx));
         let mls = MlsViews {
@@ -284,14 +274,12 @@ impl Workspace {
         let contacts = cx.new(|cx| {
             ContactsDock::new(store.clone(), dock_sink(&sink, DockTool::Contacts), window, cx)
         });
-        let members = cx.new(|cx| MembersDock::new(store.clone(), sink.clone(), cx));
         let approvals = cx.new(|cx| ApprovalsDock::new(store.clone(), sink.clone(), cx));
         let evidence = cx.new(|cx| EvidenceDock::new(store.clone(), cx));
         let profile =
             cx.new(|cx| ProfileDock::new(store.clone(), contacts.clone(), evidence.clone(), cx));
         let call_bar = cx.new(|cx| CallBar::new(store.clone(), sink.clone(), window, cx));
         let incoming_call = cx.new(|cx| IncomingCall::new(store.clone(), sink.clone(), cx));
-        let groups = cx.new(|cx| GroupDirectory::new(store.clone(), window, cx));
         let contact_directory =
             cx.new(|cx| ContactsDirectory::new(store.clone(), sink.clone(), window, cx));
         let contact_profile = cx.new(|cx| ContactProfile::new(store.clone(), sink.clone(), cx));
@@ -300,10 +288,9 @@ impl Workspace {
             cx.new(|cx| sections::tasks::TasksArea::new(store.clone(), sink.clone(), window, cx));
         let agent_roster =
             cx.new(|cx| sections::agents::AgentRoster::new(store.clone(), window, cx));
-        let contents: [(DockTool, gpui_kit::AnyView); 5] = [
+        let contents: [(DockTool, gpui_kit::AnyView); 4] = [
             (DockTool::Objects, objects.clone().into()),
             (DockTool::Contacts, profile.clone().into()),
-            (DockTool::Members, members.clone().into()),
             (DockTool::Approvals, approvals.into()),
             (DockTool::Evidence, evidence.clone().into()),
         ];
@@ -410,19 +397,6 @@ impl Workspace {
                     ContextStackEvent::Strangers => {
                         this.navigate(WorkspaceRoute::Strangers, window, cx)
                     }
-                }
-            }),
-            cx.subscribe_in(&members, window, |this, _, event: &MembersDockEvent, window, cx| {
-                let MembersDockEvent::RenameRequested(id) = event;
-                if this.current.as_ref() != Some(id) {
-                    this.select_context(Some(id.clone()), window, cx);
-                }
-                this.conversation.update(cx, |field, cx| field.start_rename(window, cx));
-            }),
-            cx.subscribe_in(&groups, window, |this, _, event: &GroupDirectoryEvent, window, cx| {
-                match event {
-                    GroupDirectoryEvent::Selected(id) => this.show_group(id.clone(), window, cx),
-                    GroupDirectoryEvent::Create => this.open_new_group(window, cx),
                 }
             }),
             cx.subscribe_in(
@@ -589,15 +563,6 @@ impl Workspace {
             cx.observe(&new_conversation, |this, _, cx| this.sync_composer(cx)),
             // The sheet opens and closes by itself: the workspace draws it.
             cx.observe(&identity_sheet, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&new_group, window, |this, _, event: &NewGroupEvent, window, cx| {
-                match event {
-                    NewGroupEvent::Created(id) => {
-                        this.select_context(Some(id.clone()), window, cx);
-                        this.composer.update(cx, |composer, cx| composer.focus(window, cx));
-                    }
-                    NewGroupEvent::Cancelled => this.ensure_current(window, cx),
-                }
-            }),
             cx.subscribe_in(
                 &root,
                 window,
@@ -661,19 +626,16 @@ impl Workspace {
             conversation,
             composer,
             new_conversation,
-            new_group,
             identity_sheet,
             mls,
             dock_area,
             tools,
             objects,
             contacts,
-            members,
             evidence,
             profile,
             call_bar,
             incoming_call,
-            groups,
             contact_directory,
             contact_profile,
             strangers,
@@ -729,11 +691,6 @@ impl Workspace {
         &self.new_conversation
     }
 
-    /// The group directory (groups route list pane).
-    pub fn group_directory(&self) -> &Entity<GroupDirectory> {
-        &self.groups
-    }
-
     /// The contact directory (contacts route list pane).
     pub fn contact_directory(&self) -> &Entity<ContactsDirectory> {
         &self.contact_directory
@@ -768,17 +725,6 @@ impl Workspace {
     /// The identity change sheet.
     pub fn identity_sheet(&self) -> &Entity<identity_change::IdentitySheet> {
         &self.identity_sheet
-    }
-
-    /// The new-group form.
-    pub fn new_group(&self) -> &Entity<NewGroup> {
-        &self.new_group
-    }
-
-    /// Whether the Groups route shows the MLS groups: while the app runs on
-    /// the mock source only. // W: remove the old directory and this switch.
-    pub fn shows_mls_groups(&self, cx: &App) -> bool {
-        !self.store.read(cx).is_live()
     }
 
     /// The MLS groups list.
@@ -1021,12 +967,11 @@ impl Workspace {
         }
     }
 
-    /// Opens the new-group dialog over the shown screen and focuses its
-    /// name.
+    /// Opens the MLS new-group dialog over the shown screen.
     pub fn open_new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_conversation.update(cx, NewConversation::close);
-        let sink = IntentRoot::sink(&self.root);
-        self.new_group.update(cx, |form, cx| form.open(&sink, window, cx));
+        self.mls.create.update(cx, |dialog, cx| dialog.open(window, cx));
+        self.mls.raise(MlsLayer::Create);
         cx.notify();
     }
 
@@ -1070,7 +1015,6 @@ impl Workspace {
         });
         self.sync_composer(cx);
         self.stack.update(cx, |stack, cx| stack.set_current(None, cx));
-        self.members.update(cx, |dock, cx| dock.set_context(None, cx));
         self.evidence.update(cx, |dock, cx| dock.set_context(None, cx));
         self.profile.update(cx, |dock, cx| dock.set_context(None, cx));
         if let Some(open) = self.open_tool
@@ -1130,7 +1074,6 @@ impl Workspace {
         let switching = changed && self.current.is_some();
         self.current = id.clone();
         self.new_conversation.update(cx, NewConversation::close);
-        self.new_group.update(cx, NewGroup::close);
         self.conversation.update(cx, |field, cx| field.set_draft(None, cx));
         let sink =
             id.as_ref().map(|id| IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone())));
@@ -1147,7 +1090,6 @@ impl Workspace {
         self.sync_composer(cx);
         self.composer.update(cx, |composer, cx| composer.set_sink(id.clone(), sink, window, cx));
         self.stack.update(cx, |stack, cx| stack.set_current(id.clone(), cx));
-        self.members.update(cx, |dock, cx| dock.set_context(id.clone(), cx));
         self.evidence.update(cx, |dock, cx| dock.set_context(id.clone(), cx));
         self.profile.update(cx, |dock, cx| dock.set_context(id, cx));
         if switching
@@ -1201,12 +1143,9 @@ impl Workspace {
             };
             let gate_reason = schema_gate::active(self.store.read(cx))
                 .and_then(|(_, gate)| schema_gate::composer_reason(gate));
-            let creating = self.current.as_ref().is_some_and(|id| store.is_creating(id));
             composer::Unavailable {
                 message: gate_reason.or_else(|| {
-                    if creating {
-                        Some(crate::i18n::tr("group.creating.composer"))
-                    } else if draft.is_open() {
+                    if draft.is_open() {
                         draft.blocked(store)
                     } else {
                         in_context(methods::SEND_MESSAGE)
@@ -1223,7 +1162,7 @@ impl Workspace {
     /// Keeps the current context valid: when it disappears (or none is
     /// chosen yet) the first stacked context, else the first context, is shown.
     fn ensure_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_conversation.read(cx).is_open() || self.new_group.read(cx).is_open() {
+        if self.new_conversation.read(cx).is_open() {
             return;
         }
         let store = self.store.read(cx).store();
@@ -1490,7 +1429,6 @@ impl Render for Workspace {
         });
         let list_pane = self.section_list(cx);
         let rail = self.navigation_rail(cx);
-        let new_group = self.new_group.read(cx).is_open().then(|| self.new_group.clone());
         let contacts_dialog = self.contacts.update(cx, |dock, cx| dock.dialog(cx));
         let identity_dialog = identity_change::element(&self.identity_sheet);
         let task_dialog = self.tasks_area.update(cx, |area, cx| area.dialog(cx));
@@ -1572,7 +1510,6 @@ impl Render for Workspace {
                 )
             })
             // Modal dialogs cover the whole workspace.
-            .children(new_group)
             .children(contacts_dialog)
             .children(task_dialog)
             .child(identity_dialog)

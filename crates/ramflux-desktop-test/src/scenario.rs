@@ -15,12 +15,11 @@ pub const DEFAULT_EPOCH: Timestamp = Timestamp(1_790_812_800_000);
 
 /// Names of the bundled scenarios, in order. Companion fixtures (background
 /// accounts of a multi-account scenario) are not listed.
-pub const SCENARIO_NAMES: [&str; 12] = [
+pub const SCENARIO_NAMES: [&str; 11] = [
     "s01_first_launch",
     "s02_daily",
     "s03_intervention",
     "s04_safety",
-    "s05_group_governance",
     "s06_in_progress",
     "s07_conflict_privacy_handoff",
     "s08_failures",

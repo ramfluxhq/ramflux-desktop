@@ -17,9 +17,7 @@ pub mod call;
 pub mod card;
 mod conflict;
 mod contact;
-mod governance;
 pub mod grant_failure;
-mod group_rename;
 mod handoff;
 mod identity;
 mod intervention;
@@ -110,6 +108,12 @@ pub struct RowRefs {
     /// A download may be paused (the local service has the download form of
     /// the pause).
     pub download_pause: bool,
+    /// Replying to this message is gated by the backend for its conversation kind.
+    pub reply_gated: bool,
+    /// Editing this message is gated by the backend for its conversation kind.
+    pub edit_gated: bool,
+    /// Deleting this message is gated by the backend for its conversation kind.
+    pub delete_gated: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -268,6 +272,19 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             refs.download_pause = store
                 .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
                 .is_none();
+            let gated = |method: &str| {
+                store.unsupported_reason(method).is_some()
+                    || store.context(&moment.context_id).is_some_and(|c| {
+                        store
+                            .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                                method, c.kind,
+                            ))
+                            .is_some()
+                    })
+            };
+            refs.reply_gated = gated(ramflux_desktop_core::methods::MESSAGE_REPLY);
+            refs.edit_gated = gated(ramflux_desktop_core::methods::MESSAGE_EDIT);
+            refs.delete_gated = gated(ramflux_desktop_core::methods::MESSAGE_DELETE);
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
             }
@@ -357,10 +374,9 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             vec![&moment.origin]
         }
         MomentKind::NameChange(p) => vec![&p.participant_id],
-        MomentKind::GroupRename(_) | MomentKind::MlsService(_) => Vec::new(),
+        MomentKind::MlsService(_) => Vec::new(),
         MomentKind::IdentityChange(p) => vec![&p.participant_id],
         MomentKind::SecurityNotice(_) => Vec::new(),
-        MomentKind::Governance(p) => vec![&p.target],
         MomentKind::ContactRequest(p) => vec![&p.from],
         MomentKind::Handoff(p) => p.to_device.iter().chain([&p.from_device]).collect(),
         MomentKind::PrivacyReveal(p) => p.revealed.iter().map(|r| &r.by).collect(),
@@ -471,7 +487,6 @@ impl RenderOnce for MomentView {
             }
             MomentKind::IdentityChange(p) => identity::render(p, &row.refs, cx).into_any_element(),
             MomentKind::SecurityNotice(p) => identity::notice(p, cx).into_any_element(),
-            MomentKind::Governance(p) => governance::render(p, &row, cx).into_any_element(),
             MomentKind::ContactRequest(p) => {
                 contact::render(p, &row.refs, lifecycle, &sink, cx).into_any_element()
             }
@@ -487,12 +502,11 @@ impl RenderOnce for MomentView {
             MomentKind::Handoff(p) => {
                 handoff::render(p, &row.refs, lifecycle, &sink, cx).into_any_element()
             }
-            MomentKind::System(p) => notice::system(p, cx).into_any_element(),
+            MomentKind::System(p) => notice::system(p, &sink, cx).into_any_element(),
             MomentKind::Fallback(p) => notice::fallback(p, cx).into_any_element(),
             MomentKind::TaskEvent(p) => task_event::render(p, &row, cx).into_any_element(),
             MomentKind::Call(_) => call::render(&row.refs, &sink, cx).into_any_element(),
             MomentKind::NameChange(p) => name_change::render(p, &row, cx).into_any_element(),
-            MomentKind::GroupRename(p) => group_rename::render(p, &row, cx).into_any_element(),
             MomentKind::MlsService(line) => {
                 mls_group::render(line, &moment.context_id, &sink, cx).into_any_element()
             }
@@ -602,34 +616,20 @@ fn body_direction(row: &MomentRow) -> ramflux_desktop_navigation::direction::Lay
 }
 
 fn is_compact(kind: &MomentKind) -> bool {
-    match kind {
+    matches!(
+        kind,
         MomentKind::TaskEvent(_)
-        | MomentKind::NameChange(_)
-        | MomentKind::GroupRename(_)
-        | MomentKind::MlsService(_)
-        | MomentKind::IdentityChange(_)
-        | MomentKind::SecurityNotice(_) => true,
-        MomentKind::Governance(p) => p.unattributed,
-        _ => false,
-    }
+            | MomentKind::NameChange(_)
+            | MomentKind::MlsService(_)
+            | MomentKind::IdentityChange(_)
+            | MomentKind::SecurityNotice(_)
+    )
 }
 
 /// What assistive technology announces for a row: its kind, author, time
-/// and lifecycle state. A row that shows no
-/// author (a membership record from a signed group state) is announced
-/// without one: the account it is filed under did not make the change.
+/// and lifecycle state.
 pub fn accessible_label(row: &MomentRow) -> SharedString {
     let moment = &row.moment;
-    if matches!(&moment.kind, MomentKind::Governance(p) if p.unattributed) {
-        return i18n::tr_args(
-            "moment.a11y.row_unattributed",
-            &[
-                ("kind", &i18n::moment_kind(&moment.kind)),
-                ("time", &i18n::time_of_day(moment.at)),
-                ("state", &state_label(row).0),
-            ],
-        );
-    }
     let base = i18n::tr_args(
         "moment.a11y.row",
         &[

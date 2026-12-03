@@ -11,7 +11,6 @@
 //! form values to surface actions before they bubble on (rule B3).
 
 mod header;
-mod rename;
 mod rows;
 mod selection;
 mod view_state;
@@ -20,7 +19,6 @@ use ramflux_desktop_navigation::scale::{space, text_secondary};
 use std::rc::Rc;
 
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
@@ -55,8 +53,6 @@ pub struct Conversation {
     highlighted: Option<MomentId>,
     composer: Entity<Composer>,
     draft: Option<Entity<NewConversation>>,
-    rename: Option<rename::Rename>,
-    rename_subscription: Option<Subscription>,
     focus_handle: FocusHandle,
     highlight_focus: FocusHandle,
     /// The dock tool open beside the conversation, if any.
@@ -150,7 +146,6 @@ impl Conversation {
         let subscriptions = vec![
             cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
                 let StoreEvent::Changed(changes) = event else { return };
-                this.follow_rename(cx);
                 let Some(context_id) = this.context_id.clone() else {
                     // The placeholder tells loading from no conversations.
                     if changes.touches_listings() {
@@ -181,8 +176,6 @@ impl Conversation {
             highlighted: None,
             composer,
             draft: None,
-            rename: None,
-            rename_subscription: None,
             focus_handle: cx.focus_handle(),
             highlight_focus: cx.focus_handle().tab_stop(true),
             open_tool: None,
@@ -197,64 +190,6 @@ impl Conversation {
             self.draft = draft;
             cx.notify();
         }
-    }
-
-    /// Opens the inline rename of the shown group conversation.
-    pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(context) = self.context_id.clone() else { return };
-        let title = self.store.read(cx).store().context(&context).map(|c| c.title.clone());
-        let input =
-            cx.new(|cx| InputState::new(window, cx).default_value(title.unwrap_or_default()));
-        input.update(cx, |input, cx| input.focus(window, cx));
-        self.rename_subscription =
-            Some(cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.save_rename(window, cx),
-                InputEvent::Change => {
-                    if let Some(rename) = &mut this.rename
-                        && matches!(rename.phase, rename::Phase::Failed(_))
-                    {
-                        rename.phase = rename::Phase::Editing;
-                        cx.notify();
-                    }
-                }
-                _ => {}
-            }));
-        self.rename = Some(rename::Rename { context, input, phase: rename::Phase::Editing });
-        cx.notify();
-    }
-
-    /// Submits the inline rename.
-    pub fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rename) = &mut self.rename else { return };
-        let title = rename.take(self.store.read(cx).store(), cx);
-        let sink = self.root_sink.scoped(Scope::Context(rename.context.clone()));
-        if let Some(title) = title {
-            sink.emit(UiEventKind::RenameRequested { title }, window, cx);
-        }
-        self.follow_rename(cx);
-        cx.notify();
-    }
-
-    /// Closes the inline rename without renaming.
-    pub fn cancel_rename(&mut self, cx: &mut Context<Self>) {
-        if self.rename.take().is_some() {
-            self.rename_subscription = None;
-            cx.notify();
-        }
-    }
-
-    /// Whether a rename is open, for tests.
-    pub fn is_renaming(&self) -> bool {
-        self.rename.is_some()
-    }
-
-    fn follow_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(rename) = &mut self.rename else { return };
-        if rename.follow(self.store.read(cx).store()) {
-            self.rename = None;
-            self.rename_subscription = None;
-        }
-        cx.notify();
     }
 
     /// The shown context.
@@ -442,8 +377,6 @@ impl Conversation {
             return;
         }
         self.context_id = context_id;
-        self.rename = None;
-        self.rename_subscription = None;
         self.view = ViewState::default();
         self.highlighted = None;
         self.seek = None;
@@ -692,6 +625,22 @@ impl Conversation {
                         if Some(&moment.context_id) != field.context_id.as_ref() {
                             return;
                         }
+                        let method = if edit {
+                            ramflux_desktop_core::methods::MESSAGE_EDIT
+                        } else {
+                            ramflux_desktop_core::methods::MESSAGE_REPLY
+                        };
+                        if store.unsupported_reason(method).is_some()
+                            || store.context(&moment.context_id).is_some_and(|c| {
+                                store
+                                    .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                                        method, c.kind,
+                                    ))
+                                    .is_some()
+                            })
+                        {
+                            return;
+                        }
                         let text = store.body(&moment_id).unwrap_or_default().to_owned();
                         let author: gpui_kit::SharedString = store
                             .participant(&moment.origin)
@@ -757,24 +706,6 @@ impl Render for Conversation {
         let context = self.context_id.as_ref().and_then(|id| store.context(id));
         let context_sink =
             self.context_id.clone().map(|id| self.root_sink.scoped(Scope::Context(id)));
-        let this = cx.weak_entity();
-        let renaming = header::Renaming {
-            field: self
-                .rename
-                .as_ref()
-                .filter(|r| Some(&r.context) == self.context_id.as_ref())
-                .map(|rename| {
-                    rename::render(
-                        rename,
-                        cx.listener(|this, _, window, cx| this.save_rename(window, cx)),
-                        cx.listener(|this, _, _, cx| this.cancel_rename(cx)),
-                        cx,
-                    )
-                }),
-            start: Rc::new(move |window, cx| {
-                this.update(cx, |field, cx| field.start_rename(window, cx)).ok();
-            }),
-        };
         let in_form = self.context_id.is_none() && self.draft.is_some();
         let open_tool = self.open_tool;
         // No conversation chosen: no header rail, no composer, only the
@@ -801,14 +732,9 @@ impl Render for Conversation {
             (Some(context), Some(sink)) => {
                 super::mls_group::chrome::header(store, context, sink, tools, cx)
             }
-            _ => header::render(
-                store,
-                context,
-                context_sink.clone(),
-                renaming,
-                header::Controls { tools },
-                cx,
-            ),
+            _ => {
+                header::render(store, context, context_sink.clone(), header::Controls { tools }, cx)
+            }
         };
         // A read-only MLS group has a banner and no composer (S13); an open
         // one has the strip of the members the next post mentions.

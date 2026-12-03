@@ -33,7 +33,10 @@ pub(crate) mod intent_map;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task,
+    Window, WindowVisibility,
+};
 
 use ramflux_desktop_core::{
     AccountId, AppLockPhase, ConfirmationIssuer, GrantState, Intent, IntentError, IntentKind,
@@ -49,10 +52,11 @@ use crate::confirm::{ConfirmEvent, ConfirmRequest, ConfirmStrip};
 
 pub use intent_map::{intent_for, step_block_id};
 
-/// How long the window must keep its focus state before the app lock is told.
+/// How long the window must keep its shown or hidden state before the app
+/// lock is told.
 const LIFECYCLE_SETTLE: Duration = Duration::from_millis(200);
 
-/// The longest a flurry of focus changes may delay the report.
+/// The longest a flurry of visibility changes may delay the report.
 const LIFECYCLE_SETTLE_CAP: Duration = Duration::from_secs(1);
 
 /// The start of the result of a submitted intent.
@@ -127,7 +131,7 @@ pub struct IntentRoot {
     /// Accounts covered since the window came back, whose report is not
     /// settled yet.
     covered: BTreeSet<AccountId>,
-    /// The wait that settles rapid focus changes into one report.
+    /// The wait that settles rapid visibility changes into one report.
     settle: Option<Task<()>>,
     /// When the first change of the flurry being settled happened.
     settle_since: Option<Instant>,
@@ -442,14 +446,10 @@ impl IntentRoot {
         )
     }
 
-    /// The window went to the background or came back to the front. Coming
-    /// back, the content of the accounts whose daemon was told it went away
-    /// is covered at once, until the daemon answers (the reply carries the
-    /// state). The report itself is sent once the window has settled for
-    /// [`LIFECYCLE_SETTLE`], so rapid focus changes send one report with
-    /// the final phase, and none when it is the phase the daemon already has.
-    /// A flurry of changes settles after [`LIFECYCLE_SETTLE_CAP`] at the
-    /// latest.
+    /// The window gained or lost the focus. Only the cards follow the focus
+    /// (they are suspended after a while away); the app lock does not: a
+    /// window that is still shown but not focused is in use, so a focus
+    /// change sends no lifecycle report (see [`Self::on_window_visibility`]).
     fn on_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Cards are suspended once the window has been away for a while, and
         // resumed when it is back (the runtime frees its VMs meanwhile).
@@ -464,8 +464,21 @@ impl IntentRoot {
                 });
             }));
         }
+    }
+
+    /// The window was hidden (minimized, the app hidden, fully covered, on
+    /// another desktop, or the screen locked or asleep) or shown again. The
+    /// app lock's countdown starts only from the client's report, so a hidden
+    /// window reports `background` and a shown one `foreground`. Coming back,
+    /// the content of the accounts whose daemon was told it went away is
+    /// covered at once, until the daemon answers (the reply carries the
+    /// state). The report itself is sent once the window has settled for
+    /// [`LIFECYCLE_SETTLE`], so rapid changes send one report with the final
+    /// phase, and none when it is the phase the daemon already has. A flurry
+    /// of changes settles after [`LIFECYCLE_SETTLE_CAP`] at the latest.
+    fn on_window_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(accounts) = self.lifecycle_accounts(cx)
-            && window.is_window_active()
+            && window.is_visible()
         {
             let handle = self.store.read(cx);
             let covered: Vec<AccountId> = accounts
@@ -492,11 +505,8 @@ impl IntentRoot {
     /// covered is left without a report to wait for.
     fn settle_lifecycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle_since = None;
-        let phase = if window.is_window_active() {
-            AppLockPhase::Foreground
-        } else {
-            AppLockPhase::Background
-        };
+        let phase =
+            if window.is_visible() { AppLockPhase::Foreground } else { AppLockPhase::Background };
         let covered = std::mem::take(&mut self.covered);
         let mut given_back: Vec<AccountId> = Vec::new();
         let Some(accounts) = self.lifecycle_accounts(cx) else {
@@ -552,6 +562,38 @@ impl IntentRoot {
         }
     }
 
+    /// The system is about to sleep (the device locks): every open account
+    /// whose daemon does not already count down is told `device_locked` at
+    /// once, with no settle wait (the platform suspends the process shortly).
+    /// The next shown window reports `foreground` again. Errors are the
+    /// daemon's answers, recorded like any other report; nothing blocks.
+    pub fn device_locked(&mut self, cx: &mut Context<Self>) {
+        self.settle = None;
+        self.settle_since = None;
+        let covered = std::mem::take(&mut self.covered);
+        if !covered.is_empty() {
+            let given_back: Vec<AccountId> = covered.into_iter().collect();
+            self.store.update(cx, |store, cx| store.cancel_resume_hold(&given_back, cx));
+        }
+        let Some(accounts) = self.lifecycle_accounts(cx) else { return };
+        self.store.update(cx, |store, _| store.retain_reported(&accounts));
+        for account_id in accounts {
+            let has = self.store.read(cx).reported_phase(&account_id);
+            if !report_due(has, AppLockPhase::DeviceLocked) {
+                continue;
+            }
+            let kind =
+                IntentKind::AppLockLifecycle { account_id, phase: AppLockPhase::DeviceLocked };
+            self.store.update(cx, |store, cx| store.dispatch(Intent::human(kind), cx));
+        }
+    }
+
+    /// The system woke: the window's state is read again, as after a change
+    /// of its visibility (a window shown after the wake reports `foreground`;
+    /// one still hidden behind the lock screen reports nothing new).
+    fn system_woke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_window_visibility(window, cx);
+    }
     /// Creates a root dispatching to `store` and wires the strip's events,
     /// which need a window.
     pub fn attach(store: Entity<StoreHandle>, window: &mut Window, cx: &mut App) -> Entity<Self> {
@@ -576,7 +618,28 @@ impl IntentRoot {
                 cx.observe_window_activation(window, |root: &mut Self, window, cx| {
                     root.on_window_activation(window, cx);
                 }),
+                cx.observe_window_visibility(
+                    window,
+                    |root: &mut Self, _: WindowVisibility, window, cx| {
+                        root.on_window_visibility(window, cx);
+                    },
+                ),
             ];
+            let mut subscriptions = subscriptions;
+            let this = cx.weak_entity();
+            subscriptions.push(cx.on_system_sleep({
+                let this = this.clone();
+                move |cx| {
+                    let _ = this.update(cx, |root, cx| root.device_locked(cx));
+                }
+            }));
+            let handle: AnyWindowHandle = window.window_handle();
+            subscriptions.push(cx.on_system_wake(move |cx| {
+                let this = this.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| root.system_woke(window, cx));
+                });
+            }));
             Self {
                 store,
                 confirm,
@@ -596,9 +659,11 @@ impl IntentRoot {
 /// Whether the daemon has to be told the window is in `phase`: it is unless
 /// its last answer already says so. This holds for an account that was not
 /// covered as well: a stored background (or no answer yet) while the window
-/// is in use would lock the account under the user's hands.
+/// is in use would lock the account under the user's hands. `background` and
+/// `device_locked` both start the same countdown, so one is not reported over
+/// the other.
 fn report_due(has: Option<AppLockPhase>, phase: AppLockPhase) -> bool {
-    has != Some(phase)
+    if phase.arms() { !has.is_some_and(AppLockPhase::arms) } else { has != Some(phase) }
 }
 
 /// The inspector result of a confirmation dropped because its binding was
@@ -651,5 +716,15 @@ mod tests {
         assert!(report_due(Some(AppLockPhase::Foreground), AppLockPhase::Background));
         assert!(report_due(None, AppLockPhase::Background));
         assert!(!report_due(Some(AppLockPhase::Background), AppLockPhase::Background));
+    }
+
+    #[test]
+    fn the_device_lock_is_reported_unless_the_countdown_already_runs() {
+        assert!(report_due(Some(AppLockPhase::Foreground), AppLockPhase::DeviceLocked));
+        assert!(report_due(None, AppLockPhase::DeviceLocked));
+        assert!(!report_due(Some(AppLockPhase::Background), AppLockPhase::DeviceLocked));
+        assert!(!report_due(Some(AppLockPhase::DeviceLocked), AppLockPhase::DeviceLocked));
+        assert!(!report_due(Some(AppLockPhase::DeviceLocked), AppLockPhase::Background));
+        assert!(report_due(Some(AppLockPhase::DeviceLocked), AppLockPhase::Foreground));
     }
 }

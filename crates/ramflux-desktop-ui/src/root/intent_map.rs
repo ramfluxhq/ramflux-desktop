@@ -45,12 +45,6 @@ fn context_intent(event: &UiEvent) -> Option<IntentKind> {
         UiEventKind::DisappearingChosen { seconds } => {
             IntentKind::SetDisappearing { context_id, seconds: *seconds }
         }
-        UiEventKind::GovernanceRequested { op } => {
-            IntentKind::Governance { context_id, op: op.clone() }
-        }
-        UiEventKind::RenameRequested { title } => {
-            IntentKind::RenameContext { context_id, title: title.clone() }
-        }
         UiEventKind::CallStartRequested => IntentKind::StartCall { context_id },
         UiEventKind::SubmitReply { target, text } => {
             IntentKind::ReplyMessage { moment_id: target.clone(), text: text.clone() }
@@ -58,7 +52,6 @@ fn context_intent(event: &UiEvent) -> Option<IntentKind> {
         UiEventKind::SubmitEdit { target, text } => {
             IntentKind::EditMessage { moment_id: target.clone(), text: text.clone() }
         }
-        UiEventKind::LeaveGroupPressed => IntentKind::LeaveGroup { context_id },
         _ => return None,
     })
 }
@@ -69,6 +62,7 @@ fn moment_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
     let moment_id = moment.id.clone();
     Some(match &event.kind {
         UiEventKind::RetryMessagePressed => IntentKind::RetryMessage { moment_id },
+        UiEventKind::RetryHistoryErasePressed => IntentKind::RetryHistoryErase { moment_id },
         UiEventKind::DeleteForMePressed => {
             IntentKind::DeleteMessage { moment_id, scope: DeleteScope::Local }
         }
@@ -216,9 +210,6 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::UsernameStatusRefreshRequested { operation_id } => {
             IntentKind::UsernameStatusRefresh { operation_id: operation_id.clone() }
         }
-        UiEventKind::GroupInvitationAnswered { group_id, accept } => {
-            IntentKind::AnswerGroupInvitation { group_id: group_id.clone(), accept: *accept }
-        }
         UiEventKind::CallAnswered { call_id, accept: true } => {
             IntentKind::AnswerCall { call_id: call_id.clone() }
         }
@@ -227,13 +218,6 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         }
         UiEventKind::CallHangUpPressed { call_id } => {
             IntentKind::HangUpCall { call_id: call_id.clone() }
-        }
-        UiEventKind::CreateGroupRequested { context_id, title, members } => {
-            IntentKind::CreateGroup {
-                context_id: context_id.clone(),
-                title: title.clone(),
-                members: members.clone(),
-            }
         }
         UiEventKind::ContactActionPressed { participant_id, action } => {
             IntentKind::Contact { participant_id: participant_id.clone(), action: *action }

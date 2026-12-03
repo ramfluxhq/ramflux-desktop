@@ -27,12 +27,7 @@
 //! and the catch-up sequence are the store's bookkeeping: they never go on
 //! the wire.
 //!
-//! Five of these wire names exist at the current pin with the old sender-key
-//! shapes (`group.history`, `group.leave`, `group.members`, `group.send` and
-//! the renamed `group.read`), so the bridge refuses every `mls_group.*`
-//! method on a live source until the pin batch (W); these plans are written
-//! now and are unused on live until then. The link of a join is passed
-//! verbatim and never logged.
+//! The link of a join is passed verbatim and never logged.
 
 use ramflux_desktop_core::{SecretInput, methods};
 use serde_json::{Value, json};

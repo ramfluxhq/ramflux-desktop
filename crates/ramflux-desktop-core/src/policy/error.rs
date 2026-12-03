@@ -52,6 +52,9 @@ pub enum IntentError {
     /// Text or path is empty.
     #[error("{0} must not be empty")]
     Empty(&'static str),
+    /// The new local code of a restore is not six digits the daemon admits.
+    #[error("the local code is not an acceptable six-digit code")]
+    InvalidLocalCode,
     /// Grant already decided.
     #[error("grant {0} is not pending")]
     GrantNotPending(GrantId),
@@ -234,9 +237,6 @@ pub enum IntentError {
     /// daemon holds none of their verified devices).
     #[error("{0} is not reachable yet")]
     NotReachable(ParticipantId),
-    /// The new group's name or member list cannot be used.
-    #[error("group is not usable: {0:?}")]
-    InvalidGroup(super::GroupProblem),
     /// The contact link is not in a state that allows the intent.
     #[error("contact {participant} is {link:?}")]
     ContactLinkState {
@@ -282,6 +282,15 @@ pub enum IntentError {
     /// has ended, installing a backup).
     #[error("backup job {0} cannot do this in its current phase")]
     BackupJobPhase(BackupJobId),
+    /// The install request of this restore got no answer, so whether it
+    /// started is unknown: it is never sent again (only discarding the job
+    /// and checking the backup again is left).
+    #[error("whether restore {0} started is unknown; it is not installed again")]
+    InstallOutcomeUnknown(BackupJobId),
+    /// Too many restores of unknown install outcome are held: no other
+    /// install starts until one of them ends or is discarded.
+    #[error("too many restores of unknown outcome are held; discard one first")]
+    TooManyUnknownInstalls,
     /// The daemon does not offer account creation with a recovery phrase.
     #[error("account creation with a recovery phrase is not offered")]
     CeremonyNotOffered,

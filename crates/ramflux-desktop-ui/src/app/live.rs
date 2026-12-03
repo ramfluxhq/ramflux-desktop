@@ -72,6 +72,7 @@ impl StoreHandle {
             move || executor.now(),
         );
         daemon.set_serial(self.mint_serial());
+        daemon.share_install_marks(self.install_marks.clone());
         self.live = Some(LiveLink { hub, daemon });
         super::agent_sync::AgentSync::start(self, cx);
         self.emit_reset(cx);

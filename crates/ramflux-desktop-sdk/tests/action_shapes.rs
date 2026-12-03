@@ -14,7 +14,7 @@ use ramflux_desktop_core::{AccountId, ContextId, ContextKind, Effect, FailureCod
 use ramflux_desktop_sdk::bus::BusRequest;
 use ramflux_desktop_sdk::directory::Directory;
 use ramflux_desktop_sdk::plan::{Known, Plan, plan};
-use ramflux_sdk::{LocalBusGroupMemberAddRequest, LocalBusMessageSubmitRequest};
+use ramflux_sdk::LocalBusMessageSubmitRequest;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -152,33 +152,8 @@ fn the_identity_calls_name_the_contact_commitment_and_the_shown_anchor() {
 }
 
 #[test]
-fn members_are_added_and_invited_per_verified_device() {
-    let body =
-        json!({ "context_id": "thread-team", "participant_id": "principal-cy", "role": "Member" });
-    let Plan::Calls { requests, .. } = planned(methods::GROUP_ADD_MEMBER, body.clone()) else {
-        panic!("one add per device of a two-device contact");
-    };
-    let devices: Vec<String> = requests
-        .iter()
-        .map(|request| {
-            assert!(request.operation_id.is_some());
-            let add: LocalBusGroupMemberAddRequest = typed(request, &[]);
-            assert_eq!(add.group_id, "g-team");
-            assert_eq!(add.member_principal_commitment.as_deref(), Some("cm-cy"));
-            assert_eq!(add.role, "member");
-            assert!(add.member_signing_public_key.is_some() && add.target_delivery_id.is_some());
-            add.member_id
-        })
-        .collect();
-    assert_eq!(devices, ["device-cy-1", "device-cy-2"]);
-    let unknown = refused(planned(
-        methods::GROUP_ADD_MEMBER,
-        json!({ "context_id": "thread-team", "participant_id": "principal-zed", "role": "Member" }),
-    ));
-    assert_eq!(unknown, "backend.gap.no_member_route");
-    let unlinked = refused(planned(
-        methods::GROUP_ADD_MEMBER,
-        json!({ "context_id": "dm-ana", "participant_id": "principal-cy", "role": "Member" }),
-    ));
-    assert_eq!(unlinked, "backend.gap.no_group_link");
+fn direct_conversation_mutes() {
+    let mute =
+        one(planned(methods::CONTEXT_MUTE, json!({ "context_id": "dm-ana", "muted": true })));
+    assert_eq!(mute.method, "conversation.mute");
 }

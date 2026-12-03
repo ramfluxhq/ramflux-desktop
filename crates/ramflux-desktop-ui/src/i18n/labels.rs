@@ -5,9 +5,9 @@
 
 use gpui_kit::SharedString;
 use ramflux_desktop_core::{
-    AccountKind, AgentCustodyProblem, CeremonyFailure, Direction, GovernanceAction, GrantState,
-    IdentityState, Lifecycle, MomentKind, NodeHealth, PeerKind, PinSource, Receipt, Risk, Role,
-    SecurityState, SourceStatus, StepState, SystemLevel, TaskState, TransferState, VaultReason,
+    AccountKind, AgentCustodyProblem, CeremonyFailure, Direction, GrantState, IdentityState,
+    Lifecycle, MomentKind, NodeHealth, PeerKind, PinSource, Receipt, Risk, Role, SecurityState,
+    SourceStatus, StepState, SystemLevel, TaskState, TransferState, VaultReason,
 };
 
 use super::tr;
@@ -270,18 +270,6 @@ pub fn transfer(state: &TransferState) -> SharedString {
     })
 }
 
-/// Label of a governance action.
-pub fn governance_action(action: GovernanceAction) -> SharedString {
-    tr(match action {
-        GovernanceAction::Invited => "moment.governance.invited",
-        GovernanceAction::Joined => "moment.governance.joined",
-        GovernanceAction::Left => "moment.governance.left",
-        GovernanceAction::Removed => "moment.governance.removed",
-        GovernanceAction::Banned => "moment.governance.banned",
-        GovernanceAction::RoleChanged => "moment.governance.role_changed",
-    })
-}
-
 /// Human name of a moment kind.
 pub fn moment_kind(kind: &MomentKind) -> SharedString {
     tr(match kind {
@@ -291,7 +279,6 @@ pub fn moment_kind(kind: &MomentKind) -> SharedString {
         MomentKind::Intervention(_) => "moment.kind.intervention",
         MomentKind::IdentityChange(_) => "moment.kind.identity_change",
         MomentKind::SecurityNotice(_) => "moment.kind.security_notice",
-        MomentKind::Governance(_) => "moment.kind.governance",
         MomentKind::ContactRequest(_) => "moment.kind.contact_request",
         MomentKind::TaskProgress(_) => "moment.kind.task_progress",
         MomentKind::TaskEvent(_) => "moment.kind.task_event",
@@ -302,7 +289,6 @@ pub fn moment_kind(kind: &MomentKind) -> SharedString {
         MomentKind::System(_) => "moment.kind.system",
         MomentKind::Call(_) => "moment.kind.call",
         MomentKind::NameChange(_) => "moment.kind.name_change",
-        MomentKind::GroupRename(_) => "moment.kind.group_rename",
         MomentKind::MlsService(_) => "moment.kind.mls_service",
     })
 }

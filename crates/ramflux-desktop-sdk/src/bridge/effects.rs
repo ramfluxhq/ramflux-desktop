@@ -64,26 +64,6 @@ impl Task {
             }
             other => other,
         };
-        // The MLS groups are not served at the current pin, and five of the
-        // wire names they use exist with the old sender-key shapes: nothing
-        // is planned or sent for them on a live source. The call is refused
-        // with the typed unavailable outcome, which names only what it was
-        // for (never the link or the text).
-        if let Some(method) = effect.method().filter(|m| methods::is_mls_group(m)) {
-            // W: enable the group.* plan for each mls_group.* method here
-            // (group.requests.list/approve/decline, group.role.set,
-            // group.member.remove/ban, group.settings.set, group.push.set,
-            // group.catch_up and group.void with their parsers in
-            // translate/mls_group.rs). Every new mls_group.* method is
-            // caught by `is_mls_group` above, so none reaches the daemon.
-            // W: the join must emit its `MlsStarted::Join` event before the
-            // call is planned, or the account-wide in-flight guard is missing
-            // on live (the mock emits it from its own source).
-            let body = effect.body().cloned().unwrap_or_default();
-            let refused = crate::translate::mls_group::unavailable(method, &body);
-            self.emit(vec![refused]);
-            return;
-        }
         // Creation and recovery ceremonies run on a connection of their own
         // (the daemon ties a ceremony to its connection), never through the
         // multiplexed request connection.
@@ -174,20 +154,25 @@ impl Task {
             self.app_lock_code.begin(account);
         }
         self.translator.decision_sent(&method, &body);
-        if method == methods::GROUP_CREATE && matches!(planned.plan, Plan::Calls { .. }) {
-            // Until the member adds finish, the group takes no messages. A
-            // refused creation runs nothing, so it never starts one.
-            let context_id =
-                ramflux_desktop_core::ContextId::new(crate::plan::text(&body, "context_id"));
-            self.emit(vec![DomainEvent::GroupCreation { context_id, creating: true }]);
+        // A delete for everyone starts the daemon's PRX history erase; it is
+        // kept so a failed erase can be retried under the same retry key.
+        if method == methods::MESSAGE_DELETE
+            && let Plan::Call { request, .. } = &planned.plan
+            && let Some(erase) = crate::plan::message::EraseRequest::of(request)
+        {
+            self.translator.erase_sent(erase);
         }
-        self.translator.rename_sent(&method, &body);
         if method == ramflux_desktop_core::methods::USERNAME_RESOLVE {
             let events = crate::translate::username::lookup_started(self.scope.account());
             self.emit(events);
         }
         let operation = match planned.plan {
-            Plan::Call { request, refresh } if method == methods::SEND_MESSAGE => {
+            // A direct send is tracked by its message id (shown at once,
+            // resent after a lost answer); an MLS `group.send` carries none
+            // and runs as a plain call whose post comes back with the history.
+            Plan::Call { request, refresh }
+                if method == methods::SEND_MESSAGE && request.body["message_id"].is_string() =>
+            {
                 if let Some(id) = body["retry_moment"].as_str() {
                     self.emit(vec![DomainEvent::MomentUpdated {
                         moment_id: ramflux_desktop_core::MomentId::new(id),
@@ -385,7 +370,6 @@ impl Task {
                     );
                     events.push(DomainEvent::AppLockReported { account_id, report });
                 }
-                events.extend(Self::creation_ended(method, body));
                 if method == ramflux_desktop_core::methods::ACCOUNT_REMOVE_LOCAL
                     && let Some(id) = body["account_id"].as_str()
                 {
@@ -532,6 +516,11 @@ impl Task {
                 // An unlock the daemon refuses for the account code is marked with
                 // its reason (`invalid_argument`); other refusals keep their text.
                 let message = match &error {
+                    // The account code (or another local credential) was not
+                    // given: cancelled or refused at the prompt.
+                    error if crate::translate::credential_input_refused(error) => {
+                        crate::translate::reason::key::CREDENTIAL_INPUT_REFUSED.to_owned()
+                    }
                     BusError::Daemon { reason_code: Some(reason), .. }
                         if method == ramflux_desktop_core::methods::APP_LOCK_CONFIGURE
                             || (method == ramflux_desktop_core::methods::ACCOUNT_UNLOCK
@@ -580,7 +569,6 @@ impl Task {
                     ));
                 }
                 events.extend(closed);
-                events.extend(Self::creation_ended(method, body));
                 self.emit(events);
                 // What applied before a failure is read back.
                 self.spawn_fetches(refresh);
@@ -593,14 +581,6 @@ impl Task {
 }
 
 impl Task {
-    /// The end of a group creation (success or failure) for `method`.
-    fn creation_ended(method: &str, body: &Value) -> Option<DomainEvent> {
-        (method == methods::GROUP_CREATE).then(|| DomainEvent::GroupCreation {
-            context_id: ramflux_desktop_core::ContextId::new(crate::plan::text(body, "context_id")),
-            creating: false,
-        })
-    }
-
     /// After the grant flow decided an approval a task step waits on, sends
     /// the requester's resolution of that step (the task records the
     /// decision; the grant alone authorizes the tool). It names the

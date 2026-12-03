@@ -20,16 +20,15 @@ use std::sync::Arc;
 
 use common::*;
 use gpui_kit::TestAppContext;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use ramflux_desktop_core::{ContextId, SyncMode, methods};
+use gpui_kit::test::TestWindowExt as _;
+use ramflux_desktop_core::{SyncMode, methods};
 use ramflux_desktop_test::fake_contact_requests::FakeContactRequests;
-use ramflux_desktop_ui::i18n::{self, tr, tr_args};
+use ramflux_desktop_ui::i18n::{self, tr_args};
 use ramflux_desktop_ui::route::Page;
 use serde_json::{Value, json};
 
 struct World {
     fake: Arc<ramflux_desktop_test::fake_bus::FakeBus>,
-    state: sdk_fake::Shared,
     requests: Arc<FakeContactRequests>,
     handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
     shell: gpui_kit::Entity<ramflux_desktop_ui::Shell>,
@@ -51,13 +50,25 @@ fn open_world(cx: &mut TestAppContext, name: &str, locale: &str) -> World {
         ramflux_desktop_ui::init(cx);
         i18n::select_locale(locale, cx);
     });
-    state.lock().expect("state").groups = Some(vec![group_row()]);
+    {
+        let mut s = state.lock().expect("state");
+        s.groups = Some(vec![group_row()]);
+        s.messages.entry(sdk_fake::GROUP.to_owned()).or_default().push(json!({
+            "conversation_id": sdk_fake::GROUP,
+            "message_id": "msg-group-own",
+            "sender_id": "device-me",
+            "encrypted_body": b"Group note".to_vec(),
+            "deleted": false,
+            "created_at": 1_790_000_500,
+            "receipts": [],
+        }));
+    }
     let (handle, shell) = open_sized(cx, sdk_fake::options(&path), 1_100.);
     wait(cx, "workspace", |cx| page(cx, &shell) == Page::Workspace);
     wait(cx, "the stream", |cx| {
         with_store(cx, &shell, |s| s.sync_status().is_some_and(|x| x.mode == SyncMode::Stream))
     });
-    World { fake, state, requests, handle, shell }
+    World { fake, requests, handle, shell }
 }
 
 fn group_row() -> Value {
@@ -74,20 +85,6 @@ fn group_row() -> Value {
     json!({ "group_id": "g-team", "id": "g-team", "group_epoch": 3, "name": "Team",
             "name_epoch": 3, "member_routes": routes,
             "conversation_id": sdk_fake::GROUP, "conversation_ids": [sdk_fake::GROUP] })
-}
-
-/// Clicks the menu item labeled `label` (popup menus are labeled rows).
-fn click_label(
-    cx: &mut TestAppContext,
-    handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
-    label: &str,
-) {
-    let label = label.to_owned();
-    in_window(cx, handle, move |window, cx| {
-        let at = window.find_by_label(&label).bounds().center();
-        gpui_kit::test::TestEventExt::pointer_down(window, at, gpui_kit::MouseButton::Left, cx);
-        gpui_kit::test::TestEventExt::pointer_up(window, at, gpui_kit::MouseButton::Left, cx);
-    });
 }
 
 fn label(cx: &mut TestAppContext, world: &World, id: &'static str) -> Option<String> {
@@ -194,52 +191,6 @@ fn a_full_list_of_remembered_requesters_is_said_and_can_be_cleared(cx: &mut Test
     let _guard = locale_guard();
     check_floors(cx, "ui-floors-en", "en");
     check_floors(cx, "ui-floors-zh", "zh-CN");
-    cx.update(|cx| i18n::select_locale("en", cx));
-}
-
-fn check_group_refusal(cx: &mut TestAppContext, name: &str, locale: &str) {
-    let world = open_world(cx, name, locale);
-    wait(cx, "the group", |cx| {
-        with_store(cx, &world.shell, |s| s.context(&ContextId::new(sdk_fake::GROUP)).is_some())
-    });
-    show_context(cx, world.handle, &world.shell, sdk_fake::GROUP);
-    click(cx, world.handle, "rail-members");
-    assert!(exists(cx, world.handle, "dock-content-members"));
-    let expected = [
-        ("head_check_pending", "backend.group.sync_pending"),
-        ("head_or_removal_floor_mismatch", "backend.group.handover_stale"),
-        ("directory_unavailable", "backend.group.not_ready"),
-        ("transfer_outcome_pending", "backend.group.transfer_pending"),
-        ("clock_skew_or_expired_control", "backend.group.clock_skew"),
-    ];
-    for (reason, key) in expected {
-        world.state.lock().expect("state").group_refusal = Some(reason);
-        let before = with_store(cx, &world.shell, |s| s.failures().len());
-        in_window(cx, world.handle, |window, cx| {
-            window.within("member-principal-bo").click("member-actions", cx);
-        });
-        click_label(cx, world.handle, &tr("dock.members.kick"));
-        assert!(strip_open(cx, &world.shell), "kicking needs the confirmation");
-        tap_confirm(cx, world.handle);
-        wait(cx, "the refusal", |cx| with_store(cx, &world.shell, |s| s.failures().len() > before));
-        let shown = label(cx, &world, "status-failure-value").unwrap_or_default();
-        let words = tr(key).to_string();
-        assert_ne!(words, key, "a translation exists in {locale}");
-        // The reason names the group, so the action word is not repeated.
-        assert_eq!(shown, words, "{reason} in {locale}");
-        assert!(!shown.contains("transfer_requires_sync"), "{shown}");
-        // Nothing says the change was made or offers to retry it.
-        assert!(!exists(cx, world.handle, "status-failure-retry"));
-    }
-    // The daemon was asked once for each of them.
-    assert_eq!(sent(&world, "group.member.kick").len(), expected.len());
-}
-
-#[gpui_kit::test]
-fn a_group_change_held_for_an_ownership_transfer_is_explained(cx: &mut TestAppContext) {
-    let _guard = locale_guard();
-    check_group_refusal(cx, "ui-transfer-en", "en");
-    check_group_refusal(cx, "ui-transfer-zh", "zh-CN");
     cx.update(|cx| i18n::select_locale("en", cx));
 }
 

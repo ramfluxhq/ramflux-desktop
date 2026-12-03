@@ -49,10 +49,10 @@ impl ResumeHold {
     }
 
     /// A lock answer shows `account` unlocked with no deadline: whatever
-    /// reported the window as gone is no longer true in the daemon (another
+    /// reported the window as gone (hidden or the device locked) is no longer true in the daemon (another
     /// client unlocked it), so the next settle reports the phase again.
     pub(super) fn unarmed(&mut self, account: &AccountId) {
-        if self.reported.get(account) == Some(&AppLockPhase::Background) {
+        if self.reported.get(account).is_some_and(|phase| phase.arms()) {
             self.reported.remove(account);
         }
     }

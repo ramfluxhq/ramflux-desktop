@@ -115,9 +115,8 @@ impl Translator {
     /// its beginning was read, no page was read yet, or one is on its way.
     pub fn older_read(&mut self, context: &ContextId) -> Option<Fetch> {
         let before = self.older.get(context)?.clone()?;
-        self.older_reading
-            .insert(context.clone())
-            .then(|| Fetch::MessagesBefore(context.clone(), before))
+        let read = Fetch::MessagesBefore(context.clone(), before);
+        self.older_reading.insert(context.clone()).then_some(read)
     }
 
     /// The older page of `context` could not be read: it may be asked for

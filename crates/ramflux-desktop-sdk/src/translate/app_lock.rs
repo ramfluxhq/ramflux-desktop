@@ -185,6 +185,11 @@ impl Translator {
             .is_none_or(|lock| lock.enabled && (!enabled || timeout_ms > lock.timeout_ms))
     }
 
+    /// Whether the app lock of `account` is known and not closed.
+    pub(crate) fn app_lock_open(&self, account: &AccountId) -> bool {
+        self.app_locks.get(account).is_some_and(|lock| lock.state != AppLockState::Locked)
+    }
+
     fn set_app_lock(&mut self, account: &AccountId, lock: AppLock) -> Vec<DomainEvent> {
         self.app_locks.insert(account.clone(), lock.clone());
         vec![DomainEvent::AppLockChanged { account_id: account.clone(), lock }]

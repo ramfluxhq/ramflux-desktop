@@ -19,9 +19,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
     match event {
         DomainEvent::AccountUpdated(_) => "AccountUpdated",
         DomainEvent::EffectSucceeded { .. } => "EffectSucceeded",
-        DomainEvent::GroupInvitationsListed(_) => "GroupInvitationsListed",
         DomainEvent::MomentRemoved { .. } => "MomentRemoved",
-        DomainEvent::GroupCreation { .. } => "GroupCreation",
         DomainEvent::UsernameStatusUpdated(_) => "UsernameStatusUpdated",
         DomainEvent::UsernameLookupUpdated { .. } => "UsernameLookupUpdated",
         DomainEvent::UsernameClaimUpdated { .. } => "UsernameClaimUpdated",
@@ -124,7 +122,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::MlsSkipOutcome { .. } => "MlsSkipOutcome",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 100;
+const DOMAIN_EVENT_VARIANTS: usize = 98;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -134,7 +132,6 @@ fn moment_kind_name(kind: &MomentKind) -> &'static str {
         MomentKind::Intervention(_) => "Intervention",
         MomentKind::IdentityChange(_) => "IdentityChange",
         MomentKind::SecurityNotice(_) => "SecurityNotice",
-        MomentKind::Governance(_) => "Governance",
         MomentKind::ContactRequest(_) => "ContactRequest",
         MomentKind::TaskProgress(_) => "TaskProgress",
         MomentKind::Conflict(_) => "Conflict",
@@ -145,21 +142,19 @@ fn moment_kind_name(kind: &MomentKind) -> &'static str {
         MomentKind::TaskEvent(_) => "TaskEvent",
         MomentKind::Call(_) => "Call",
         MomentKind::NameChange(_) => "NameChange",
-        MomentKind::GroupRename(_) => "GroupRename",
         MomentKind::MlsService(_) => "MlsService",
     }
 }
-const MOMENT_KIND_VARIANTS: usize = 19;
+const MOMENT_KIND_VARIANTS: usize = 17;
 
 fn intent_kind_name(kind: &IntentKind) -> &'static str {
     match kind {
         IntentKind::RetryMessage { .. } => "RetryMessage",
+        IntentKind::RetryHistoryErase { .. } => "RetryHistoryErase",
         IntentKind::SendMessage { .. } => "SendMessage",
         IntentKind::ReplyMessage { .. } => "ReplyMessage",
         IntentKind::EditMessage { .. } => "EditMessage",
         IntentKind::DeleteMessage { .. } => "DeleteMessage",
-        IntentKind::LeaveGroup { .. } => "LeaveGroup",
-        IntentKind::AnswerGroupInvitation { .. } => "AnswerGroupInvitation",
         IntentKind::AddContactByUsername { .. } => "AddContactByUsername",
         IntentKind::ResolveUsername { .. } => "ResolveUsername",
         IntentKind::UsernameStatusRefresh { .. } => "UsernameStatusRefresh",
@@ -199,10 +194,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AddContact { .. } => "AddContact",
         IntentKind::AddContactCard { .. } => "AddContactCard",
         IntentKind::ExportContactCard => "ExportContactCard",
-        IntentKind::CreateGroup { .. } => "CreateGroup",
-        IntentKind::RenameContext { .. } => "RenameContext",
         IntentKind::Contact { .. } => "Contact",
-        IntentKind::Governance { .. } => "Governance",
         IntentKind::AcceptHandoff { .. } => "AcceptHandoff",
         IntentKind::DeclineHandoff { .. } => "DeclineHandoff",
         IntentKind::MuteContext { .. } => "MuteContext",
@@ -239,7 +231,6 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AnswerCall { .. } => "AnswerCall",
         IntentKind::RejectCall { .. } => "RejectCall",
         IntentKind::HangUpCall { .. } => "HangUpCall",
-        IntentKind::InstallRestore { .. } => "InstallRestore",
         IntentKind::CancelBackupJob { .. } => "CancelBackupJob",
         IntentKind::BeginCeremony { .. } => "BeginCeremony",
         IntentKind::ShowRecoveryPhrase => "ShowRecoveryPhrase",
@@ -268,6 +259,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         | IntentKind::ConfirmCeremony { .. }
         | IntentKind::ConfirmRecovery { .. }
         | IntentKind::RotatePassphrase { .. }
+        | IntentKind::InstallRestore { .. }
         | IntentKind::ClaimUsername { .. } => "secret",
         IntentKind::MlsGroupList { .. } => "MlsGroupList",
         IntentKind::MlsGroupInfo { .. } => "MlsGroupInfo",
@@ -296,13 +288,14 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::MlsJoinPending => "MlsJoinPending",
     }
 }
-/// Serializable intent variants (all but the seven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 131;
+/// Serializable intent variants (all but the eight secret-carrying kinds).
+const SERIALIZABLE_INTENT_VARIANTS: usize = 126;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
         UiEventKind::CopyMessagePressed => "CopyMessagePressed",
         UiEventKind::RetryMessagePressed => "RetryMessagePressed",
+        UiEventKind::RetryHistoryErasePressed => "RetryHistoryErasePressed",
         UiEventKind::SubmitMessage { .. } => "SubmitMessage",
         UiEventKind::ReplyPressed => "ReplyPressed",
         UiEventKind::EditPressed => "EditPressed",
@@ -310,8 +303,6 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::DeleteForEveryonePressed => "DeleteForEveryonePressed",
         UiEventKind::SubmitReply { .. } => "SubmitReply",
         UiEventKind::SubmitEdit { .. } => "SubmitEdit",
-        UiEventKind::LeaveGroupPressed => "LeaveGroupPressed",
-        UiEventKind::GroupInvitationAnswered { .. } => "GroupInvitationAnswered",
         UiEventKind::AddContactByUsernameRequested { .. } => "AddContactByUsernameRequested",
         UiEventKind::ResolveUsernameRequested { .. } => "ResolveUsernameRequested",
         UiEventKind::UsernameStatusRefreshRequested { .. } => "UsernameStatusRefreshRequested",
@@ -341,12 +332,9 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AddContactRequested { .. } => "AddContactRequested",
         UiEventKind::AddContactCardRequested { .. } => "AddContactCardRequested",
         UiEventKind::ShareContactCardRequested => "ShareContactCardRequested",
-        UiEventKind::CreateGroupRequested { .. } => "CreateGroupRequested",
-        UiEventKind::RenameRequested { .. } => "RenameRequested",
         UiEventKind::ContactActionPressed { .. } => "ContactActionPressed",
         UiEventKind::HandoffAnswered { .. } => "HandoffAnswered",
         UiEventKind::ObjectActionPressed { .. } => "ObjectActionPressed",
-        UiEventKind::GovernanceRequested { .. } => "GovernanceRequested",
         UiEventKind::RevokeGrantPressed { .. } => "RevokeGrantPressed",
         UiEventKind::RevokeStandingPressed { .. } => "RevokeStandingPressed",
         UiEventKind::AgentApprovalPressed { .. } => "AgentApprovalPressed",
@@ -395,7 +383,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::MlsPanelRequested { .. } => "MlsPanelRequested",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 92;
+const UI_EVENT_KIND_VARIANTS: usize = 88;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -420,12 +408,6 @@ fn all_moment_kinds_base() -> Vec<MomentKind> {
         MomentKind::SecurityNotice(SecurityNoticePayload {
             warning: SecurityWarning::ForkRecovered,
             epoch: 4,
-        }),
-        MomentKind::Governance(GovernancePayload {
-            action: GovernanceAction::RoleChanged,
-            target: ParticipantId::new("p-2"),
-            role: Some(Role::Admin),
-            unattributed: false,
         }),
         MomentKind::ContactRequest(ContactRequestPayload {
             from: ParticipantId::new("p-3"),
@@ -467,10 +449,6 @@ fn all_moment_kinds_base() -> Vec<MomentKind> {
             event: TaskEventKind::Denied { step_id: Some(StepId::new("deploy")) },
             actor_kind_verified: true,
             actor_kind: Some(PeerKind::HeadlessAi),
-        }),
-        MomentKind::GroupRename(GroupRenamePayload {
-            old_name: "Checklist".to_owned(),
-            new_name: "Reviewed checklist".to_owned(),
         }),
         MomentKind::Call(CallPayload { call_id: CallId::new("k-1") }),
         MomentKind::NameChange(NameChangePayload {
@@ -902,13 +880,6 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
         DomainEvent::ListingsLoaded(Listing::ALL.to_vec()),
         DomainEvent::EffectSucceeded { method: "node.add".to_owned() },
         DomainEvent::MomentRemoved { moment_id: MomentId::new("m-1") },
-        DomainEvent::GroupInvitationsListed(vec![GroupInvitation {
-            group_id: "g-1".to_owned(),
-            name: Some("Group".to_owned()),
-            inviter: None,
-            expires_at: Some(Timestamp(5)),
-        }]),
-        DomainEvent::GroupCreation { context_id: ContextId::new("c-1"), creating: true },
         DomainEvent::UsernameStatusUpdated(UsernameStatus::Unavailable("refused".to_owned())),
         DomainEvent::OwnContactCardUpdated(ContactCard {
             text: "card-text".to_owned(),
@@ -1092,12 +1063,11 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::SetContactRequestPolicy { policy: RequestPolicy::Manual },
         IntentKind::ClearRequestFloors,
         IntentKind::RetryMessage { moment_id: MomentId::new("m-1") },
+        IntentKind::RetryHistoryErase { moment_id: MomentId::new("m-1") },
         IntentKind::SendMessage { context_id: ContextId::new("c-1"), text: "hi".into() },
         IntentKind::ReplyMessage { moment_id: MomentId::new("m-1"), text: "re".into() },
         IntentKind::EditMessage { moment_id: MomentId::new("m-1"), text: "ed".into() },
         IntentKind::DeleteMessage { moment_id: MomentId::new("m-1"), scope: DeleteScope::Everyone },
-        IntentKind::LeaveGroup { context_id: ContextId::new("c-1") },
-        IntentKind::AnswerGroupInvitation { group_id: "g-1".into(), accept: true },
         IntentKind::AddContactByUsername { name: "ana".into() },
         IntentKind::ResolveUsername { name: "@ana".into() },
         IntentKind::UsernameStatusRefresh { operation_id: Some("op-1".into()) },
@@ -1204,22 +1174,9 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             replace_provisional_root: Some("root-old".to_owned()),
         },
         IntentKind::ExportContactCard,
-        IntentKind::CreateGroup {
-            context_id: ContextId::new("g-new"),
-            title: "Team".to_owned(),
-            members: vec![ParticipantId::new("p-1")],
-        },
-        IntentKind::RenameContext { context_id: ContextId::new("g-1"), title: "Crew".to_owned() },
         IntentKind::Contact {
             participant_id: ParticipantId::new("p-1"),
             action: ContactAction::Remove,
-        },
-        IntentKind::Governance {
-            context_id: ContextId::new("c-1"),
-            op: GovernanceOp::SetRole {
-                participant_id: ParticipantId::new("p-1"),
-                role: Role::Admin,
-            },
         },
         IntentKind::AcceptHandoff { moment_id: MomentId::new("m-1") },
         IntentKind::DeclineHandoff { moment_id: MomentId::new("m-1") },
@@ -1267,7 +1224,6 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::AnswerCall { call_id: "k-1".into() },
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
-        IntentKind::InstallRestore { job_id: "j-1".into() },
         IntentKind::CancelBackupJob { job_id: "j-1".into() },
         IntentKind::BeginCeremony { label: "Alex".into() },
         IntentKind::ShowRecoveryPhrase,
@@ -1343,6 +1299,7 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
 fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
     vec![
         UiEventKind::RetryMessagePressed,
+        UiEventKind::RetryHistoryErasePressed,
         UiEventKind::CopyMessagePressed,
         UiEventKind::SubmitMessage { text: "hi".into() },
         UiEventKind::ReplyPressed,
@@ -1351,8 +1308,6 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::DeleteForEveryonePressed,
         UiEventKind::SubmitReply { target: MomentId::new("m-1"), text: "re".into() },
         UiEventKind::SubmitEdit { target: MomentId::new("m-1"), text: "ed".into() },
-        UiEventKind::LeaveGroupPressed,
-        UiEventKind::GroupInvitationAnswered { group_id: "g-1".into(), accept: false },
         UiEventKind::AddContactByUsernameRequested { name: "@ana".into() },
         UiEventKind::ResolveUsernameRequested { name: "@ana".into() },
         UiEventKind::UsernameStatusRefreshRequested { operation_id: Some("op-1".into()) },
@@ -1408,12 +1363,6 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
             replace_provisional_root: None,
         },
         UiEventKind::ShareContactCardRequested,
-        UiEventKind::CreateGroupRequested {
-            context_id: ContextId::new("g-new"),
-            title: "Team".to_owned(),
-            members: vec![ParticipantId::new("p-1")],
-        },
-        UiEventKind::RenameRequested { title: "Crew".to_owned() },
         UiEventKind::ContactActionPressed {
             participant_id: ParticipantId::new("p-1"),
             action: ContactAction::Block,
@@ -1434,9 +1383,6 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::ObjectActionPressed {
             object_id: ObjectId::new("o-1"),
             action: ObjectAction::Open,
-        },
-        UiEventKind::GovernanceRequested {
-            op: GovernanceOp::Kick { participant_id: ParticipantId::new("p-2") },
         },
         UiEventKind::RevokeGrantPressed { grant_id: GrantId::new("g-1") },
         UiEventKind::RevokeStandingPressed { approval_id: StandingApprovalId::new("sa-1") },
@@ -1544,6 +1490,7 @@ fn secret_intents_refuse_to_serialize() {
             allow_missing_attachments: false,
         },
         IntentKind::VerifyRestore { path: "/tmp/b".into(), secret: secret() },
+        IntentKind::InstallRestore { job_id: "j-1".into(), code: secret() },
         IntentKind::ClaimUsername {
             account_id: AccountId::new("a-1"),
             name: "ana".into(),
@@ -1562,6 +1509,7 @@ fn secret_intents_refuse_to_serialize() {
         "RotatePassphrase",
         "CreateBackup",
         "VerifyRestore",
+        "InstallRestore",
         "ClaimUsername",
     ] {
         let text = format!(r#"{{"{name}":{{"account_id":"a-1"}}}}"#);

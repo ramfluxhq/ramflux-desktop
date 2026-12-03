@@ -211,16 +211,9 @@ impl World {
                     if group.members.iter().any(|(_, principal)| principal == &account.principal) {
                         publisher.publish(
                             &account.id,
-                            "group.changed",
+                            "group.event",
                             json!({"group_id":group_id, "conversation_id":group.conversation}),
                         );
-                        if !group.messages.is_empty() {
-                            publisher.publish(
-                                &account.id,
-                                "group.message.received",
-                                json!({"group_id":group_id, "conversation_id":group.conversation}),
-                            );
-                        }
                     }
                 }
             }
@@ -538,21 +531,6 @@ impl World {
                 self.groups.insert(gid.clone(), group);
                 json!({ "group_id": gid, "group_epoch": 1, "members": [me.device] })
             }
-            "group.member.add" => {
-                let device = text(body, "member_id");
-                let principal = self.by_device(&device).map(|a| a.principal.clone());
-                let (Some(group), Some(principal)) =
-                    (self.groups.get_mut(&text(body, "group_id")), principal)
-                else {
-                    return Reply::Error("ValidationFailed", "unknown group or member".to_owned());
-                };
-                // The group's name is shared: the new member sees it too.
-                if let Some(name) = group.titles.values().next().cloned() {
-                    group.titles.insert(principal.clone(), name);
-                }
-                group.members.push((device, principal));
-                json!({ "added": true })
-            }
             "group.send" => {
                 self.clock += 1;
                 let at = self.clock;
@@ -567,18 +545,6 @@ impl World {
                     at,
                 ));
                 json!({ "message_id": message })
-            }
-            // The shared group name: every member sees it.
-            "group.name.set" => {
-                let Some(group) = self.groups.get_mut(&text(body, "group_id")) else {
-                    return Reply::Error("ValidationFailed", "unknown group".to_owned());
-                };
-                let principals: Vec<String> =
-                    group.members.iter().map(|(_, p)| p.clone()).collect();
-                for principal in principals {
-                    group.titles.insert(principal, body["name"].clone());
-                }
-                json!({ "name": body["name"] })
             }
             "message.submit" => return self.submit(side, id, body),
             "message.receive" => self.receive(side, id, &text(body, "conversation_id")),

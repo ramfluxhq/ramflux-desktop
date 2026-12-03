@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "address": "https://vd1-rf.sylvode.org:8443",
+      "operator_pin": "n0QpZFmaNczXoxvQMui02h-em8L4ofmTW2As0mH3epw",
+      "label": "Ramflux test node"
+    }
+  ]
+}

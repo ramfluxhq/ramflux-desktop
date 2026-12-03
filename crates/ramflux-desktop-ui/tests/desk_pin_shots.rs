@@ -258,7 +258,7 @@ mod shots {
             "Release review",
             &[("device-me", "principal-me"), ("device-ana", "principal-ana")],
         )]);
-        publish("acct-main", "group.changed", json!({ "group_id": "g-team" }));
+        publish("acct-main", "group.event", json!({ "group_id": "g-team" }));
         run.until("the sync records", |r| {
             r.exists("group-rename") && r.exists("governance-record")
         });

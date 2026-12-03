@@ -6,9 +6,10 @@
 //! with the call row, which the translator reports at once; later changes
 //! arrive as `call.changed` events. Nothing is read back afterwards.
 //!
-//! The media session (`call.media.session`) is not an effect: the media
-//! engine asks for it through the source, and its keys never reach the
-//! translator (see [`crate::bridge`]).
+//! The pinned daemon has no media session for a call (call media moves to
+//! the call transport methods, batch CALL-TRANSPORT): starting and
+//! answering a call are declared unsupported
+//! ([`crate::capabilities::CALL_TRANSPORT_METHODS`]).
 
 use ramflux_desktop_core::methods;
 use serde_json::{Value, json};
@@ -43,9 +44,4 @@ pub fn call_effect(acct: Option<&str>, method: &str, body: &Value) -> Plan {
         }
         _ => refuse_invalid("no daemon counterpart"),
     }
-}
-
-/// The media session request of `call_id`.
-pub fn media_session(acct: &str, call_id: &str) -> BusRequest {
-    BusRequest::new(Some(acct), API, "call.media.session", json!({ "call_id": call_id }))
 }

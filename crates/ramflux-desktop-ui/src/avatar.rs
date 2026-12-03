@@ -19,6 +19,21 @@ use ramflux_desktop_navigation::generated::catalog::{self, AvatarKind};
 use ramflux_desktop_navigation::generated::rf_tokens::RFTheme;
 use ramflux_desktop_navigation::scale::design_px;
 
+/// The avatar of an account that has no display name: the person disc with
+/// the person glyph, never a letter taken from the fallback word.
+pub fn person_glyph(theme: RFTheme) -> Div {
+    div()
+        .flex_none()
+        .size(design_px(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.avatar_person)
+        .text_color(theme.on_avatar_person)
+        .child(Icon::new(IconName::User).size(design_px(20.0)))
+}
+
 /// An avatar of `kind` showing `initial`.
 pub fn avatar(initial: gpui_kit::SharedString, kind: AvatarKind, theme: RFTheme) -> Div {
     // Light ink on the agent's dark fill reads heavier than dark on light,

@@ -70,7 +70,6 @@ impl FakeDaemon {
                 "message.submit"
                     | "group.send"
                     | "group.create"
-                    | "group.member.add"
                     | "contact.add"
                     | "contact.request"
                     | "contact.accept"

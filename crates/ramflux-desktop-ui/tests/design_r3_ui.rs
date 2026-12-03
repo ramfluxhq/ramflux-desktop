@@ -108,7 +108,7 @@ fn the_dock_panel_switches_tools_by_its_tabs_and_closes(cx: &mut TestAppContext)
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 3_000);
-    show_context(cx, handle, &shell, "c-team");
+    show_context(cx, handle, &shell, "c-alex");
     click(cx, handle, "rail-objects");
     let open = |cx: &mut TestAppContext| {
         let w = workspace(cx, &shell);
@@ -117,9 +117,9 @@ fn the_dock_panel_switches_tools_by_its_tabs_and_closes(cx: &mut TestAppContext)
     assert_eq!(open(cx), Some(DockTool::Objects));
     assert!(exists(cx, handle, "dock-panel-objects"));
     assert!(exists(cx, handle, "dock-rail"), "the header keeps its tools (board H01)");
-    click(cx, handle, "dock-tab-members");
-    assert_eq!(open(cx), Some(DockTool::Members), "a tab switches the tool");
-    click(cx, handle, "dock-close-members");
+    click(cx, handle, "dock-tab-contacts");
+    assert_eq!(open(cx), Some(DockTool::Contacts), "a tab switches the tool");
+    click(cx, handle, "dock-close-contacts");
     assert_eq!(open(cx), None, "Close closes the dock");
     // Boards 03/06/07: a section page has no tools; they belong to a
     // conversation (ruling b).

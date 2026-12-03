@@ -27,6 +27,12 @@ pub mod key {
     pub const NO_COMMITMENT: &str = "backend.gap.no_commitment";
     /// This account's own ids are not known yet.
     pub const NO_SELF: &str = "backend.gap.no_self";
+    /// A local credential input (the account code a prompt asked for) was
+    /// cancelled or refused (`credential_input_refused`).
+    pub const CREDENTIAL_INPUT_REFUSED: &str = "backend.failure.credential_input_refused";
+    /// A group leave the group's pacing holds back (`rate_limited`): it is
+    /// on its way.
+    pub const GROUP_LEAVING: &str = "backend.group.leaving";
     /// The object's direction is not known.
     pub const NO_DIRECTION: &str = "backend.gap.no_direction";
     /// An attachment over the desktop's send limit (`limit`, bytes).
@@ -261,7 +267,9 @@ pub mod key {
     pub const VAULT_MODE_MISMATCH: &str = "backend.failure.vault_mode_mismatch";
 
     /// Every key above (each needs a translation).
-    pub const ALL: [&str; 98] = [
+    pub const ALL: [&str; 100] = [
+        CREDENTIAL_INPUT_REFUSED,
+        GROUP_LEAVING,
         VAULT_MISSING,
         VAULT_INIT_PENDING,
         VAULT_IMPORT_PENDING,

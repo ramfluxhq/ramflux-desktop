@@ -279,6 +279,9 @@ pub(crate) fn render(
         editable,
         mls,
         mls_delete: posted && !row.refs.mls_deleting,
+        reply_gated: row.refs.reply_gated,
+        edit_gated: row.refs.edit_gated,
+        delete_gated: row.refs.delete_gated,
     };
     let menu_focus = state.menu_focus.clone();
     let trigger = gpui_kit::base::Button::new("message-menu")
@@ -408,6 +411,9 @@ struct MenuActions {
     mls: bool,
     /// An own post of an MLS group that can be deleted for everyone now.
     mls_delete: bool,
+    reply_gated: bool,
+    edit_gated: bool,
+    delete_gated: bool,
 }
 
 impl MenuActions {
@@ -428,7 +434,7 @@ impl MenuActions {
         menu = item(
             menu,
             "message_ui.reply",
-            self.accepted && Mutation::Reply.check().is_ok(),
+            self.accepted && !self.reply_gated && Mutation::Reply.check().is_ok(),
             UiEventKind::ReplyPressed,
         );
         if self.mls {
@@ -447,21 +453,24 @@ impl MenuActions {
             menu = item(
                 menu,
                 "message_ui.edit",
-                self.accepted && self.editable && Mutation::Edit.check().is_ok(),
+                self.accepted
+                    && self.editable
+                    && !self.edit_gated
+                    && Mutation::Edit.check().is_ok(),
                 UiEventKind::EditPressed,
             );
         }
         menu = item(
             menu,
             "message_ui.delete_me",
-            self.accepted && Mutation::DeleteLocal.check().is_ok(),
+            self.accepted && !self.delete_gated && Mutation::DeleteLocal.check().is_ok(),
             UiEventKind::DeleteForMePressed,
         );
         if self.own {
             menu = item(
                 menu,
                 "message_ui.delete_everyone",
-                self.accepted && Mutation::DeleteEveryone.check().is_ok(),
+                self.accepted && !self.delete_gated && Mutation::DeleteEveryone.check().is_ok(),
                 UiEventKind::DeleteForEveryonePressed,
             );
         }

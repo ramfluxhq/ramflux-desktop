@@ -266,15 +266,6 @@ impl Desk {
         found.ok_or_else(|| format!("desktop {}: nothing labeled to click", self.tag))
     }
 
-    /// Whether the new-group form is open, and the id its group gets.
-    pub fn group_form(&self, host: &mut impl Host) -> Option<Option<ContextId>> {
-        host.app(|cx| {
-            let workspace = self.shell.read(cx).workspace().read(cx);
-            let form = workspace.new_group().read(cx);
-            form.is_open().then(|| form.context_id().cloned())
-        })
-    }
-
     /// Focuses the input `id` and types `text`; a long text (a contact
     /// card) is pasted, as a person does: one paste from the clipboard, not
     /// thousands of keystrokes each followed by a frame (typing a 4 KB card

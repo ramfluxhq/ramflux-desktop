@@ -178,7 +178,8 @@ pub(crate) fn admit(
     }
     let store = view.own(account)?;
     let notice = match candidate.kind {
-        NoticeKind::Message => incoming::describe(store, &candidate.moment)?,
+        // A finished history erase is offered like a message (announced).
+        NoticeKind::Message | NoticeKind::Erased => incoming::describe(store, &candidate.moment)?,
         // Nothing raises these yet; a producer adds its own description.
         NoticeKind::Approval | NoticeKind::Call => return None,
     };

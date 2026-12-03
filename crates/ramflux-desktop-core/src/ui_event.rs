@@ -17,7 +17,7 @@ use crate::ids::{
     AccountId, BlockId, CallId, ContextId, DeviceId, GrantId, MomentId, NodeId, ObjectId,
     ParticipantId, StandingApprovalId, SurfaceId,
 };
-use crate::intent::{ContactAction, GovernanceOp, SyncDirection};
+use crate::intent::{ContactAction, SyncDirection};
 use crate::model::{ConflictResolution, RequestAnswer};
 use crate::surface_hash::SurfaceHash;
 
@@ -86,6 +86,8 @@ pub enum UiEventKind {
     CopyMessagePressed,
     /// Retry a message whose pre-acceptance wait expired.
     RetryMessagePressed,
+    /// Retry pressed on a PRX history erase that failed.
+    RetryHistoryErasePressed,
     /// Composer submitted text.
     SubmitMessage {
         /// Text.
@@ -114,15 +116,6 @@ pub enum UiEventKind {
         target: MomentId,
         /// Text.
         text: String,
-    },
-    /// Leave chosen for a group conversation.
-    LeaveGroupPressed,
-    /// A group invitation was accepted or declined.
-    GroupInvitationAnswered {
-        /// The group the invitation is for.
-        group_id: String,
-        /// Accept (true) or decline.
-        accept: bool,
     },
     /// Add a contact by the username they claimed.
     AddContactByUsernameRequested {
@@ -261,20 +254,6 @@ pub enum UiEventKind {
     },
     /// The user asked to see this account's contact card to share it.
     ShareContactCardRequested,
-    /// The new-group form was submitted.
-    CreateGroupRequested {
-        /// The new group conversation's id, chosen when the form opened.
-        context_id: ContextId,
-        /// The group's name.
-        title: String,
-        /// Contacts to add as members.
-        members: Vec<ParticipantId>,
-    },
-    /// A new name was entered for the scoped group conversation.
-    RenameRequested {
-        /// New name.
-        title: String,
-    },
     /// An action on a contact link was chosen.
     ContactActionPressed {
         /// Participant.
@@ -507,11 +486,6 @@ pub enum UiEventKind {
         object_id: ObjectId,
         /// Action.
         action: ObjectAction,
-    },
-    /// A governance operation was requested on the scoped context.
-    GovernanceRequested {
-        /// Operation.
-        op: GovernanceOp,
     },
     /// Revoke pressed on an approved grant.
     RevokeGrantPressed {

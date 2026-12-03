@@ -3,7 +3,7 @@
 
 //! Workspace navigation reuses the existing feature and confirmation owners.
 
-use super::{DockTool, Workspace, context_stack::ListFilter};
+use super::{Workspace, context_stack::ListFilter};
 use crate::actions::OpenSettings;
 use crate::i18n::tr;
 use gpui_kit::assets::IconName;
@@ -56,16 +56,10 @@ impl Workspace {
             WorkspaceRoute::Groups => {
                 self.group_shown = false;
                 let current = self.current.clone();
-                // W: remove the old directory and this switch.
-                if self.shows_mls_groups(cx) {
-                    self.mls.section.update(cx, |section, cx| {
-                        section.set_selected(current, cx);
-                        section.opened(window, cx);
-                    });
-                } else {
-                    self.groups.update(cx, |groups, cx| groups.set_selected(current, cx));
-                    self.groups.update(cx, |groups, cx| groups.focus_search(window, cx));
-                }
+                self.mls.section.update(cx, |section, cx| {
+                    section.set_selected(current, cx);
+                    section.opened(window, cx);
+                });
             }
             WorkspaceRoute::Contacts => {
                 self.close_dock(window, cx);
@@ -104,29 +98,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows a group chosen in the group directory with its member panel
-    /// (design C02): the conversation and the members tool side by side.
-    pub fn show_group(
-        &mut self,
-        id: ramflux_desktop_core::ContextId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.group_shown = true;
-        self.select_context(Some(id.clone()), window, cx);
-        self.groups.update(cx, |groups, cx| groups.set_selected(Some(id), cx));
-        self.open_tool(DockTool::Members, window, cx);
-        cx.notify();
-    }
-
     /// The list pane of the current route.
-    pub(super) fn section_list(&self, cx: &gpui_kit::App) -> AnyElement {
+    pub(super) fn section_list(&self, _cx: &gpui_kit::App) -> AnyElement {
         match self.route {
-            // W: remove the old directory and this switch.
-            WorkspaceRoute::Groups if !self.store.read(cx).is_live() => {
-                self.mls.section.clone().into_any_element()
-            }
-            WorkspaceRoute::Groups => self.groups.clone().into_any_element(),
+            WorkspaceRoute::Groups => self.mls.section.clone().into_any_element(),
             WorkspaceRoute::Contacts => self.contact_directory.clone().into_any_element(),
             WorkspaceRoute::Strangers => self.strangers.clone().into_any_element(),
             WorkspaceRoute::Tasks => self.tasks_area.clone().into_any_element(),
@@ -207,12 +182,7 @@ impl Workspace {
         self.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         self.list_visible = true;
         match self.route {
-            WorkspaceRoute::Groups => {
-                // W: remove the old directory and this switch.
-                if !self.shows_mls_groups(cx) {
-                    self.groups.update(cx, |groups, cx| groups.focus_search(window, cx));
-                }
-            }
+            WorkspaceRoute::Groups => {}
             WorkspaceRoute::Contacts => {
                 self.contact_directory.update(cx, |list, cx| list.focus_search(window, cx));
             }

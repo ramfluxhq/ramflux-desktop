@@ -10,11 +10,9 @@
 //!
 //! - `conversation`: messages, context settings and objects.
 //! - `tasks`: asking an AI participant, confirming its proposal, cancelling.
-//! - `moments`: surface actions, approvals and inline moment decisions.
-//! - `governance`: membership, roles and grant revocation.
+//! - `moments`: surface actions, approvals, grant revocation and inline moment decisions.
 //! - `contacts`: adding contacts and acting on contact links.
 //! - `start`: starting a direct conversation with a contact.
-//! - `groups`: creating and renaming a group.
 //! - `mls_group`: MLS groups: joining, creating, invites, posts and leaving.
 //! - `calls`: placing, answering, declining and hanging up voice calls.
 //! - `accounts`: entry (accounts, devices, nodes) and settings.
@@ -33,8 +31,6 @@ mod ceremony;
 mod contacts;
 mod conversation;
 mod error;
-mod governance;
-mod groups;
 mod identity;
 mod mls_group;
 mod moments;
@@ -54,9 +50,6 @@ pub use agents::check_agent_custodian;
 pub use calls::{call_peer, check_start_call};
 pub use contacts::{check_add_contact, check_add_contact_card, contact_action_current};
 pub use error::IntentError;
-pub use groups::{
-    GroupProblem, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE_LEN, check_create_group, check_group_title,
-};
 pub use mls_group::{INVITE_TTLS, INVITE_USES};
 pub use start::check_start_conversation;
 
@@ -163,11 +156,9 @@ pub fn handle_intent(
     let decision = conversation::decide(&policy, &intent.kind)
         .or_else(|| tasks::decide(&policy, &intent.kind))
         .or_else(|| moments::decide(&policy, &intent.kind))
-        .or_else(|| governance::decide(&policy, &intent.kind))
         .or_else(|| contacts::decide(&policy, &intent.kind))
         .or_else(|| identity::decide(&policy, &intent.kind))
         .or_else(|| start::decide(&policy, &intent.kind))
-        .or_else(|| groups::decide(&policy, &intent.kind))
         .or_else(|| mls_group::decide(&policy, &intent.kind))
         .or_else(|| calls::decide(&policy, &intent.kind))
         .or_else(|| accounts::decide(&policy, &intent.kind))
@@ -221,6 +212,7 @@ fn take_secrets(kind: IntentKind) -> Vec<SecretInput> {
         | IntentKind::VerifyRestore { secret, .. }
         | IntentKind::ClaimUsername { secret, .. }
         | IntentKind::AnswerAppLockCode { secret, .. } => vec![secret],
+        IntentKind::InstallRestore { code, .. } if !code.is_empty() => vec![code],
         IntentKind::ConfirmCeremony { words, passphrase } => {
             let mut secrets = words;
             secrets.push(passphrase);

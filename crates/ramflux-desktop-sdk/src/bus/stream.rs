@@ -12,6 +12,19 @@
 //! final `stream.lagged` and stops: the owner resubscribes from the last
 //! event it applied and loses nothing.
 //!
+//! The daemon can also drop an unread subscription whose backlog grew too
+//! large without a `stream.lagged` first: the stream connection just closes
+//! ("local bus connection closed"). That, and a `stream.lagged` whose reason
+//! is in [`RESUBSCRIBE_REASONS`] (`backlog_overflow`), ends the stream as
+//! [`StreamEnd::Dropped`]: not terminal and not a lock, the owner subscribes
+//! again from the head with a bounded backoff and reloads.
+//!
+//! A `stream.lagged` with `terminal: true` and `reason: "app_locked"` is not
+//! a lag: the daemon closed the stream for good because the account locked
+//! (or a permission check failed). The owner opens a fresh subscription only
+//! after the account is unlocked; `last_delivered_seq` is null and never
+//! reused.
+//!
 //! Event bodies carry ids and metadata, never message content. The
 //! connection is dedicated to the stream, apart from the account's request
 //! connection.
@@ -29,6 +42,37 @@ use super::deadline::{Deadlines, deadline_ms};
 /// The topic of the daemon's last frame before it stops a stream that fell
 /// behind.
 pub const LAGGED: &str = "stream.lagged";
+
+/// `stream.lagged` reasons after which nothing can be resumed from the
+/// cursor: the owner subscribes from the head and reloads
+/// ([`StreamEnd::Dropped`]).
+pub const RESUBSCRIBE_REASONS: &[&str] = &["backlog_overflow"];
+
+/// The reason of the daemon's terminal close of a stream.
+const TERMINAL_REASON: &str = "app_locked";
+
+/// How a `stream.lagged` frame with `body` ends the stream: a terminal close
+/// (`terminal: true`, `reason: "app_locked"`) first, which nothing reopens
+/// before the account is unlocked; then a drop (a reason in
+/// [`RESUBSCRIBE_REASONS`]); else an ordinary lag.
+#[must_use]
+pub fn lag_end(body: &Value) -> StreamEnd {
+    let reason = body.get("reason").and_then(Value::as_str);
+    if body.get("terminal").and_then(Value::as_bool) == Some(true)
+        && reason == Some(TERMINAL_REASON)
+    {
+        let locked_account_id = body
+            .get("locked_account_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        return StreamEnd::Terminated { locked_account_id };
+    }
+    if reason.is_some_and(|reason| RESUBSCRIBE_REASONS.contains(&reason)) {
+        return StreamEnd::Dropped;
+    }
+    StreamEnd::Lagged { last_delivered_seq: body.get("last_delivered_seq").and_then(Value::as_u64) }
+}
 
 /// What the stream reports to its owner.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +111,11 @@ pub enum StreamEnd {
         /// The last entry delivered before the daemon stopped, if it said.
         last_delivered_seq: Option<u64>,
     },
+    /// The daemon dropped the open subscription without anything to resume
+    /// from (the stream connection closed with no `stream.lagged`, or a lag
+    /// notice with a reason in [`RESUBSCRIBE_REASONS`]): subscribe again from
+    /// the head and reload. Not terminal, and never the app lock.
+    Dropped,
     /// The daemon does not offer the stream (an older daemon, or it
     /// refused the subscription): its words.
     Unsupported(String),
@@ -74,6 +123,13 @@ pub enum StreamEnd {
     NotOpen,
     /// The app lock holds the account closed: the lock screen takes over.
     AppLocked,
+    /// The daemon closed the open stream for good (terminal `stream.lagged`,
+    /// reason `app_locked`): the account locked, or a permission check
+    /// failed. Nothing reopens it before the account is unlocked.
+    Terminated {
+        /// The account whose lock closed it, when the daemon names one.
+        locked_account_id: Option<String>,
+    },
     /// The connection could not be made or broke.
     Lost(BusError),
 }
@@ -161,8 +217,7 @@ async fn follow(
             event = client.next_event() => match event {
                 Ok(frame) if frame.kind == LocalBusFrameKind::Event => {
                     if frame.method == LAGGED {
-                        let last = frame.body.get("last_delivered_seq").and_then(Value::as_u64);
-                        return StreamEnd::Lagged { last_delivered_seq: last };
+                        return lag_end(&frame.body);
                     }
                     let event =
                         Streamed::Event {
@@ -176,6 +231,9 @@ async fn follow(
                     }
                 }
                 Ok(_) => {}
+                // An open subscription whose connection closed was dropped
+                // by the daemon; before it opened, the connection was lost.
+                Err(_) if opened => return StreamEnd::Dropped,
                 Err(error) => return StreamEnd::Lost(BusError::from(error)),
             },
         }
@@ -208,6 +266,26 @@ mod tests {
     }
 
     #[test]
+    fn a_backlog_overflow_lag_is_a_drop_and_any_other_lag_resumes() {
+        assert_eq!(lag_end(&json!({ "reason": "backlog_overflow" })), StreamEnd::Dropped);
+        assert_eq!(
+            lag_end(&json!({ "last_delivered_seq": 9 })),
+            StreamEnd::Lagged { last_delivered_seq: Some(9) }
+        );
+        // The terminal app lock close is not a drop: nothing reopens it
+        // before the account is unlocked.
+        assert_eq!(
+            lag_end(&json!({ "terminal": true, "reason": "app_locked" })),
+            StreamEnd::Terminated { locked_account_id: None }
+        );
+        // A drop reason never makes a terminal frame of another reason.
+        assert_eq!(
+            lag_end(&json!({ "terminal": true, "reason": "backlog_overflow" })),
+            StreamEnd::Dropped
+        );
+    }
+
+    #[test]
     fn refusals_are_told_apart() {
         assert_eq!(
             refused(local("resync_required: local bus error: resync_required")),
@@ -227,6 +305,31 @@ mod tests {
             StreamEnd::Lost(BusError::Transport(_))
         ));
         assert_eq!(refused(local("request deadline exceeded")), StreamEnd::Lost(BusError::Timeout));
+    }
+
+    #[test]
+    fn a_terminal_lag_is_a_close_and_any_other_lag_is_a_lag() {
+        let close = json!({"reason": "app_locked", "terminal": true, "resubscribe": true,
+            "last_delivered_seq": null, "locked_account_id": "a"});
+        assert_eq!(
+            lag_end(&close),
+            StreamEnd::Terminated { locked_account_id: Some("a".to_owned()) }
+        );
+        let unnamed = json!({"reason": "app_locked", "terminal": true, "resubscribe": true,
+            "last_delivered_seq": null});
+        assert_eq!(lag_end(&unnamed), StreamEnd::Terminated { locked_account_id: None });
+        assert_eq!(
+            lag_end(&json!({"last_delivered_seq": 7})),
+            StreamEnd::Lagged { last_delivered_seq: Some(7) }
+        );
+        assert_eq!(
+            lag_end(&json!({"terminal": false, "reason": "app_locked", "last_delivered_seq": 7})),
+            StreamEnd::Lagged { last_delivered_seq: Some(7) }
+        );
+        assert_eq!(
+            lag_end(&json!({"terminal": true, "reason": "overflow"})),
+            StreamEnd::Lagged { last_delivered_seq: None }
+        );
     }
 
     #[test]

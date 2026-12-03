@@ -220,8 +220,7 @@ impl JobLink {
                 match client.next_event().await {
                     Ok(frame) if frame.kind == LocalBusFrameKind::Event => {
                         if frame.method == LAGGED {
-                            let last = frame.body.get("last_delivered_seq").and_then(Value::as_u64);
-                            break StreamEnd::Lagged { last_delivered_seq: last };
+                            break super::stream::lag_end(&frame.body);
                         }
                         if frame.method != TOPIC {
                             continue;
