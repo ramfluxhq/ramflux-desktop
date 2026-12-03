@@ -337,3 +337,88 @@ fn video_call_header_button_incoming_options_and_iron_camera_rule(cx: &mut TestA
     assert!(exists(cx, world.handle, "call-remote-video"));
     assert!(exists(cx, world.handle, "call-local-preview"));
 }
+
+#[gpui_kit::test]
+fn account_switch_tears_down_video_and_disables_local_camera(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{
+        Call, CallDirection, Capabilities, DomainEvent, ParticipantId, Timestamp, methods,
+    };
+
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s09_multi_account_day");
+    advance(cx, 500);
+    let store = store_handle(cx, &shell);
+    let (first, second, context_id, peer_id, me_id) = cx.update(|cx| {
+        let h = store.read(cx);
+        let first = h.active_account().cloned().expect("active account");
+        let second = h.accounts().find(|id| *id != &first).cloned().expect("second account in s09");
+        let ctx = h
+            .store()
+            .contexts()
+            .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+            .expect("direct context")
+            .clone();
+        let me = selectors::self_participant(h.store()).expect("self participant");
+        let peer = ctx
+            .participants
+            .iter()
+            .find(|p| **p != me)
+            .cloned()
+            .unwrap_or_else(|| ParticipantId::new("p-peer"));
+        (first, second, ctx.id, peer, me)
+    });
+
+    // Enable video transport capability and inject an active video call with local camera on.
+    let call_id = CallId::new("call-switch-vid");
+    let call = Call {
+        id: call_id.clone(),
+        context_id,
+        peer: peer_id,
+        caller: me_id,
+        direction: CallDirection::Outgoing,
+        state: CallState::Active,
+        version: 1,
+        started_at: Timestamp(1_000),
+        answered_at: Some(Timestamp(2_000)),
+        ended_at: None,
+        failure_reason: None,
+        video_negotiated: true,
+        local_video_enabled: true,
+        peer_video_enabled: true,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("mock source");
+            mock.inject(
+                0,
+                DomainEvent::CapabilitiesUpdated(Capabilities {
+                    call_video_transport: true,
+                    ..Capabilities::default()
+                }),
+            );
+            mock.inject(0, DomainEvent::CallUpserted(call));
+        });
+    });
+    advance(cx, 100);
+    assert!(exists(cx, handle, "call-local-preview"));
+
+    // Switching to the second account must dispatch call.set_video(enabled: false)
+    // on the backgrounded account.
+    cx.update(|cx| store.update(cx, |h, cx| h.set_active_account(&second, cx)));
+    advance(cx, 100);
+
+    // Switch back to inspect the first account's recorded effects.
+    cx.update(|cx| store.update(cx, |h, cx| h.set_active_account(&first, cx)));
+    let disabled_sent = cx.update(|cx| {
+        store.read(cx).session().expect("first session").effects().any(|(method, body)| {
+            method == methods::CALL_SET_VIDEO
+                && body["call_id"] == call_id.as_str()
+                && body["enabled"] == false
+        })
+    });
+    assert!(
+        disabled_sent,
+        "switching accounts must disable local camera via call.set_video(enabled: false)"
+    );
+}

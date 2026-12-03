@@ -450,3 +450,70 @@ fn video_call_policy_and_iron_camera_security_rule() {
     assert!(!ended.local_video_enabled);
     assert!(!ended.peer_video_enabled);
 }
+
+#[test]
+fn account_lock_and_app_lock_clear_call_video_flags() {
+    use ramflux_desktop_core::{AccountId, AppLock, AppLockState, LockState};
+
+    // 1. AccountLockChanged -> LockState::Locked clears both video flags.
+    let mut feed = feed();
+    feed.ok(
+        2,
+        DomainEvent::AccountUpdated(
+            serde_json::from_value(serde_json::json!({
+                "id": "a-1", "label": "A", "lock_state": "Unlocked"
+            }))
+            .expect("account"),
+        ),
+    );
+    feed.ok(
+        3,
+        upsert(Call {
+            video_negotiated: true,
+            local_video_enabled: true,
+            peer_video_enabled: true,
+            ..call("vid-lock-1", CallDirection::Outgoing, CallState::Active, 1)
+        }),
+    );
+    let active = feed.store.call(&CallId::new("vid-lock-1")).unwrap();
+    assert!(active.local_video_enabled && active.peer_video_enabled);
+
+    let changes = feed.ok(
+        4,
+        DomainEvent::AccountLockChanged {
+            account_id: AccountId::new("a-1"),
+            lock_state: LockState::Locked,
+        },
+    );
+    assert!(changes.calls.contains(&CallId::new("vid-lock-1")));
+    let locked = feed.store.call(&CallId::new("vid-lock-1")).unwrap();
+    assert!(!locked.local_video_enabled, "account lock must clear local_video_enabled");
+    assert!(!locked.peer_video_enabled, "account lock must clear peer_video_enabled");
+
+    // 2. AppLockChanged -> AppLockState::Locked clears both video flags.
+    feed.ok(
+        5,
+        upsert(Call {
+            video_negotiated: true,
+            local_video_enabled: true,
+            peer_video_enabled: true,
+            ..call("vid-lock-1", CallDirection::Outgoing, CallState::Active, 2)
+        }),
+    );
+    let changes = feed.ok(
+        6,
+        DomainEvent::AppLockChanged {
+            account_id: AccountId::new("a-1"),
+            lock: AppLock {
+                enabled: true,
+                timeout_ms: 60_000,
+                state: AppLockState::Locked,
+                ..AppLock::default()
+            },
+        },
+    );
+    assert!(changes.calls.contains(&CallId::new("vid-lock-1")));
+    let app_locked = feed.store.call(&CallId::new("vid-lock-1")).unwrap();
+    assert!(!app_locked.local_video_enabled, "app lock must clear local_video_enabled");
+    assert!(!app_locked.peer_video_enabled, "app lock must clear peer_video_enabled");
+}

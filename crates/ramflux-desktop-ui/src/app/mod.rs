@@ -366,6 +366,22 @@ impl StoreHandle {
             return;
         }
         if self.sessions.contains_key(account) && self.active.as_ref() != Some(account) {
+            // Tear down video transport and disable local camera on any
+            // backgrounded account before switching away.
+            if let Some(link) = self.call.as_mut().filter(|l| &l.account != account) {
+                link.video_transport = None;
+                link.video_requested = false;
+                let old_account = link.account.clone();
+                if let Some(old_session) = self.sessions.get_mut(&old_account)
+                    && let Some(call_id) = selectors::current_call(old_session.store())
+                        .filter(|c| c.local_video_enabled)
+                        .map(|c| c.id.clone())
+                {
+                    let _ = old_session.dispatch(Intent::human(
+                        ramflux_desktop_core::IntentKind::SetCallVideo { call_id, enabled: false },
+                    ));
+                }
+            }
             self.active = Some(account.clone());
             if self.live.is_some() {
                 self.presented = Some(account.clone());
@@ -637,11 +653,15 @@ impl StoreHandle {
             }
             return;
         };
+        let locked = session.store().app_locked(&account);
+        let is_active_account = self.active.as_ref() == Some(&account);
         let (answered, active, video_ready) = selectors::current_call(session.store())
             .filter(|c| matches!(c.state, CallState::Connecting | CallState::Active))
             .map_or((None, false, false), |c| {
                 let active = c.state == CallState::Active;
                 let video_ready = active
+                    && !locked
+                    && is_active_account
                     && c.video_negotiated
                     && (c.local_video_enabled || c.peer_video_enabled)
                     && session.store().offers_call_video_transport();
@@ -652,6 +672,16 @@ impl StoreHandle {
             self.call = answered.map(|id| call_audio::CallLink::new(account.clone(), id));
             changed = true;
         }
+        // Immediately tear down video transport whenever the account is locked
+        // or backgrounded (voice continues uninterrupted on account switch).
+        if let Some(link) = self.call.as_mut()
+            && (locked || !is_active_account)
+            && (link.video_transport.is_some() || link.video_requested)
+        {
+            link.video_transport = None;
+            link.video_requested = false;
+            changed = true;
+        }
         // Open the daemon PCM transport once the call is active.
         if let Some(link) = self.call.as_mut().filter(|link| active && !link.requested) {
             link.requested = true;
@@ -659,7 +689,8 @@ impl StoreHandle {
             changed = true;
         }
         // Open the daemon H.264 AVCC video transport once the call is active,
-        // video-negotiated, supported by the daemon, and either side has video enabled.
+        // unlocked, on the active account, video-negotiated, supported by the
+        // daemon, and either side has video enabled.
         if let Some(link) = self.call.as_mut().filter(|link| video_ready && !link.video_requested) {
             link.video_requested = true;
             session.request_call_video_transport(&link.call_id);

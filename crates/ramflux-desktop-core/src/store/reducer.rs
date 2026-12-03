@@ -688,6 +688,7 @@ impl Store {
         if closed && before.is_none_or(|b| b.state != AppLockState::Locked) {
             self.drop_bodies(changes);
             self.mls_clear(changes);
+            self.clear_call_video(changes);
         }
     }
 
@@ -707,8 +708,21 @@ impl Store {
         if locking {
             self.drop_bodies(changes);
             self.mls_clear(changes);
+            self.clear_call_video(changes);
         }
         Ok(())
+    }
+
+    /// Clears active local and remote video flags on every call when the
+    /// account or app lock engages so camera/video state never survives lock.
+    fn clear_call_video(&mut self, changes: &mut Changes) {
+        for (id, call) in &mut self.calls {
+            if call.local_video_enabled || call.peer_video_enabled {
+                call.local_video_enabled = false;
+                call.peer_video_enabled = false;
+                changes.calls.insert(id.clone());
+            }
+        }
     }
 
     /// Message bodies (and what contact requesters wrote) never outlive

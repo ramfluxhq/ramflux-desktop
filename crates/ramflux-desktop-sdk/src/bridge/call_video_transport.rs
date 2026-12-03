@@ -131,9 +131,15 @@ pub fn build_set_video_request(account: Option<&str>, call_id: &str, enabled: bo
     )
 }
 
+/// Maximum unpadded base64url length for a 48,000-byte access unit (`ceil(48_000 * 4 / 3)`).
+const MAX_AU_B64_LEN: usize = 64_000;
+
 /// Decodes one inbound H.264 AVCC frame from a `call.transport.video_take` answer.
 pub fn decode_video_take_answer(answer: &Value) -> Option<CallVideoFrame> {
     let encoded = answer.get("au_b64").and_then(Value::as_str)?;
+    if encoded.is_empty() || encoded.len() > MAX_AU_B64_LEN {
+        return None;
+    }
     let au = decode_base64url(encoded).ok()?;
     if au.is_empty() || au.len() > CALL_VIDEO_MAX_AU_BYTES {
         return None;
@@ -259,10 +265,25 @@ struct Pump {
     stop: Arc<AtomicBool>,
 }
 
+/// Validates `frame` against the previous accepted PTS on the same track,
+/// resetting `last_pts_us` whenever `frame.track_revision` changes.
+pub fn validate_video_frame_for_track(
+    frame: &CallVideoFrame,
+    last_track_revision: &mut Option<u32>,
+    last_pts_us: &mut Option<u64>,
+) -> Result<(), VideoSubmitError> {
+    if *last_track_revision != Some(frame.track_revision) {
+        *last_track_revision = Some(frame.track_revision);
+        *last_pts_us = None;
+    }
+    validate_video_frame(frame, *last_pts_us)
+}
+
 impl Pump {
     async fn run(self) {
         let Self { client, account, call_id, submit_rx, receive_tx, status, stop } = self;
         let mut last_keyframe_req = 0_u32;
+        let mut last_track_revision: Option<u32> = None;
         let mut last_pts_us: Option<u64> = None;
 
         let initial_req = build_video_status_request(Some(&account), &call_id);
@@ -290,7 +311,13 @@ impl Pump {
             for _ in 0..MAX_SUBMIT_PER_TICK {
                 match submit_rx.try_recv() {
                     Ok(frame) => {
-                        if validate_video_frame(&frame, last_pts_us).is_err() {
+                        if validate_video_frame_for_track(
+                            &frame,
+                            &mut last_track_revision,
+                            &mut last_pts_us,
+                        )
+                        .is_err()
+                        {
                             continue;
                         }
                         let Ok(req) = build_video_submit_request(Some(&account), &call_id, &frame)
@@ -493,5 +520,36 @@ mod tests {
         // AU > 48,000 bytes rejected.
         let oversized = encode_base64url(vec![0xAA_u8; CALL_VIDEO_MAX_AU_BYTES + 1]);
         assert!(decode_video_take_answer(&json!({ "rotation": 0, "au_b64": oversized })).is_none());
+
+        // Encoded au_b64 > 64,000 chars rejected before decode.
+        let huge_encoded = "A".repeat(MAX_AU_B64_LEN + 1);
+        assert!(
+            decode_video_take_answer(&json!({ "rotation": 0, "au_b64": huge_encoded })).is_none()
+        );
+        assert!(decode_video_take_answer(&json!({ "rotation": 0, "au_b64": "" })).is_none());
+    }
+
+    #[test]
+    fn track_revision_change_resets_pts_spacing_guard() {
+        let mut last_track: Option<u32> = None;
+        let mut last_pts: Option<u64> = None;
+
+        // Track 1: accept PTS 1_000_000, reject PTS 1_010_000 (< 25 ms).
+        let f1 = sample_frame(1_000_000, 32, 0, CALL_VIDEO_FLAG_IDR | CALL_VIDEO_FLAG_CONFIG);
+        assert!(validate_video_frame_for_track(&f1, &mut last_track, &mut last_pts).is_ok());
+        last_pts = Some(f1.pts_us);
+
+        let too_soon = sample_frame(1_010_000, 32, 0, 0);
+        assert!(matches!(
+            validate_video_frame_for_track(&too_soon, &mut last_track, &mut last_pts),
+            Err(VideoSubmitError::PtsSpacingTooShort { .. })
+        ));
+
+        // Track restarts (track_revision advances 1 -> 2) with PTS reset to 0: must succeed!
+        let mut restarted = sample_frame(0, 32, 0, CALL_VIDEO_FLAG_IDR | CALL_VIDEO_FLAG_CONFIG);
+        restarted.track_revision = 2;
+        assert!(validate_video_frame_for_track(&restarted, &mut last_track, &mut last_pts).is_ok());
+        assert_eq!(last_track, Some(2));
+        assert_eq!(last_pts, None);
     }
 }

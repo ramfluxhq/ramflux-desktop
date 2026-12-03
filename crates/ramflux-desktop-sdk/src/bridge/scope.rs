@@ -1745,7 +1745,9 @@ impl Task {
             let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
             return;
         }
-        self.stop_call_transport(&call_id);
+        if let Some(stop) = self.call_transports.remove(&call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         let (transport, stop) =
             super::call_transport::spawn(self.client.clone(), account, call_id.clone());
         self.call_transports.insert(call_id.clone(), stop);
