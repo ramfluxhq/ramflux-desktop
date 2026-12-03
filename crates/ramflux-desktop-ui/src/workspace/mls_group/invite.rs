@@ -225,6 +225,30 @@ impl Render for MlsInvites {
                                     this.copy(&for_copy, cx);
                                 })),
                         )
+                        .children({
+                            let dm_target = self
+                                .store
+                                .read(cx)
+                                .store()
+                                .contexts()
+                                .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+                                .map(|c| c.id.clone());
+                            let link_for_dm = invite.link.clone();
+                            dm_target.map(|dm_id| {
+                                Button::new("mls-invite-send-dm")
+                                    .design_secondary(cx)
+                                    .design_label(tr("group.invite.send_dm"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.sink.scoped(Scope::Context(dm_id.clone())).emit(
+                                            UiEventKind::SubmitMessage {
+                                                text: link_for_dm.expose().to_owned(),
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                            })
+                        })
                         .children(copied.then(|| {
                             div()
                                 .id("mls-invite-copied")

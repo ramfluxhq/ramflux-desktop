@@ -70,6 +70,25 @@ impl fmt::Debug for InviteLink {
     }
 }
 
+/// Prefix of an MLS group invite URI.
+pub const INVITE_LINK_PREFIX: &str = "ramflux://group/join?l=";
+
+/// Whether `text` contains a group invite URI (used to redact raw invite links
+/// from conversation list previews and notification banners).
+pub fn contains_invite_link(text: &str) -> bool {
+    text.contains(INVITE_LINK_PREFIX)
+}
+
+/// Extracts the first valid group invite link from `text`, if any.
+pub fn extract_invite_link(text: &str) -> Option<InviteLink> {
+    let start = text.find(INVITE_LINK_PREFIX)?;
+    let candidate = text[start..].split_whitespace().next()?;
+    if candidate.len() <= INVITE_LINK_PREFIX.len() {
+        return None;
+    }
+    check_link(candidate)
+}
+
 /// The local check of a typed or scanned link (S2): ASCII whitespace at the
 /// ends is trimmed, and what is left is 1 to 512 printable ASCII characters
 /// (0x21 to 0x7E). The link is otherwise passed on verbatim.
@@ -1334,6 +1353,54 @@ pub enum MlsPanel {
     },
     /// Asks to confirm turning approval off.
     ConfirmApprovalOff {
+        /// The group.
+        group_id: String,
+    },
+    /// The banned members panel of a group (admin/owner only).
+    Bans {
+        /// The group.
+        group_id: String,
+    },
+    /// Asks to confirm unbanning a banned member.
+    ConfirmUnban {
+        /// The group.
+        group_id: String,
+        /// The banned member's anchor.
+        anchor: OpaqueId,
+    },
+    /// Asks to confirm transferring group ownership to an active member.
+    ConfirmTransferOwner {
+        /// The group.
+        group_id: String,
+        /// The chosen member's anchor.
+        anchor: OpaqueId,
+    },
+    /// Owner-only 2-step dissolve confirmation requiring typing the group name.
+    ConfirmDissolve {
+        /// The group.
+        group_id: String,
+    },
+    /// Owner Leave choice dialog ("Transfer ownership first" or "Dissolve group").
+    OwnerLeaveChoice {
+        /// The group.
+        group_id: String,
+    },
+    /// Asks to confirm cancelling a pending join request.
+    ConfirmCancelJoin {
+        /// The pending request id.
+        request_id: OpaqueId,
+    },
+    /// Asks to confirm resetting an agent's group conversation (`/new`).
+    ConfirmResetAgent {
+        /// The group.
+        group_id: String,
+        /// The agent's anchor.
+        anchor: OpaqueId,
+        /// The agent's display name, when known.
+        display: Option<String>,
+    },
+    /// Hosted agent group membership management panel.
+    AgentGroup {
         /// The group.
         group_id: String,
     },

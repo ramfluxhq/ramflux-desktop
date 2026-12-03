@@ -216,6 +216,10 @@ pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
             Some(group) => Some(group.to_owned()),
             None => return refuse(key::NO_GROUP_LINK),
         },
+        Some(ContextKind::MlsGroup) => match ramflux_desktop_core::mls_group::group_of(&context) {
+            Some(group) => Some(group.to_owned()),
+            None => return refuse(key::NO_GROUP_LINK),
+        },
         Some(kind) => {
             return refuse(
                 capabilities::reason_for(&methods::in_context(methods::ATTACH_OBJECT, kind))

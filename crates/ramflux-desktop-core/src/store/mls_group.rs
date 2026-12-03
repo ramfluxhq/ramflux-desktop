@@ -251,6 +251,19 @@ impl Store {
         self.mls.avatars.get(group_id).map(String::as_str)
     }
 
+    /// The verified display name of the owner who dissolved `group_id`.
+    /// Returns `None` when `closer_unverified` is true, when `owner` is absent,
+    /// or when no display name is known (never exposes a raw anchor).
+    pub fn mls_dissolved_by(&self, group_id: &str) -> Option<String> {
+        let summary = self.mls.groups.get(group_id)?;
+        if !summary.dissolved || summary.closer_unverified {
+            return None;
+        }
+        let owner = summary.owner.as_ref()?;
+        let row = self.mls.members.get(group_id)?.rows.get(owner.expose())?;
+        row.display.clone().filter(|d| !d.trim().is_empty())
+    }
+
     /// The join owner.
     pub fn mls_join(&self) -> &JoinState {
         &self.mls.join

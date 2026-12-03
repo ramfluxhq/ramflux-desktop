@@ -39,6 +39,35 @@ use crate::app::StoreHandle;
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_count};
 
+/// Account-restore status phases for MLS groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreGroupPhase {
+    /// Content restored; device needs authorization.
+    AuthorizeDevice,
+    /// Connecting to node.
+    Connecting,
+    /// Online; groups need a fresh invite.
+    NeedInvite,
+    /// Waiting for admin approval or joining.
+    Joining,
+    /// Re-joined the group.
+    Joined,
+    /// Owner authority unavailable; recreate the group.
+    Recreate,
+}
+
+/// Localized status text for an account-restore group notice.
+pub fn restore_group_notice_text(phase: RestoreGroupPhase) -> SharedString {
+    tr(match phase {
+        RestoreGroupPhase::AuthorizeDevice => "restore.group.authorize_device",
+        RestoreGroupPhase::Connecting => "restore.group.connecting",
+        RestoreGroupPhase::NeedInvite => "restore.group.need_invite",
+        RestoreGroupPhase::Joining => "restore.group.joining",
+        RestoreGroupPhase::Joined => "restore.group.joined",
+        RestoreGroupPhase::Recreate => "restore.group.recreate",
+    })
+}
+
 /// Banners shown at once.
 const SHOWN: usize = 2;
 

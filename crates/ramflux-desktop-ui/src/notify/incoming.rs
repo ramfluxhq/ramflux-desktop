@@ -224,7 +224,9 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
         return None;
     }
     let context = store.context(&row.context_id)?;
-    if context.muted || !matches!(context.kind, ContextKind::Direct | ContextKind::Group) {
+    if context.muted
+        || !matches!(context.kind, ContextKind::Direct | ContextKind::Group | ContextKind::MlsGroup)
+    {
         return None;
     }
     let participant = store.participant(&row.origin);
@@ -236,8 +238,15 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
         conversation: Some(row.context_id.clone()),
         sender: participant.map(|p| p.display.clone()),
         agent: participant.is_some_and(|p| p.kind == ParticipantKind::Agent),
-        group: (context.kind == ContextKind::Group).then(|| context.title.clone()),
-        text: store.body(moment).map(str::to_owned),
+        group: matches!(context.kind, ContextKind::Group | ContextKind::MlsGroup)
+            .then(|| context.title.clone()),
+        text: store.body(moment).map(|body| {
+            if ramflux_desktop_core::mls_group::contains_invite_link(body) {
+                crate::i18n::tr("group.invite.dm_card_title").to_string()
+            } else {
+                body.to_owned()
+            }
+        }),
     })
 }
 

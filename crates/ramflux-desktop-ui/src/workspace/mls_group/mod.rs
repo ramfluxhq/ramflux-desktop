@@ -22,6 +22,7 @@
 //!   mention strip.
 
 pub mod banners;
+pub mod bans;
 pub mod chrome;
 pub mod confirm;
 pub mod create;

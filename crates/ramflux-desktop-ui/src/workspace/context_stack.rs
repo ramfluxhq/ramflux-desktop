@@ -349,9 +349,12 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             "navigation.tasks_none_loaded"
         })
     } else if mls_summary.is_some_and(|g| g.dissolved) {
-        tr("group.leave.done")
+        tr("group.state.dissolved")
     } else {
         match row.preview {
+            Preview::Text(text) if ramflux_desktop_core::mls_group::contains_invite_link(text) => {
+                tr("group.invite.dm_card_title")
+            }
             Preview::Text(text) => ramflux_desktop_navigation::row::list_text(text),
             Preview::Deleted => tr(if row.receipt.is_some() {
                 "moment.message.deleted_own"

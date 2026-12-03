@@ -86,6 +86,7 @@ enum MlsLayer {
     Requests,
     Settings,
     Notice,
+    AdminAux,
 }
 
 /// The views of the MLS groups (MLS GUI batch M2): the list, which stands
@@ -102,6 +103,7 @@ struct MlsViews {
     requests: Entity<mls_group::requests::MlsRequests>,
     settings: Entity<mls_group::settings::MlsSettings>,
     notice: Entity<mls_group::info::MlsHostNotice>,
+    admin_aux: Entity<mls_group::bans::MlsAdminAuxPanel>,
     /// Groups whose server notice was shown while the app runs (the notice
     /// is not kept on disk).
     noticed: std::collections::BTreeSet<(Option<ramflux_desktop_core::AccountId>, String)>,
@@ -138,6 +140,7 @@ impl MlsViews {
             MlsLayer::Requests => self.requests.clone().into_any_element(),
             MlsLayer::Settings => self.settings.clone().into_any_element(),
             MlsLayer::Notice => self.notice.clone().into_any_element(),
+            MlsLayer::AdminAux => self.admin_aux.clone().into_any_element(),
         }
     }
 
@@ -151,6 +154,7 @@ impl MlsViews {
         self.requests.update(cx, |d, cx| d.close(cx));
         self.settings.update(cx, |d, cx| d.close(window, cx));
         self.notice.update(cx, |d, cx| d.close(cx));
+        self.admin_aux.update(cx, |d, cx| d.close(cx));
         self.confirm.update(cx, |d, cx| d.close(cx));
     }
 }
@@ -247,6 +251,8 @@ impl Workspace {
                 mls_group::settings::MlsSettings::new(store.clone(), sink.clone(), window, cx)
             }),
             notice: cx.new(|cx| mls_group::info::MlsHostNotice::new(store.clone(), cx)),
+            admin_aux: cx
+                .new(|cx| mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), cx)),
             noticed: std::collections::BTreeSet::new(),
             marked: std::collections::BTreeMap::new(),
             order: vec![
@@ -869,8 +875,22 @@ impl Workspace {
             | MlsPanel::ConfirmBan { .. }
             | MlsPanel::ConfirmVoid { .. }
             | MlsPanel::ConfirmSkip { .. }
-            | MlsPanel::ConfirmApprovalOff { .. }) => {
+            | MlsPanel::ConfirmApprovalOff { .. }
+            | MlsPanel::ConfirmUnban { .. }
+            | MlsPanel::ConfirmTransferOwner { .. }
+            | MlsPanel::ConfirmDissolve { .. }
+            | MlsPanel::OwnerLeaveChoice { .. }
+            | MlsPanel::ConfirmCancelJoin { .. }
+            | MlsPanel::ConfirmResetAgent { .. }) => {
                 self.mls.confirm.update(cx, |d, cx| d.open(confirm, window, cx));
+            }
+            MlsPanel::Bans { group_id } => {
+                self.mls.admin_aux.update(cx, |d, cx| d.open_bans(group_id, window, cx));
+                self.mls.raise(MlsLayer::AdminAux);
+            }
+            MlsPanel::AgentGroup { group_id } => {
+                self.mls.admin_aux.update(cx, |d, cx| d.open_agents(group_id, window, cx));
+                self.mls.raise(MlsLayer::AdminAux);
             }
             MlsPanel::Requests { group_id } => {
                 self.mls.requests.update(cx, |d, cx| d.open(group_id, window, cx));

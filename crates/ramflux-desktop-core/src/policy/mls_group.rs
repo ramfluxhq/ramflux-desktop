@@ -140,11 +140,14 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             })
         }
         IntentKind::MlsInviteRevoke { group_id, invite_id } => {
-            p.human_only("revoke an invite").and_then(|()| writable(p, group_id)).map(|()| {
-                call(
+            p.human_only("revoke an invite").and_then(|()| writable(p, group_id)).and_then(|()| {
+                if !p.store.mls_is_admin(group_id) {
+                    return Err(IntentError::MlsNotAllowed);
+                }
+                Ok(call(
                     methods::MLS_GROUP_INVITE_REVOKE,
                     json!({ "group_id": group_id, "invite_id": invite_id }),
-                )
+                ))
             })
         }
         IntentKind::MlsGroupJoin { link, attempt } => {
@@ -206,16 +209,18 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         IntentKind::MlsGroupDelete { group_id, post_id } => {
             p.human_only("delete a post").and_then(|()| writable(p, group_id)).and_then(|()| {
                 let my = p.store.mls_my_anchor();
-                let own = p.store.mls_timeline(group_id).is_some_and(|tl| {
+                let is_admin = p.store.mls_is_admin(group_id);
+                let allowed = p.store.mls_timeline(group_id).is_some_and(|tl| {
                     tl.posted.values().any(|post| {
                         &post.post_id == post_id
                             && post.state != PostState::Deleted
-                            && post.author.as_ref().is_some_and(|a| {
-                                a.is_me || my.is_some_and(|m| !m.is_empty() && m == a.anchor)
-                            })
+                            && (is_admin
+                                || post.author.as_ref().is_some_and(|a| {
+                                    a.is_me || my.is_some_and(|m| !m.is_empty() && m == a.anchor)
+                                }))
                     })
                 });
-                if !own {
+                if !allowed {
                     return Err(IntentError::MlsNotOwnPost);
                 }
                 Ok(call(

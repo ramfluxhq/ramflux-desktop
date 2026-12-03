@@ -216,35 +216,63 @@ pub(crate) fn render(
                     .text_color(crate::tone::text(tone.color(cx), cx))
                     .child(lifecycle),
             )
-        })
-        .child(
-            // The body and its time follow the message's own direction, not
-            // the interface's.
-            h_flex_in(super::body_direction(row))
-                .w_full()
-                .min_w_0()
-                .items_end()
-                .gap(space(2.))
-                .child(div().flex_1().min_w_0().child(body))
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .items_center()
-                        .relative()
-                        .top(design_px(1.))
-                        .gap(space(1.))
-                        // The time shares the body line's 24 px box, so it
-                        // sits on the line's middle as on the boards.
-                        .design_text(style::caption().line(24.0))
-                        .text_color(if row.outbound {
-                            theme.outgoing_meta
-                        } else {
-                            theme.incoming_meta
-                        })
-                        .child(i18n::time_of_day(row.moment.at))
-                        .children(receipt_meta(payload, row.outbound)),
-                ),
-        );
+        });
+    let mls = row.moment.id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX);
+    let invite_link = (!mls && !payload.tombstone)
+        .then(|| row.body.as_deref().and_then(ramflux_desktop_core::mls_group::extract_invite_link))
+        .flatten();
+    let rendered_body: AnyElement = if let Some(link) = invite_link {
+        let join_sink = sink.clone();
+        v_flex()
+            .id("dm-invite-card")
+            .test_support()
+            .gap(space(2.))
+            .child(div().text_size(text_caption()).child(tr("group.invite.dm_card_title")))
+            .child(
+                gpui_kit::component::button::Button::new("dm-invite-join")
+                    .primary()
+                    .small()
+                    .label(tr("group.invite.dm_card_join"))
+                    .on_click(move |_, window, cx| {
+                        join_sink.emit(
+                            UiEventKind::MlsJoinPressed { link: link.clone(), attempt: 0 },
+                            window,
+                            cx,
+                        );
+                    }),
+            )
+            .into_any_element()
+    } else {
+        body
+    };
+    let content = content.child(
+        // The body and its time follow the message's own direction, not
+        // the interface's.
+        h_flex_in(super::body_direction(row))
+            .w_full()
+            .min_w_0()
+            .items_end()
+            .gap(space(2.))
+            .child(div().flex_1().min_w_0().child(rendered_body))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .relative()
+                    .top(design_px(1.))
+                    .gap(space(1.))
+                    // The time shares the body line's 24 px box, so it
+                    // sits on the line's middle as on the boards.
+                    .design_text(style::caption().line(24.0))
+                    .text_color(if row.outbound {
+                        theme.outgoing_meta
+                    } else {
+                        theme.incoming_meta
+                    })
+                    .child(i18n::time_of_day(row.moment.at))
+                    .children(receipt_meta(payload, row.outbound)),
+            ),
+    );
     let shell = message_shell(
         gpui_kit::ElementId::Name(format!("{}:bubble", row.moment.id).into()),
         kind,
@@ -266,10 +294,17 @@ pub(crate) fn render(
             | Receipt::NotSent { .. }
     ) || !own;
     let editable = own && payload.media.is_empty() && row.body.is_some();
-    // An MLS group post is replied to and copied; only an own post that is in
-    // the log is deleted, for everyone (there is no edit and no local delete).
-    let mls = row.moment.id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX);
-    let posted = mls && own && crate::root::intent_map::mls_posted(&row.moment.id);
+    let posted_any = mls && crate::root::intent_map::mls_posted(&row.moment.id);
+    let posted = own && posted_any;
+    let mls_group_id =
+        ramflux_desktop_core::mls_group::group_of(&row.moment.context_id).map(str::to_owned);
+    let mls_post_id = row
+        .moment
+        .id
+        .as_str()
+        .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(_, tail)| tail.to_owned());
     let actions = MenuActions {
         sink: sink.clone(),
         copy_enabled,
@@ -278,7 +313,10 @@ pub(crate) fn render(
         accepted,
         editable,
         mls,
-        mls_delete: posted && !row.refs.mls_deleting,
+        mls_delete: posted_any && !row.refs.mls_deleting,
+        mls_edit: posted && editable && !row.refs.mls_deleting,
+        mls_group_id,
+        mls_post_id,
         reply_gated: row.refs.reply_gated,
         edit_gated: row.refs.edit_gated,
         delete_gated: row.refs.delete_gated,
@@ -409,8 +447,14 @@ struct MenuActions {
     editable: bool,
     /// The message is a post of an MLS group.
     mls: bool,
-    /// An own post of an MLS group that can be deleted for everyone now.
+    /// A post of an MLS group that can be deleted for everyone now.
     mls_delete: bool,
+    /// An own post of an MLS group that can be edited now.
+    mls_edit: bool,
+    /// The MLS group id, when `mls` is true.
+    mls_group_id: Option<String>,
+    /// The MLS post id, when `mls` is true.
+    mls_post_id: Option<String>,
     reply_gated: bool,
     edit_gated: bool,
     delete_gated: bool,
@@ -438,16 +482,28 @@ impl MenuActions {
             UiEventKind::ReplyPressed,
         );
         if self.mls {
-            return if self.own {
-                item(
+            if self.own {
+                menu = item(menu, "group.message.edit", self.mls_edit, UiEventKind::EditPressed);
+            }
+            if let (Some(group_id), Some(post_id)) = (&self.mls_group_id, &self.mls_post_id) {
+                menu = item(
                     menu,
-                    "group.delete.action",
+                    "group.message.react",
                     self.mls_delete,
-                    UiEventKind::DeleteForEveryonePressed,
-                )
-            } else {
-                menu
-            };
+                    UiEventKind::MlsMessageReactPressed {
+                        group_id: group_id.clone(),
+                        post_id: post_id.clone(),
+                        token: "\u{1F44D}".to_owned(),
+                        remove: false,
+                    },
+                );
+            }
+            return item(
+                menu,
+                "group.delete.action",
+                self.mls_delete,
+                UiEventKind::DeleteForEveryonePressed,
+            );
         }
         if self.own {
             menu = item(

@@ -134,12 +134,13 @@ impl Render for MlsInfo {
             })
             .child(
                 div().id("mls-info-unknown").text_size(text_secondary()).text_color(muted).child(
-                    tr(match read_only {
-                        Some(mls::ReadOnly::Removed) => "group.state.removed",
-                        Some(mls::ReadOnly::Banned) => "group.state.banned",
-                        Some(mls::ReadOnly::Left | mls::ReadOnly::Dissolved) => "group.leave.done",
-                        None => "list.loading",
-                    }),
+                    match read_only {
+                        Some(mls::ReadOnly::Removed) => tr("group.state.removed"),
+                        Some(mls::ReadOnly::Banned) => tr("group.state.banned"),
+                        Some(mls::ReadOnly::Left) => tr("group.leave.done"),
+                        Some(mls::ReadOnly::Dissolved) => tr("group.state.dissolved"),
+                        None => tr("list.loading"),
+                    },
                 ),
             )
             .render(cx);
@@ -147,6 +148,9 @@ impl Render for MlsInfo {
         let fact = |text: gpui_kit::SharedString| div().text_size(text_secondary()).child(text);
         let store = self.store.read(cx).store();
         let admin = store.mls_is_admin(&group);
+        let owner = store.mls_is_owner(&group);
+        let dissolved_by = store.mls_dissolved_by(&group);
+        let has_avatar = summary.avatar.is_some();
         let push_saving = store.mls_push_saving(&group).cloned();
         let push_failed = store.mls_push_failed(&group);
         let host_ip = store.mls_host_ip_visible(&group);
@@ -354,16 +358,23 @@ impl Render for MlsInfo {
                     }),
             )
             .children(read_only.map(|reason| {
+                let label = match reason {
+                    mls::ReadOnly::Left => tr("group.leave.done"),
+                    mls::ReadOnly::Removed => tr("group.state.removed"),
+                    mls::ReadOnly::Banned => tr("group.state.banned"),
+                    mls::ReadOnly::Dissolved => match &dissolved_by {
+                        Some(name) => {
+                            crate::i18n::tr_args("group.state.dissolved_by", &[("name", name)])
+                        }
+                        None => tr("group.state.dissolved"),
+                    },
+                };
                 div()
                     .id("mls-info-read-only")
                     .role(Role::Status)
                     .text_size(text_secondary())
                     .text_color(danger)
-                    .child(tr(match reason {
-                        mls::ReadOnly::Left | mls::ReadOnly::Dissolved => "group.leave.done",
-                        mls::ReadOnly::Removed => "group.state.removed",
-                        mls::ReadOnly::Banned => "group.state.banned",
-                    }))
+                    .child(label)
             }))
             .children(leave_text.map(|text| {
                 div()
@@ -423,8 +434,8 @@ impl Render for MlsInfo {
                                 })
                             })
                     }))
-                    // The invites entry is gone once the group is read only.
-                    .children(read_only.is_none().then(|| {
+                    // Invites, bans, agents, and avatar controls are owner/admin only.
+                    .children((admin && read_only.is_none()).then(|| {
                         Button::new("mls-info-invites")
                             .design_secondary(cx)
                             .design_label(tr("group.invite.list"))
@@ -433,6 +444,99 @@ impl Render for MlsInfo {
                                 cx.listener(move |this, _, window, cx| {
                                     this.panel(
                                         mls::MlsPanel::Invites { group_id: group.clone() },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                            })
+                    }))
+                    .children((admin && read_only.is_none()).then(|| {
+                        Button::new("mls-info-bans")
+                            .design_secondary(cx)
+                            .design_label(tr("group.bans.title"))
+                            .on_click({
+                                let group = group.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    this.panel(
+                                        mls::MlsPanel::Bans { group_id: group.clone() },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                            })
+                    }))
+                    .children((admin && read_only.is_none()).then(|| {
+                        Button::new("mls-info-agents")
+                            .design_secondary(cx)
+                            .design_label(tr("group.agent.manage"))
+                            .on_click({
+                                let group = group.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    this.panel(
+                                        mls::MlsPanel::AgentGroup { group_id: group.clone() },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                            })
+                    }))
+                    .children((admin && read_only.is_none()).then(|| {
+                        Button::new("mls-info-avatar-change")
+                            .design_secondary(cx)
+                            .design_label(tr("group.avatar.change"))
+                            .on_click({
+                                let group = group.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                                        files: true,
+                                        directories: false,
+                                        multiple: false,
+                                        prompt: None,
+                                    });
+                                    let group_id = group.clone();
+                                    let sink = this.sink.clone();
+                                    cx.spawn_in(window, async move |_, cx| {
+                                        if let Ok(Ok(Some(paths))) = chosen.await
+                                            && let Some(src) = paths.into_iter().next()
+                                        {
+                                            let dest = std::env::temp_dir().join(format!(
+                                                "rf-group-avatar-{}.png",
+                                                std::process::id()
+                                            ));
+                                            if ramflux_desktop_sdk::importer::avatar::write_square_avatar_png(
+                                                &src, &dest,
+                                            )
+                                            .is_ok()
+                                            {
+                                                let path = dest.to_string_lossy().into_owned();
+                                                let _ = cx.update(|window, cx| {
+                                                    sink.emit(
+                                                        UiEventKind::MlsAvatarSetPressed {
+                                                            group_id,
+                                                            path,
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                })
+                            })
+                    }))
+                    .children((admin && has_avatar && read_only.is_none()).then(|| {
+                        Button::new("mls-info-avatar-clear")
+                            .design_secondary(cx)
+                            .design_label(tr("group.avatar.clear"))
+                            .on_click({
+                                let group = group.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    this.sink.emit(
+                                        UiEventKind::MlsAvatarClearPressed {
+                                            group_id: group.clone(),
+                                        },
                                         window,
                                         cx,
                                     );
@@ -475,17 +579,33 @@ impl Render for MlsInfo {
                                 })
                             }),
                     )
+                    .children((owner && read_only.is_none()).then(|| {
+                        Button::new("mls-info-dissolve")
+                            .design_danger_quiet(cx)
+                            .design_label(tr("group.dissolve.action"))
+                            .on_click({
+                                let group = group.clone();
+                                cx.listener(move |this, _, window, cx| {
+                                    this.panel(
+                                        mls::MlsPanel::ConfirmDissolve { group_id: group.clone() },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                            })
+                    }))
                     .child(
                         Button::new("mls-info-leave")
                             .design_danger_quiet(cx)
                             .design_label(tr("group.info.leave"))
                             .design_disabled(read_only.is_some() || leaving, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.panel(
-                                    mls::MlsPanel::ConfirmLeave { group_id: group_for.clone() },
-                                    window,
-                                    cx,
-                                );
+                                let panel = if owner {
+                                    mls::MlsPanel::OwnerLeaveChoice { group_id: group_for.clone() }
+                                } else {
+                                    mls::MlsPanel::ConfirmLeave { group_id: group_for.clone() }
+                                };
+                                this.panel(panel, window, cx);
                             })),
                     ),
             );

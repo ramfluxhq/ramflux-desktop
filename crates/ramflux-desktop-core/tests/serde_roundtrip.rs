@@ -399,9 +399,21 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::MlsVoidPressed { .. } => "MlsVoidPressed",
         UiEventKind::MlsJoinPendingRequested => "MlsJoinPendingRequested",
         UiEventKind::MlsPanelRequested { .. } => "MlsPanelRequested",
+        UiEventKind::MlsJoinCancelPressed { .. } => "MlsJoinCancelPressed",
+        UiEventKind::MlsMemberUnbanPressed { .. } => "MlsMemberUnbanPressed",
+        UiEventKind::MlsOwnerTransferPressed { .. } => "MlsOwnerTransferPressed",
+        UiEventKind::MlsDissolvePressed { .. } => "MlsDissolvePressed",
+        UiEventKind::MlsAvatarGetRequested { .. } => "MlsAvatarGetRequested",
+        UiEventKind::MlsAvatarSetPressed { .. } => "MlsAvatarSetPressed",
+        UiEventKind::MlsAvatarClearPressed { .. } => "MlsAvatarClearPressed",
+        UiEventKind::MlsBansRequested { .. } => "MlsBansRequested",
+        UiEventKind::MlsMessageEditSubmitted { .. } => "MlsMessageEditSubmitted",
+        UiEventKind::MlsMessageReactPressed { .. } => "MlsMessageReactPressed",
+        UiEventKind::AgentGroupJoinPressed { .. } => "AgentGroupJoinPressed",
+        UiEventKind::AgentGroupLeavePressed { .. } => "AgentGroupLeavePressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 88;
+const UI_EVENT_KIND_VARIANTS: usize = 100;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();

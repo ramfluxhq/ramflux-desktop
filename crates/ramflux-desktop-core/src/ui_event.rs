@@ -445,6 +445,90 @@ pub enum UiEventKind {
         /// The position of the change.
         log_seq: u64,
     },
+    /// Cancel confirmed on a pending join request.
+    MlsJoinCancelPressed {
+        /// The pending request id.
+        request_id: crate::model::mls_group::OpaqueId,
+    },
+    /// Unban confirmed for a banned member.
+    MlsMemberUnbanPressed {
+        /// The group.
+        group_id: String,
+        /// The banned member's anchor.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Ownership transfer confirmed for an active member.
+    MlsOwnerTransferPressed {
+        /// The group.
+        group_id: String,
+        /// The new owner's anchor.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Group dissolve confirmed (after typing the group name).
+    MlsDissolvePressed {
+        /// The group.
+        group_id: String,
+    },
+    /// Request the group's avatar file path.
+    MlsAvatarGetRequested {
+        /// The group.
+        group_id: String,
+    },
+    /// Set the group's avatar from a chosen local image path.
+    MlsAvatarSetPressed {
+        /// The group.
+        group_id: String,
+        /// The prepared PNG path.
+        path: String,
+    },
+    /// Clear the group's avatar.
+    MlsAvatarClearPressed {
+        /// The group.
+        group_id: String,
+    },
+    /// Request a page of banned members.
+    MlsBansRequested {
+        /// The group.
+        group_id: String,
+        /// Pagination cursor.
+        cursor: Option<String>,
+    },
+    /// Submit an inline edit to a group post.
+    MlsMessageEditSubmitted {
+        /// The group.
+        group_id: String,
+        /// The post id.
+        post_id: String,
+        /// The replacement text.
+        text: String,
+        /// Expected current revision.
+        expected_revision: u32,
+    },
+    /// Add or remove a reaction on a group post.
+    MlsMessageReactPressed {
+        /// The group.
+        group_id: String,
+        /// The post id.
+        post_id: String,
+        /// The reaction token.
+        token: String,
+        /// Remove when true, add when false.
+        remove: bool,
+    },
+    /// Add a hosted agent to a group via invite link.
+    AgentGroupJoinPressed {
+        /// The hosted agent's id/anchor.
+        agent_id: String,
+        /// The invite link.
+        invite: crate::model::mls_group::InviteLink,
+    },
+    /// Remove a hosted agent from a group.
+    AgentGroupLeavePressed {
+        /// The hosted agent's id/anchor.
+        agent_id: String,
+        /// The group id.
+        group_id: String,
+    },
     /// Handoff offer answered.
     HandoffAnswered {
         /// Accepted or declined.

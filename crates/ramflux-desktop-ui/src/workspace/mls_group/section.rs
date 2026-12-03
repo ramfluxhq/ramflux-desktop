@@ -388,12 +388,15 @@ impl Render for MlsGroupsSection {
             .children(pending.into_iter().map(|record| {
                 let online = record.reason
                     == ramflux_desktop_core::mls_group::PendingReason::AwaitingMemberOnline;
+                let req_id =
+                    ramflux_desktop_core::mls_group::OpaqueId::new(record.request_id.clone());
                 v_flex()
                     .id(domain_id("mls-pending", &ContextId::new(record.request_id.clone())))
                     .test_support()
                     .role(gpui_kit::Role::Status)
                     .px(space(3.))
                     .py(space(2.))
+                    .gap(space(1.))
                     .rounded(gpui_kit::px(theme.radius_md))
                     .bg(theme.selected)
                     .text_size(text_caption())
@@ -403,6 +406,28 @@ impl Render for MlsGroupsSection {
                         None => tr("group.join.pending.row"),
                     })
                     .children(online.then(|| tr("group.join.pending.online_note")))
+                    .child(
+                        Button::new(domain_id(
+                            "mls-pending-cancel",
+                            &ContextId::new(record.request_id),
+                        ))
+                        .small()
+                        .ghost()
+                        .label(tr("group.join.cancel"))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.sink.emit(
+                                    UiEventKind::MlsPanelRequested {
+                                        panel: mls::MlsPanel::ConfirmCancelJoin {
+                                            request_id: req_id.clone(),
+                                        },
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    )
             }))
             .children(state)
             .child(div().flex_1().min_h_0().child(rows_list))

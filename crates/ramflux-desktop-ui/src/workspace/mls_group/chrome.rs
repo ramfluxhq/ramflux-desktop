@@ -126,10 +126,14 @@ pub fn header(
 /// The banner that replaces the composer while the group takes no posts.
 pub fn read_only_banner(store: &Store, group_id: &str, cx: &App) -> Option<AnyElement> {
     let reason = store.mls_read_only(group_id)?;
-    let key = match reason {
-        ReadOnly::Left | ReadOnly::Dissolved => "group.leave.done",
-        ReadOnly::Removed => "group.state.removed",
-        ReadOnly::Banned => "group.state.banned",
+    let label = match reason {
+        ReadOnly::Left => tr("group.leave.done"),
+        ReadOnly::Removed => tr("group.state.removed"),
+        ReadOnly::Banned => tr("group.state.banned"),
+        ReadOnly::Dissolved => match store.mls_dissolved_by(group_id) {
+            Some(owner) => crate::i18n::tr_args("group.state.dissolved_by", &[("name", &owner)]),
+            None => tr("group.state.dissolved"),
+        },
     };
     let palette = ramflux_desktop_navigation::palette(cx);
     Some(
@@ -144,7 +148,7 @@ pub fn read_only_banner(store: &Store, group_id: &str, cx: &App) -> Option<AnyEl
             .border_color(palette.line)
             .text_size(text_secondary())
             .text_color(cx.theme().muted_foreground)
-            .child(tr(key))
+            .child(label)
             .into_any_element(),
     )
 }

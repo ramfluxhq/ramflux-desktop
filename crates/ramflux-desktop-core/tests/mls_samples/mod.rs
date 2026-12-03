@@ -392,5 +392,42 @@ pub fn ui_events() -> Vec<UiEventKind> {
         UiEventKind::MlsPushPressed { group_id: "g-1".to_owned(), push: PushSetting::None },
         UiEventKind::MlsSkipPressed { group_id: "g-1".to_owned() },
         UiEventKind::MlsVoidPressed { group_id: "g-1".to_owned(), log_seq: 250 },
+        UiEventKind::MlsJoinCancelPressed { request_id: OpaqueId::new("r-1") },
+        UiEventKind::MlsMemberUnbanPressed {
+            group_id: "g-1".to_owned(),
+            anchor: OpaqueId::new("anc-1"),
+        },
+        UiEventKind::MlsOwnerTransferPressed {
+            group_id: "g-1".to_owned(),
+            anchor: OpaqueId::new("anc-1"),
+        },
+        UiEventKind::MlsDissolvePressed { group_id: "g-1".to_owned() },
+        UiEventKind::MlsAvatarGetRequested { group_id: "g-1".to_owned() },
+        UiEventKind::MlsAvatarSetPressed {
+            group_id: "g-1".to_owned(),
+            path: "/tmp/a.png".to_owned(),
+        },
+        UiEventKind::MlsAvatarClearPressed { group_id: "g-1".to_owned() },
+        UiEventKind::MlsBansRequested { group_id: "g-1".to_owned(), cursor: None },
+        UiEventKind::MlsMessageEditSubmitted {
+            group_id: "g-1".to_owned(),
+            post_id: "p-1".to_owned(),
+            text: "v2".to_owned(),
+            expected_revision: 0,
+        },
+        UiEventKind::MlsMessageReactPressed {
+            group_id: "g-1".to_owned(),
+            post_id: "p-1".to_owned(),
+            token: "thumbs_up".to_owned(),
+            remove: false,
+        },
+        UiEventKind::AgentGroupJoinPressed {
+            agent_id: "ag-1".to_owned(),
+            invite: InviteLink::new("rfinv-x"),
+        },
+        UiEventKind::AgentGroupLeavePressed {
+            agent_id: "ag-1".to_owned(),
+            group_id: "g-1".to_owned(),
+        },
     ]
 }

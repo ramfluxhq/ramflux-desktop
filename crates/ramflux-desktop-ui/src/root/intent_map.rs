@@ -18,13 +18,13 @@ use ramflux_desktop_core::{
 /// identify a valid target. Validation beyond targeting is the policy's job.
 pub fn intent_for(event: &UiEvent, store: &Store) -> Option<IntentKind> {
     mls_group_intent(event, store)
-        .or_else(|| context_intent(event))
+        .or_else(|| context_intent(event, store))
         .or_else(|| moment_intent(event, store))
         .or_else(|| page_intent(event, store))
 }
 
 /// Intents addressed to the innermost context.
-fn context_intent(event: &UiEvent) -> Option<IntentKind> {
+fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
     let context_id = event.context_id()?.clone();
     Some(match &event.kind {
         UiEventKind::SubmitMessage { text } => {
@@ -50,7 +50,25 @@ fn context_intent(event: &UiEvent) -> Option<IntentKind> {
             IntentKind::ReplyMessage { moment_id: target.clone(), text: text.clone() }
         }
         UiEventKind::SubmitEdit { target, text } => {
-            IntentKind::EditMessage { moment_id: target.clone(), text: text.clone() }
+            if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(&context_id) {
+                let post_id = target
+                    .as_str()
+                    .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+                    .and_then(|rest| rest.split_once(':'))
+                    .map_or_else(|| target.to_string(), |(_, tail)| tail.to_owned());
+                let expected_revision = store
+                    .mls_timeline(group_id)
+                    .and_then(|tl| tl.posted.values().find(|p| p.post_id == post_id))
+                    .map_or(0, |p| p.revision);
+                IntentKind::MlsMessageEdit {
+                    group_id: group_id.to_owned(),
+                    post_id,
+                    text: text.clone(),
+                    expected_revision,
+                }
+            } else {
+                IntentKind::EditMessage { moment_id: target.clone(), text: text.clone() }
+            }
         }
         _ => return None,
     })
@@ -395,7 +413,8 @@ fn mls_group_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
             IntentKind::MlsInviteRevoke { group_id: group_id.clone(), invite_id: invite_id.clone() }
         }
         UiEventKind::MlsJoinPressed { link, attempt } => {
-            IntentKind::MlsGroupJoin { link: link.clone(), attempt: *attempt }
+            let attempt = if *attempt == 0 { store.mls_next_attempt() } else { *attempt };
+            IntentKind::MlsGroupJoin { link: link.clone(), attempt }
         }
         UiEventKind::MlsJoinPendingRequested => IntentKind::MlsJoinPending,
         UiEventKind::MlsDeletePressed { group_id, post_id } => {
@@ -439,6 +458,52 @@ fn mls_group_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         }
         UiEventKind::MlsVoidPressed { group_id, log_seq } => {
             IntentKind::MlsVoid { group_id: group_id.clone(), log_seq: *log_seq }
+        }
+        UiEventKind::MlsJoinCancelPressed { request_id } => {
+            IntentKind::MlsJoinCancel { request_id: request_id.clone() }
+        }
+        UiEventKind::MlsMemberUnbanPressed { group_id, anchor } => {
+            IntentKind::MlsMemberUnban { group_id: group_id.clone(), anchor: anchor.clone() }
+        }
+        UiEventKind::MlsOwnerTransferPressed { group_id, anchor } => {
+            IntentKind::MlsOwnerTransfer { group_id: group_id.clone(), anchor: anchor.clone() }
+        }
+        UiEventKind::MlsDissolvePressed { group_id } => {
+            IntentKind::MlsDissolve { group_id: group_id.clone() }
+        }
+        UiEventKind::MlsAvatarGetRequested { group_id } => {
+            IntentKind::MlsAvatarGet { group_id: group_id.clone() }
+        }
+        UiEventKind::MlsAvatarSetPressed { group_id, path } => {
+            IntentKind::MlsAvatarSet { group_id: group_id.clone(), path: path.clone() }
+        }
+        UiEventKind::MlsAvatarClearPressed { group_id } => {
+            IntentKind::MlsAvatarClear { group_id: group_id.clone() }
+        }
+        UiEventKind::MlsBansRequested { group_id, cursor } => {
+            IntentKind::MlsBansList { group_id: group_id.clone(), cursor: cursor.clone() }
+        }
+        UiEventKind::MlsMessageEditSubmitted { group_id, post_id, text, expected_revision } => {
+            IntentKind::MlsMessageEdit {
+                group_id: group_id.clone(),
+                post_id: post_id.clone(),
+                text: text.clone(),
+                expected_revision: *expected_revision,
+            }
+        }
+        UiEventKind::MlsMessageReactPressed { group_id, post_id, token, remove } => {
+            IntentKind::MlsMessageReact {
+                group_id: group_id.clone(),
+                post_id: post_id.clone(),
+                token: token.clone(),
+                remove: *remove,
+            }
+        }
+        UiEventKind::AgentGroupJoinPressed { agent_id, invite } => {
+            IntentKind::AgentGroupJoin { agent_id: agent_id.clone(), invite: invite.clone() }
+        }
+        UiEventKind::AgentGroupLeavePressed { agent_id, group_id } => {
+            IntentKind::AgentGroupLeave { agent_id: agent_id.clone(), group_id: group_id.clone() }
         }
         UiEventKind::MlsRetryPressed { context, local_id } => {
             let group_id = mls_group::group_of(context)?.to_owned();

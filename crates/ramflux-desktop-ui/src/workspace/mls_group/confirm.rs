@@ -24,6 +24,7 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -55,6 +56,8 @@ pub struct MlsConfirm {
     /// Whether Return or Space went down fresh (not a repeat) since the
     /// question opened; keyboard presses count only after one.
     fresh_key: bool,
+    /// Name confirmation input for 2-step group dissolve.
+    dissolve_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,6 +131,8 @@ impl MlsConfirm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let dissolve_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("group.dissolve.placeholder")));
         let subscriptions = vec![
             // The window going to the background closes it with no action.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -135,6 +140,7 @@ impl MlsConfirm {
                     this.close(cx);
                 }
             }),
+            cx.observe(&dissolve_input, |_, _, cx| cx.notify()),
         ];
         Self {
             store,
@@ -143,6 +149,7 @@ impl MlsConfirm {
             focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle().tab_stop(true),
             fresh_key: false,
+            dissolve_input,
             _subscriptions: subscriptions,
         }
     }
@@ -163,7 +170,14 @@ impl MlsConfirm {
                 | MlsPanel::ConfirmVoid { .. }
                 | MlsPanel::ConfirmSkip { .. }
                 | MlsPanel::ConfirmApprovalOff { .. }
+                | MlsPanel::ConfirmUnban { .. }
+                | MlsPanel::ConfirmTransferOwner { .. }
+                | MlsPanel::ConfirmDissolve { .. }
+                | MlsPanel::OwnerLeaveChoice { .. }
+                | MlsPanel::ConfirmCancelJoin { .. }
+                | MlsPanel::ConfirmResetAgent { .. }
         ) {
+            self.dissolve_input.update(cx, |input, cx| input.set_value("", window, cx));
             self.panel = Some(panel);
             self.fresh_key = false;
             window.focus(&self.cancel_focus, cx);
@@ -231,6 +245,35 @@ impl MlsConfirm {
             MlsPanel::ConfirmSkip { group_id } => UiEventKind::MlsSkipPressed { group_id },
             MlsPanel::ConfirmApprovalOff { group_id } => {
                 UiEventKind::MlsSettingsPressed { group_id, field: SettingsField::Approval(false) }
+            }
+            MlsPanel::ConfirmUnban { group_id, anchor } => {
+                UiEventKind::MlsMemberUnbanPressed { group_id, anchor }
+            }
+            MlsPanel::ConfirmTransferOwner { group_id, anchor } => {
+                UiEventKind::MlsOwnerTransferPressed { group_id, anchor }
+            }
+            MlsPanel::ConfirmDissolve { group_id } => UiEventKind::MlsDissolvePressed { group_id },
+            MlsPanel::OwnerLeaveChoice { group_id } => {
+                self.hint(MlsPanel::ConfirmDissolve { group_id }, window, cx);
+                return;
+            }
+            MlsPanel::ConfirmCancelJoin { request_id } => {
+                UiEventKind::MlsJoinCancelPressed { request_id }
+            }
+            MlsPanel::ConfirmResetAgent { group_id, anchor, display } => {
+                let store = self.store.read(cx).store();
+                let label = display.unwrap_or_else(|| tr("group.member.unnamed").to_string());
+                if !store.mls_mentions(&group_id).iter().any(|(a, _)| a == anchor.expose()) {
+                    store.mls_toggle_mention(&group_id, anchor.expose(), &label);
+                }
+                let ctx = ramflux_desktop_core::mls_group::context_id(&group_id);
+                self.sink.scoped(Scope::Context(ctx)).emit(
+                    UiEventKind::SubmitMessage { text: "/new".to_owned() },
+                    window,
+                    cx,
+                );
+                cx.notify();
+                return;
             }
             _ => return,
         };
@@ -373,6 +416,68 @@ impl MlsConfirm {
                 about: None,
                 hint: false,
             },
+            MlsPanel::ConfirmUnban { group_id, anchor } => {
+                let name = store
+                    .mls_bans(group_id)
+                    .iter()
+                    .find(|b| &b.anchor == anchor)
+                    .and_then(|b| b.display.as_deref());
+                let (title_name, shown) = (who(name), line(name));
+                Text {
+                    title: tr_args("group.bans.unban_title", &[("name", &title_name)]),
+                    body: vec![tr_args(
+                        "group.bans.unban_body",
+                        &[("name", &title_name), ("group", &group_of(group_id))],
+                    )],
+                    confirm: tr("group.bans.unban"),
+                    cancel: tr("common.cancel"),
+                    destructive: false,
+                    about: Some((shown, false)),
+                    hint: false,
+                }
+            }
+            MlsPanel::ConfirmTransferOwner { group_id, anchor } => {
+                let (name, shown, ai) = person(store, group_id, anchor);
+                Text {
+                    title: tr_args("group.transfer.title", &[("name", &name)]),
+                    body: vec![tr_args(
+                        "group.transfer.body",
+                        &[("name", &name), ("group", &group_of(group_id))],
+                    )],
+                    confirm: tr("group.transfer.confirm"),
+                    cancel: tr("common.cancel"),
+                    destructive: true,
+                    about: Some((shown, ai)),
+                    hint: false,
+                }
+            }
+            MlsPanel::ConfirmDissolve { group_id } => plain(
+                tr_args("group.dissolve.title", &[("group", &group_of(group_id))]),
+                Some(tr("group.dissolve.body")),
+                tr("group.dissolve.confirm"),
+            ),
+            MlsPanel::OwnerLeaveChoice { .. } => plain(
+                tr("group.leave.owner_choice_title"),
+                Some(tr("group.leave.owner_choice_body")),
+                tr("group.dissolve.action"),
+            ),
+            MlsPanel::ConfirmCancelJoin { .. } => plain(
+                tr("group.join.cancel_title"),
+                Some(tr("group.join.cancel_body")),
+                tr("group.join.cancel"),
+            ),
+            MlsPanel::ConfirmResetAgent { display, .. } => {
+                let name = who(display.as_deref());
+                Text {
+                    title: tr_args("group.agent.reset_title", &[("name", &name)]),
+                    body: vec![tr("group.agent.reset_body")],
+                    confirm: tr("group.agent.reset_confirm"),
+                    cancel: tr("common.cancel"),
+                    destructive: true,
+                    about: Some((line(display.as_deref()), true)),
+                    hint: false,
+                }
+            }
             _ => Text {
                 title: tr("group.settings.approval_off_confirm.title"),
                 body: vec![
@@ -421,18 +526,44 @@ impl Render for MlsConfirm {
                     this.close(cx);
                 }
             }));
+        let dissolve_expected = match &panel {
+            MlsPanel::ConfirmDissolve { group_id } => {
+                self.store.read(cx).store().mls_group(group_id).map(|g| g.name.clone())
+            }
+            _ => None,
+        };
+        let dissolve_ready = dissolve_expected
+            .as_ref()
+            .is_none_or(|expected| self.dissolve_input.read(cx).value().trim() == expected.trim());
         let ok = {
             let button = Button::new("mls-confirm-ok");
             let button =
                 if text.destructive { button.design_danger(cx) } else { button.design_primary(cx) };
-            button.design_label(text.confirm.clone()).on_click(cx.listener(
-                |this, event: &ClickEvent, window, cx| {
+            button.design_label(text.confirm.clone()).design_disabled(!dissolve_ready, cx).on_click(
+                cx.listener(|this, event: &ClickEvent, window, cx| {
                     if this.accepts(event) {
                         this.confirm(window, cx);
                     }
-                },
-            ))
+                }),
+            )
         };
+        let transfer_choice = match &panel {
+            MlsPanel::OwnerLeaveChoice { group_id } => {
+                let group = group_id.clone();
+                Some(
+                    Button::new("mls-confirm-transfer-first")
+                        .design_primary(cx)
+                        .design_label(tr("group.leave.transfer_first"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.hint(MlsPanel::Members { group_id: group.clone() }, window, cx);
+                        })),
+                )
+            }
+            _ => None,
+        };
+        let dissolve_field = dissolve_expected
+            .is_some()
+            .then(|| div().id("mls-confirm-dissolve-name").child(Input::new(&self.dissolve_input)));
         let hint = text.hint.then(|| {
             let group = match &panel {
                 MlsPanel::ConfirmApprovalOff { group_id } => group_id.clone(),
@@ -495,12 +626,16 @@ impl Render for MlsConfirm {
                     .child(paragraph),
             );
         }
+        let mut modal = modal.children_of(dissolve_field).children_of(hint).button(cancel);
+        if let Some(transfer) = transfer_choice {
+            modal = modal.button(transfer);
+        }
         div()
             .id("mls-confirm-keys")
             .absolute()
             .inset_0()
             .on_key_down(cx.listener(Self::on_key_down))
-            .child(modal.children_of(hint).button(cancel).button(ok).render(cx))
+            .child(modal.button(ok).render(cx))
             .into_any_element()
     }
 }

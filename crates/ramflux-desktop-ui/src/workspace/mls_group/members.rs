@@ -317,6 +317,15 @@ impl MlsMembers {
             true,
             cx,
         );
+        let transfer_button = owner.then(|| {
+            button(
+                "mls-member-transfer",
+                "group.transfer.action",
+                MlsPanel::ConfirmTransferOwner { group_id: group.clone(), anchor: id.clone() },
+                false,
+                cx,
+            )
+        });
         let ban = button(
             "mls-member-ban",
             "group.member.action.ban",
@@ -350,6 +359,7 @@ impl MlsMembers {
                         .gap(space(2.))
                         .flex_wrap()
                         .children(role_button)
+                        .children(transfer_button)
                         .child(remove)
                         .child(ban),
                 )

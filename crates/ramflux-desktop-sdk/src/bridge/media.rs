@@ -2330,12 +2330,25 @@ async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
         context.note(Note::Uploading { message: job.message.clone() });
         // The same key on every attempt: the daemon resumes the upload of
         // this operation from its journal instead of starting a second one.
-        let send = BusRequest::new(
-            Some(&gated.account),
-            "conversation",
-            "conversation.send",
-            body.clone(),
-        )
+        let send = if job
+            .context
+            .as_str()
+            .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+            && let Some(group) = &job.group
+        {
+            BusRequest::new(
+                Some(&gated.account),
+                "group",
+                "group.send",
+                json!({
+                    "group_id": group,
+                    "text": job.caption,
+                    "prepares": body["prepares"],
+                }),
+            )
+        } else {
+            BusRequest::new(Some(&gated.account), "conversation", "conversation.send", body.clone())
+        }
         .with_operation_id(format!("{}:send", job.operation));
         let answer = gated.call_keeping(&send).await;
         crate::bus::wipe(send.body);

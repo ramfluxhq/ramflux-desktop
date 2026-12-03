@@ -24,6 +24,7 @@
 //! Media received from others is checked in [`received`] before it is drawn
 //! or handed to another app.
 
+pub mod avatar;
 mod clean;
 mod mp4;
 pub mod received;
