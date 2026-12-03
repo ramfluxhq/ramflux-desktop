@@ -216,7 +216,10 @@ impl Translator {
                 // accept wraps it in `link`).
                 let mut events = self.contact_record(answer.get("link").unwrap_or(answer));
                 if matches!(method, methods::CONTACT_REMOVE | methods::CONTACT_BLOCK) {
-                    events.extend(self.evict_contact_avatar(text(body, "participant_id")));
+                    let principal = text(body, "participant_id");
+                    let principal =
+                        if principal.is_empty() { text(body, "from") } else { principal };
+                    events.extend(self.evict_contact_avatar(principal));
                 }
                 events
             }

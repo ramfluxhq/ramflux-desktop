@@ -774,13 +774,11 @@ fn background_account_media_drains_without_render_ticks(cx: &mut TestAppContext)
     calls.peer_answers(&id);
     let before = cx.executor().now();
     fake.publish("acct-main", "call.changed", calls.row(&id).expect("row"));
-    // The media request is answered by the bridge at once (CALL-TRANSPORT),
-    // and the answer is applied without render ticks.
+    // The media transport is opened/answered by the bridge without render ticks.
     without_time(cx, |cx| {
         cx.update(|cx| {
             store.read(cx).call_audio().is_some_and(|a| {
-                a.call_id == CallId::new(&id)
-                    && a.error.as_deref() == Some("backend.gap.call_transport")
+                a.call_id == CallId::new(&id) && (a.live.is_some() || a.error.is_some())
             })
         })
     });

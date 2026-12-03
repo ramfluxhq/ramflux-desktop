@@ -35,7 +35,7 @@ pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub const KEEP_ROTATED: usize = 3;
 
 /// Field names whose values are never logged.
-const SECRET_FIELDS: [&str; 17] = [
+const SECRET_FIELDS: [&str; 18] = [
     "secret",
     "token",
     "nonce",
@@ -49,6 +49,7 @@ const SECRET_FIELDS: [&str; 17] = [
     "pcm_b64",
     "bytes_base64",
     "frame_b64",
+    "sdp",
     "candidate",
     "fingerprint",
     "ice-ufrag",
