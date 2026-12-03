@@ -137,7 +137,7 @@ impl Render for MlsInfo {
                     tr(match read_only {
                         Some(mls::ReadOnly::Removed) => "group.state.removed",
                         Some(mls::ReadOnly::Banned) => "group.state.banned",
-                        Some(mls::ReadOnly::Left) => "group.leave.done",
+                        Some(mls::ReadOnly::Left | mls::ReadOnly::Dissolved) => "group.leave.done",
                         None => "list.loading",
                     }),
                 ),
@@ -360,7 +360,7 @@ impl Render for MlsInfo {
                     .text_size(text_secondary())
                     .text_color(danger)
                     .child(tr(match reason {
-                        mls::ReadOnly::Left => "group.leave.done",
+                        mls::ReadOnly::Left | mls::ReadOnly::Dissolved => "group.leave.done",
                         mls::ReadOnly::Removed => "group.state.removed",
                         mls::ReadOnly::Banned => "group.state.banned",
                     }))

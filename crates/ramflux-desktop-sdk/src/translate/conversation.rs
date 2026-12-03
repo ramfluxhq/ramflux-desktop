@@ -65,7 +65,16 @@ impl Translator {
             .map(|(id, row)| (id, Group::from_row(row)))
             .collect();
         self.index_conversations();
-        self.rebuild_contexts().events
+        let mut events = self.rebuild_contexts().events;
+        let mls_rows: Vec<_> = rows.iter().filter_map(super::mls_group::summary).collect();
+        if !mls_rows.is_empty() {
+            events.push(DomainEvent::MlsGroupsListed {
+                rows: mls_rows,
+                cursor: None,
+                first_page: true,
+            });
+        }
+        events
     }
 
     /// A complete `conversation.directory`.

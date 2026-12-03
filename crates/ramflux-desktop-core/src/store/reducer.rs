@@ -241,7 +241,13 @@ impl Store {
             | DomainEvent::MlsDeclineOutcome { .. }
             | DomainEvent::MlsPushOutcome { .. }
             | DomainEvent::MlsSkipOutcome { .. }
-            | DomainEvent::MlsUnavailable { .. } => self.mls_reduce(at, event, changes)?,
+            | DomainEvent::MlsUnavailable { .. }
+            | DomainEvent::MlsJoinCancelled { .. }
+            | DomainEvent::MlsBansPage { .. }
+            | DomainEvent::MlsAvatarOutcome { .. }
+            | DomainEvent::MlsEditOutcome { .. }
+            | DomainEvent::MlsReactOutcome { .. }
+            | DomainEvent::AgentGroupOutcome { .. } => self.mls_reduce(at, event, changes)?,
             DomainEvent::ContextUpserted(context) => self.upsert_context(context, changes),
             DomainEvent::ContextSettingsChanged { context_id, pinned, muted, disappearing } => {
                 self.context_settings(context_id, *pinned, *muted, *disappearing, changes)?;

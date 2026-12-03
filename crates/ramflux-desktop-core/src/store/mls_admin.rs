@@ -59,10 +59,13 @@ pub(super) enum CommitClass {
 
 fn class_of(kind: AdminKind) -> CommitClass {
     match kind {
-        AdminKind::Approve | AdminKind::Role | AdminKind::Remove | AdminKind::Ban => {
-            CommitClass::Membership
-        }
-        AdminKind::Settings => CommitClass::Settings,
+        AdminKind::Approve
+        | AdminKind::Role
+        | AdminKind::Remove
+        | AdminKind::Ban
+        | AdminKind::Unban
+        | AdminKind::TransferOwner => CommitClass::Membership,
+        AdminKind::Settings | AdminKind::Dissolve => CommitClass::Settings,
         AdminKind::Void => CommitClass::Void,
     }
 }
@@ -559,12 +562,13 @@ impl Store {
                 self.mls.admin.failure.remove(group);
                 // The next group read shows the quota this commit used.
                 self.mls.info_wanted.insert(group.to_owned());
-                let early = self
-                    .mls
-                    .admin
-                    .applied
-                    .get(group)
-                    .is_some_and(|q| q.contains(&(*log_seq, class_of(action.kind))));
+                let early = *log_seq == 0
+                    || self
+                        .mls
+                        .admin
+                        .applied
+                        .get(group)
+                        .is_some_and(|q| q.contains(&(*log_seq, class_of(action.kind))));
                 if early {
                     self.mls_admin_resolved(group, &action, changes);
                 } else {
@@ -578,6 +582,19 @@ impl Store {
                         .pending
                         .insert(group.to_owned(), AdminPending { action, log_seq: *log_seq });
                 }
+            }
+            AdminResult::Queued => {
+                self.mls.admin.failure.remove(group);
+                self.mls.info_wanted.insert(group.to_owned());
+                if let (AdminKind::Approve, AdminTarget::Request(id)) =
+                    (action.kind, &action.target)
+                {
+                    self.set_request_state(group, id, RequestRowState::Adding, None);
+                }
+            }
+            AdminResult::Unchanged => {
+                self.mls.admin.failure.remove(group);
+                self.mls_admin_resolved(group, &action, changes);
             }
             AdminResult::Refused { code, retry_at, head_log_seq } => {
                 let seq = self.mls_next_action_id();

@@ -193,6 +193,63 @@ pub struct LastPost {
     pub appended_at: Option<Timestamp>,
 }
 
+/// The avatar metadata of a group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlsAvatar {
+    /// Content-addressed avatar id.
+    pub avatar_id: String,
+    /// When the avatar was last updated.
+    #[serde(default)]
+    pub updated_at: Option<Timestamp>,
+}
+
+/// One aggregated reaction on a group post.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlsReaction {
+    /// Emoji or reaction token.
+    pub token: String,
+    /// Number of members who reacted with this token.
+    pub count: u32,
+    /// Whether the local account reacted with this token.
+    #[serde(default)]
+    pub mine: bool,
+    /// Opaque anchors of members who reacted (never shown or logged).
+    #[serde(default)]
+    pub by: Vec<OpaqueId>,
+}
+
+impl fmt::Debug for MlsReaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "MlsReaction {{ token: {:?}, count: {}, mine: {} }}",
+            self.token, self.count, self.mine
+        )
+    }
+}
+
+/// A banned member row (`group.bans.list`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BannedRow {
+    /// The banned member's anchor (opaque, never shown or logged).
+    pub anchor: OpaqueId,
+    /// Optional display name.
+    #[serde(default)]
+    pub display: Option<String>,
+    /// When banned.
+    #[serde(default)]
+    pub banned_at: Option<Timestamp>,
+    /// Who banned them.
+    #[serde(default)]
+    pub banned_by: Option<Author>,
+}
+
+impl fmt::Debug for BannedRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BannedRow {{ banned_at: {:?} }}", self.banned_at)
+    }
+}
+
 /// A group as `group.list` and `group.info` describe it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MlsGroupSummary {
@@ -238,6 +295,27 @@ pub struct MlsGroupSummary {
     pub read_log_seq: u64,
     /// The last post.
     pub last_post: Option<LastPost>,
+    /// Whether the group has been dissolved (`state == "dissolved"`).
+    #[serde(default)]
+    pub dissolved: bool,
+    /// The log position at which the group was dissolved.
+    #[serde(default)]
+    pub dissolved_at_log_seq: Option<u64>,
+    /// The group owner's anchor (opaque).
+    #[serde(default)]
+    pub owner: Option<OpaqueId>,
+    /// Whether the dissolve closer could not be verified (`closer_reason == "closer_unverified"`).
+    #[serde(default)]
+    pub closer_unverified: bool,
+    /// The group's avatar metadata, when set.
+    #[serde(default)]
+    pub avatar: Option<MlsAvatar>,
+    /// Count of pending join requests (admins/owners only).
+    #[serde(default)]
+    pub pending_requests: Option<u32>,
+    /// Log position of the head commit, when reported by the SDK.
+    #[serde(default)]
+    pub head_commit_log_seq: Option<u64>,
 }
 
 impl MlsGroupSummary {
@@ -338,6 +416,10 @@ pub enum JoinRefusal {
         /// Seconds to wait.
         retry_after_s: Option<u64>,
     },
+    /// The account is banned from this group.
+    Banned,
+    /// An admin declined the join request.
+    Declined,
     /// A reason this build does not know.
     Unknown(String),
 }
@@ -422,6 +504,8 @@ pub enum PostKind {
     Settings,
     /// An undone change.
     Void,
+    /// The group was dissolved.
+    Dissolved,
     /// A kind this build does not know.
     Unknown(String),
 }
@@ -458,6 +542,8 @@ pub enum MembershipKind {
     Removed,
     /// Banned.
     Banned,
+    /// Unbanned.
+    Unbanned,
     /// Role changed.
     RoleChanged,
     /// A device was added (never shown).
@@ -499,6 +585,9 @@ pub struct SettingsChange {
     pub name: Option<String>,
     /// The new approval mode.
     pub approval: Option<bool>,
+    /// Whether the avatar changed (`Some(Some(avatar))` = set, `Some(None)` = cleared).
+    #[serde(default)]
+    pub avatar: Option<Option<MlsAvatar>>,
 }
 
 /// The body of a post.
@@ -526,6 +615,14 @@ pub enum PostBody {
         voided_log_seq: Option<u64>,
         /// Who did it.
         by: Option<Author>,
+    },
+    /// The group was dissolved.
+    Dissolved {
+        /// Who dissolved it, when known.
+        by: Option<Author>,
+        /// Whether the closer could not be verified.
+        #[serde(default)]
+        closer_unverified: bool,
     },
     /// An attachment, a card or a kind this build does not know.
     Opaque,
@@ -555,6 +652,15 @@ pub struct Post {
     pub state: PostState,
     /// For an own post not in the log: how the SDK holds it.
     pub send: Option<SendState>,
+    /// Edit revision (`0` = never edited).
+    #[serde(default)]
+    pub revision: u32,
+    /// When last edited.
+    #[serde(default)]
+    pub edited_at: Option<Timestamp>,
+    /// Aggregated reactions on this post.
+    #[serde(default)]
+    pub reactions: Vec<MlsReaction>,
 }
 
 /// Why a post waits in the SDK queue.
@@ -701,6 +807,43 @@ pub enum GroupEventKind {
     },
     /// A change was undone (the same row a `post{kind: void}` makes).
     Void(Box<Post>),
+    /// A post's text was edited.
+    PostEdited {
+        /// The post.
+        post_id: String,
+        /// The new text.
+        text: String,
+        /// The new revision.
+        revision: u32,
+        /// When edited.
+        edited_at: Option<Timestamp>,
+        /// The log position of the edit record.
+        log_seq: Option<u64>,
+    },
+    /// A reaction was added or removed on a post.
+    Reaction {
+        /// The post.
+        post_id: String,
+        /// The reaction token.
+        token: String,
+        /// Whether the reaction was removed.
+        remove: bool,
+        /// Who reacted (opaque anchor).
+        by: Option<OpaqueId>,
+        /// Whether the reactor is the local account.
+        is_me: bool,
+        /// The log position of the reaction record.
+        log_seq: Option<u64>,
+    },
+    /// The group was dissolved.
+    Dissolved {
+        /// The log position of the dissolve record.
+        dissolved_at_log_seq: Option<u64>,
+        /// Who dissolved the group, when known.
+        by: Option<Author>,
+        /// Whether the closer could not be verified.
+        closer_unverified: bool,
+    },
 }
 
 /// How a delete ended.
@@ -747,6 +890,8 @@ pub enum ReadOnly {
     Removed,
     /// The account was banned.
     Banned,
+    /// The group was dissolved.
+    Dissolved,
 }
 
 /// A name in a service line.
@@ -987,18 +1132,18 @@ pub const ERROR_CODES: [&str; 15] = [
 pub fn error_key(code: &str) -> &'static str {
     match code {
         "not_member" => "group.error.not_member",
-        "not_admin" => "group.error.not_admin",
-        "not_owner" => "group.error.not_owner",
-        "owner_protected" => "group.error.owner_protected",
+        "not_admin" | "group_invite_forbidden" => "group.error.not_admin",
+        "not_owner" | "owner_required" => "group.error.not_owner",
+        "owner_protected" | "owner_must_transfer" => "group.error.owner_protected",
         "tier_unavailable" => "group.error.tier_unavailable",
         "group_full" => "group.error.group_full",
         "paced" => "group.error.paced",
         "rate_limited" => "group.error.rate_limited",
         "rejoin_needed" => "group.error.rejoin_needed",
-        "too_large" => "group.error.too_large",
+        "too_large" | "avatar_too_large" => "group.error.too_large",
         "host_unreachable" => "group.error.host_unreachable",
         "unknown_invite" => "group.error.unknown_invite",
-        "request_not_found" => "group.error.request_not_found",
+        "request_not_found" | "request_decided" => "group.error.request_not_found",
         "message_not_found" => "group.error.message_not_found",
         "not_author" => "group.error.not_author",
         "void_not_head" => "group.error.void_not_head",
@@ -1019,7 +1164,7 @@ impl JoinRefusal {
             Self::RequestExpired { .. } => "group.join.refused.request_expired",
             Self::AlreadyMember { .. } => "group.join.refused.already_member",
             Self::RateLimited { .. } => "group.join.refused.rate_limited",
-            Self::Unknown(_) => "group.join.refused.generic",
+            Self::Banned | Self::Declined | Self::Unknown(_) => "group.join.refused.generic",
         }
     }
 }
@@ -1255,10 +1400,16 @@ pub enum AdminKind {
     Remove,
     /// Ban a member.
     Ban,
+    /// Unban a member.
+    Unban,
     /// Change a group setting.
     Settings,
     /// Undo the head commit.
     Void,
+    /// Transfer group ownership.
+    TransferOwner,
+    /// Dissolve the group.
+    Dissolve,
 }
 
 /// What an admin action is about.
@@ -1279,6 +1430,8 @@ pub enum AdminTarget {
     Approval,
     /// A position in the log.
     LogSeq(u64),
+    /// The whole group (e.g. dissolve).
+    Group,
 }
 
 impl fmt::Debug for AdminTarget {
@@ -1289,6 +1442,7 @@ impl fmt::Debug for AdminTarget {
             Self::Name => "AdminTarget::Name",
             Self::Approval => "AdminTarget::Approval",
             Self::LogSeq(_) => "AdminTarget::LogSeq",
+            Self::Group => "AdminTarget::Group",
         })
     }
 }
@@ -1325,6 +1479,10 @@ pub enum AdminResult {
         /// The position.
         log_seq: u64,
     },
+    /// Queued by the SDK (for example `group.requests.approve` returning `{state: "pending", log_seq: 0}`).
+    Queued,
+    /// Already in the requested state (`unchanged`).
+    Unchanged,
     /// Refused or failed (a typed code).
     Refused {
         /// The code (`not_owner` for `not_admin{required: owner}`).
@@ -1333,6 +1491,115 @@ pub enum AdminResult {
         retry_at: Option<Timestamp>,
         /// For `void_not_head`: the head the SDK named.
         head_log_seq: Option<u64>,
+    },
+}
+
+/// How a join cancel ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JoinCancelResult {
+    /// Cancelled.
+    Cancelled,
+    /// Refused or failed.
+    Failed {
+        /// The code.
+        code: String,
+    },
+}
+
+/// How a group avatar call ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AvatarResult {
+    /// `group.avatar.get` returned a local file path (or `None` when unset).
+    Path {
+        /// The avatar id, when set.
+        avatar_id: Option<String>,
+        /// The local file path, when set.
+        path: Option<String>,
+    },
+    /// `group.avatar.set` committed or applied.
+    Set {
+        /// The log position, when reported.
+        log_seq: Option<u64>,
+        /// The new avatar metadata, when reported.
+        avatar: Option<MlsAvatar>,
+    },
+    /// `group.avatar.clear` committed or applied.
+    Cleared {
+        /// The log position, when reported.
+        log_seq: Option<u64>,
+    },
+    /// Refused or failed.
+    Failed {
+        /// The code.
+        code: String,
+    },
+}
+
+/// How a group message edit ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditResult {
+    /// Committed at a log position.
+    Committed {
+        /// The log position.
+        log_seq: u64,
+        /// The new revision.
+        revision: u32,
+        /// When edited.
+        edited_at: Option<Timestamp>,
+    },
+    /// Queued by the SDK.
+    Queued,
+    /// Delayed for privacy.
+    Delayed,
+    /// Refused due to stale `expected_revision`.
+    Conflict {
+        /// Current revision, when reported.
+        current_revision: Option<u32>,
+    },
+    /// Refused or failed.
+    Failed {
+        /// The code.
+        code: String,
+    },
+}
+
+/// How a group message reaction ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReactResult {
+    /// Committed at a log position.
+    Committed {
+        /// The log position.
+        log_seq: u64,
+    },
+    /// Queued by the SDK.
+    Queued,
+    /// Delayed for privacy.
+    Delayed,
+    /// Refused or failed.
+    Failed {
+        /// The code.
+        code: String,
+    },
+}
+
+/// How a hosted-agent group membership call ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentGroupResult {
+    /// Joined or waiting for approval.
+    Joined {
+        /// The group id, when known.
+        group_id: Option<String>,
+        /// Whether approval is pending.
+        pending: bool,
+        /// Pending request id, when pending.
+        request_id: Option<String>,
+    },
+    /// Left the group.
+    Left,
+    /// Refused or failed.
+    Failed {
+        /// The code.
+        code: String,
     },
 }
 

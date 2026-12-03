@@ -75,15 +75,26 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             };
             call(methods::MLS_GROUP_HISTORY, body)
         }),
-        IntentKind::MlsGroupRefresh { group_id } => known(p, group_id).and_then(|()| {
-            if p.store.mls_read_only(group_id).is_some() {
-                return Err(IntentError::MlsReadOnly);
+        IntentKind::MlsGroupRefresh { group_id } => {
+            if group_id.is_empty() {
+                ready(p).and_then(|()| {
+                    if !p.store.mls_refresh_due("", p.now) {
+                        return Err(IntentError::MlsRefreshCoalesced);
+                    }
+                    Ok(call(methods::MLS_GROUP_REFRESH, json!({})))
+                })
+            } else {
+                known(p, group_id).and_then(|()| {
+                    if p.store.mls_read_only(group_id).is_some() {
+                        return Err(IntentError::MlsReadOnly);
+                    }
+                    if !p.store.mls_refresh_due(group_id, p.now) {
+                        return Err(IntentError::MlsRefreshCoalesced);
+                    }
+                    Ok(call(methods::MLS_GROUP_REFRESH, json!({ "group_id": group_id })))
+                })
             }
-            if !p.store.mls_refresh_due(group_id, p.now) {
-                return Err(IntentError::MlsRefreshCoalesced);
-            }
-            Ok(call(methods::MLS_GROUP_REFRESH, json!({ "group_id": group_id })))
-        }),
+        }
         IntentKind::MlsGroupMarkRead { group_id, log_seq } => known(p, group_id).and_then(|()| {
             if p.store.mls_read_only(group_id).is_some() {
                 return Err(IntentError::MlsReadOnly);
@@ -108,9 +119,12 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
-        // Any member may create invites (r4 item 9).
+        // Invites are owner/admin only (Core `1d5820e25`).
         IntentKind::MlsInviteCreate { group_id, max_uses, ttl_s } => {
             p.human_only("create an invite").and_then(|()| writable(p, group_id)).and_then(|()| {
+                if !p.store.mls_is_admin(group_id) {
+                    return Err(IntentError::MlsNotAllowed);
+                }
                 if !INVITE_USES.contains(max_uses) || !INVITE_TTLS.contains(ttl_s) {
                     return Err(IntentError::MlsInviteInvalid);
                 }
@@ -519,6 +533,134 @@ fn decide_admin(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decision, In
                         stamped(p, json!({ "group_id": group_id, "log_seq": log_seq })),
                     ))
                 })
+        }
+        IntentKind::MlsJoinCancel { request_id } => {
+            p.human_only("cancel a join request").and_then(|()| ready(p)).map(|()| {
+                call(methods::MLS_GROUP_JOIN_CANCEL, json!({ "request_id": request_id.expose() }))
+            })
+        }
+        IntentKind::MlsMemberUnban { group_id, anchor } => p
+            .human_only("unban a member")
+            .and_then(|()| admin_gate(p, group_id, false, true))
+            .map(|()| {
+                call(
+                    methods::MLS_GROUP_MEMBER_UNBAN,
+                    stamped(p, json!({ "group_id": group_id, "anchor": anchor.expose() })),
+                )
+            }),
+        IntentKind::MlsOwnerTransfer { group_id, anchor } => p
+            .human_only("transfer group ownership")
+            .and_then(|()| admin_gate(p, group_id, true, true))
+            .and_then(|()| member_target(p, group_id, anchor).map(|_| ()))
+            .map(|()| {
+                call(
+                    methods::MLS_GROUP_OWNER_TRANSFER,
+                    stamped(p, json!({ "group_id": group_id, "anchor": anchor.expose() })),
+                )
+            }),
+        IntentKind::MlsDissolve { group_id } => {
+            p.human_only("dissolve a group").and_then(|()| admin_gate(p, group_id, true, true)).map(
+                |()| call(methods::MLS_GROUP_DISSOLVE, stamped(p, json!({ "group_id": group_id }))),
+            )
+        }
+        IntentKind::MlsAvatarGet { group_id } => known(p, group_id)
+            .map(|()| call(methods::MLS_GROUP_AVATAR_GET, json!({ "group_id": group_id }))),
+        IntentKind::MlsAvatarSet { group_id, path } => p
+            .human_only("set group avatar")
+            .and_then(|()| admin_gate(p, group_id, false, false))
+            .and_then(|()| {
+                if path.trim().is_empty() {
+                    return Err(IntentError::MlsSettingInvalid);
+                }
+                Ok(call(
+                    methods::MLS_GROUP_AVATAR_SET,
+                    json!({ "group_id": group_id, "path": path }),
+                ))
+            }),
+        IntentKind::MlsAvatarClear { group_id } => p
+            .human_only("clear group avatar")
+            .and_then(|()| admin_gate(p, group_id, false, false))
+            .map(|()| call(methods::MLS_GROUP_AVATAR_CLEAR, json!({ "group_id": group_id }))),
+        IntentKind::MlsBansList { group_id, cursor } => {
+            p.human_only("list banned members").and_then(|()| known(p, group_id)).and_then(|()| {
+                if !p.store.mls_is_admin(group_id) {
+                    return Err(IntentError::MlsNotAllowed);
+                }
+                Ok(call(
+                    methods::MLS_GROUP_BANS_LIST,
+                    json!({ "group_id": group_id, "cursor": cursor, "limit": MEMBERS_LIMIT }),
+                ))
+            })
+        }
+        IntentKind::MlsMessageEdit { group_id, post_id, text, expected_revision } => {
+            p.human_only("edit a post").and_then(|()| writable(p, group_id)).and_then(|()| {
+                if text.trim().is_empty() || post_id.is_empty() {
+                    return Err(IntentError::MlsPostInvalid);
+                }
+                let my = p.store.mls_my_anchor();
+                let own = p.store.mls_timeline(group_id).is_some_and(|tl| {
+                    tl.posted.values().any(|post| {
+                        &post.post_id == post_id
+                            && post.state != PostState::Deleted
+                            && post.author.as_ref().is_some_and(|a| {
+                                a.is_me || my.is_some_and(|m| !m.is_empty() && m == a.anchor)
+                            })
+                    })
+                });
+                if !own {
+                    return Err(IntentError::MlsNotOwnPost);
+                }
+                Ok(call(
+                    methods::MLS_GROUP_MESSAGE_EDIT,
+                    json!({
+                        "group_id": group_id,
+                        "post_id": post_id,
+                        "text": text,
+                        "expected_revision": expected_revision,
+                    }),
+                ))
+            })
+        }
+        IntentKind::MlsMessageReact { group_id, post_id, token, remove } => {
+            p.human_only("react to a post").and_then(|()| writable(p, group_id)).and_then(|()| {
+                if post_id.is_empty() || token.trim().is_empty() {
+                    return Err(IntentError::MlsPostInvalid);
+                }
+                Ok(call(
+                    methods::MLS_GROUP_MESSAGE_REACT,
+                    json!({
+                        "group_id": group_id,
+                        "post_id": post_id,
+                        "token": token,
+                        "remove": remove,
+                    }),
+                ))
+            })
+        }
+        IntentKind::AgentGroupJoin { agent_id, invite } => {
+            p.human_only("add an agent to a group").and_then(|()| ready(p)).and_then(|()| {
+                if agent_id.trim().is_empty() {
+                    return Err(IntentError::MlsTargetUnknown);
+                }
+                if mls::check_link(invite.expose()).as_ref() != Some(invite) {
+                    return Err(IntentError::MlsLinkInvalid);
+                }
+                Ok(call(
+                    methods::AGENT_GROUP_JOIN,
+                    json!({ "agent_id": agent_id, "invite": invite.expose() }),
+                ))
+            })
+        }
+        IntentKind::AgentGroupLeave { agent_id, group_id } => {
+            p.human_only("remove an agent from a group").and_then(|()| ready(p)).and_then(|()| {
+                if agent_id.trim().is_empty() || group_id.trim().is_empty() {
+                    return Err(IntentError::MlsTargetUnknown);
+                }
+                Ok(call(
+                    methods::AGENT_GROUP_LEAVE,
+                    json!({ "agent_id": agent_id, "group_id": group_id }),
+                ))
+            })
         }
         _ => return None,
     };

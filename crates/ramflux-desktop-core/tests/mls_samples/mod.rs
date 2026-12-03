@@ -44,6 +44,13 @@ pub fn summary() -> MlsGroupSummary {
             snippet: Some("hi".to_owned()),
             appended_at: Some(Timestamp(7)),
         }),
+        dissolved: false,
+        dissolved_at_log_seq: None,
+        owner: None,
+        closer_unverified: false,
+        avatar: None,
+        pending_requests: None,
+        head_commit_log_seq: None,
     }
 }
 
@@ -59,6 +66,9 @@ pub fn post() -> Post {
         mentions: vec![],
         state: PostState::Sent,
         send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: vec![],
     }
 }
 
@@ -207,6 +217,41 @@ pub fn events() -> Vec<DomainEvent> {
             from_seq: 2,
             result: SkipResult::Rejoining,
         },
+        DomainEvent::MlsJoinCancelled {
+            request_id: OpaqueId::new("r-1"),
+            result: JoinCancelResult::Cancelled,
+        },
+        DomainEvent::MlsBansPage {
+            group_id: "g-1".to_owned(),
+            rows: vec![],
+            cursor: None,
+            failed: None,
+        },
+        DomainEvent::MlsAvatarOutcome {
+            group_id: "g-1".to_owned(),
+            result: AvatarResult::Cleared { log_seq: Some(10) },
+        },
+        DomainEvent::MlsEditOutcome {
+            group_id: "g-1".to_owned(),
+            post_id: "p-1".to_owned(),
+            result: EditResult::Committed {
+                log_seq: 11,
+                revision: 1,
+                edited_at: Some(Timestamp(8)),
+            },
+        },
+        DomainEvent::MlsReactOutcome {
+            group_id: "g-1".to_owned(),
+            post_id: "p-1".to_owned(),
+            token: "thumbs_up".to_owned(),
+            remove: false,
+            result: ReactResult::Committed { log_seq: 12 },
+        },
+        DomainEvent::AgentGroupOutcome {
+            agent_id: "ag-1".to_owned(),
+            group_id: Some("g-1".to_owned()),
+            result: AgentGroupResult::Left,
+        },
     ]
 }
 
@@ -260,6 +305,31 @@ pub fn intents() -> Vec<IntentKind> {
         IntentKind::MlsPushSet { group_id: "g-1".to_owned(), push: PushSetting::All },
         IntentKind::MlsCatchUpSkip { group_id: "g-1".to_owned() },
         IntentKind::MlsVoid { group_id: "g-1".to_owned(), log_seq: 250 },
+        IntentKind::MlsJoinCancel { request_id: OpaqueId::new("r-1") },
+        IntentKind::MlsMemberUnban { group_id: "g-1".to_owned(), anchor: OpaqueId::new("anc-1") },
+        IntentKind::MlsOwnerTransfer { group_id: "g-1".to_owned(), anchor: OpaqueId::new("anc-1") },
+        IntentKind::MlsDissolve { group_id: "g-1".to_owned() },
+        IntentKind::MlsAvatarGet { group_id: "g-1".to_owned() },
+        IntentKind::MlsAvatarSet { group_id: "g-1".to_owned(), path: "/tmp/a.png".to_owned() },
+        IntentKind::MlsAvatarClear { group_id: "g-1".to_owned() },
+        IntentKind::MlsBansList { group_id: "g-1".to_owned(), cursor: None },
+        IntentKind::MlsMessageEdit {
+            group_id: "g-1".to_owned(),
+            post_id: "p-1".to_owned(),
+            text: "edited".to_owned(),
+            expected_revision: 0,
+        },
+        IntentKind::MlsMessageReact {
+            group_id: "g-1".to_owned(),
+            post_id: "p-1".to_owned(),
+            token: "thumbs_up".to_owned(),
+            remove: false,
+        },
+        IntentKind::AgentGroupJoin {
+            agent_id: "ag-1".to_owned(),
+            invite: InviteLink::new("rfinv-x"),
+        },
+        IntentKind::AgentGroupLeave { agent_id: "ag-1".to_owned(), group_id: "g-1".to_owned() },
     ]
 }
 

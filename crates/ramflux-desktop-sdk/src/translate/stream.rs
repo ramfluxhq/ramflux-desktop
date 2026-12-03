@@ -171,6 +171,24 @@ impl Translator {
         if topic == super::history_erase::TOPIC {
             events.extend(self.history_erase(body, frame, now));
         }
+        if topic == super::mls_group::GROUP_EVENT {
+            let mut enriched = body.clone();
+            if let Some(obj) = enriched.as_object_mut() {
+                if !obj.contains_key("seq")
+                    && let Some(seq) = frame.seq
+                {
+                    obj.insert("seq".to_owned(), serde_json::json!(seq));
+                }
+                if !obj.contains_key("appended_at")
+                    && let Some(at) = frame.at
+                {
+                    obj.insert("appended_at".to_owned(), serde_json::json!(at * 1000));
+                }
+            }
+            if let Some(event) = super::mls_group::group_event(&enriched) {
+                events.push(event);
+            }
+        }
         super::Translated { events, follow }
     }
 

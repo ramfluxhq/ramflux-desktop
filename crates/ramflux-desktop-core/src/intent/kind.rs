@@ -1090,4 +1090,88 @@ pub enum IntentKind {
         /// The position of the commit.
         log_seq: u64,
     },
+    /// Cancel a pending join request (`group.join.cancel`). Human only.
+    MlsJoinCancel {
+        /// The request id to cancel.
+        request_id: crate::model::mls_group::OpaqueId,
+    },
+    /// Unban a banned member (`group.member.unban`). Human only; admin/owner.
+    MlsMemberUnban {
+        /// The group.
+        group_id: String,
+        /// The banned member's anchor.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Transfer group ownership (`group.owner.transfer`). Human only; owner only.
+    MlsOwnerTransfer {
+        /// The group.
+        group_id: String,
+        /// The new owner's anchor.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Dissolve the group (`group.dissolve`). Human only; owner only.
+    MlsDissolve {
+        /// The group.
+        group_id: String,
+    },
+    /// Read a group's avatar path (`group.avatar.get`). Read only.
+    MlsAvatarGet {
+        /// The group.
+        group_id: String,
+    },
+    /// Set a group's avatar from a prepared local PNG (`group.avatar.set`). Human only; admin/owner.
+    MlsAvatarSet {
+        /// The group.
+        group_id: String,
+        /// Local path to a prepared PNG file.
+        path: String,
+    },
+    /// Clear a group's avatar (`group.avatar.clear`). Human only; admin/owner.
+    MlsAvatarClear {
+        /// The group.
+        group_id: String,
+    },
+    /// List banned members (`group.bans.list`). Human only; admin/owner.
+    MlsBansList {
+        /// The group.
+        group_id: String,
+        /// Pagination cursor; `None` for the first page.
+        cursor: Option<String>,
+    },
+    /// Edit an own sent group post (`group.message.edit`). Human only.
+    MlsMessageEdit {
+        /// The group.
+        group_id: String,
+        /// The post id.
+        post_id: String,
+        /// The replacement text.
+        text: String,
+        /// Expected current revision for optimistic concurrency.
+        expected_revision: u32,
+    },
+    /// Add or remove a reaction on a group post (`group.message.react`). Human only.
+    MlsMessageReact {
+        /// The group.
+        group_id: String,
+        /// The post id.
+        post_id: String,
+        /// The reaction token (emoji).
+        token: String,
+        /// Remove the reaction when true; add when false.
+        remove: bool,
+    },
+    /// Join a hosted agent to a group via an invite link (`agent.group.join`). Human only.
+    AgentGroupJoin {
+        /// The hosted agent's anchor/id.
+        agent_id: String,
+        /// The invite link (secret, never printed).
+        invite: crate::model::mls_group::InviteLink,
+    },
+    /// Remove a hosted agent from a group (`agent.group.leave`). Human only.
+    AgentGroupLeave {
+        /// The hosted agent's anchor/id.
+        agent_id: String,
+        /// The group id.
+        group_id: String,
+    },
 }

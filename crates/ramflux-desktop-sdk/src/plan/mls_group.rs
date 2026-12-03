@@ -35,11 +35,21 @@ use serde_json::{Value, json};
 use super::{Plan, call, refuse_invalid, text};
 use crate::bus::BusRequest;
 
-/// Plans one MLS group method.
+/// Plans one MLS group (or hosted-agent group membership) method.
 pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
     let group = || text(body, "group_id");
+    let with_op = |req: BusRequest| match body
+        .get("operation_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(op) => req.with_operation_id(op.to_owned()),
+        None => req,
+    };
     let request =
         |wire: &'static str, body: Value| call(BusRequest::new(acct, "group", wire, body));
+    let op_request =
+        |wire: &'static str, body: Value| call(with_op(BusRequest::new(acct, "group", wire, body)));
     match method {
         methods::MLS_GROUP_LIST => {
             request("group.list", json!({ "cursor": body["cursor"], "limit": body["limit"] }))
@@ -60,13 +70,15 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             "group.invite.revoke",
             json!({ "group_id": group(), "invite_id": text(body, "invite_id") }),
         ),
-        // The link only: the attempt number never goes on the wire.
         // The link only (the attempt number never goes on the wire). It
         // travels as a secret field, so no `Debug` of the request prints it.
-        methods::MLS_GROUP_JOIN => call(
+        methods::MLS_GROUP_JOIN => call(with_op(
             BusRequest::new(acct, "group", "group.join", json!({}))
                 .with_secret("link", SecretInput::new(text(body, "link"))),
-        ),
+        )),
+        methods::MLS_GROUP_JOIN_CANCEL => {
+            op_request("group.join.cancel", json!({ "request_id": text(body, "request_id") }))
+        }
         methods::MLS_GROUP_JOIN_PENDING => request("group.join.pending", json!({})),
         methods::MLS_GROUP_MEMBERS => request(
             "group.members",
@@ -87,12 +99,18 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
                 "text": text(body, "text"),
                 "mentions": body["mentions"],
             });
-            if let Some(reply) = body.get("reply_to").filter(|v| !v.is_null()) {
-                wire["reply_to"] = reply.clone();
+            for field in ["reply_to", "card_json", "prepares"] {
+                if let Some(val) = body.get(field).filter(|v| !v.is_null()) {
+                    wire[field] = val.clone();
+                }
             }
             request("group.send", wire)
         }
-        methods::MLS_GROUP_REFRESH => request("group.refresh", json!({ "group_id": group() })),
+        methods::MLS_GROUP_REFRESH => {
+            let gid = group();
+            let wire = if gid.is_empty() { json!({}) } else { json!({ "group_id": gid }) };
+            request("group.refresh", wire)
+        }
         methods::MLS_GROUP_MARK_READ => {
             request("group.mark_read", json!({ "group_id": group(), "log_seq": body["log_seq"] }))
         }
@@ -109,11 +127,11 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             "group.requests.approve",
             json!({ "group_id": group(), "request_id": text(body, "request_id") }),
         ),
-        methods::MLS_GROUP_REQUESTS_DECLINE => request(
+        methods::MLS_GROUP_REQUESTS_DECLINE => op_request(
             "group.requests.decline",
             json!({ "group_id": group(), "request_id": text(body, "request_id") }),
         ),
-        methods::MLS_GROUP_ROLE_SET => request(
+        methods::MLS_GROUP_ROLE_SET => op_request(
             "group.role.set",
             json!({ "group_id": group(), "anchor": text(body, "anchor"), "role": text(body, "role") }),
         ),
@@ -125,10 +143,19 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             "group.member.ban",
             json!({ "group_id": group(), "anchor": text(body, "anchor") }),
         ),
+        methods::MLS_GROUP_MEMBER_UNBAN => request(
+            "group.member.unban",
+            json!({ "group_id": group(), "anchor": text(body, "anchor") }),
+        ),
+        methods::MLS_GROUP_OWNER_TRANSFER => op_request(
+            "group.owner.transfer",
+            json!({ "group_id": group(), "anchor": text(body, "anchor") }),
+        ),
+        methods::MLS_GROUP_DISSOLVE => op_request("group.dissolve", json!({ "group_id": group() })),
         // One field per call.
         methods::MLS_GROUP_SETTINGS_SET => {
             let mut wire = json!({ "group_id": group() });
-            for field in ["name", "approval"] {
+            for field in ["name", "approval", "push"] {
                 if let Some(value) = body.get(field).filter(|v| !v.is_null()) {
                     wire[field] = value.clone();
                     break;
@@ -136,15 +163,64 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             }
             request("group.settings.set", wire)
         }
-        methods::MLS_GROUP_PUSH_SET => {
-            request("group.push.set", json!({ "group_id": group(), "push": text(body, "push") }))
-        }
+        methods::MLS_GROUP_PUSH_SET => request(
+            "group.settings.set",
+            json!({ "group_id": group(), "push": text(body, "push") }),
+        ),
         methods::MLS_GROUP_CATCH_UP => {
             request("group.catch_up", json!({ "group_id": group(), "skip": true }))
         }
         methods::MLS_GROUP_VOID => {
             request("group.void", json!({ "group_id": group(), "log_seq": body["log_seq"] }))
         }
+        methods::MLS_GROUP_AVATAR_GET => {
+            request("group.avatar.get", json!({ "group_id": group() }))
+        }
+        methods::MLS_GROUP_AVATAR_SET => {
+            request("group.avatar.set", json!({ "group_id": group(), "path": text(body, "path") }))
+        }
+        methods::MLS_GROUP_AVATAR_CLEAR => {
+            request("group.avatar.clear", json!({ "group_id": group() }))
+        }
+        methods::MLS_GROUP_BANS_LIST => request(
+            "group.bans.list",
+            json!({ "group_id": group(), "cursor": body["cursor"], "limit": body["limit"] }),
+        ),
+        methods::MLS_GROUP_MESSAGE_EDIT => request(
+            "group.message.edit",
+            json!({
+                "group_id": group(),
+                "post_id": text(body, "post_id"),
+                "text": text(body, "text"),
+                "expected_revision": body["expected_revision"],
+            }),
+        ),
+        methods::MLS_GROUP_MESSAGE_REACT => {
+            let mut wire = json!({
+                "group_id": group(),
+                "post_id": text(body, "post_id"),
+                "token": text(body, "token"),
+            });
+            if body.get("remove").and_then(Value::as_bool) == Some(true) {
+                wire["remove"] = json!(true);
+            }
+            request("group.message.react", wire)
+        }
+        methods::AGENT_GROUP_JOIN => call(with_op(
+            BusRequest::new(
+                acct,
+                "agent",
+                "agent.group.join",
+                json!({ "agent_id": text(body, "agent_id") }),
+            )
+            .with_secret("invite", SecretInput::new(text(body, "invite"))),
+        )),
+        methods::AGENT_GROUP_LEAVE => call(BusRequest::new(
+            acct,
+            "agent",
+            "agent.group.leave",
+            json!({ "agent_id": text(body, "agent_id"), "group_id": group() }),
+        )),
         _ => refuse_invalid("no daemon counterpart"),
     }
 }

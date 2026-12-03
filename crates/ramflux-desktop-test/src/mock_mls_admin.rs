@@ -242,6 +242,9 @@ impl MockMls {
             mentions: Vec::new(),
             state: PostState::Sent,
             send: None,
+            revision: 0,
+            edited_at: None,
+            reactions: Vec::new(),
         };
         (log_seq, post)
     }
@@ -580,7 +583,10 @@ impl MockMls {
         let (log_seq, post) = self.commit_post(
             group,
             PostKind::Settings,
-            PostBody::Settings { change: SettingsChange { name, approval }, by: Some(Self::me()) },
+            PostBody::Settings {
+                change: SettingsChange { name, approval, avatar: None },
+                by: Some(Self::me()),
+            },
             now,
         );
         let event =
@@ -670,6 +676,9 @@ impl MockMls {
                     mentions: Vec::new(),
                     state: PostState::Sent,
                     send: None,
+                    revision: 0,
+                    edited_at: None,
+                    reactions: Vec::new(),
                 };
                 (log, post)
             };

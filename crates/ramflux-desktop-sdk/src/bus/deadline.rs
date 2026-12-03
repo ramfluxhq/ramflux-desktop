@@ -33,9 +33,22 @@ pub enum Weight {
     Local,
     /// Reaches a node or derives keys.
     Network,
+    /// MLS group operations with a 30 s Core deadline cap (`deadline_ms <= now + 30s`).
+    MlsOp,
     /// `daemon.stop`: drains and closes the daemon.
     Stop,
 }
+
+/// MLS group operations capped at `deadline_ms <= now + 30s` by Core.
+const MLS_OP: &[&str] = &[
+    "group.join",
+    "group.join.cancel",
+    "group.requests.decline",
+    "group.role.set",
+    "group.owner.transfer",
+    "group.dissolve",
+    "agent.group.join",
+];
 
 /// Methods that reach a node, or derive keys from a passphrase.
 const NETWORK: &[&str] = &[
@@ -72,19 +85,22 @@ const NETWORK: &[&str] = &[
     "username.mutate",
     "username.resolve",
     // MLS groups.
-    "group.join",
     "group.invite.create",
     "group.invite.revoke",
     "group.message.delete",
+    "group.message.edit",
+    "group.message.react",
     "group.refresh",
-    // MLS groups, admin and edge states.
+    // MLS groups, admin, avatars, and hosted-agent leave.
     "group.requests.approve",
-    "group.requests.decline",
     "group.member.ban",
+    "group.member.unban",
     "group.settings.set",
-    "group.push.set",
     "group.catch_up",
     "group.void",
+    "group.avatar.set",
+    "group.avatar.clear",
+    "agent.group.leave",
 ];
 
 /// Methods that only read.
@@ -118,6 +134,8 @@ const READS: &[&str] = &[
     "group.members",
     "group.join.pending",
     "group.requests.list",
+    "group.avatar.get",
+    "group.bans.list",
 ];
 
 /// The weight of `method`.
@@ -130,6 +148,8 @@ pub fn weight(method: &str) -> Weight {
         Weight::Attended
     } else if matches!(method, "account.lock" | "account.switch") {
         Weight::Session
+    } else if MLS_OP.contains(&method) {
+        Weight::MlsOp
     } else if NETWORK.contains(&method) {
         Weight::Network
     } else if READS.contains(&method) {
@@ -154,6 +174,8 @@ pub struct Deadlines {
     pub local: Duration,
     /// Node round trips and key derivation.
     pub network: Duration,
+    /// MLS group operations capped at 30 s.
+    pub mls_op: Duration,
     /// A graceful daemon stop.
     pub stop: Duration,
 }
@@ -168,6 +190,7 @@ impl Deadlines {
             session: Duration::from_secs(5),
             local: Duration::from_secs(20),
             network: Duration::from_secs(60),
+            mls_op: Duration::from_secs(30),
             stop: Duration::from_secs(10),
         }
     }
@@ -181,6 +204,7 @@ impl Deadlines {
             session: budget,
             local: budget,
             network: budget,
+            mls_op: budget,
             stop: budget,
         }
     }
@@ -194,6 +218,7 @@ impl Deadlines {
             Weight::Session => self.session,
             Weight::Local => self.local,
             Weight::Network => self.network,
+            Weight::MlsOp => self.mls_op,
             Weight::Stop => self.stop,
         }
     }

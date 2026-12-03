@@ -257,6 +257,11 @@ impl Task {
                     self.remove_after_erasing(&id, method, body, other);
                     return;
                 }
+                if methods::is_mls_group(&method)
+                    && let Some(started) = DomainEvent::mls_started(&method, &body)
+                {
+                    self.emit(vec![started]);
+                }
                 self.spawn_operation(method, body, other);
             }
         }
@@ -272,6 +277,15 @@ impl Task {
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
     ) {
+        if methods::is_mls_group(method) {
+            let events = crate::translate::mls_group::outcome(method, body, &result);
+            let lost = matches!(&result, Err(error) if error.is_connection_lost());
+            self.emit(events);
+            if lost {
+                self.lost();
+            }
+            return;
+        }
         if method == methods::CARD_IMAGE_LOAD {
             // An image read runs beside the card calls (it may wait for a
             // fetch) and ends as the image, or as "Image unavailable".

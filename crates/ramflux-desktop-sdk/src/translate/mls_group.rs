@@ -25,7 +25,7 @@
 //! | `group.requests.list` `{requests[], cursor?}` | `MlsRequestsPage` (a failed page keeps its code) |
 //! | `group.requests.approve`, `group.role.set`, `group.member.remove`, `group.member.ban`, `group.settings.set`, `group.void` `{state: committed, log_seq}` | `MlsAdminOutcome` (an error frame is a typed refusal) |
 //! | `group.requests.decline` `{state: declined}` | `MlsDeclineOutcome` |
-//! | `group.push.set` `{push}` | `MlsPushOutcome` |
+//! | `group.settings.set` `{group_id, push}` | `MlsPushOutcome` |
 //! | `group.catch_up` `{state: rejoining}` or `{state: running, done, total}` | `MlsSkipOutcome` |
 //! | `group.refresh` `{groups[{group_id, last_log_seq}]}` | `MlsRefreshed` |
 //! | `group.mark_read` | `MlsMarkedRead` |
@@ -40,11 +40,12 @@
 //! name or parameter value is ever logged.
 
 use ramflux_desktop_core::mls_group::{
-    AdminResult, Author, CatchUp, CatchUpState, DeclineResult, DeleteResult, ERROR_CODES,
-    GroupEventKind, HistoryDirection, Invite, InviteLink, JoinOutcome, JoinRecord, JoinRefusal,
-    JoinRequest, LastPost, LeaveResult, MemberRow, MembershipChange, MembershipKind,
-    MlsGroupSummary, MlsRole, NotSentReason, OpaqueId, PendingReason, Post, PostBody, PostKind,
-    PostState, PrivacyDelay, PushResult, PushSetting, QueueReason, Quota, SendState,
+    AdminResult, AgentGroupResult, Author, AvatarResult, BannedRow, CatchUp, CatchUpState,
+    DeclineResult, DeleteResult, ERROR_CODES, EditResult, GroupEventKind, HistoryDirection, Invite,
+    InviteLink, JoinCancelResult, JoinOutcome, JoinRecord, JoinRefusal, JoinRequest, LastPost,
+    LeaveResult, MemberRow, MembershipChange, MembershipKind, MlsAvatar, MlsGroupSummary,
+    MlsReaction, MlsRole, NotSentReason, OpaqueId, PendingReason, Post, PostBody, PostKind,
+    PostState, PrivacyDelay, PushResult, PushSetting, QueueReason, Quota, ReactResult, SendState,
     SettingsChange, SkipResult, Warning, WarningCode,
 };
 use ramflux_desktop_core::{DomainEvent, Timestamp, methods};
@@ -92,10 +93,16 @@ fn unknown(family: &str, token: &str) {
     app_log::warn(&format!("unknown {family}: {token}"));
 }
 
-/// The code of an error frame: its typed reason, else its code.
+/// The code of an error frame: its typed reason (top-level or nested in
+/// `details.reason_code`), else its code.
 pub fn error_code(error: &BusError) -> String {
     match error {
         BusError::Daemon { reason_code: Some(reason), .. } => reason.clone(),
+        BusError::Daemon { details: Some(details), code, .. } => details
+            .get("reason_code")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| code.clone(), str::to_owned),
         BusError::Daemon { code, .. } => code.clone(),
         BusError::Timeout => "host_unreachable".to_owned(),
         BusError::Transport(_) => "host_unreachable".to_owned(),
@@ -104,7 +111,13 @@ pub fn error_code(error: &BusError) -> String {
 
 fn error_details(error: &BusError) -> Value {
     match error {
-        BusError::Daemon { details: Some(details), .. } => (**details).clone(),
+        BusError::Daemon { details: Some(details), .. } => {
+            if let Some(inner) = details.get("details").filter(|v| !v.is_null()) {
+                inner.clone()
+            } else {
+                (**details).clone()
+            }
+        }
         _ => Value::Null,
     }
 }
@@ -134,6 +147,7 @@ fn push(token: &str) -> PushSetting {
 }
 
 /// An author object; a bare anchor string is read as an author with no name.
+/// Falls back to `{ pseudonym }` when Core emits a pseudonymized actor.
 pub fn author(value: &Value) -> Option<Author> {
     if let Some(anchor) = value.as_str() {
         return Some(Author {
@@ -143,12 +157,40 @@ pub fn author(value: &Value) -> Option<Author> {
             is_me: false,
         });
     }
-    let anchor = opt_string(value, "anchor")?;
+    let anchor = opt_string(value, "anchor").or_else(|| opt_string(value, "pseudonym"))?;
     Some(Author {
         anchor,
         display: opt_string(value, "display"),
         ai_flag: flag(value, "ai_flag"),
         is_me: flag(value, "is_me"),
+    })
+}
+
+fn avatar(value: &Value) -> Option<MlsAvatar> {
+    if !value.is_object() {
+        return None;
+    }
+    let avatar_id = opt_string(value, "avatar_id")?;
+    Some(MlsAvatar { avatar_id, updated_at: time(value, "updated_at") })
+}
+
+fn reaction(value: &Value) -> Option<MlsReaction> {
+    let token = opt_string(value, "token")?;
+    Some(MlsReaction {
+        token,
+        count: small(value, "count"),
+        mine: flag(value, "mine"),
+        by: array(value, "by").iter().filter_map(|v| v.as_str().map(OpaqueId::new)).collect(),
+    })
+}
+
+fn banned_row(value: &Value) -> Option<BannedRow> {
+    let anchor = OpaqueId::new(opt_string(value, "anchor")?);
+    Some(BannedRow {
+        anchor,
+        display: opt_string(value, "display"),
+        banned_at: time(value, "banned_at"),
+        banned_by: value.get("banned_by").and_then(author),
     })
 }
 
@@ -208,16 +250,31 @@ pub fn summary(value: &Value) -> Option<MlsGroupSummary> {
             snippet: opt_string(p, "snippet"),
             appended_at: time(p, "appended_at"),
         }),
+        dissolved: str_of(value, "state") == Some("dissolved") || flag(value, "dissolved"),
+        dissolved_at_log_seq: value.get("dissolved_at_log_seq").and_then(Value::as_u64),
+        owner: opt_string(value, "owner").map(OpaqueId::new),
+        closer_unverified: str_of(value, "closer_reason") == Some("closer_unverified")
+            || flag(value, "closer_unverified"),
+        avatar: value.get("avatar").and_then(avatar),
+        pending_requests: value
+            .get("pending_requests")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        head_commit_log_seq: value.get("head_commit_log_seq").and_then(Value::as_u64),
     })
 }
 
 fn member(value: &Value) -> Option<MemberRow> {
+    let devices = match value.get("devices") {
+        Some(Value::Array(list)) => u32::try_from(list.len()).unwrap_or(u32::MAX),
+        _ => small(value, "devices"),
+    };
     Some(MemberRow {
         anchor: opt_string(value, "anchor")?,
         display: opt_string(value, "display"),
         role: role(str_of(value, "role").unwrap_or("member")),
         ai_flag: flag(value, "ai_flag"),
-        devices: small(value, "devices"),
+        devices,
         is_me: flag(value, "is_me"),
     })
 }
@@ -280,6 +337,7 @@ fn post_kind(token: &str) -> PostKind {
         "membership" => PostKind::Membership,
         "settings" => PostKind::Settings,
         "void" => PostKind::Void,
+        "dissolved" => PostKind::Dissolved,
         other => {
             unknown("post kind", other);
             PostKind::Unknown(other.to_owned())
@@ -309,6 +367,7 @@ fn membership_kind(token: &str) -> MembershipKind {
         "left" => MembershipKind::Left,
         "removed" => MembershipKind::Removed,
         "banned" => MembershipKind::Banned,
+        "unbanned" => MembershipKind::Unbanned,
         "role_changed" => MembershipKind::RoleChanged,
         "device_added" => MembershipKind::DeviceAdded,
         "device_removed" => MembershipKind::DeviceRemoved,
@@ -347,12 +406,18 @@ pub fn post(value: &Value) -> Option<Post> {
             change: SettingsChange {
                 name: opt_string(&raw, "name"),
                 approval: raw.get("approval").and_then(Value::as_bool),
+                avatar: raw.get("avatar").map(avatar),
             },
             by: by(),
         },
         PostKind::Void => PostBody::Void {
             voided_log_seq: raw.get("voided_log_seq").and_then(Value::as_u64),
             by: by(),
+        },
+        PostKind::Dissolved => PostBody::Dissolved {
+            by: by(),
+            closer_unverified: str_of(&raw, "closer_reason") == Some("closer_unverified")
+                || flag(&raw, "closer_unverified"),
         },
         _ => PostBody::Opaque,
     };
@@ -378,6 +443,9 @@ pub fn post(value: &Value) -> Option<Post> {
             .collect(),
         state,
         send,
+        revision: small(value, "revision"),
+        edited_at: time(value, "edited_at"),
+        reactions: array(value, "reactions").iter().filter_map(reaction).collect(),
     })
 }
 
@@ -410,6 +478,8 @@ pub fn join_refusal(reason: &str, params: &Value) -> JoinRefusal {
         "rate_limited" => JoinRefusal::RateLimited {
             retry_after_s: params.get("retry_after_s").and_then(Value::as_u64),
         },
+        "banned" => JoinRefusal::Banned,
+        "declined" => JoinRefusal::Declined,
         other => {
             unknown("join refusal", other);
             JoinRefusal::Unknown(other.to_owned())
@@ -567,6 +637,9 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
                     mentions: Vec::new(),
                     state: PostState::Sent,
                     send: None,
+                    revision: 0,
+                    edited_at: None,
+                    reactions: Vec::new(),
                 })
             })?;
             row.kind = PostKind::Void;
@@ -580,6 +653,40 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
                 row.log_seq = log_seq;
             }
             GroupEventKind::Void(Box::new(row))
+        }
+        "post_edited" => {
+            let body = frame.get("body").unwrap_or(frame);
+            GroupEventKind::PostEdited {
+                post_id: opt_string(body, "post_id").or_else(|| opt_string(frame, "post_id"))?,
+                text: string(body, "text"),
+                revision: small(body, "revision"),
+                edited_at: time(body, "edited_at").or_else(|| time(frame, "appended_at")),
+                log_seq,
+            }
+        }
+        "reaction" => {
+            let body = frame.get("body").unwrap_or(frame);
+            let by_author = body.get("by").and_then(author);
+            GroupEventKind::Reaction {
+                post_id: opt_string(body, "post_id").or_else(|| opt_string(frame, "post_id"))?,
+                token: opt_string(body, "token")?,
+                remove: flag(body, "remove"),
+                is_me: flag(body, "is_me") || by_author.as_ref().is_some_and(|a| a.is_me),
+                by: by_author.map(|a| OpaqueId::new(a.anchor)),
+                log_seq,
+            }
+        }
+        "dissolved" => {
+            let body = frame.get("body").unwrap_or(frame);
+            GroupEventKind::Dissolved {
+                dissolved_at_log_seq: body
+                    .get("dissolved_at_log_seq")
+                    .and_then(Value::as_u64)
+                    .or(log_seq),
+                by: body.get("by").and_then(author),
+                closer_unverified: str_of(body, "closer_reason") == Some("closer_unverified")
+                    || flag(body, "closer_unverified"),
+            }
         }
         // Anything else is skipped, without its payload.
         _ => return None,
@@ -694,6 +801,17 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
         },
         methods::MLS_GROUP_REFRESH => {
             let id = group().unwrap_or_default();
+            if id.is_empty() {
+                return array(reply, "groups")
+                    .iter()
+                    .filter_map(|g| {
+                        Some(DomainEvent::MlsRefreshed {
+                            group_id: opt_string(g, "group_id")?,
+                            last_log_seq: number(g, "last_log_seq"),
+                        })
+                    })
+                    .collect();
+            }
             let last = array(reply, "groups")
                 .iter()
                 .find(|g| str_of(g, "group_id") == Some(id.as_str()))
@@ -713,12 +831,28 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
         | methods::MLS_GROUP_ROLE_SET
         | methods::MLS_GROUP_MEMBER_REMOVE
         | methods::MLS_GROUP_MEMBER_BAN
+        | methods::MLS_GROUP_MEMBER_UNBAN
         | methods::MLS_GROUP_SETTINGS_SET
-        | methods::MLS_GROUP_VOID => {
-            // Committed needs the position the event will carry.
-            let result = match reply.get("log_seq").and_then(Value::as_u64) {
-                Some(log_seq) if str_of(reply, "state").is_none_or(|s| s == "committed") => {
-                    AdminResult::Committed { log_seq }
+        | methods::MLS_GROUP_VOID
+        | methods::MLS_GROUP_OWNER_TRANSFER
+        | methods::MLS_GROUP_DISSOLVE => {
+            let state = str_of(reply, "state");
+            let result = match state {
+                Some("pending") => AdminResult::Queued,
+                Some("unchanged") => AdminResult::Unchanged,
+                Some("voided") => AdminResult::Committed {
+                    log_seq: reply.get("log_seq").and_then(Value::as_u64).unwrap_or(0),
+                },
+                Some("committed" | "applied" | "dissolved") | None => {
+                    match reply.get("log_seq").and_then(Value::as_u64) {
+                        Some(log_seq) => AdminResult::Committed { log_seq },
+                        None if state == Some("applied") => AdminResult::Committed { log_seq: 0 },
+                        None => AdminResult::Refused {
+                            code: "generic".to_owned(),
+                            retry_at: None,
+                            head_log_seq: None,
+                        },
+                    }
                 }
                 _ => AdminResult::Refused {
                     code: "generic".to_owned(),
@@ -757,6 +891,76 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
                 _ => SkipResult::Rejoining,
             },
         },
+        methods::MLS_GROUP_JOIN_CANCEL => DomainEvent::MlsJoinCancelled {
+            request_id: OpaqueId::new(string(body, "request_id")),
+            result: JoinCancelResult::Cancelled,
+        },
+        methods::MLS_GROUP_BANS_LIST => DomainEvent::MlsBansPage {
+            group_id: group().unwrap_or_default(),
+            rows: array(reply, "bans")
+                .iter()
+                .chain(array(reply, "rows").iter())
+                .filter_map(banned_row)
+                .collect(),
+            cursor: opt_string(reply, "cursor"),
+            failed: None,
+        },
+        methods::MLS_GROUP_AVATAR_GET => DomainEvent::MlsAvatarOutcome {
+            group_id: group().unwrap_or_default(),
+            result: AvatarResult::Path {
+                avatar_id: opt_string(reply, "avatar_id"),
+                path: opt_string(reply, "path"),
+            },
+        },
+        methods::MLS_GROUP_AVATAR_SET => DomainEvent::MlsAvatarOutcome {
+            group_id: group().unwrap_or_default(),
+            result: AvatarResult::Set {
+                log_seq: reply.get("log_seq").and_then(Value::as_u64),
+                avatar: reply.get("avatar").and_then(avatar).or_else(|| avatar(reply)),
+            },
+        },
+        methods::MLS_GROUP_AVATAR_CLEAR => DomainEvent::MlsAvatarOutcome {
+            group_id: group().unwrap_or_default(),
+            result: AvatarResult::Cleared { log_seq: reply.get("log_seq").and_then(Value::as_u64) },
+        },
+        methods::MLS_GROUP_MESSAGE_EDIT => DomainEvent::MlsEditOutcome {
+            group_id: group().unwrap_or_default(),
+            post_id: string(body, "post_id"),
+            result: match str_of(reply, "state").unwrap_or_default() {
+                "queued" => EditResult::Queued,
+                "delayed_privacy" => EditResult::Delayed,
+                _ => EditResult::Committed {
+                    log_seq: number(reply, "log_seq"),
+                    revision: small(reply, "revision"),
+                    edited_at: time(reply, "edited_at"),
+                },
+            },
+        },
+        methods::MLS_GROUP_MESSAGE_REACT => DomainEvent::MlsReactOutcome {
+            group_id: group().unwrap_or_default(),
+            post_id: string(body, "post_id"),
+            token: string(body, "token"),
+            remove: flag(body, "remove"),
+            result: match str_of(reply, "state").unwrap_or_default() {
+                "queued" => ReactResult::Queued,
+                "delayed_privacy" => ReactResult::Delayed,
+                _ => ReactResult::Committed { log_seq: number(reply, "log_seq") },
+            },
+        },
+        methods::AGENT_GROUP_JOIN => DomainEvent::AgentGroupOutcome {
+            agent_id: string(body, "agent_id"),
+            group_id: opt_string(reply, "group_id"),
+            result: AgentGroupResult::Joined {
+                group_id: opt_string(reply, "group_id"),
+                pending: str_of(reply, "state") == Some("pending"),
+                request_id: opt_string(reply, "request_id"),
+            },
+        },
+        methods::AGENT_GROUP_LEAVE => DomainEvent::AgentGroupOutcome {
+            agent_id: string(body, "agent_id"),
+            group_id: group(),
+            result: AgentGroupResult::Left,
+        },
         _ => return Vec::new(),
     };
     vec![event]
@@ -765,7 +969,25 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
 /// The code a refusal shows: a code with its own text stays; any other is
 /// logged by its token (nothing else) and read as generic.
 fn typed_code(code: String) -> String {
-    const OTHERS: [&str; 3] = ["void_not_head", "unavailable", "generic"];
+    const OTHERS: [&str; 17] = [
+        "void_not_head",
+        "unavailable",
+        "generic",
+        "owner_must_transfer",
+        "owner_device_unavailable",
+        "owner_required",
+        "operation_pending",
+        "operation_conflict",
+        "request_decided",
+        "group_dissolved",
+        "group_invite_forbidden",
+        "edit_conflict",
+        "reaction_capacity",
+        "avatar_too_large",
+        "avatar_invalid_image",
+        "settings_conflict",
+        "policy_not_ready",
+    ];
     if ERROR_CODES.contains(&code.as_str()) || OTHERS.contains(&code.as_str()) {
         code
     } else {
@@ -837,7 +1059,7 @@ fn error_outcome(method: &str, body: &Value, error: &BusError) -> Option<DomainE
         },
         methods::MLS_GROUP_LEAVE => DomainEvent::MlsLeft {
             group_id,
-            result: if code == "owner_protected" {
+            result: if matches!(code.as_str(), "owner_protected" | "owner_must_transfer") {
                 LeaveResult::OwnerProtected
             } else {
                 LeaveResult::Failed { code }
@@ -848,8 +1070,11 @@ fn error_outcome(method: &str, body: &Value, error: &BusError) -> Option<DomainE
         | methods::MLS_GROUP_ROLE_SET
         | methods::MLS_GROUP_MEMBER_REMOVE
         | methods::MLS_GROUP_MEMBER_BAN
+        | methods::MLS_GROUP_MEMBER_UNBAN
         | methods::MLS_GROUP_SETTINGS_SET
-        | methods::MLS_GROUP_VOID => {
+        | methods::MLS_GROUP_VOID
+        | methods::MLS_GROUP_OWNER_TRANSFER
+        | methods::MLS_GROUP_DISSOLVE => {
             let details = error_details(error);
             // `not_admin{required: owner}` has its own text.
             let code = if code == "not_admin" && str_of(&details, "required") == Some("owner") {
@@ -880,6 +1105,53 @@ fn error_outcome(method: &str, body: &Value, error: &BusError) -> Option<DomainE
             group_id,
             from_seq: number(body, "from_seq"),
             result: SkipResult::Refused { code: typed_code(code) },
+        },
+        methods::MLS_GROUP_JOIN_CANCEL => DomainEvent::MlsJoinCancelled {
+            request_id: OpaqueId::new(string(body, "request_id")),
+            result: JoinCancelResult::Failed { code: typed_code(code) },
+        },
+        methods::MLS_GROUP_BANS_LIST => DomainEvent::MlsBansPage {
+            group_id,
+            rows: Vec::new(),
+            cursor: None,
+            failed: Some(typed_code(code)),
+        },
+        methods::MLS_GROUP_AVATAR_GET
+        | methods::MLS_GROUP_AVATAR_SET
+        | methods::MLS_GROUP_AVATAR_CLEAR => DomainEvent::MlsAvatarOutcome {
+            group_id,
+            result: AvatarResult::Failed { code: typed_code(code) },
+        },
+        methods::MLS_GROUP_MESSAGE_EDIT => {
+            let details = error_details(error);
+            let result = match code.as_str() {
+                "edit_conflict" => EditResult::Conflict {
+                    current_revision: details
+                        .get("current_revision")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok()),
+                },
+                "delayed_privacy" => EditResult::Delayed,
+                "queued" => EditResult::Queued,
+                _ => EditResult::Failed { code: typed_code(code) },
+            };
+            DomainEvent::MlsEditOutcome { group_id, post_id: string(body, "post_id"), result }
+        }
+        methods::MLS_GROUP_MESSAGE_REACT => DomainEvent::MlsReactOutcome {
+            group_id,
+            post_id: string(body, "post_id"),
+            token: string(body, "token"),
+            remove: flag(body, "remove"),
+            result: match code.as_str() {
+                "delayed_privacy" => ReactResult::Delayed,
+                "queued" => ReactResult::Queued,
+                _ => ReactResult::Failed { code: typed_code(code) },
+            },
+        },
+        methods::AGENT_GROUP_JOIN | methods::AGENT_GROUP_LEAVE => DomainEvent::AgentGroupOutcome {
+            agent_id: string(body, "agent_id"),
+            group_id: opt_string(body, "group_id"),
+            result: AgentGroupResult::Failed { code: typed_code(code) },
         },
         _ => return None,
     })
@@ -927,5 +1199,131 @@ mod tests {
             ),
             JoinOutcome::Pending { .. }
         ));
+    }
+
+    #[test]
+    fn bd16a383d_shapes_and_events_translate() {
+        // Summary with dissolved, avatar, owner, closer_unverified, pending_requests, head_commit_log_seq.
+        let s = summary(&json!({
+            "group_id": "g-1",
+            "name": "Team",
+            "tier": 1000,
+            "members": 5,
+            "leaves": 0,
+            "agents": 1,
+            "approval": true,
+            "my_role": "owner",
+            "host_node": "n",
+            "push": "none",
+            "state": "dissolved",
+            "dissolved_at_log_seq": 42,
+            "owner": "anc-owner",
+            "closer_reason": "closer_unverified",
+            "avatar": { "avatar_id": "av-1", "updated_at": 1234 },
+            "pending_requests": 3,
+            "head_commit_log_seq": 41
+        }))
+        .expect("summary");
+        assert!(s.dissolved);
+        assert_eq!(s.dissolved_at_log_seq, Some(42));
+        assert!(s.closer_unverified);
+        assert_eq!(s.avatar.as_ref().map(|a| a.avatar_id.as_str()), Some("av-1"));
+        assert_eq!(s.pending_requests, Some(3));
+        assert_eq!(s.head_commit_log_seq, Some(41));
+
+        // Member devices as string array.
+        let m = member(&json!({
+            "anchor": "anc-1",
+            "role": "admin",
+            "devices": ["d-1", "d-2", "d-3"]
+        }))
+        .expect("member");
+        assert_eq!(m.devices, 3);
+
+        // New group.event kinds: post_edited, reaction, dissolved.
+        let edited = group_event(&json!({
+            "seq": 10,
+            "group_id": "g-1",
+            "kind": "post_edited",
+            "body": { "post_id": "p-1", "text": "v2", "revision": 1, "edited_at": 99 }
+        }));
+        assert!(matches!(
+            edited,
+            Some(DomainEvent::MlsGroupEvent {
+                kind: GroupEventKind::PostEdited { revision: 1, .. },
+                ..
+            })
+        ));
+        let react = group_event(&json!({
+            "seq": 11,
+            "group_id": "g-1",
+            "kind": "reaction",
+            "body": { "post_id": "p-1", "token": "thumbs_up", "remove": false, "is_me": true }
+        }));
+        assert!(matches!(
+            react,
+            Some(DomainEvent::MlsGroupEvent {
+                kind: GroupEventKind::Reaction { remove: false, is_me: true, .. },
+                ..
+            })
+        ));
+        let dissolved = group_event(&json!({
+            "seq": 12,
+            "group_id": "g-1",
+            "kind": "dissolved",
+            "log_seq": 50,
+            "body": { "closer_reason": "closer_unverified" }
+        }));
+        assert!(matches!(
+            dissolved,
+            Some(DomainEvent::MlsGroupEvent {
+                kind: GroupEventKind::Dissolved { closer_unverified: true, .. },
+                ..
+            })
+        ));
+
+        // Leave owner_must_transfer maps to OwnerProtected.
+        let left = outcome(
+            methods::MLS_GROUP_LEAVE,
+            &json!({ "group_id": "g-1" }),
+            &Err(BusError::daemon("owner_must_transfer", "transfer first")),
+        );
+        assert!(matches!(
+            left.as_slice(),
+            [DomainEvent::MlsLeft { result: LeaveResult::OwnerProtected, .. }]
+        ));
+
+        // Approve queued {state: "pending", log_seq: 0}.
+        let approved = outcome(
+            methods::MLS_GROUP_REQUESTS_APPROVE,
+            &json!({ "group_id": "g-1", "request_id": "r-1", "epoch": 1, "action_id": 2 }),
+            &Ok(json!({ "state": "pending", "log_seq": 0 })),
+        );
+        assert!(matches!(
+            approved.as_slice(),
+            [DomainEvent::MlsAdminOutcome { result: AdminResult::Queued, .. }]
+        ));
+
+        // All 7 op/deadline methods get 30s budget.
+        let deadlines = crate::bus::deadline::Deadlines::standard();
+        for op in [
+            "group.join",
+            "group.join.cancel",
+            "group.requests.decline",
+            "group.role.set",
+            "group.owner.transfer",
+            "group.dissolve",
+            "agent.group.join",
+        ] {
+            assert_eq!(
+                deadlines.budget(op),
+                std::time::Duration::from_secs(30),
+                "{op} must have 30s deadline"
+            );
+            assert!(
+                crate::bus::idempotency::is_mutation(op),
+                "{op} must carry a frame operation_id"
+            );
+        }
     }
 }

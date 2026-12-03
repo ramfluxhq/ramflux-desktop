@@ -216,8 +216,8 @@ fn a_direct_message_goes_out_over_the_listed_route() {
 fn accepting_an_identity_change_names_the_anchor_shown_and_reads_the_status_again() {
     let path = socket_path("accept");
     let fake = FakeBus::start(&path, move |method, _, body| match method {
-        "contact.trust.accept_change" if body["new_anchor"] == "A2" => {
-            Reply::Ok(json!({ "state": "accepted" }))
+        "contact.trust.accept_change" if body["pending_anchor"] == "A2" => {
+            Reply::Ok(json!({ "accepted": true, "contact": "cm-ana" }))
         }
         "contact.verification.status" => Reply::Ok(json!({ "identity_state": "tofu" })),
         _ => fixture(method),
@@ -237,6 +237,6 @@ fn accepting_an_identity_change_names_the_anchor_shown_and_reads_the_status_agai
         .into_iter()
         .find(|s| s.method == "contact.trust.accept_change")
         .expect("accept_change");
-    assert_eq!(accept.body, json!({ "contact": "cm-ana", "new_anchor": "A2" }));
+    assert_eq!(accept.body, json!({ "contact": "cm-ana", "pending_anchor": "A2" }));
     fake.shutdown();
 }

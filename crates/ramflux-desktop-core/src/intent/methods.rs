@@ -167,16 +167,41 @@ pub const MLS_GROUP_MEMBER_REMOVE: &str = "mls_group.member.remove";
 pub const MLS_GROUP_MEMBER_BAN: &str = "mls_group.member.ban";
 /// Change the name or the approval mode (wire `group.settings.set`).
 pub const MLS_GROUP_SETTINGS_SET: &str = "mls_group.settings.set";
-/// Set this device's notification mode for a group (wire `group.push.set`).
+/// Set this device's notification mode for a group (wire `group.settings.set` with `push`).
 pub const MLS_GROUP_PUSH_SET: &str = "mls_group.push.set";
 /// Skip the catch-up (wire `group.catch_up`, always with `skip: true`).
 pub const MLS_GROUP_CATCH_UP: &str = "mls_group.catch_up";
 /// Undo the head commit (wire `group.void`).
 pub const MLS_GROUP_VOID: &str = "mls_group.void";
+/// Cancel a pending join request (wire `group.join.cancel`).
+pub const MLS_GROUP_JOIN_CANCEL: &str = "mls_group.join.cancel";
+/// Unban a member (wire `group.member.unban`).
+pub const MLS_GROUP_MEMBER_UNBAN: &str = "mls_group.member.unban";
+/// Transfer group ownership (wire `group.owner.transfer`).
+pub const MLS_GROUP_OWNER_TRANSFER: &str = "mls_group.owner.transfer";
+/// Dissolve a group (wire `group.dissolve`).
+pub const MLS_GROUP_DISSOLVE: &str = "mls_group.dissolve";
+/// Read a group's avatar file path (wire `group.avatar.get`).
+pub const MLS_GROUP_AVATAR_GET: &str = "mls_group.avatar.get";
+/// Set a group's avatar from a prepared PNG (wire `group.avatar.set`).
+pub const MLS_GROUP_AVATAR_SET: &str = "mls_group.avatar.set";
+/// Clear a group's avatar (wire `group.avatar.clear`).
+pub const MLS_GROUP_AVATAR_CLEAR: &str = "mls_group.avatar.clear";
+/// List banned members (wire `group.bans.list`).
+pub const MLS_GROUP_BANS_LIST: &str = "mls_group.bans.list";
+/// Edit a sent group post (wire `group.message.edit`).
+pub const MLS_GROUP_MESSAGE_EDIT: &str = "mls_group.message.edit";
+/// Add or remove a reaction on a group post (wire `group.message.react`).
+pub const MLS_GROUP_MESSAGE_REACT: &str = "mls_group.message.react";
+/// Join a hosted agent to a group via invite link (wire `agent.group.join`).
+pub const AGENT_GROUP_JOIN: &str = "agent.group.join";
+/// Remove a hosted agent from a group (wire `agent.group.leave`).
+pub const AGENT_GROUP_LEAVE: &str = "agent.group.leave";
 
-/// Whether `method` is a contract method of the MLS groups.
+/// Whether `method` is a contract method of the MLS groups (including hosted
+/// agent group membership).
 pub fn is_mls_group(method: &str) -> bool {
-    method.starts_with("mls_group.")
+    method.starts_with("mls_group.") || matches!(method, AGENT_GROUP_JOIN | AGENT_GROUP_LEAVE)
 }
 /// Add a contact by the username they claimed (`@name`).
 pub const USERNAME_CONTACT_ADD: &str = "username.contact.add";

@@ -55,7 +55,7 @@ pub(crate) fn identity_state(token: &str) -> IdentityState {
 fn security_state(token: &str) -> SecurityState {
     match token {
         "ok" => SecurityState::Ok,
-        "pending" => SecurityState::Pending,
+        "pending" | "awaiting_primary_consent" => SecurityState::Pending,
         "re_established" => SecurityState::ReEstablished,
         other => {
             crate::local::app_log::warn(&format!("unknown security state: {other}"));
@@ -122,8 +122,15 @@ impl Translator {
         body: &Value,
         now: Timestamp,
     ) -> (Vec<DomainEvent>, Vec<Fetch>) {
-        let contact = text(body, "contact");
-        let (previous, new) = (text(body, "previous_anchor"), text(body, "new_anchor"));
+        let contact = match text(body, "contact") {
+            "" => text(body, "username"),
+            c => c,
+        };
+        let previous = text(body, "previous_anchor");
+        let new = match text(body, "pending_anchor") {
+            "" => text(body, "new_anchor"),
+            a => a,
+        };
         if contact.is_empty() || new.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -181,7 +188,9 @@ impl Translator {
         accepted: Option<&str>,
         answer: &Value,
     ) -> Vec<DomainEvent> {
-        if answer["state"].as_str() != Some("accepted") {
+        let ok = answer["accepted"].as_bool() == Some(true)
+            || answer["state"].as_str() == Some("accepted");
+        if !ok {
             return vec![DomainEvent::IdentityAcceptFailed {
                 participant: participant.clone(),
                 reason: AcceptFailure::Failed,

@@ -140,7 +140,7 @@ fn the_identity_calls_name_the_contact_commitment_and_the_shown_anchor() {
     let accept = planned(methods::IDENTITY_ACCEPT_CHANGE, body);
     let Plan::Call { request, refresh } = accept else { panic!("one call") };
     assert_eq!(request.method, "contact.trust.accept_change");
-    assert_eq!(request.body, json!({ "contact": "cm-ana", "new_anchor": "A2" }));
+    assert_eq!(request.body, json!({ "contact": "cm-ana", "pending_anchor": "A2" }));
     assert_eq!(refresh.len(), 1, "the status is read again");
     let status =
         one(planned(methods::IDENTITY_STATUS, json!({ "participant_id": "principal-ana" })));

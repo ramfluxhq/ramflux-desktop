@@ -323,13 +323,17 @@ fn order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
 }
 
 fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<Entry> {
-    if filter == ListFilter::Groups && row.context.kind != ContextKind::Group {
+    if filter == ListFilter::Groups
+        && !matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup)
+    {
         return None;
     }
-    // MLS groups are listed by their own section, never here.
-    if row.context.kind == ContextKind::MlsGroup {
-        return None;
-    }
+    let mls_summary = (row.context.kind == ContextKind::MlsGroup)
+        .then(|| {
+            ramflux_desktop_core::mls_group::group_of(&row.context.id)
+                .and_then(|g| store.mls_group(g))
+        })
+        .flatten();
     let has_task = || {
         store
             .context_moments(&row.context.id)
@@ -344,6 +348,8 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         } else {
             "navigation.tasks_none_loaded"
         })
+    } else if mls_summary.is_some_and(|g| g.dissolved) {
+        tr("group.leave.done")
     } else {
         match row.preview {
             Preview::Text(text) => ramflux_desktop_navigation::row::list_text(text),
@@ -366,6 +372,7 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             .participants
             .iter()
             .any(|id| store.participant(id).is_some_and(|p| p.kind == ParticipantKind::Agent));
+    let mls_mentions = mls_summary.map_or(0, |g| g.unread_mentions);
     Some(Entry {
         id: row.context.id.clone(),
         at: row.at,
@@ -375,7 +382,7 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         kind: if agent { AvatarKind::Agent } else { AvatarKind::Person },
         pinned: row.context.pinned,
         muted: row.context.muted,
-        needs_me: row.attention,
+        needs_me: row.attention.max(usize::try_from(mls_mentions).unwrap_or(usize::MAX)),
         unread: row.context.unread,
         identity_changed: row.context.kind == ContextKind::Direct && {
             let me = ramflux_desktop_core::selectors::self_participant(store);

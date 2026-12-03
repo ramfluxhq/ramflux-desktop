@@ -17,9 +17,10 @@ use crate::model::{
 
 use crate::card_event::CardEvent;
 use crate::model::mls_group::{
-    AdminKind, AdminResult, AdminTarget, DeclineResult, DeleteResult, GroupEventKind,
-    HistoryDirection, Invite, JoinOutcome, JoinRecord, JoinRequest, LeaveResult, MemberRow,
-    MlsGroupSummary, OpaqueId, Post, PushResult, SendState, SkipResult,
+    AdminKind, AdminResult, AdminTarget, AgentGroupResult, AvatarResult, BannedRow, DeclineResult,
+    DeleteResult, EditResult, GroupEventKind, HistoryDirection, Invite, JoinCancelResult,
+    JoinOutcome, JoinRecord, JoinRequest, LeaveResult, MemberRow, MlsGroupSummary, OpaqueId, Post,
+    PushResult, ReactResult, SendState, SkipResult,
 };
 pub use crate::surface_event::{SurfaceEvent, SurfaceSnapshot};
 use serde_json::Value as JsonValue;
@@ -767,6 +768,64 @@ pub enum DomainEvent {
         #[serde(default)]
         local_id: Option<String>,
     },
+    /// What `group.join.cancel` came to.
+    MlsJoinCancelled {
+        /// The request id.
+        request_id: OpaqueId,
+        /// How it ended.
+        result: JoinCancelResult,
+    },
+    /// A page of `group.bans.list`, or its failure.
+    MlsBansPage {
+        /// The group.
+        group_id: String,
+        /// The banned rows.
+        rows: Vec<BannedRow>,
+        /// The cursor of the next page; `None` at the end.
+        cursor: Option<String>,
+        /// The error code when the page failed.
+        #[serde(default)]
+        failed: Option<String>,
+    },
+    /// What `group.avatar.get`, `group.avatar.set`, or `group.avatar.clear` came to.
+    MlsAvatarOutcome {
+        /// The group.
+        group_id: String,
+        /// How it ended.
+        result: AvatarResult,
+    },
+    /// What `group.message.edit` came to.
+    MlsEditOutcome {
+        /// The group.
+        group_id: String,
+        /// The post.
+        post_id: String,
+        /// How it ended.
+        result: EditResult,
+    },
+    /// What `group.message.react` came to.
+    MlsReactOutcome {
+        /// The group.
+        group_id: String,
+        /// The post.
+        post_id: String,
+        /// The reaction token.
+        token: String,
+        /// Whether removing the reaction.
+        remove: bool,
+        /// How it ended.
+        result: ReactResult,
+    },
+    /// What `agent.group.join` or `agent.group.leave` came to.
+    AgentGroupOutcome {
+        /// The hosted agent's anchor/id.
+        agent_id: String,
+        /// The group id, when known.
+        #[serde(default)]
+        group_id: Option<String>,
+        /// How it ended.
+        result: AgentGroupResult,
+    },
 }
 
 /// A call of an MLS group method that the source accepted.
@@ -913,7 +972,7 @@ impl DomainEvent {
                     };
                 MlsStart::History { group_id: group()?, direction }
             }
-            m::MLS_GROUP_REFRESH => MlsStart::Refresh { group_id: group()? },
+            m::MLS_GROUP_REFRESH => MlsStart::Refresh { group_id: group().unwrap_or_default() },
             m::MLS_GROUP_MESSAGE_DELETE => {
                 MlsStart::Delete { group_id: group()?, post_id: text("post_id")? }
             }
@@ -933,8 +992,11 @@ impl DomainEvent {
             | m::MLS_GROUP_ROLE_SET
             | m::MLS_GROUP_MEMBER_REMOVE
             | m::MLS_GROUP_MEMBER_BAN
+            | m::MLS_GROUP_MEMBER_UNBAN
             | m::MLS_GROUP_SETTINGS_SET
-            | m::MLS_GROUP_VOID => {
+            | m::MLS_GROUP_VOID
+            | m::MLS_GROUP_OWNER_TRANSFER
+            | m::MLS_GROUP_DISSOLVE => {
                 let (kind, target) = admin_of(method, body)?;
                 MlsStart::Admin {
                     group_id: group()?,
@@ -983,11 +1045,18 @@ pub fn admin_of(method: &str, body: &JsonValue) -> Option<(AdminKind, AdminTarge
         m::MLS_GROUP_MEMBER_BAN => {
             (AdminKind::Ban, AdminTarget::Member { anchor: id("anchor")?, admin: None })
         }
+        m::MLS_GROUP_MEMBER_UNBAN => {
+            (AdminKind::Unban, AdminTarget::Member { anchor: id("anchor")?, admin: None })
+        }
         m::MLS_GROUP_SETTINGS_SET => (
             AdminKind::Settings,
             if body.get("name").is_some() { AdminTarget::Name } else { AdminTarget::Approval },
         ),
         m::MLS_GROUP_VOID => (AdminKind::Void, AdminTarget::LogSeq(body.get("log_seq")?.as_u64()?)),
+        m::MLS_GROUP_OWNER_TRANSFER => {
+            (AdminKind::TransferOwner, AdminTarget::Member { anchor: id("anchor")?, admin: None })
+        }
+        m::MLS_GROUP_DISSOLVE => (AdminKind::Dissolve, AdminTarget::Group),
         _ => return None,
     })
 }

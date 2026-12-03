@@ -210,7 +210,7 @@ pub(super) fn accept_change(acct: Option<&str>, body: &Value, known: &impl Known
             acct,
             "contact",
             "contact.trust.accept_change",
-            serde_json::json!({ "contact": contact, "new_anchor": new_anchor }),
+            serde_json::json!({ "contact": contact, "pending_anchor": new_anchor }),
         ),
         refresh: vec![Fetch::IdentityStatus { participant: participant.to_owned(), contact }],
     }

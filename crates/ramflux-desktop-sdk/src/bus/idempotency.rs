@@ -24,7 +24,7 @@
 /// Methods that are planned as effects but do not change daemon state.
 /// `object.get` answers with the object's bytes, which must never be kept
 /// in a receipt; `contact.card.export` only reads this account's card.
-const NOT_MUTATIONS: [&str; 13] = [
+const NOT_MUTATIONS: [&str; 15] = [
     "node.probe",
     "object.get",
     "contact.card.export",
@@ -39,6 +39,8 @@ const NOT_MUTATIONS: [&str; 13] = [
     "group.join.pending",
     "group.list",
     "group.requests.list",
+    "group.avatar.get",
+    "group.bans.list",
 ];
 
 /// The methods the daemon's agent module answers. It refuses any frame of

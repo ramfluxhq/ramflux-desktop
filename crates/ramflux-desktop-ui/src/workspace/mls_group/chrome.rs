@@ -127,7 +127,7 @@ pub fn header(
 pub fn read_only_banner(store: &Store, group_id: &str, cx: &App) -> Option<AnyElement> {
     let reason = store.mls_read_only(group_id)?;
     let key = match reason {
-        ReadOnly::Left => "group.leave.done",
+        ReadOnly::Left | ReadOnly::Dissolved => "group.leave.done",
         ReadOnly::Removed => "group.state.removed",
         ReadOnly::Banned => "group.state.banned",
     };

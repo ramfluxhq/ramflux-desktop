@@ -200,6 +200,9 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
         mentions: Vec::new(),
         state: PostState::Sent,
         send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: Vec::new(),
     };
     if group == "g-design" {
         match log_seq {
@@ -234,6 +237,7 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
                         change: SettingsChange {
                             name: Some("Design team".to_owned()),
                             approval: None,
+                            avatar: None,
                         },
                         by: Some(author("anc-ana", Some("Ana"), false, false)),
                     },
@@ -266,6 +270,7 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
                         change: SettingsChange {
                             name: Some("Design studio".to_owned()),
                             approval: None,
+                            avatar: None,
                         },
                         by: Some(author("anc-ana", Some("Ana"), false, false)),
                     },
@@ -306,7 +311,11 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
         return base(
             PostKind::Settings,
             PostBody::Settings {
-                change: SettingsChange { name: Some("Stale head".to_owned()), approval: None },
+                change: SettingsChange {
+                    name: Some("Stale head".to_owned()),
+                    approval: None,
+                    avatar: None,
+                },
                 by: Some(author("anc-ana", Some("Ana"), false, false)),
             },
             None,
@@ -403,6 +412,13 @@ fn summary(group: &str, now: Timestamp, extra_unread: bool) -> MlsGroupSummary {
             }),
             _ => None,
         },
+        dissolved: false,
+        dissolved_at_log_seq: None,
+        owner: None,
+        closer_unverified: false,
+        avatar: None,
+        pending_requests: None,
+        head_commit_log_seq: None,
     }
 }
 
@@ -917,6 +933,9 @@ impl MockMls {
             mentions: Vec::new(),
             state: PostState::Sent,
             send: None,
+            revision: 0,
+            edited_at: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -970,6 +989,9 @@ impl MockMls {
                 mentions: Vec::new(),
                 state: PostState::Sent,
                 send: None,
+                revision: 0,
+                edited_at: None,
+                reactions: Vec::new(),
             };
             this.group_event(group, Some(log_seq), GroupEventKind::Membership(Box::new(post)))
         };
@@ -1010,13 +1032,16 @@ impl MockMls {
                     appended_at: Some(now),
                     kind: PostKind::Settings,
                     body: PostBody::Settings {
-                        change: SettingsChange { name: None, approval: Some(false) },
+                        change: SettingsChange { name: None, approval: Some(false), avatar: None },
                         by: ana,
                     },
                     reply_to: None,
                     mentions: Vec::new(),
                     state: PostState::Sent,
                     send: None,
+                    revision: 0,
+                    edited_at: None,
+                    reactions: Vec::new(),
                 };
                 let settings = self.group_event(
                     group,
@@ -1229,6 +1254,9 @@ impl MockMls {
             mentions: Vec::new(),
             state: PostState::Sent,
             send: None,
+            revision: 0,
+            edited_at: None,
+            reactions: Vec::new(),
         };
         let left =
             self.group_event(group, Some(log_seq), GroupEventKind::Membership(Box::new(post)));

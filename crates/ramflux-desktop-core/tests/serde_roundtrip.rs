@@ -120,9 +120,15 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::MlsDeclineOutcome { .. } => "MlsDeclineOutcome",
         DomainEvent::MlsPushOutcome { .. } => "MlsPushOutcome",
         DomainEvent::MlsSkipOutcome { .. } => "MlsSkipOutcome",
+        DomainEvent::MlsJoinCancelled { .. } => "MlsJoinCancelled",
+        DomainEvent::MlsBansPage { .. } => "MlsBansPage",
+        DomainEvent::MlsAvatarOutcome { .. } => "MlsAvatarOutcome",
+        DomainEvent::MlsEditOutcome { .. } => "MlsEditOutcome",
+        DomainEvent::MlsReactOutcome { .. } => "MlsReactOutcome",
+        DomainEvent::AgentGroupOutcome { .. } => "AgentGroupOutcome",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 98;
+const DOMAIN_EVENT_VARIANTS: usize = 104;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -286,10 +292,22 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::MlsCatchUpSkip { .. } => "MlsCatchUpSkip",
         IntentKind::MlsVoid { .. } => "MlsVoid",
         IntentKind::MlsJoinPending => "MlsJoinPending",
+        IntentKind::MlsJoinCancel { .. } => "MlsJoinCancel",
+        IntentKind::MlsMemberUnban { .. } => "MlsMemberUnban",
+        IntentKind::MlsOwnerTransfer { .. } => "MlsOwnerTransfer",
+        IntentKind::MlsDissolve { .. } => "MlsDissolve",
+        IntentKind::MlsAvatarGet { .. } => "MlsAvatarGet",
+        IntentKind::MlsAvatarSet { .. } => "MlsAvatarSet",
+        IntentKind::MlsAvatarClear { .. } => "MlsAvatarClear",
+        IntentKind::MlsBansList { .. } => "MlsBansList",
+        IntentKind::MlsMessageEdit { .. } => "MlsMessageEdit",
+        IntentKind::MlsMessageReact { .. } => "MlsMessageReact",
+        IntentKind::AgentGroupJoin { .. } => "AgentGroupJoin",
+        IntentKind::AgentGroupLeave { .. } => "AgentGroupLeave",
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 126;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 138;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {

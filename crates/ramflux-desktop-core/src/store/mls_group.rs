@@ -87,6 +87,10 @@ pub(crate) struct MlsState {
     early_states: BTreeMap<(String, String), SendState>,
     /// The admin owner (M3): the slot, requests, push, catch-up, warnings.
     pub(super) admin: super::mls_admin::AdminOwner,
+    /// Banned members loaded per group (`group.bans.list`).
+    bans: BTreeMap<String, Vec<mls::BannedRow>>,
+    /// Cached local avatar paths per group (`group.avatar.get`).
+    avatars: BTreeMap<String, String>,
 }
 
 /// Early post states kept at most.
@@ -235,6 +239,16 @@ impl Store {
     /// The invites of a group this account created (held in memory only).
     pub fn mls_invites(&self, group_id: &str) -> &[mls::Invite] {
         self.mls.invites.get(group_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The banned members loaded of a group (`group.bans.list`).
+    pub fn mls_bans(&self, group_id: &str) -> &[mls::BannedRow] {
+        self.mls.bans.get(group_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The cached local avatar file path of a group (`group.avatar.get`).
+    pub fn mls_avatar_path(&self, group_id: &str) -> Option<&str> {
+        self.mls.avatars.get(group_id).map(String::as_str)
     }
 
     /// The join owner.
@@ -649,6 +663,69 @@ impl Store {
                 };
                 self.mls_unavailable(&call, changes);
             }
+            DomainEvent::MlsJoinCancelled { request_id, result } => {
+                if matches!(result, mls::JoinCancelResult::Cancelled) {
+                    self.mls.join.records.remove(request_id.expose());
+                }
+                changes.mls.insert(String::new());
+            }
+            DomainEvent::MlsBansPage { group_id, rows, failed, .. } => {
+                if failed.is_none() {
+                    self.mls.bans.insert(group_id.clone(), rows.clone());
+                }
+                changes.mls.insert(group_id.clone());
+            }
+            DomainEvent::MlsAvatarOutcome { group_id, result } => {
+                match result {
+                    mls::AvatarResult::Path { path: Some(path), .. } => {
+                        self.mls.avatars.insert(group_id.clone(), path.clone());
+                    }
+                    mls::AvatarResult::Path { path: None, .. } => {
+                        self.mls.avatars.remove(group_id);
+                    }
+                    mls::AvatarResult::Set { avatar, .. } => {
+                        if let Some(summary) = self.mls.groups.get_mut(group_id)
+                            && avatar.is_some()
+                        {
+                            summary.avatar = avatar.clone();
+                        }
+                    }
+                    mls::AvatarResult::Cleared { .. } => {
+                        self.mls.avatars.remove(group_id);
+                        if let Some(summary) = self.mls.groups.get_mut(group_id) {
+                            summary.avatar = None;
+                        }
+                    }
+                    mls::AvatarResult::Failed { .. } => {}
+                }
+                changes.mls.insert(group_id.clone());
+                changes.mls.insert(String::new());
+            }
+            DomainEvent::MlsEditOutcome { group_id, post_id, result } => {
+                if let mls::EditResult::Committed { revision, edited_at, .. } = result
+                    && let Some(tl) = self.mls.timelines.get_mut(group_id)
+                    && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                {
+                    post.revision = (*revision).max(post.revision);
+                    if edited_at.is_some() {
+                        post.edited_at = *edited_at;
+                    }
+                    self.mls_reproject(group_id, changes);
+                }
+                changes.mls.insert(group_id.clone());
+            }
+            DomainEvent::MlsReactOutcome { group_id, .. } => {
+                changes.mls.insert(group_id.clone());
+            }
+            DomainEvent::AgentGroupOutcome { group_id, result, .. } => {
+                if matches!(result, mls::AgentGroupResult::Joined { .. }) {
+                    self.mls.list_wanted = true;
+                }
+                if let Some(group_id) = group_id {
+                    changes.mls.insert(group_id.clone());
+                }
+                changes.mls.insert(String::new());
+            }
             _ => {}
         }
         Ok(())
@@ -795,6 +872,11 @@ impl Store {
     pub(super) fn mls_upsert_group(&mut self, summary: MlsGroupSummary, changes: &mut Changes) {
         let group = summary.group_id.clone();
         self.mls_warnings_seed(&summary);
+        if summary.dissolved {
+            self.mls.read_only.insert(group.clone(), ReadOnly::Dissolved);
+            self.mls.mentions.0.lock().remove(&group);
+            self.mls_admin_forget(&group);
+        }
         let context = Context {
             last_activity: summary.last_activity_at,
             id: mls::context_id(&group),
@@ -803,11 +885,15 @@ impl Store {
             participants: Vec::new(),
             pinned: false,
             unread: summary.unread,
-            muted: false,
+            muted: summary.push == mls::PushSetting::None,
             disappearing_secs: None,
             roles: BTreeMap::new(),
             epoch: None,
-            preview: None,
+            preview: summary
+                .last_post
+                .as_ref()
+                .and_then(|p| p.snippet.clone())
+                .map(crate::model::ContextPreview::Text),
         };
         if self.contexts.get(&context.id) != Some(&context) {
             self.upsert_context(&context, changes);
@@ -1077,6 +1163,75 @@ impl Store {
             }
             GroupEventKind::Void(post) => {
                 self.mls_post_event(at, group, post, kind, changes);
+            }
+            GroupEventKind::PostEdited { post_id, text, revision, edited_at, .. } => {
+                if let Some(tl) = self.mls.timelines.get_mut(group)
+                    && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                {
+                    if *revision >= post.revision {
+                        post.body = PostBody::Text(text.clone());
+                        post.revision = *revision;
+                        post.edited_at = *edited_at;
+                    }
+                    self.mls_reproject(group, changes);
+                }
+                changes.mls.insert(group.to_owned());
+            }
+            GroupEventKind::Reaction { post_id, token, remove, by, is_me, .. } => {
+                if let Some(tl) = self.mls.timelines.get_mut(group)
+                    && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                {
+                    if *remove {
+                        if let Some(existing) =
+                            post.reactions.iter_mut().find(|r| &r.token == token)
+                        {
+                            if let Some(actor) = by {
+                                existing.by.retain(|a| a != actor);
+                            }
+                            if *is_me {
+                                existing.mine = false;
+                            }
+                            existing.count = existing.count.saturating_sub(1);
+                        }
+                        post.reactions.retain(|r| r.count > 0);
+                    } else if let Some(existing) =
+                        post.reactions.iter_mut().find(|r| &r.token == token)
+                    {
+                        if let Some(actor) = by
+                            && !existing.by.contains(actor)
+                        {
+                            existing.by.push(actor.clone());
+                        }
+                        if *is_me {
+                            existing.mine = true;
+                        }
+                        existing.count = existing.count.saturating_add(1);
+                    } else {
+                        post.reactions.push(mls::MlsReaction {
+                            token: token.clone(),
+                            count: 1,
+                            mine: *is_me,
+                            by: by.clone().into_iter().collect(),
+                        });
+                    }
+                    self.mls_reproject(group, changes);
+                }
+                changes.mls.insert(group.to_owned());
+            }
+            GroupEventKind::Dissolved { dissolved_at_log_seq, by, closer_unverified } => {
+                if let Some(by) = by {
+                    self.mls_learn_author(group, by);
+                }
+                if let Some(summary) = self.mls.groups.get_mut(group) {
+                    summary.dissolved = true;
+                    summary.dissolved_at_log_seq = *dissolved_at_log_seq;
+                    summary.closer_unverified = *closer_unverified;
+                }
+                self.mls.read_only.insert(group.to_owned(), ReadOnly::Dissolved);
+                self.mls.mentions.0.lock().remove(group);
+                self.mls_admin_forget(group);
+                changes.mls.insert(group.to_owned());
+                changes.mls.insert(String::new());
             }
         }
     }
@@ -1950,6 +2105,13 @@ fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -
         unread_mentions: 0,
         read_log_seq: 0,
         last_post: None,
+        dissolved: false,
+        dissolved_at_log_seq: None,
+        owner: None,
+        closer_unverified: false,
+        avatar: None,
+        pending_requests: None,
+        head_commit_log_seq: None,
     }
 }
 
@@ -1971,6 +2133,9 @@ fn own_as_post(item: &OwnItem, log_seq: Option<u64>, my: Option<&str>) -> Post {
         mentions: item.mentions.clone(),
         state: PostState::Sent,
         send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: Vec::new(),
     }
 }
 
