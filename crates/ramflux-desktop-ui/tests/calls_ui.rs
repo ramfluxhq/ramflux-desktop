@@ -22,10 +22,9 @@ use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use ramflux_desktop_core::{
-    CallEndReason, CallId, CallMedia, CallOutcome, CallState, ContextId, Store, SyncMode, selectors,
+    CallEndReason, CallId, CallMedia, CallOutcome, CallState, ContextId, SyncMode, selectors,
 };
 use ramflux_desktop_ui::app::{CallAudio, CallQuality, LiveCall, LiveStatus};
-use ramflux_desktop_ui::i18n::{tr, tr_args};
 use ramflux_desktop_ui::route::Page;
 use ramflux_desktop_ui::shell::SourceChoice;
 
@@ -141,104 +140,28 @@ fn call_state(cx: &mut TestAppContext, world: &World, id: &CallId) -> Option<Cal
     with_store(cx, &world.shell, |s| s.call(id).map(|c| c.state))
 }
 
-fn label(cx: &mut TestAppContext, world: &World, id: &'static str) -> Option<String> {
-    in_window(cx, world.handle, move |window, _| {
-        window.try_find(id).and_then(|e| e.label().map(str::to_owned))
-    })
-}
-
-fn current(store: &Store) -> Option<CallId> {
-    selectors::current_call(store).map(|c| c.id.clone())
-}
-
+/// CALL-TRANSPORT: with the call API, starting and answering a call wait
+/// for the core's new call transport; an incoming call still rings and can
+/// be declined (see `a_declined_or_unanswered_call_leaves_its_record`).
 #[gpui_kit::test]
-fn an_outgoing_call_from_the_header_runs_and_hangs_up(cx: &mut TestAppContext) {
-    let world = open_calls(cx, "ui-call-out", true);
-    assert!(exists(cx, world.handle, "conversation-call"));
-    assert!(!exists(cx, world.handle, "call-bar-status"));
-
-    click(cx, world.handle, "conversation-call");
-    wait(cx, "calling", |cx| with_store(cx, &world.shell, current).is_some());
-    let id = with_store(cx, &world.shell, current).unwrap();
-    assert_eq!(call_state(cx, &world, &id), Some(CallState::OutgoingRinging));
-    assert_eq!(label(cx, &world, "call-bar-status").as_deref(), Some(&*tr("call.calling")));
-    assert_eq!(label(cx, &world, "call-hang-up").as_deref(), Some(&*tr("call.cancel")));
-    let invites = world.fake.seen().into_iter().filter(|s| s.method == "call.invite").count();
-    assert_eq!(invites, 1);
-    // The header's call button waits while this call is under way.
+fn starting_and_answering_a_call_wait_for_the_call_transport(cx: &mut TestAppContext) {
+    let world = open_calls(cx, "ui-call-transport", true);
     let disabled =
         in_window(cx, world.handle, |window, _| window.find("conversation-call").disabled());
     assert_eq!(disabled, Some(true));
-    assert!(world.audio.0.borrow().started.is_empty(), "no audio before an answer");
+    click(cx, world.handle, "conversation-call");
+    advance(cx, 300);
+    assert!(world.fake.seen().iter().all(|s| s.method != "call.invite"));
 
-    world.calls.peer_answers(id.as_str());
-    wait(cx, "audio", |_| world.audio.0.borrow().running);
-    let (endpoint, suite, send, receive) = world.audio.0.borrow().started[0].clone();
-    assert_eq!((endpoint.as_str(), suite, send, receive), ("203.0.113.7:3478", 5, 0, 1));
-    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
-    wait(cx, "quality shown", |cx| {
-        label(cx, &world, "call-bar-quality").as_deref() == Some(&*tr("call.quality.good"))
-    });
-    assert_eq!(label(cx, &world, "call-hang-up").as_deref(), Some(&*tr("call.hang_up")));
-    // The media session is asked for once: its keys start once.
-    advance(cx, 1_100);
-    assert_eq!(world.calls.media_sessions(), [id.as_str()]);
-
-    click(cx, world.handle, "call-mute");
-    assert!(world.audio.0.borrow().muted);
-    assert_eq!(label(cx, &world, "call-mute").as_deref(), Some(&*tr("call.unmute")));
-    click(cx, world.handle, "call-mute");
-    assert!(!world.audio.0.borrow().muted);
-
-    // macOS hands a denied microphone silence: the bar explains it.
-    world.audio.0.borrow_mut().status =
-        Some(LiveStatus { quality: CallQuality::Poor, microphone_blocked: true });
-    advance(cx, 1_100);
-    assert!(exists(cx, world.handle, "call-bar-warning"));
-    assert_eq!(
-        exists(cx, world.handle, "call-open-settings"),
-        cfg!(target_os = "macos"),
-        "the settings shortcut is a macOS one"
-    );
-
-    click(cx, world.handle, "call-hang-up");
-    wait(cx, "ended", |cx| {
-        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
-    });
-    wait(cx, "audio stopped", |_| !world.audio.0.borrow().running);
-    advance(cx, 100);
-    assert!(!exists(cx, world.handle, "call-bar-status"));
-    // The call stays as one record, with Call back, which calls again.
-    assert!(rows(cx, &world.shell).iter().any(|row| row == &format!("call:{id}")));
-    click(cx, world.handle, "call-back");
-    wait(cx, "calling back", |cx| {
-        with_store(cx, &world.shell, current).is_some_and(|again| again != id)
-    });
-}
-
-#[gpui_kit::test]
-fn an_incoming_call_rings_and_is_answered_from_its_card(cx: &mut TestAppContext) {
-    let world = open_calls(cx, "ui-call-in", true);
     let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
     wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
     advance(cx, 100);
     assert!(exists(cx, world.handle, "incoming-call"));
-    assert!(exists(cx, world.handle, "incoming-answer"));
-    assert!(world.audio.0.borrow().ringing, "the ring tone plays");
-
     click(cx, world.handle, "incoming-answer");
-    wait(cx, "answered", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
-    advance(cx, 100);
-    assert!(!world.audio.0.borrow().ringing, "the ring tone stopped");
-    assert!(!exists(cx, world.handle, "incoming-answer"));
-    assert!(exists(cx, world.handle, "call-bar-status"));
-    assert_eq!(world.audio.0.borrow().started[0].2, 1, "the callee sends under its own key");
-
-    world.calls.peer_hangs_up(id.as_str());
-    wait(cx, "ended", |cx| {
-        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
-    });
-    wait(cx, "audio stopped", |_| !world.audio.0.borrow().running);
+    advance(cx, 300);
+    assert!(world.fake.seen().iter().all(|s| s.method != "call.answer"));
+    assert_eq!(call_state(cx, &world, &id), Some(CallState::IncomingRinging));
+    assert!(world.audio.0.borrow().started.is_empty(), "no media without the transport");
 }
 
 #[gpui_kit::test]
@@ -286,65 +209,4 @@ fn without_the_call_api_the_call_button_is_disabled(cx: &mut TestAppContext) {
     advance(cx, 300);
     assert!(world.fake.seen().iter().all(|s| s.method != "call.invite"));
     assert!(with_store(cx, &world.shell, |s| s.calls().next().is_none()));
-}
-
-#[gpui_kit::test]
-fn a_call_to_a_stale_contact_asks_to_acknowledge_and_never_refuses(cx: &mut TestAppContext) {
-    let world = open_calls_with(cx, "ui-call-stale", true, &["principal-ana"]);
-    let invites =
-        |world: &World| world.fake.seen().into_iter().filter(|s| s.method == "call.invite").count();
-    // The sticky banner stays, in the header.
-    assert!(exists(cx, world.handle, "safety-banner-principal-ana"));
-    let banner = in_window(cx, world.handle, |window, _| {
-        window.find("safety-banner-principal-ana").label().map(str::to_owned)
-    });
-    let text = tr_args("identity.safety.stale_banner", &[("name", "principal-ana")]);
-    assert_eq!(banner.as_deref(), Some(text.as_ref()));
-    let disabled =
-        in_window(cx, world.handle, |window, _| window.find("conversation-call").disabled());
-    assert_ne!(disabled, Some(true), "a stale verification does not disable Call");
-    click(cx, world.handle, "conversation-call");
-    assert!(exists(cx, world.handle, "call-stale-ack"));
-    assert_eq!(invites(&world), 0, "nothing is placed before Continue");
-    // Verify again closes the acknowledgement without calling.
-    click_in(cx, world.handle, "call-stale-ack", "stale-verify");
-    advance(cx, 100);
-    assert!(!exists(cx, world.handle, "call-stale-ack"));
-    assert_eq!(invites(&world), 0);
-    // Continue places the call.
-    click(cx, world.handle, "conversation-call");
-    click_in(cx, world.handle, "call-stale-ack", "stale-continue");
-    wait(cx, "calling", |cx| with_store(cx, &world.shell, current).is_some());
-    assert_eq!(invites(&world), 1);
-    assert!(!exists(cx, world.handle, "call-stale-ack"));
-}
-
-#[gpui_kit::test]
-fn call_back_on_a_stale_contact_goes_through_the_same_acknowledgement(cx: &mut TestAppContext) {
-    let world = open_calls_with(cx, "ui-call-back-stale", true, &["principal-ana"]);
-    let invites =
-        |world: &World| world.fake.seen().into_iter().filter(|s| s.method == "call.invite").count();
-    // A first call, after the acknowledgement, then hung up: a record.
-    click(cx, world.handle, "conversation-call");
-    click_in(cx, world.handle, "call-stale-ack", "stale-continue");
-    wait(cx, "calling", |cx| with_store(cx, &world.shell, current).is_some());
-    let id = with_store(cx, &world.shell, current).unwrap();
-    assert_eq!(invites(&world), 1);
-    world.calls.peer_answers(id.as_str());
-    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
-    click(cx, world.handle, "call-hang-up");
-    wait(cx, "ended", |cx| {
-        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
-    });
-    advance(cx, 100);
-    // Call back asks first; nothing is placed before Continue.
-    click(cx, world.handle, "call-back");
-    assert!(exists(cx, world.handle, "call-stale-ack"), "the same acknowledgement");
-    advance(cx, 300);
-    assert_eq!(invites(&world), 1, "no call.invite before Continue");
-    click_in(cx, world.handle, "call-stale-ack", "stale-continue");
-    wait(cx, "calling back", |cx| {
-        with_store(cx, &world.shell, current).is_some_and(|again| again != id)
-    });
-    assert_eq!(invites(&world), 2);
 }

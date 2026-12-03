@@ -342,7 +342,7 @@ async fn schema_gate_state_machine_blocks_message_traffic() {
     assert_eq!(verdict(&task), SchemaGate::Unresolved);
     assert_eq!(
         task.gate.queued_reads(),
-        [Fetch::first(Paged::Groups), Fetch::first(Paged::Conversations), Fetch::GroupInvitations],
+        [Fetch::first(Paged::Groups), Fetch::first(Paged::Conversations)],
         "the snapshot's message reads are held in snapshot order"
     );
     assert_eq!(message_requests(&fake), Vec::<String>::new(), "zero message-class requests");
@@ -451,7 +451,6 @@ const INVENTORY: &[(&str, bool)] = &[
     ("call.hangup", false),
     ("call.invite", false),
     ("call.list", true),
-    ("call.media.session", false),
     ("call.reject", false),
     ("contact.accept", false),
     ("contact.add", false),
@@ -483,17 +482,10 @@ const INVENTORY: &[(&str, bool)] = &[
     ("grant.list_standing_approvals", false),
     ("grant.revoke", false),
     ("grant.revoke_standing_approval", false),
-    ("group.create", true),
-    ("group.invitation.accept", true),
-    ("group.invitation.decline", true),
-    ("group.invitations.list", true),
+    ("group.history", true),
     ("group.leave", true),
     ("group.list", true),
-    ("group.member.add", true),
-    ("group.member.kick", true),
-    ("group.member.remove", true),
-    ("group.name.set", true),
-    ("group.role.set", true),
+    ("group.mark_read", true),
     ("group.send", true),
     ("identity.directory", false),
     ("mcp.approval.list", false),
@@ -1390,8 +1382,8 @@ async fn each_account_scope_holds_its_own_queue_while_unresolved() {
     attach(&mut second, &mut second_inbox).await;
     settle(&mut first, &mut first_inbox).await;
     settle(&mut second, &mut second_inbox).await;
-    assert_eq!(first.gate.queued(), 3);
-    assert_eq!(second.gate.queued(), 3, "per-account queues");
+    assert_eq!(first.gate.queued(), 2);
+    assert_eq!(second.gate.queued(), 2, "per-account queues");
     assert_eq!(message_requests(&fake), Vec::<String>::new(), "nothing is sent");
     fake.shutdown();
 }
@@ -1710,7 +1702,7 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         // the account's media gate.
         ("media_delete.rs", 5, 0, 0),
         ("mod.rs", 1, 0, 0),
-        ("scope.rs", 3, 1, 2),
+        ("scope.rs", 2, 1, 2),
         ("sends.rs", 1, 0, 0),
         // The username claim job: prepare, submit and status polls, each an
         // effect-level request gated at the client like `effects.rs`.

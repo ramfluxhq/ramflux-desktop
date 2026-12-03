@@ -38,8 +38,6 @@ pub fn identity(
         author: Some(device(author)),
         device_sequence,
         hlc,
-        group_id: None,
-        group_epoch: None,
     }
 }
 
@@ -75,7 +73,6 @@ pub fn text_message(text: &str, entities: Vec<Entity>) -> Message {
         reply_to: None,
         forward: None,
         media: Vec::new(),
-        sealed_group: None,
         erasure_nonce: Vec::new(),
     }
 }
@@ -237,12 +234,7 @@ pub fn delete_update(
 ) -> MessageUpdate {
     content_update(
         identity,
-        Value::Delete(Delete {
-            targets,
-            scope: scope as i32,
-            tombstone_id: Vec::new(),
-            native_group_authorization: Vec::new(),
-        }),
+        Value::Delete(Delete { targets, scope: scope as i32, tombstone_id: Vec::new() }),
     )
 }
 

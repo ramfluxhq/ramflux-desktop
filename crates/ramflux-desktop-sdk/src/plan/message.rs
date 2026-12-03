@@ -10,17 +10,13 @@
 //! are the source and sender. A conversation without an active route is
 //! refused with that reason; no route is ever looked up or guessed.
 //!
-//! A group message is `group.send` to the group the conversation names,
-//! without delivery fields, so the daemon resolves every member's route
-//! before anything is encrypted or stored, and refuses the whole send when
-//! one is missing (see `translate::send_failures`). It carries the name this
-//! account keeps for the conversation: the daemon records the name from
-//! every group call that names the conversation.
+//! A group message is `group.send` `{group_id, text}` to the MLS group the
+//! conversation stands for: the daemon encrypts it for the group's current
+//! epoch and answers `{post_id, state, params}`; the post then shows in the
+//! group's history (`group.history`).
 
 use ramflux_desktop_core::{ContextId, ContextKind, methods};
-use ramflux_sdk::{
-    LocalBusFederationRoute, LocalBusGroupSendRequest, LocalBusMessageSubmitRequest,
-};
+use ramflux_sdk::{LocalBusFederationRoute, LocalBusMessageSubmitRequest};
 use serde_json::Value;
 
 use super::fetch::{Fetch, Paged};
@@ -179,31 +175,14 @@ fn group_send(acct: Option<&str>, context: &ContextId, message: &str, known: &im
     let Some(group) = known.directory().and_then(|d| d.group_of(context)) else {
         return refuse(key::NO_GROUP_LINK);
     };
-    let Some(sender) = known.self_device() else { return refuse(key::NO_SELF) };
-    let message_id = match fresh_id("desk-msg-") {
-        Ok(id) => id,
-        Err(error) => return refuse_invalid(&error),
-    };
-    let send = LocalBusGroupSendRequest {
-        content: None,
-        group_id: group.to_owned(),
-        conversation_id: context.to_string(),
-        message_id,
-        sender_id: sender.to_owned(),
-        encrypted_body_base64: String::new(),
-        plaintext_body_base64: Some(encoded(message)),
-        envelope_id: None,
-        source_principal_id: None,
-        target_delivery_id: None,
-        federation: None,
-        ttl: None,
-    };
-    match serde_json::to_value(send) {
-        Ok(body) => Plan::Call {
-            request: BusRequest::new(acct, "group", "group.send", body),
-            refresh: vec![Fetch::Messages(context.clone())],
-        },
-        Err(error) => refuse_invalid(&error.to_string()),
+    Plan::Call {
+        request: BusRequest::new(
+            acct,
+            "group",
+            "group.send",
+            serde_json::json!({ "group_id": group, "text": message }),
+        ),
+        refresh: vec![Fetch::GroupHistory(context.clone()), Fetch::first(Paged::Groups)],
     }
 }
 
@@ -215,6 +194,59 @@ pub struct MessageTarget {
     pub daemon_id: String,
     /// The highest applied edit revision (0 when unedited).
     pub revision: u64,
+}
+
+/// A delete for everyone as it was sent: the request the daemon started a
+/// PRX history erase for, kept so a Retry sends it again under the same
+/// retry key (the daemon answers the stored receipt and re-arms the erase).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EraseRequest {
+    /// The account it ran for.
+    pub account: Option<String>,
+    /// The `conversation.delete` body.
+    pub body: Value,
+    /// Its retry key.
+    pub operation_id: String,
+}
+
+impl EraseRequest {
+    /// The same request again.
+    #[must_use]
+    pub fn request(&self) -> BusRequest {
+        BusRequest::new(
+            self.account.as_deref(),
+            "message",
+            "conversation.delete",
+            self.body.clone(),
+        )
+        .with_operation_id(self.operation_id.clone())
+    }
+
+    /// The delete for everyone `request` is, if it is one.
+    #[must_use]
+    pub fn of(request: &BusRequest) -> Option<Self> {
+        if request.method != "conversation.delete" || request.body["scope"] != "everyone" {
+            return None;
+        }
+        Some(Self {
+            account: request.account.clone(),
+            body: request.body.clone(),
+            operation_id: request.operation_id.clone()?,
+        })
+    }
+}
+
+/// Plans the Retry of a PRX history erase: the delete for everyone that
+/// started it, again under its own retry key. Refused when this session did
+/// not send one for the conversation.
+pub(super) fn erase_retry(body: &Value, known: &impl Known) -> Plan {
+    let context = ContextId::new(text(body, "context_id"));
+    match known.erase_request(&context) {
+        Some(erase) => {
+            Plan::Call { request: erase.request(), refresh: vec![Fetch::Messages(context)] }
+        }
+        None => refuse_invalid("no delete to send again for this conversation"),
+    }
 }
 
 /// Plans a reply, an edit or a delete for everyone: the daemon's

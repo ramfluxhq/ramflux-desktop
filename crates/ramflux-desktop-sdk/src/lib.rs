@@ -37,6 +37,7 @@
 )]
 
 pub mod bridge;
+pub mod builtin_nodes;
 pub mod bus;
 pub mod business;
 pub mod capabilities;

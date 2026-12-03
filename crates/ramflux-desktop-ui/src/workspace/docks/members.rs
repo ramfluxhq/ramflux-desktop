@@ -110,6 +110,7 @@ fn member_row(
     member: &Participant,
     role: Role,
     is_self: bool,
+    gated: bool,
     sink: &EventSink,
     cx: &App,
 ) -> AnyElement {
@@ -123,8 +124,10 @@ fn member_row(
             .accessibility_label(tr_args("dock.members.actions_for", &[("name", &member.display)]))
             .tooltip(tr("dock.members.actions"))
             .dropdown_menu(move |menu, _, _| {
+                // A role change and a removal wait for the MLS member
+                // interface when the backend says so: shown, not offered.
                 let target = |op: GovernanceOp| {
-                    PopupMenuItem::new(label(&op)).on_click(op_sink(&menu_sink, op))
+                    PopupMenuItem::new(label(&op)).disabled(gated).on_click(op_sink(&menu_sink, op))
                 };
                 let next_role = if role == Role::Admin { Role::Member } else { Role::Admin };
                 menu.item(target(GovernanceOp::SetRole {
@@ -207,6 +210,12 @@ impl Render for MembersDock {
         let store = self.store.read(cx).store();
         let add_reason =
             crate::gate::reason(store, ramflux_desktop_core::methods::GROUP_ADD_MEMBER);
+        let gated = [
+            ramflux_desktop_core::methods::GROUP_SET_ROLE,
+            ramflux_desktop_core::methods::GROUP_KICK,
+        ]
+        .iter()
+        .any(|method| store.unsupported_reason(method).is_some());
         let context = self.context_id.as_ref().and_then(|id| store.context(id)).cloned();
         let Some(context) = context.filter(|c| c.kind != ContextKind::Direct) else {
             return v_flex()
@@ -305,7 +314,7 @@ impl Render for MembersDock {
             .child(profile)
             .child(section("dock.members.list", cx))
             .children(members.iter().map(|(member, role)| {
-                member_row(member, *role, me.as_ref() == Some(&member.id), &sink, cx)
+                member_row(member, *role, me.as_ref() == Some(&member.id), gated, &sink, cx)
             }))
             .child(section("dock.members.grow", cx))
             .children(candidates.into_iter().map(|candidate| {

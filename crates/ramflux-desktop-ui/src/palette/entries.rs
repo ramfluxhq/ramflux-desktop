@@ -186,6 +186,15 @@ fn actions(
             e.keywords = vec![format!("@{}", agent.name)];
             entries.push(e);
         }
+        let supported = |method: &str| {
+            store.unsupported_reason(method).is_none()
+                && store
+                    .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                        method,
+                        context.kind,
+                    ))
+                    .is_none()
+        };
         entries.push(entry(
             tr_args(
                 if context.pinned { "palette.unpin" } else { "palette.pin" },
@@ -194,23 +203,27 @@ fn actions(
             if context.pinned { IconName::StarOff } else { IconName::Star },
             PaletteChoice::Pin(id.clone(), !context.pinned),
         ));
-        entries.push(entry(
-            tr_args(
-                if context.muted { "palette.unmute" } else { "palette.mute" },
-                &[("title", &context.title)],
-            ),
-            IconName::Bell,
-            PaletteChoice::Mute(id.clone(), !context.muted),
-        ));
-        for (seconds, _) in TIMERS {
-            if context.disappearing_secs == seconds {
-                continue;
-            }
+        if supported(ramflux_desktop_core::methods::CONTEXT_MUTE) {
             entries.push(entry(
-                tr_args("palette.disappearing", &[("timer", &timer_label(seconds))]),
-                IconName::Undo2,
-                PaletteChoice::Disappearing(id.clone(), seconds),
+                tr_args(
+                    if context.muted { "palette.unmute" } else { "palette.mute" },
+                    &[("title", &context.title)],
+                ),
+                IconName::Bell,
+                PaletteChoice::Mute(id.clone(), !context.muted),
             ));
+        }
+        if supported(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING) {
+            for (seconds, _) in TIMERS {
+                if context.disappearing_secs == seconds {
+                    continue;
+                }
+                entries.push(entry(
+                    tr_args("palette.disappearing", &[("timer", &timer_label(seconds))]),
+                    IconName::Undo2,
+                    PaletteChoice::Disappearing(id.clone(), seconds),
+                ));
+            }
         }
     }
     entries.push(entry(tr("palette.add_contact"), IconName::Plus, PaletteChoice::AddContact));

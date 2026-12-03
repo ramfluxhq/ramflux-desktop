@@ -10,10 +10,9 @@
 mod common;
 
 use common::*;
-use ramflux_desktop_core::{AccountId, CallEndReason, CallId, CallState, DomainEvent, Timestamp};
+use ramflux_desktop_core::{AccountId, CallEndReason, CallState, DomainEvent, Timestamp};
 use ramflux_desktop_sdk::plan::fetch::{Fetch, Paged};
 use ramflux_desktop_sdk::translate::Translator;
-use ramflux_desktop_sdk::translate::calls::call_media;
 use serde_json::{Value, json};
 
 fn translator() -> Translator {
@@ -140,58 +139,5 @@ fn the_daemons_end_reasons_are_read_as_such() {
             [(CallState::Ended(read), 4)],
             "{reason}"
         );
-    }
-}
-
-#[test]
-fn a_media_session_is_read_and_its_secrets_wiped() {
-    let key = |byte: u8| ramflux_protocol::encode_base64url([byte; 32]);
-    let answer = json!({
-        "relay": {
-            "endpoint": "relay.example:3478",
-            "token": key(9),
-            "lease_id": ramflux_protocol::encode_base64url([4_u8; 16]),
-            "side": 1,
-            "rebind_key": key(3),
-        },
-        "sframe": {
-            "cipher_suite": 5,
-            "send": { "kid": 1, "base_key": key(1) },
-            "receive": { "kid": 0, "base_key": key(2) },
-        },
-    });
-    let media = call_media(&CallId::new("call-1"), answer.clone()).expect("session");
-    assert_eq!(media.endpoint, "relay.example:3478");
-    assert_eq!(&media.token[..], [9; 32]);
-    assert_eq!((media.suite, media.send.kid(), media.receive.kid()), (5, 1, 0));
-    assert_eq!(media.send.base_key(), [1; 32]);
-    let rebind = media.rebind.as_ref().expect("rebind credential");
-    assert_eq!((rebind.lease_id, rebind.side, &rebind.key[..]), ([4; 16], 1, &[3; 32][..]));
-    let printed = format!("{media:?}");
-    assert!(!printed.contains(&key(1)) && !printed.contains(&key(3)), "{printed}");
-    let broken = |path: [&str; 2], value: Value| {
-        let mut a = answer.clone();
-        a[path[0]][path[1]] = value;
-        a
-    };
-    for broken in [
-        broken(["relay", "endpoint"], json!("")),
-        broken(["relay", "lease_id"], json!(ramflux_protocol::encode_base64url([4_u8; 8]))),
-        broken(["relay", "side"], json!(2)),
-        broken(["relay", "rebind_key"], json!(ramflux_protocol::encode_base64url([3_u8; 16]))),
-        broken(["relay", "rebind_key"], Value::Null),
-        broken(["sframe", "cipher_suite"], json!(70_000)),
-        {
-            let mut a = answer.clone();
-            a["sframe"]["send"]["base_key"] = json!("!!");
-            a
-        },
-        {
-            let mut a = answer.clone();
-            a["sframe"]["receive"]["kid"] = Value::Null;
-            a
-        },
-    ] {
-        assert_eq!(call_media(&CallId::new("call-1"), broken).unwrap_err(), "backend.call.media");
     }
 }

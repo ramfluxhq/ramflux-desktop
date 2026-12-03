@@ -15,6 +15,11 @@ pub const MESSAGE_REPLY: &str = "message.reply";
 pub const MESSAGE_EDIT: &str = "message.edit";
 /// Delete a message for everyone in the conversation.
 pub const MESSAGE_DELETE: &str = "message.delete";
+/// Ask PRX again to erase its copy of a conversation after the daemon gave
+/// up (`prx.history.erase.changed` `failed_final`): the delete for everyone
+/// that started the erase is sent again under its own retry key, which
+/// re-arms the daemon's erase.
+pub const PRX_HISTORY_ERASE_RETRY: &str = "prx.history.erase.retry";
 /// Start a direct conversation with a contact by sending its first message.
 pub const CONVERSATION_START: &str = "conversation.start";
 /// Send an object.

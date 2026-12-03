@@ -26,7 +26,7 @@ use ramflux_desktop_core::projection::conversations::{
 };
 use ramflux_desktop_core::{
     ContactLink, ContextId, ContextKind, Listing, MomentKind, ParticipantId, ParticipantKind,
-    Store, selectors,
+    Store, methods, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -421,6 +421,8 @@ impl Render for ContextStack {
             .filter(|p| p.link_state() == ContactLink::Accepted)
             .map(|p| (p.id.clone(), p.display.clone()))
             .collect();
+        // GROUP-MLS-UI: a new group waits for the MLS group screens.
+        let group_gated = store.unsupported_reason(methods::GROUP_CREATE).is_some();
         let this = cx.weak_entity();
         let new_menu = Button::new("stack-new")
             .ghost()
@@ -449,6 +451,7 @@ impl Render for ContextStack {
                 menu.separator()
                     .item(
                         PopupMenuItem::new(tr("stack.new_group"))
+                            .disabled(group_gated)
                             .on_click(emit(ContextStackEvent::NewGroup)),
                     )
                     .item(

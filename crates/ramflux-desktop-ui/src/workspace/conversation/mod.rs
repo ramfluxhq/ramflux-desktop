@@ -505,6 +505,22 @@ impl Conversation {
                         if Some(&moment.context_id) != field.context_id.as_ref() {
                             return;
                         }
+                        let method = if edit {
+                            ramflux_desktop_core::methods::MESSAGE_EDIT
+                        } else {
+                            ramflux_desktop_core::methods::MESSAGE_REPLY
+                        };
+                        if store.unsupported_reason(method).is_some()
+                            || store.context(&moment.context_id).is_some_and(|c| {
+                                store
+                                    .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                                        method, c.kind,
+                                    ))
+                                    .is_some()
+                            })
+                        {
+                            return;
+                        }
                         let text = store.body(&moment_id).unwrap_or_default().to_owned();
                         let author: gpui_kit::SharedString = store
                             .participant(&moment.origin)

@@ -83,7 +83,7 @@ fn a_roster_and_name_change_by_sync_are_records_in_the_group(cx: &mut TestAppCon
         "Release review",
         &[("device-me", "principal-me"), ("device-ana", "principal-ana")],
     )]);
-    world.fake.publish(ACCOUNT, "group.changed", json!({ "group_id": "g-team" }));
+    world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "g-team" }));
     let group = ContextId::new(GROUP);
     wait(cx, "the records", |cx| {
         with_store(cx, &world.shell, |s| {
@@ -142,7 +142,7 @@ fn a_roster_and_name_change_by_sync_are_records_in_the_group(cx: &mut TestAppCon
     assert!(!announced.contains(&bo), "no author is announced: {announced}");
 
     // The same listing again (a replayed event) adds nothing.
-    world.fake.publish(ACCOUNT, "group.changed", json!({ "group_id": "g-team" }));
+    world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "g-team" }));
     advance(cx, 300);
     assert_eq!(labels_of(cx, &world, "group-rename").len(), 1);
     assert_eq!(labels_of(cx, &world, "governance-record").len(), 2);

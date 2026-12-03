@@ -163,12 +163,25 @@ impl Task {
             self.emit(vec![DomainEvent::GroupCreation { context_id, creating: true }]);
         }
         self.translator.rename_sent(&method, &body);
+        // A delete for everyone starts the daemon's PRX history erase; it is
+        // kept so a failed erase can be retried under the same retry key.
+        if method == methods::MESSAGE_DELETE
+            && let Plan::Call { request, .. } = &planned.plan
+            && let Some(erase) = crate::plan::message::EraseRequest::of(request)
+        {
+            self.translator.erase_sent(erase);
+        }
         if method == ramflux_desktop_core::methods::USERNAME_RESOLVE {
             let events = crate::translate::username::lookup_started(self.scope.account());
             self.emit(events);
         }
         let operation = match planned.plan {
-            Plan::Call { request, refresh } if method == methods::SEND_MESSAGE => {
+            // A direct send is tracked by its message id (shown at once,
+            // resent after a lost answer); an MLS `group.send` carries none
+            // and runs as a plain call whose post comes back with the history.
+            Plan::Call { request, refresh }
+                if method == methods::SEND_MESSAGE && request.body["message_id"].is_string() =>
+            {
                 if let Some(id) = body["retry_moment"].as_str() {
                     self.emit(vec![DomainEvent::MomentUpdated {
                         moment_id: ramflux_desktop_core::MomentId::new(id),
@@ -490,6 +503,17 @@ impl Task {
                     }
                     return;
                 }
+                // A leave the group's pacing holds back (`rate_limited`) is
+                // on its way, not a failure: the group shows it as leaving
+                // and the next listing drops the group once it is done.
+                if method == ramflux_desktop_core::methods::GROUP_LEAVE
+                    && crate::translate::refused_as(&error, "rate_limited")
+                {
+                    let events = self.translator.group_leaving(body, now());
+                    self.emit(events);
+                    self.spawn_fetches(refresh);
+                    return;
+                }
                 let code = match &error {
                     BusError::Daemon { code, .. } => FailureCode::Daemon(code.clone()),
                     BusError::Transport(_) => FailureCode::Transport,
@@ -499,6 +523,11 @@ impl Task {
                 // An unlock the daemon refuses for the account code is marked with
                 // its reason (`invalid_argument`); other refusals keep their text.
                 let message = match &error {
+                    // The account code (or another local credential) was not
+                    // given: cancelled or refused at the prompt.
+                    error if crate::translate::credential_input_refused(error) => {
+                        crate::translate::reason::key::CREDENTIAL_INPUT_REFUSED.to_owned()
+                    }
                     BusError::Daemon { reason_code: Some(reason), .. }
                         if method == ramflux_desktop_core::methods::APP_LOCK_CONFIGURE
                             || (method == ramflux_desktop_core::methods::ACCOUNT_UNLOCK

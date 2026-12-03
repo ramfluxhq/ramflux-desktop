@@ -110,7 +110,7 @@ pub use moment::{
     GroupRenamePayload, HandoffPayload, InterventionPayload, Lifecycle, MessagePayload, Moment,
     MomentKind, NameChangePayload, ObjectTransferPayload, PrivacyRevealPayload, Receipt,
     RevealRecord, SafetyChangeKind, SafetyChangePayload, SystemLevel, SystemPayload, TaskEventKind,
-    TaskEventPayload, TaskProgressPayload,
+    TaskEventPayload, TaskProgressPayload, history_erase,
 };
 pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
 pub use order::OrderKey;

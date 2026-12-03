@@ -203,6 +203,19 @@ impl Freshness {
 /// or group conversation that is not muted.
 pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
     let row = store.moment(moment)?;
+    // A finished PRX history erase is the account's own news: no sender.
+    if let MomentKind::System(note) = &row.kind {
+        if note.text != ramflux_desktop_core::history_erase::COMPLETED {
+            return None;
+        }
+        let context = store.context(&row.context_id)?;
+        return Some(Notice {
+            kind: NoticeKind::Erased,
+            conversation: Some(row.context_id.clone()),
+            group: (context.kind == ContextKind::Group).then(|| context.title.clone()),
+            ..Notice::default()
+        });
+    }
     let MomentKind::Message(MessagePayload { tombstone: false, .. }) = &row.kind else {
         return None;
     };

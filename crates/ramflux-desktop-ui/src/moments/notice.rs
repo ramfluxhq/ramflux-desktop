@@ -4,17 +4,26 @@
 //! System and fallback notices: quiet status lines inside the conversation.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, IntoElement, div};
-use ramflux_desktop_core::{FallbackPayload, SystemLevel, SystemPayload};
+use ramflux_desktop_core::{
+    FallbackPayload, SystemLevel, SystemPayload, UiEventKind, history_erase,
+};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use crate::i18n::{self, tr};
 
 /// Renders a system note. The level is named in text, not only by color.
-pub fn system(payload: &SystemPayload, cx: &App) -> impl IntoElement {
+/// A PRX history erase that failed offers Retry, which asks the daemon to
+/// erase again.
+pub fn system(
+    payload: &SystemPayload,
+    sink: &crate::bubble::EventSink,
+    cx: &App,
+) -> impl IntoElement {
     let (icon, color) = match payload.level {
         SystemLevel::Info => (IconName::Info, cx.theme().muted_foreground),
         SystemLevel::Warning => (IconName::TriangleAlert, cx.theme().warning),
@@ -31,6 +40,18 @@ pub fn system(payload: &SystemPayload, cx: &App) -> impl IntoElement {
             div().text_color(crate::tone::text(color, cx)).child(i18n::system_level(payload.level)),
         )
         .child(div().min_w_0().text_color(cx.theme().foreground).child(text))
+        .when(payload.text == history_erase::FAILED, |line| {
+            let sink = sink.clone();
+            line.child(
+                gpui_kit::component::button::Button::new("history-erase-retry")
+                    .ghost()
+                    .xsmall()
+                    .label(tr("moment.history_erase.retry"))
+                    .on_click(move |_, window, cx| {
+                        sink.emit(UiEventKind::RetryHistoryErasePressed, window, cx)
+                    }),
+            )
+        })
         .test_support()
 }
 

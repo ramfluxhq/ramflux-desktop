@@ -214,7 +214,61 @@ pub fn failure_key(method: &str, error: &BusError) -> Option<&'static str> {
     if method == methods::AGENT_CREATE && runtime_refusal(&refusal) {
         return Some("backend.agent.create.runtime_not_applied");
     }
+    if refusal == AgentRefusal::FieldInvalid {
+        return Some(field_invalid_key(error));
+    }
     Some(refusal_key(&refusal))
+}
+
+/// The profile fields PRX names in a `field_invalid` refusal, with the key
+/// of the sentence that names each one.
+const INVALID_FIELDS: [(&str, &str); 4] = [
+    ("profile.display_name", "backend.agent.prx.field_invalid.display_name"),
+    ("profile.description", "backend.agent.prx.field_invalid.description"),
+    ("profile.avatar", "backend.agent.prx.field_invalid.avatar"),
+    ("system_prompt", "backend.agent.prx.field_invalid.system_prompt"),
+];
+
+/// The sentence of a `field_invalid` refusal. PRX forwards bounded refusal
+/// details (`details.field` when PRX named a field explicitly, and
+/// `details.message`); a known profile key picks the sentence that names the
+/// field, while any other gets the generic sentence. Raw messages and keys are
+/// never shown.
+fn field_invalid_key(error: &BusError) -> &'static str {
+    let BusError::Daemon { message, details, .. } = error else {
+        return "backend.agent.prx.field_invalid";
+    };
+    if let Some(explicit) = details
+        .as_deref()
+        .and_then(|d| d.get("field"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return INVALID_FIELDS
+            .iter()
+            .find(|(key, _)| *key == explicit)
+            .map_or("backend.agent.prx.field_invalid", |(_, sentence)| sentence);
+    }
+    let prose = details
+        .as_deref()
+        .and_then(|d| d.get("message"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(message.as_str());
+    let named = |key: &str| {
+        prose.match_indices(key).any(|(at, _)| {
+            let before = prose[..at].chars().next_back();
+            let after = prose[at + key.len()..].chars().next();
+            let part = |c: Option<char>| {
+                c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            };
+            !part(before) && !part(after)
+        })
+    };
+    INVALID_FIELDS
+        .iter()
+        .find(|(key, _)| named(key))
+        .map_or("backend.agent.prx.field_invalid", |(_, sentence)| sentence)
 }
 
 /// The creation request as the daemon's custody status describes it.
@@ -750,6 +804,89 @@ mod tests {
         assert!(is_stale_cursor(methods::AGENT_WATCH, &invalid));
         assert!(!is_stale_cursor(methods::AGENT_JOB_LIST, &invalid));
         assert!(!is_stale_cursor(methods::AGENT_WATCH, &BusError::Timeout));
+    }
+
+    #[test]
+    fn a_rejected_profile_field_is_named_by_its_label_never_by_its_key() {
+        let refused = |message: &str| BusError::Daemon {
+            retry_after_ms: None,
+            code: "field_invalid".into(),
+            message: message.to_owned(),
+            reason_code: None,
+            details: None,
+            cause: None,
+            code_attempts: None,
+        };
+        for (message, key) in [
+            ("profile.display_name is too long", "backend.agent.prx.field_invalid.display_name"),
+            (
+                "invalid value for profile.description",
+                "backend.agent.prx.field_invalid.description",
+            ),
+            ("`profile.avatar`: unknown preset", "backend.agent.prx.field_invalid.avatar"),
+            ("system_prompt exceeds the limit", "backend.agent.prx.field_invalid.system_prompt"),
+            // Unknown keys and look-alikes get the generic sentence.
+            ("profile.display_names is unknown", "backend.agent.prx.field_invalid"),
+            ("tools.shell is not allowed", "backend.agent.prx.field_invalid"),
+            ("", "backend.agent.prx.field_invalid"),
+        ] {
+            assert_eq!(
+                failure_key(methods::AGENT_UPDATE, &refused(message)),
+                Some(key),
+                "{message}"
+            );
+            let with_details = BusError::Daemon {
+                retry_after_ms: None,
+                code: "field_invalid".into(),
+                message: "field_invalid".into(),
+                reason_code: Some("field_invalid".into()),
+                details: Some(Box::new(json!({
+                    "cause": "field_invalid",
+                    "message": message,
+                }))),
+                cause: None,
+                code_attempts: None,
+            };
+            assert_eq!(
+                failure_key(methods::AGENT_UPDATE, &with_details),
+                Some(key),
+                "details.message: {message}"
+            );
+        }
+        let explicit_known = BusError::Daemon {
+            retry_after_ms: None,
+            code: "field_invalid".into(),
+            message: "field_invalid".into(),
+            reason_code: Some("field_invalid".into()),
+            details: Some(Box::new(json!({
+                "cause": "field_invalid",
+                "field": "profile.display_name",
+                "message": "too long",
+            }))),
+            cause: None,
+            code_attempts: None,
+        };
+        assert_eq!(
+            failure_key(methods::AGENT_UPDATE, &explicit_known),
+            Some("backend.agent.prx.field_invalid.display_name"),
+        );
+        let explicit_unknown = BusError::Daemon {
+            retry_after_ms: None,
+            code: "field_invalid".into(),
+            message: "field_invalid".into(),
+            reason_code: Some("field_invalid".into()),
+            details: Some(Box::new(json!({
+                "cause": "field_invalid",
+                "field": "tools.shell",
+                "message": "system_prompt note",
+            }))),
+            cause: None,
+            code_attempts: None,
+        };
+        assert_eq!(
+            failure_key(methods::AGENT_UPDATE, &explicit_unknown),
+            Some("backend.agent.prx.field_invalid"),
+        );
     }
 
     #[test]

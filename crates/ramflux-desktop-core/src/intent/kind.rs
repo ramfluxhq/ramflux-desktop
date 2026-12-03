@@ -109,6 +109,12 @@ pub enum IntentKind {
         /// Failed message.
         moment_id: MomentId,
     },
+    /// Ask PRX again to erase its copy of the conversation of a failed
+    /// erase notice.
+    RetryHistoryErase {
+        /// The failed erase notice.
+        moment_id: MomentId,
+    },
     /// Send a text message.
     SendMessage {
         /// Target context.

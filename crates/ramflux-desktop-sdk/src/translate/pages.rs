@@ -69,7 +69,9 @@ impl Pages {
             }
         }
         collecting.pages += 1;
-        match value.get("next_cursor").and_then(Value::as_str) {
+        // `group.list` names its next page `cursor`.
+        let next = value.get("next_cursor").or_else(|| value.get("cursor"));
+        match next.and_then(Value::as_str) {
             Some(next) if collecting.pages < MAX_PAGES => {
                 Paging::More(Fetch::Page(paged, Some(next.to_owned())))
             }

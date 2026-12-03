@@ -38,7 +38,46 @@ pub mod reason {
     /// Pausing a download needs the daemon's download form of the transfer
     /// pause, which the pinned daemon revision does not have.
     pub const DOWNLOAD_PAUSE: &str = "backend.gap.download_pause";
+    /// Every group is an MLS group on the pinned daemon: creating one,
+    /// changing its members, roles or name and answering an invitation use
+    /// the MLS group methods, which this desktop does not offer yet (batch
+    /// GROUP-MLS-UI). Reading and sending in a group stay available.
+    pub const GROUP_MLS: &str = "backend.gap.group_mls";
+    /// The pinned daemon has no media session for a call: call media moves
+    /// to the call transport methods, which this desktop does not use yet
+    /// (batch CALL-TRANSPORT). Starting and answering a call are not
+    /// offered; a ringing call can still be declined and a call hung up.
+    pub const CALL_TRANSPORT: &str = "backend.gap.call_transport";
 }
+
+/// The group methods that need the MLS group interface (batch
+/// GROUP-MLS-UI). Renaming a conversation is a group rename: a direct
+/// conversation has no shared name.
+pub const GROUP_MLS_METHODS: [&str; 8] = [
+    methods::GROUP_CREATE,
+    methods::CONTEXT_RENAME,
+    methods::GROUP_ADD_MEMBER,
+    methods::GROUP_REMOVE_MEMBER,
+    methods::GROUP_KICK,
+    methods::GROUP_SET_ROLE,
+    methods::GROUP_INVITATION_ACCEPT,
+    methods::GROUP_INVITATION_DECLINE,
+];
+
+/// The conversation actions an MLS group does not take in this build:
+/// attachments, reply, edit, delete, mute and the disappearing timer wait for
+/// batch GROUP-MLS-UI.
+pub const GROUP_MLS_CONTEXT_METHODS: [&str; 6] = [
+    methods::ATTACH_OBJECT,
+    methods::MESSAGE_REPLY,
+    methods::MESSAGE_EDIT,
+    methods::MESSAGE_DELETE,
+    methods::CONTEXT_MUTE,
+    methods::CONTEXT_DISAPPEARING,
+];
+
+/// The call methods that need call media (batch CALL-TRANSPORT).
+pub const CALL_TRANSPORT_METHODS: [&str; 2] = [methods::CALL_INVITE, methods::CALL_ANSWER];
 
 /// The contact request methods, which need the daemon's request API
 /// (CONTACT-02).
@@ -92,10 +131,17 @@ pub fn unsupported() -> BTreeMap<String, &'static str> {
         (methods::OBJECT_PAUSE_DOWNLOAD, reason::DOWNLOAD_PAUSE),
     ]
     .into_iter()
+    .chain(GROUP_MLS_METHODS.into_iter().map(|method| (method, reason::GROUP_MLS)))
+    .chain(CALL_TRANSPORT_METHODS.into_iter().map(|method| (method, reason::CALL_TRANSPORT)))
     .map(|(method, why)| (method.to_owned(), why))
     .collect();
     table.insert(methods::in_context(methods::SEND_MESSAGE, ContextKind::Space), reason::SPACES);
     table.insert(methods::in_context(methods::ATTACH_OBJECT, ContextKind::Space), reason::SPACES);
+    // GROUP-MLS-UI: attachments, reply, edit, delete, mute and timer wait for
+    // the MLS group screens.
+    for method in GROUP_MLS_CONTEXT_METHODS {
+        table.insert(methods::in_context(method, ContextKind::Group), reason::GROUP_MLS);
+    }
     table
 }
 

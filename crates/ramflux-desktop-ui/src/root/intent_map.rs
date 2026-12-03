@@ -68,6 +68,7 @@ fn moment_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
     let moment_id = moment.id.clone();
     Some(match &event.kind {
         UiEventKind::RetryMessagePressed => IntentKind::RetryMessage { moment_id },
+        UiEventKind::RetryHistoryErasePressed => IntentKind::RetryHistoryErase { moment_id },
         UiEventKind::DeleteForMePressed => {
             IntentKind::DeleteMessage { moment_id, scope: DeleteScope::Local }
         }

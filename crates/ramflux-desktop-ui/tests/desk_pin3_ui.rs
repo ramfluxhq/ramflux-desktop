@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 
 struct World {
     fake: Arc<ramflux_desktop_test::fake_bus::FakeBus>,
-    state: sdk_fake::Shared,
     requests: Arc<FakeContactRequests>,
     handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
     shell: gpui_kit::Entity<ramflux_desktop_ui::Shell>,
@@ -51,13 +50,25 @@ fn open_world(cx: &mut TestAppContext, name: &str, locale: &str) -> World {
         ramflux_desktop_ui::init(cx);
         i18n::select_locale(locale, cx);
     });
-    state.lock().expect("state").groups = Some(vec![group_row()]);
+    {
+        let mut s = state.lock().expect("state");
+        s.groups = Some(vec![group_row()]);
+        s.messages.entry(sdk_fake::GROUP.to_owned()).or_default().push(json!({
+            "conversation_id": sdk_fake::GROUP,
+            "message_id": "msg-group-own",
+            "sender_id": "device-me",
+            "encrypted_body": b"Group note".to_vec(),
+            "deleted": false,
+            "created_at": 1_790_000_500,
+            "receipts": [],
+        }));
+    }
     let (handle, shell) = open_sized(cx, sdk_fake::options(&path), 1_100.);
     wait(cx, "workspace", |cx| page(cx, &shell) == Page::Workspace);
     wait(cx, "the stream", |cx| {
         with_store(cx, &shell, |s| s.sync_status().is_some_and(|x| x.mode == SyncMode::Stream))
     });
-    World { fake, state, requests, handle, shell }
+    World { fake, requests, handle, shell }
 }
 
 fn group_row() -> Value {
@@ -197,50 +208,111 @@ fn a_full_list_of_remembered_requesters_is_said_and_can_be_cleared(cx: &mut Test
     cx.update(|cx| i18n::select_locale("en", cx));
 }
 
-fn check_group_refusal(cx: &mut TestAppContext, name: &str, locale: &str) {
-    let world = open_world(cx, name, locale);
+/// GROUP-MLS-UI: member removal and roles wait for the MLS member
+/// interface; the member menu stays, its actions disabled, and nothing is
+/// asked of the daemon.
+#[gpui_kit::test]
+fn member_actions_are_not_available_in_this_build(cx: &mut TestAppContext) {
+    let _guard = locale_guard();
+    let world = open_world(cx, "ui-member-gated", "en");
     wait(cx, "the group", |cx| {
         with_store(cx, &world.shell, |s| s.context(&ContextId::new(sdk_fake::GROUP)).is_some())
     });
     show_context(cx, world.handle, &world.shell, sdk_fake::GROUP);
     click(cx, world.handle, "rail-members");
     assert!(exists(cx, world.handle, "dock-content-members"));
-    let expected = [
-        ("head_check_pending", "backend.group.sync_pending"),
-        ("head_or_removal_floor_mismatch", "backend.group.handover_stale"),
-        ("directory_unavailable", "backend.group.not_ready"),
-        ("transfer_outcome_pending", "backend.group.transfer_pending"),
-        ("clock_skew_or_expired_control", "backend.group.clock_skew"),
-    ];
-    for (reason, key) in expected {
-        world.state.lock().expect("state").group_refusal = Some(reason);
-        let before = with_store(cx, &world.shell, |s| s.failures().len());
-        in_window(cx, world.handle, |window, cx| {
-            window.within("member-principal-bo").click("member-actions", cx);
-        });
-        click_label(cx, world.handle, &tr("dock.members.kick"));
-        assert!(strip_open(cx, &world.shell), "kicking needs the confirmation");
-        tap_confirm(cx, world.handle);
-        wait(cx, "the refusal", |cx| with_store(cx, &world.shell, |s| s.failures().len() > before));
-        let shown = label(cx, &world, "status-failure-value").unwrap_or_default();
-        let words = tr(key).to_string();
-        assert_ne!(words, key, "a translation exists in {locale}");
-        // The reason names the group, so the action word is not repeated.
-        assert_eq!(shown, words, "{reason} in {locale}");
-        assert!(!shown.contains("transfer_requires_sync"), "{shown}");
-        // Nothing says the change was made or offers to retry it.
-        assert!(!exists(cx, world.handle, "status-failure-retry"));
-    }
-    // The daemon was asked once for each of them.
-    assert_eq!(sent(&world, "group.member.kick").len(), expected.len());
+    in_window(cx, world.handle, |window, cx| {
+        window.within("member-principal-bo").click("member-actions", cx);
+    });
+    click_label(cx, world.handle, &tr("dock.members.kick"));
+    assert!(!strip_open(cx, &world.shell), "a disabled kick asks for nothing");
+    assert!(sent(&world, "group.member.kick").is_empty());
+    let reason = with_store(cx, &world.shell, |s| {
+        s.unsupported_reason(ramflux_desktop_core::methods::GROUP_KICK).map(str::to_owned)
+    });
+    assert_eq!(reason.as_deref(), Some("backend.gap.group_mls"));
 }
 
+/// GROUP-MLS-UI: reply, edit, delete, mute and disappearing timer wait for the
+/// MLS group screens; their menu items stay visible and disabled in a group
+/// conversation, and clicking them opens no draft, confirm strip or failure.
 #[gpui_kit::test]
-fn a_group_change_held_for_an_ownership_transfer_is_explained(cx: &mut TestAppContext) {
+fn group_message_and_mute_actions_are_disabled_in_this_build(cx: &mut TestAppContext) {
     let _guard = locale_guard();
-    check_group_refusal(cx, "ui-transfer-en", "en");
-    check_group_refusal(cx, "ui-transfer-zh", "zh-CN");
-    cx.update(|cx| i18n::select_locale("en", cx));
+    let world = open_world(cx, "ui-group-actions-gated", "en");
+    wait(cx, "the group", |cx| {
+        with_store(cx, &world.shell, |s| s.context(&ContextId::new(sdk_fake::GROUP)).is_some())
+    });
+    show_context(cx, world.handle, &world.shell, sdk_fake::GROUP);
+    wait(cx, "the group message", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.moments().any(|m| {
+                m.context_id.as_str() == sdk_fake::GROUP && s.body(&m.id) == Some("Group note")
+            })
+        })
+    });
+    for method in [
+        methods::MESSAGE_REPLY,
+        methods::MESSAGE_EDIT,
+        methods::MESSAGE_DELETE,
+        methods::CONTEXT_MUTE,
+        methods::CONTEXT_DISAPPEARING,
+    ] {
+        let scoped = methods::in_context(method, ramflux_desktop_core::ContextKind::Group);
+        let reason =
+            with_store(cx, &world.shell, |s| s.unsupported_reason(&scoped).map(str::to_owned));
+        assert_eq!(reason.as_deref(), Some("backend.gap.group_mls"), "{scoped}");
+    }
+
+    // Conversation header menu: Mute/Unmute and disappearing timer items are disabled.
+    let was_muted = with_store(cx, &world.shell, |s| {
+        s.context(&ContextId::new(sdk_fake::GROUP)).map(|c| c.muted)
+    })
+    .expect("group context");
+    let mute_key = if was_muted { "conversation.unmute" } else { "conversation.mute" };
+    click(cx, world.handle, "conversation-more");
+    click_label(cx, world.handle, &tr(mute_key));
+    assert!(sent(&world, "conversation.mute").is_empty());
+    assert_eq!(
+        with_store(cx, &world.shell, |s| s
+            .context(&ContextId::new(sdk_fake::GROUP))
+            .map(|c| c.muted)),
+        Some(was_muted)
+    );
+    in_window(cx, world.handle, |window, cx| window.press("escape", cx));
+    click(cx, world.handle, "conversation-more");
+    click_label(cx, world.handle, &tr("timer.hour"));
+    assert!(sent(&world, "conversation.disappearing.set").is_empty());
+    in_window(cx, world.handle, |window, cx| window.press("escape", cx));
+
+    // Message menu: Reply, Edit, Delete for me and Delete for everyone are disabled.
+    let moment_id = with_store(cx, &world.shell, |s| {
+        s.moments()
+            .find(|m| {
+                m.context_id.as_str() == sdk_fake::GROUP && s.body(&m.id) == Some("Group note")
+            })
+            .map(|m| m.id.clone())
+    })
+    .expect("group moment");
+    let row_scope = gpui_kit::SharedString::from(format!("moment-{moment_id}"));
+    for key in [
+        "message_ui.reply",
+        "message_ui.edit",
+        "message_ui.delete_me",
+        "message_ui.delete_everyone",
+    ] {
+        let scope = row_scope.clone();
+        in_window(cx, world.handle, move |window, cx| {
+            window.within(scope).click("message-menu", cx);
+        });
+        click_label(cx, world.handle, &tr(key));
+        assert!(!exists(cx, world.handle, "composer-action"), "{key} must not open the composer");
+        assert!(!strip_open(cx, &world.shell), "{key} must not open confirmation");
+        in_window(cx, world.handle, |window, cx| window.press("escape", cx));
+    }
+    assert!(sent(&world, "conversation.reply").is_empty());
+    assert!(sent(&world, "conversation.edit").is_empty());
+    assert!(sent(&world, "conversation.delete").is_empty());
 }
 
 #[gpui_kit::test]

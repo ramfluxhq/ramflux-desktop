@@ -59,8 +59,8 @@ pub struct SdkConfig {
     pub local_network_retry_ms: [u16; 2],
     /// Whether voice calls may be used (on by default). On, each account
     /// snapshot reads `call.list`: a daemon that answers it has the CALL-01
-    /// call API (`call.invite`, `call.answer`, `call.reject`, `call.hangup`,
-    /// `call.media.session` and the `call.changed` event), and the call
+    /// call API (`call.invite`, `call.answer`, `call.reject`, `call.hangup`
+    /// and the `call.changed` event), and the call
     /// methods are declared supported; until then, with a daemon without
     /// it, or off, they are declared unsupported (`backend.gap.calls`).
     pub call_api: bool,

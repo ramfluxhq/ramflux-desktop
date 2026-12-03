@@ -147,8 +147,10 @@ fn a_stale_verification_asks_to_acknowledge_and_never_refuses(cx: &mut TestAppCo
     fake.shutdown();
 }
 
+/// GROUP-MLS-UI: New group… stays in the stack's menu, disabled, so its
+/// form (and its stale-member acknowledgement) cannot open in this build.
 #[gpui_kit::test]
-fn a_new_group_asks_to_acknowledge_a_stale_member_before_create(cx: &mut TestAppContext) {
+fn new_group_is_not_available_in_this_build(cx: &mut TestAppContext) {
     let (handle, shell, _, fake) = open_workspace(cx, "ui-group-stale");
     click(cx, handle, "stack-new");
     click_label(cx, handle, &tr("stack.new_group"));
@@ -156,19 +158,8 @@ fn a_new_group_asks_to_acknowledge_a_stale_member_before_create(cx: &mut TestApp
         let workspace = workspace(cx, &shell);
         cx.update(|cx| workspace.read(cx).new_group().clone())
     };
-    type_into(cx, handle, "new-group-name", "Trip");
-    click(cx, handle, "new-group-member-principal-cy");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).members().to_vec()),
-        [ParticipantId::new("principal-cy")]
-    );
-    assert!(exists(cx, handle, "new-group-stale-principal-cy"), "the acknowledgement");
-    let disabled = in_window(cx, handle, |window, _| window.find("new-group-create").disabled());
-    assert_eq!(disabled, Some(true), "Create waits for the answer");
-    click_in(cx, handle, "new-group-stale-principal-cy", "stale-continue");
-    assert!(!exists(cx, handle, "new-group-stale-principal-cy"));
-    let disabled = in_window(cx, handle, |window, _| window.find("new-group-create").disabled());
-    assert_ne!(disabled, Some(true));
+    assert!(!cx.update(|cx| form.read(cx).is_open()), "a disabled item opens no form");
+    assert!(!exists(cx, handle, "new-group-name"));
     fake.shutdown();
 }
 

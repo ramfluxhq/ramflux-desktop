@@ -212,16 +212,9 @@ impl World {
                     if group.members.iter().any(|(_, principal)| principal == &account.principal) {
                         publisher.publish(
                             &account.id,
-                            "group.changed",
+                            "group.event",
                             json!({"group_id":group_id, "conversation_id":group.conversation}),
                         );
-                        if !group.messages.is_empty() {
-                            publisher.publish(
-                                &account.id,
-                                "group.message.received",
-                                json!({"group_id":group_id, "conversation_id":group.conversation}),
-                            );
-                        }
                     }
                 }
             }

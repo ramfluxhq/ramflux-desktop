@@ -15,12 +15,13 @@
 //! account locked) and `sync.status` (its background sync, shown in
 //! diagnostics).
 //!
-//! `message.received` and `group.message.received` are also announcements:
-//! the daemon publishes them only when it commits a message it received
-//! from the network, never for an edit, a reaction, a receipt or a page
-//! read. Each becomes a [`DomainEvent::MessageAnnounced`] with the stream
-//! entry's journal sequence, the only thing a system notification is raised
-//! for. A row's own `journal_sequence` is its *last change* and so cannot
+//! `message.received` is also an announcement: the daemon publishes it only
+//! when it commits a message it received from the network, never for an
+//! edit, a reaction, a receipt or a page read. It becomes a
+//! [`DomainEvent::MessageAnnounced`] with the stream entry's journal
+//! sequence, the only thing a system notification is raised for; a
+//! `group.event` `post` by another member is announced the same way (see
+//! `mls_group`). A row's own `journal_sequence` is its *last change* and so cannot
 //! tell an arrival from an old message that someone reacted to.
 
 use ramflux_desktop_core::{ContextId, DaemonSyncState, DomainEvent, Timestamp};
@@ -31,13 +32,11 @@ use super::{Translator, seconds, text};
 use crate::plan::fetch::{Fetch, Paged};
 
 /// Topics whose events call for reads.
-pub const READ_TOPICS: [&str; 17] = [
+pub const READ_TOPICS: [&str; 15] = [
     "conversation.changed",
-    "group.invitation",
     "message.received",
     "message.updated",
-    "group.message.received",
-    "group.changed",
+    super::mls_group::GROUP_EVENT_TOPIC,
     "contact.changed",
     "safety.changed",
     "object.changed",
@@ -79,7 +78,7 @@ pub fn topics() -> Vec<&'static str> {
         .iter()
         .chain(STATE_TOPICS.iter())
         .copied()
-        .chain([super::objects::TRANSFER_TOPIC])
+        .chain([super::objects::TRANSFER_TOPIC, super::history_erase::TOPIC])
         .collect()
 }
 
@@ -163,6 +162,9 @@ impl Translator {
         if topic == super::contacts::CONTACT_CHANGED {
             events.extend(self.contact_changed(body, frame, now));
         }
+        if topic == super::history_erase::TOPIC {
+            events.extend(self.history_erase(body, frame, now));
+        }
         super::Translated { events, follow }
     }
 
@@ -171,10 +173,13 @@ impl Translator {
     /// stream entry's journal sequence. None for other topics, without a
     /// sequence, or for a message deleted before the event was read.
     fn announced(&self, topic: &str, body: &Value, frame: Frame) -> Option<DomainEvent> {
-        if !matches!(topic, "message.received" | "group.message.received") {
+        let sequence = frame.seq.filter(|seq| *seq > 0)?;
+        if topic == super::mls_group::GROUP_EVENT_TOPIC {
+            return self.group_event_announced(body, sequence);
+        }
+        if topic != "message.received" {
             return None;
         }
-        let sequence = frame.seq.filter(|seq| *seq > 0)?;
         let message = &body["message"];
         if message["deleted"].as_bool() == Some(true) {
             return None;
@@ -196,7 +201,7 @@ impl Translator {
         let kind = context.as_ref().and_then(|c| self.contexts.get(c)).map(|c| c.kind);
         match topic {
             "conversation.changed" => vec![conversations],
-            "message.received" | "message.updated" | "group.message.received" => {
+            "message.received" | "message.updated" => {
                 match (context, kind) {
                     (Some(context), Some(_)) => {
                         let mut reads = self.messages_read(&context);
@@ -207,9 +212,7 @@ impl Translator {
                     _ => vec![conversations],
                 }
             }
-            "group.changed" | "group.invitation" => {
-                vec![Fetch::first(Paged::Groups), conversations, Fetch::GroupInvitations]
-            }
+            super::mls_group::GROUP_EVENT_TOPIC => self.group_event_reads(body),
             "contact.changed" | "safety.changed" => {
                 vec![Fetch::ContactList, Fetch::first(Paged::Identities)]
             }
@@ -333,7 +336,7 @@ mod tests {
         let row = json!({ "message": { "conversation_id": "c-1" }, "conversation": {} });
         assert_eq!(conversation_of("message.received", &row), id);
         let joined = json!({ "message": {}, "conversation": { "id": "c-1" } });
-        assert_eq!(conversation_of("group.message.received", &joined), id);
+        assert_eq!(conversation_of("message.received", &joined), id);
         assert_eq!(conversation_of("conversation.changed", &json!({ "id": "c-1" })), id);
         assert_eq!(conversation_of("object.changed", &json!({ "id": "o-1" })), None);
     }
@@ -491,10 +494,8 @@ mod tests {
             translator_events("message.received", &received, Some(11)),
             [(moment("m-new"), 11)]
         );
-        assert_eq!(
-            translator_events("group.message.received", &received, Some(12)),
-            [(moment("m-new"), 12)]
-        );
+        // The retired group topic announces nothing.
+        assert!(translator_events("group.message.received", &received, Some(12)).is_empty());
         // No sequence, a deleted message, another topic: no announcement.
         assert!(translator_events("message.received", &received, None).is_empty());
         assert!(translator_events("message.received", &received, Some(0)).is_empty());

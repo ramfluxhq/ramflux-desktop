@@ -20,9 +20,7 @@ use ramflux_sdk::{
     LocalBusAccountPassphraseRotateRequest, LocalBusAccountUnlockRequest,
     LocalBusConversationDisappearingSetRequest, LocalBusConversationMuteRequest,
     LocalBusDeviceRevokeRequest, LocalBusGrantRevokeRequest,
-    LocalBusGrantStandingApprovalRevokeRequest, LocalBusGroupMemberKickRequest,
-    LocalBusGroupMemberRemoveRequest, LocalBusGroupRoleSetRequest, LocalBusGroupSendRequest,
-    LocalBusMcpApprovalDecisionRequest, NodePinSource,
+    LocalBusGrantStandingApprovalRevokeRequest, LocalBusMcpApprovalDecisionRequest, NodePinSource,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -189,33 +187,15 @@ fn grant_conversation_device_and_group_frames_are_the_sdk_requests() {
     assert_eq!(ttl.ttl_secs, 60);
     let _: LocalBusDeviceRevokeRequest =
         mutation(call(methods::DEVICE_REVOKE, json!({ "device_id": "device-x" })));
-    // A group call carries the name this account keeps for the conversation
-    // (the daemon records it from every group call that names one).
+    // A group post names the MLS group the conversation stands for, and
+    // its text.
     let sent =
         keyed(call(methods::SEND_MESSAGE, json!({ "context_id": "thread-team", "text": "hi" })));
-    let send: LocalBusGroupSendRequest = parses_with(&sent, &["title"]);
     assert_eq!(
-        (send.group_id.as_str(), send.conversation_id.as_str(), send.sender_id.as_str()),
-        ("g-team", "thread-team", "device-me"),
-        "the group the conversation names; no group id is a conversation id"
+        (sent.method.as_str(), sent.body.clone()),
+        ("group.send", json!({ "group_id": "g-team", "text": "hi" })),
+        "the group the conversation names; no delivery fields"
     );
-    assert!(
-        send.target_delivery_id.is_none() && send.envelope_id.is_none(),
-        "no delivery override: the daemon resolves every member's route"
-    );
-    let member = json!({ "context_id": "thread-team", "participant_id": "principal-bo" });
-    let kick: LocalBusGroupMemberKickRequest = mutation(call(methods::GROUP_KICK, member.clone()));
-    assert_eq!(
-        (kick.member_id.as_str(), kick.actor_id.as_str()),
-        ("device-bo", "device-me"),
-        "the participant's member device"
-    );
-    let _: LocalBusGroupMemberRemoveRequest =
-        mutation(call(methods::GROUP_REMOVE_MEMBER, member.clone()));
-    let mut role = member;
-    role["role"] = json!("Admin");
-    let set: LocalBusGroupRoleSetRequest = mutation(call(methods::GROUP_SET_ROLE, role));
-    assert_eq!(set.role, "admin");
 }
 
 #[test]

@@ -130,6 +130,20 @@ pub fn render(
     let menu_sink = sink.clone();
     let muted_color = cx.theme().muted_foreground;
     let is_group = context.kind == ContextKind::Group;
+    let gated_in = |method: &str| {
+        store.unsupported_reason(method).is_some()
+            || store
+                .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                    method,
+                    context.kind,
+                ))
+                .is_some()
+    };
+    // Renaming, muting and disappearing timers in an MLS group wait for batch
+    // GROUP-MLS-UI.
+    let rename_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_RENAME);
+    let mute_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_MUTE);
+    let timer_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING);
     let Renaming { field, start } = renaming;
     let palette = ramflux_desktop_navigation::palette(cx);
     let peer_agent =
@@ -249,6 +263,7 @@ pub fn render(
                         let leave = menu_sink.clone();
                         menu.item(
                             PopupMenuItem::new(tr("group.rename.action"))
+                                .disabled(rename_gated)
                                 .on_click(move |_, window, cx| start(window, cx)),
                         )
                         .item(PopupMenuItem::new(tr("group.leave.action")).on_click(
@@ -266,6 +281,7 @@ pub fn render(
                         } else {
                             "conversation.mute"
                         }))
+                        .disabled(mute_gated)
                         .on_click(move |_, window, cx| {
                             mute.emit(UiEventKind::MuteToggled { muted: !muted }, window, cx);
                         }),
@@ -276,15 +292,16 @@ pub fn render(
                     for (seconds, key) in TIMERS {
                         let sink = menu_sink.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(tr(key)).checked(timer == seconds).on_click(
-                                move |_, window, cx| {
+                            PopupMenuItem::new(tr(key))
+                                .checked(timer == seconds)
+                                .disabled(timer_gated)
+                                .on_click(move |_, window, cx| {
                                     sink.emit(
                                         UiEventKind::DisappearingChosen { seconds },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         );
                     }
                     menu

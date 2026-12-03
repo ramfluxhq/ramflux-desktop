@@ -14,9 +14,7 @@ use ramflux_desktop_core::{AccountId, ContextId, ContextKind, Effect, FailureCod
 use ramflux_desktop_sdk::bus::BusRequest;
 use ramflux_desktop_sdk::directory::Directory;
 use ramflux_desktop_sdk::plan::{Known, Plan, plan};
-use ramflux_sdk::{
-    LocalBusContactSafetyRequest, LocalBusGroupMemberAddRequest, LocalBusMessageSubmitRequest,
-};
+use ramflux_sdk::{LocalBusContactSafetyRequest, LocalBusMessageSubmitRequest};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -149,33 +147,52 @@ fn verification_names_the_contact_commitment_from_the_identity_directory() {
 }
 
 #[test]
-fn members_are_added_and_invited_per_verified_device() {
-    let body =
+fn group_governance_is_refused_until_the_mls_member_interface() {
+    // Every group is an MLS group: its members are added by invitation link
+    // and named by anchor, which this desktop does not offer yet.
+    let member =
         json!({ "context_id": "thread-team", "participant_id": "principal-cy", "role": "Member" });
-    let Plan::Calls { requests, .. } = planned(methods::GROUP_ADD_MEMBER, body.clone()) else {
-        panic!("one add per device of a two-device contact");
-    };
-    let devices: Vec<String> = requests
-        .iter()
-        .map(|request| {
-            assert!(request.operation_id.is_some());
-            let add: LocalBusGroupMemberAddRequest = typed(request, &[]);
-            assert_eq!(add.group_id, "g-team");
-            assert_eq!(add.member_principal_commitment.as_deref(), Some("cm-cy"));
-            assert_eq!(add.role, "member");
-            assert!(add.member_signing_public_key.is_some() && add.target_delivery_id.is_some());
-            add.member_id
-        })
-        .collect();
-    assert_eq!(devices, ["device-cy-1", "device-cy-2"]);
-    let unknown = refused(planned(
+    for method in [
         methods::GROUP_ADD_MEMBER,
-        json!({ "context_id": "thread-team", "participant_id": "principal-zed", "role": "Member" }),
-    ));
-    assert_eq!(unknown, "backend.gap.no_member_route");
-    let unlinked = refused(planned(
-        methods::GROUP_ADD_MEMBER,
-        json!({ "context_id": "dm-ana", "participant_id": "principal-cy", "role": "Member" }),
-    ));
+        methods::GROUP_REMOVE_MEMBER,
+        methods::GROUP_KICK,
+        methods::GROUP_SET_ROLE,
+    ] {
+        assert_eq!(refused(planned(method, member.clone())), "backend.gap.group_mls", "{method}");
+    }
+    let create = json!({ "context_id": "thread-new", "title": "New", "members": ["principal-cy"] });
+    assert_eq!(refused(planned(methods::GROUP_CREATE, create)), "backend.gap.group_mls");
+    let rename = json!({ "context_id": "thread-team", "title": "Renamed" });
+    assert_eq!(refused(planned(methods::CONTEXT_RENAME, rename)), "backend.gap.group_mls");
+    for method in [methods::GROUP_INVITATION_ACCEPT, methods::GROUP_INVITATION_DECLINE] {
+        let answer = refused(planned(method, json!({ "group_id": "g-team" })));
+        assert_eq!(answer, "backend.gap.group_mls", "{method}");
+    }
+    // Leaving names the group only.
+    let leave = one(planned(methods::GROUP_LEAVE, json!({ "context_id": "thread-team" })));
+    assert_eq!(
+        (leave.method.as_str(), leave.body.clone()),
+        ("group.leave", json!({ "group_id": "g-team" }))
+    );
+    let unlinked = refused(planned(methods::GROUP_LEAVE, json!({ "context_id": "dm-ana" })));
     assert_eq!(unlinked, "backend.gap.no_group_link");
+}
+
+#[test]
+fn group_conversation_actions_the_mls_interface_lacks_are_refused() {
+    let body = json!({ "context_id": "thread-team", "moment_id": "m", "text": "x",
+        "scope": "everyone", "muted": true, "seconds": 60 });
+    for method in [
+        methods::MESSAGE_REPLY,
+        methods::MESSAGE_EDIT,
+        methods::MESSAGE_DELETE,
+        methods::CONTEXT_MUTE,
+        methods::CONTEXT_DISAPPEARING,
+    ] {
+        assert_eq!(refused(planned(method, body.clone())), "backend.gap.group_mls", "{method}");
+    }
+    // A direct conversation still mutes.
+    let mute =
+        one(planned(methods::CONTEXT_MUTE, json!({ "context_id": "dm-ana", "muted": true })));
+    assert_eq!(mute.method, "conversation.mute");
 }

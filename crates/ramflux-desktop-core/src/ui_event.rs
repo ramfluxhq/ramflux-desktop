@@ -86,6 +86,8 @@ pub enum UiEventKind {
     CopyMessagePressed,
     /// Retry a message whose pre-acceptance wait expired.
     RetryMessagePressed,
+    /// Retry pressed on a PRX history erase that failed.
+    RetryHistoryErasePressed,
     /// Composer submitted text.
     SubmitMessage {
         /// Text.

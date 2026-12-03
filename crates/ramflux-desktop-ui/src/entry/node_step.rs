@@ -38,6 +38,22 @@ impl EntryPage {
         self.sink.emit(UiEventKind::AddNodeRequested { url }, window, cx);
     }
 
+    /// Looks up a built-in node like a typed address, with its operator pin
+    /// ready in the confirm's operator key field (the node is trusted only
+    /// when its key is the published one).
+    pub fn add_builtin_node(
+        &mut self,
+        node: &ramflux_desktop_sdk::builtin_nodes::BuiltinNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (address, pin) = (node.address.clone(), node.operator_pin.clone());
+        self.inputs.node_url.update(cx, |input, cx| input.set_value(address, window, cx));
+        self.inputs.operator_key.update(cx, |input, cx| input.set_value(pin, window, cx));
+        self.node_operator = true;
+        self.add_node(window, cx);
+    }
+
     /// Why the last node lookup failed, translated (an unreachable host on
     /// macOS names the Local Network permission).
     fn node_lookup_failure(&self, cx: &Context<Self>) -> Option<SharedString> {
@@ -222,6 +238,27 @@ impl EntryPage {
                 v_flex()
                     .gap(space(2.))
                     .pt(space(2.))
+                    // The built-in nodes (one data file shared by every
+                    // client), listed first; picking one looks it up like a typed
+                    // address and confirms it only against its operator pin.
+                    .children(
+                        ramflux_desktop_sdk::builtin_nodes::builtin_nodes()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ix, node)| {
+                                let name = format!("{} ({})", node.label, node.address);
+                                Button::new(("node-builtin", ix))
+                                    .design_secondary(cx)
+                                    .icon(IconName::Globe)
+                                    .design_label(crate::i18n::tr_args(
+                                        "entry.node.builtin",
+                                        &[("name", &name)],
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.add_builtin_node(&node, window, cx);
+                                    }))
+                            }),
+                    )
                     .child(div().text_size(text_secondary()).child(tr("entry.node.add_title")))
                     .child(
                         h_flex()

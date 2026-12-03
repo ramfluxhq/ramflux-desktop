@@ -130,6 +130,8 @@ pub enum NoticeKind {
     Approval,
     /// An incoming call rings.
     Call,
+    /// PRX erased its copy of a conversation the user deleted for everyone.
+    Erased,
 }
 
 impl NoticeKind {
@@ -138,6 +140,7 @@ impl NoticeKind {
             Self::Message => "message",
             Self::Approval => "approval",
             Self::Call => "call",
+            Self::Erased => "erased",
         }
     }
 }
@@ -259,6 +262,7 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
         NoticeKind::Message => tr("notify.message.title"),
         NoticeKind::Approval => tr("notify.approval.title"),
         NoticeKind::Call => tr("notify.call.title"),
+        NoticeKind::Erased => tr("notify.erased.title"),
     }
     .to_string();
     let named = sender.as_deref().map(|sender| {
@@ -280,7 +284,7 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
         (NoticeKind::Call, Some(sender)) => {
             tr_args("notify.call.from", &[("sender", sender)]).to_string()
         }
-        (_, None) => title.clone(),
+        (NoticeKind::Erased, _) | (_, None) => title.clone(),
     };
     let summary = match &group {
         Some(group) => {
@@ -303,7 +307,7 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
         transient: sender.is_some() || text.is_some(),
         urgency: match notice.kind {
             NoticeKind::Call => Urgency::Critical,
-            NoticeKind::Message | NoticeKind::Approval => Urgency::Normal,
+            NoticeKind::Message | NoticeKind::Approval | NoticeKind::Erased => Urgency::Normal,
         },
         replace_key: notice
             .conversation

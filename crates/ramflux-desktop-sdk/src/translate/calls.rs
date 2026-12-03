@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Span Brain
 
-//! Voice calls (CALL-01): the daemon's call rows as `CallUpserted`, and the
-//! media session as the secret `CallMedia`.
+//! Voice calls (CALL-01): the daemon's call rows as `CallUpserted`.
 //!
 //! A call row comes as the answer to a call effect, as the body of each
 //! `call.changed` event (stream or push), in the `calls` of a `call.list`
@@ -22,15 +21,12 @@
 //! naming an unknown state, is dropped (nothing is guessed).
 
 use ramflux_desktop_core::{
-    Call, CallDirection, CallEndReason, CallId, CallKey, CallMedia, CallRebind, CallState,
-    ContextId, DomainEvent, ParticipantId,
+    Call, CallDirection, CallEndReason, CallId, CallState, ContextId, DomainEvent, ParticipantId,
 };
 use serde_json::Value;
-use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{Translated, Translator, seconds, text};
 use crate::plan::fetch::{Fetch, Paged};
-use crate::translate::reason::{key, keyed};
 
 fn end_reason(row: &Value) -> CallEndReason {
     match text(row, "end_reason") {
@@ -143,79 +139,4 @@ impl Translator {
             .collect();
         ready.iter().flat_map(|row| self.call_row(row).events).collect()
     }
-}
-
-/// Reads a `call.media.session` answer and wipes its secrets from it.
-///
-/// Answer fields: `relay.endpoint` (`host:port`), `relay.token` (base64url,
-/// this side's opaque token), `relay.lease_id` (base64url, 16 bytes),
-/// `relay.side` (0 caller, 1 callee), `relay.rebind_key` (base64url, 32
-/// bytes, this side's only), `sframe.cipher_suite`, `sframe.send` /
-/// `sframe.receive`, each `{kid, base_key}` (base64url). The daemon answers
-/// once per call: the keys start once.
-///
-/// # Errors
-///
-/// A locale key (`backend.call.media`) when a field is missing or not
-/// decodable.
-pub fn call_media(call_id: &CallId, mut answer: Value) -> Result<CallMedia, String> {
-    let media = parse_media(call_id, &answer);
-    for path in [
-        ["relay", "token"],
-        ["relay", "rebind_key"],
-        ["relay", "lease_id"],
-        ["sframe", "send"],
-        ["sframe", "receive"],
-    ] {
-        if let Some(value) = answer.get_mut(path[0]).and_then(|v| v.get_mut(path[1])) {
-            wipe_value(value);
-        }
-    }
-    media.ok_or_else(|| keyed(key::CALL_MEDIA, &[]))
-}
-
-fn wipe_value(value: &mut Value) {
-    match value {
-        Value::String(text) => text.zeroize(),
-        Value::Object(map) => map.values_mut().for_each(wipe_value),
-        _ => {}
-    }
-}
-
-fn decode(value: &Value) -> Option<Zeroizing<Vec<u8>>> {
-    ramflux_protocol::decode_base64url(value.as_str()?).ok().map(Zeroizing::new)
-}
-
-fn direction_key(value: &Value) -> Option<CallKey> {
-    let base_key = decode(&value["base_key"]).filter(|k| !k.is_empty())?;
-    Some(CallKey::new(value["kid"].as_u64()?, base_key.to_vec()))
-}
-
-fn parse_media(call_id: &CallId, answer: &Value) -> Option<CallMedia> {
-    let relay = &answer["relay"];
-    let sframe = &answer["sframe"];
-    let endpoint = text(relay, "endpoint");
-    if endpoint.is_empty() {
-        return None;
-    }
-    let token = decode(&relay["token"])?;
-    // A relay allocation comes with this side's rebind credential; a
-    // direct endpoint (no token) has none.
-    let rebind = if token.is_empty() {
-        None
-    } else {
-        let lease_id = <[u8; 16]>::try_from(decode(&relay["lease_id"])?.as_slice()).ok()?;
-        let side = u8::try_from(relay["side"].as_u64()?).ok().filter(|side| *side <= 1)?;
-        let key = decode(&relay["rebind_key"]).filter(|key| key.len() == 32)?;
-        Some(CallRebind { lease_id, side, key })
-    };
-    Some(CallMedia {
-        call_id: call_id.clone(),
-        endpoint: endpoint.to_owned(),
-        token,
-        rebind,
-        suite: u16::try_from(sframe["cipher_suite"].as_u64()?).ok()?,
-        send: direction_key(&sframe["send"])?,
-        receive: direction_key(&sframe["receive"])?,
-    })
 }

@@ -380,6 +380,17 @@ pub struct FallbackPayload {
     pub unsupported: Option<UnsupportedInfo>,
 }
 
+/// The texts of the system moments that follow a PRX history erase (the
+/// daemon's `prx.history.erase.changed`): one per conversation and agent.
+pub mod history_erase {
+    /// The erase is running; the user is told when it ends.
+    pub const IN_PROGRESS: &str = "backend.prx.history_erase.in_progress";
+    /// PRX erased its copy (a local notification is raised).
+    pub const COMPLETED: &str = "backend.prx.history_erase.completed";
+    /// The daemon gave up; the moment offers Retry.
+    pub const FAILED: &str = "backend.prx.history_erase.failed";
+}
+
 /// Severity of a system moment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SystemLevel {

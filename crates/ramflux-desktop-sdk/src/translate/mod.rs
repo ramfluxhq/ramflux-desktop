@@ -19,6 +19,8 @@
 //! - `contacts`: participants and contact links.
 //! - `conversation`: conversations and groups as contexts, pins, settings.
 //! - `messages`: stored messages as message moments.
+//! - `mls_group`: MLS groups as group conversations (listing, history,
+//!   events).
 //! - `objects`: the object directory.
 //! - `grants`: approvals, grants and standing approvals.
 //! - `interventions`: approvals shown in their conversation.
@@ -53,9 +55,11 @@ mod effects;
 mod grant_failures;
 mod grants;
 mod group_sync;
+pub mod history_erase;
 mod identity;
 mod interventions;
 mod messages;
+pub mod mls_group;
 pub(crate) mod node_failures;
 pub(crate) mod objects;
 mod outgoing;
@@ -167,6 +171,13 @@ pub struct Translator {
     reported_people: BTreeMap<ParticipantId, Participant>,
     links: BTreeMap<ParticipantId, crate::plan::KnownLink>,
     conversation_rows: Option<Vec<Value>>,
+    /// The conversation rows of the listed MLS groups (`group.list`).
+    group_rows: Vec<Value>,
+    /// This account's role in each listed MLS group, by group id.
+    group_roles: BTreeMap<String, String>,
+    /// The delete for everyone that started a PRX history erase, per
+    /// conversation (see `history_erase`).
+    erase_requests: BTreeMap<ContextId, crate::plan::message::EraseRequest>,
     contexts: BTreeMap<ContextId, Context>,
     pins: Vec<ContextId>,
     pins_changed: bool,
@@ -300,6 +311,9 @@ impl Translator {
             reported_people: BTreeMap::new(),
             links: BTreeMap::new(),
             conversation_rows: None,
+            group_rows: Vec::new(),
+            group_roles: BTreeMap::new(),
+            erase_requests: BTreeMap::new(),
             contexts: BTreeMap::new(),
             pins: Vec::new(),
             pins_changed: false,
@@ -430,6 +444,9 @@ impl Translator {
     /// The read that brings a conversation's messages up to date: once a
     /// page was read, only what changed after its cursor.
     fn message_read(&self, context: &ContextId) -> Fetch {
+        if self.is_group(context) {
+            return Fetch::GroupHistory(context.clone());
+        }
         match self.read_cursors.get(context) {
             Some(after) => Fetch::MessageChanges(context.clone(), *after),
             None => Fetch::Messages(context.clone()),
@@ -437,6 +454,10 @@ impl Translator {
     }
 
     fn messages_read(&self, context: &ContextId) -> Vec<Fetch> {
+        // An MLS group has its history only: no surfaces or tasks.
+        if self.is_group(context) {
+            return vec![self.message_read(context)];
+        }
         vec![
             self.message_read(context),
             Self::surfaces_read(context),
@@ -506,7 +527,9 @@ impl Translator {
             Fetch::Calls => self.call_list(value),
             Fetch::ContactRequests => Translated::events(self.contact_request_list(value)),
             Fetch::BackupJobs => self.backup_job_list(value),
-            Fetch::GroupInvitations => Translated::events(group_sync::invitations(value)),
+            Fetch::GroupHistory(context) | Fetch::GroupHistoryBefore(context, _) => {
+                self.group_history(context, fetch, value, now)
+            }
             Fetch::UsernameStatus(_) => {
                 let mut events = account::username_status(value);
                 if let Some(id) = self.scope.account() {
@@ -609,7 +632,9 @@ impl Translator {
             .flat_map(|id| {
                 // Bodies come again with a page, not with the changes.
                 let mut reads = self.messages_read(&id);
-                reads[0] = Fetch::Messages(id);
+                if !self.is_group(&id) {
+                    reads[0] = Fetch::Messages(id);
+                }
                 reads
             })
             .collect()
@@ -688,6 +713,10 @@ impl Known for Translator {
         self.transfer_of(object)
     }
 
+    fn erase_request(&self, context: &ContextId) -> Option<&crate::plan::message::EraseRequest> {
+        self.erase_request_of(context)
+    }
+
     fn message_target(&self, moment: &MomentId) -> Option<&crate::plan::message::MessageTarget> {
         self.message_targets.get(moment)
     }
@@ -696,6 +725,29 @@ impl Known for Translator {
 /// Unix seconds to contract milliseconds.
 pub(crate) fn seconds(value: &Value) -> Option<Timestamp> {
     value.as_i64().map(|s| Timestamp(s.saturating_mul(1000)))
+}
+
+/// Whether a daemon refusal names `code`: as its error code, its typed
+/// reason, or the business reason in its body (`details.reason_code`).
+pub(crate) fn refused_as(error: &crate::bus::BusError, code: &str) -> bool {
+    let crate::bus::BusError::Daemon { code: named, reason_code, details, .. } = error else {
+        return false;
+    };
+    named == code
+        || reason_code.as_deref() == Some(code)
+        || details
+            .as_ref()
+            .is_some_and(|d| d.get("reason_code").and_then(Value::as_str) == Some(code))
+}
+
+/// Whether a refusal says a local credential input (the account code a
+/// prompt asked for) was cancelled or refused by the provider
+/// (`credential_input_refused`, also as the pairing token of its details).
+pub(crate) fn credential_input_refused(error: &crate::bus::BusError) -> bool {
+    const REFUSED: &str = "credential_input_refused";
+    refused_as(error, REFUSED)
+        || matches!(error, crate::bus::BusError::Daemon { details: Some(d), .. }
+            if d.get("pairing").and_then(Value::as_str) == Some(REFUSED))
 }
 
 /// A string field, or empty.

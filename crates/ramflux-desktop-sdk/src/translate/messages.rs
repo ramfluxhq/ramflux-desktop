@@ -115,9 +115,12 @@ impl Translator {
     /// its beginning was read, no page was read yet, or one is on its way.
     pub fn older_read(&mut self, context: &ContextId) -> Option<Fetch> {
         let before = self.older.get(context)?.clone()?;
-        self.older_reading
-            .insert(context.clone())
-            .then(|| Fetch::MessagesBefore(context.clone(), before))
+        let read = if self.is_group(context) {
+            Fetch::GroupHistoryBefore(context.clone(), before.parse().ok()?)
+        } else {
+            Fetch::MessagesBefore(context.clone(), before)
+        };
+        self.older_reading.insert(context.clone()).then_some(read)
     }
 
     /// The older page of `context` could not be read: it may be asked for
@@ -349,6 +352,12 @@ impl Translator {
     /// the message read. Own messages are never the mark: a receipt for
     /// one would only move the local read mark.
     pub fn take_reads(&mut self) -> Vec<crate::bus::BusRequest> {
+        if let Some(context) = self.focus.clone().filter(|c| self.is_group(c)) {
+            let Some(account) = self.scope.account().map(|a| a.to_string()) else {
+                return Vec::new();
+            };
+            return self.group_read(&context, &account).into_iter().collect();
+        }
         let (Some(context), Some(reader)) = (self.focus.clone(), self.self_device.clone()) else {
             return Vec::new();
         };

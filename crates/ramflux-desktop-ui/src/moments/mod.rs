@@ -103,6 +103,12 @@ pub struct RowRefs {
     /// A download may be paused (the local service has the download form of
     /// the pause).
     pub download_pause: bool,
+    /// Replying to this message is gated by the backend for its conversation kind.
+    pub reply_gated: bool,
+    /// Editing this message is gated by the backend for its conversation kind.
+    pub edit_gated: bool,
+    /// Deleting this message is gated by the backend for its conversation kind.
+    pub delete_gated: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -240,6 +246,19 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             refs.download_pause = store
                 .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
                 .is_none();
+            let gated = |method: &str| {
+                store.unsupported_reason(method).is_some()
+                    || store.context(&moment.context_id).is_some_and(|c| {
+                        store
+                            .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                                method, c.kind,
+                            ))
+                            .is_some()
+                    })
+            };
+            refs.reply_gated = gated(ramflux_desktop_core::methods::MESSAGE_REPLY);
+            refs.edit_gated = gated(ramflux_desktop_core::methods::MESSAGE_EDIT);
+            refs.delete_gated = gated(ramflux_desktop_core::methods::MESSAGE_DELETE);
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
             }
@@ -453,7 +472,7 @@ impl RenderOnce for MomentView {
             MomentKind::Handoff(p) => {
                 handoff::render(p, &row.refs, lifecycle, &sink, cx).into_any_element()
             }
-            MomentKind::System(p) => notice::system(p, cx).into_any_element(),
+            MomentKind::System(p) => notice::system(p, &sink, cx).into_any_element(),
             MomentKind::Fallback(p) => notice::fallback(p, cx).into_any_element(),
             MomentKind::TaskEvent(p) => task_event::render(p, &row, cx).into_any_element(),
             MomentKind::Call(_) => call::render(&row.refs, &sink, &state, cx).into_any_element(),

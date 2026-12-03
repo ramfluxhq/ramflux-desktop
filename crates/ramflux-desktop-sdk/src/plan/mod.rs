@@ -99,6 +99,12 @@ pub trait Known {
         let _ = moment;
         None
     }
+    /// The delete for everyone that started a PRX history erase of
+    /// `context`, as it was sent.
+    fn erase_request(&self, context: &ContextId) -> Option<&message::EraseRequest> {
+        let _ = context;
+        None
+    }
     /// What is known about an attachment.
     fn media(&self, object: &ObjectId) -> Option<&media::MediaRef> {
         let _ = object;
@@ -225,7 +231,8 @@ pub fn plan(account: Option<&AccountId>, effect: Effect, known: &impl Known) -> 
 /// Gives a mutating request its retry key.
 fn keyed(plan: Plan) -> Plan {
     let key = |request: BusRequest| -> Result<BusRequest, String> {
-        if idempotency::is_mutation(&request.method) {
+        // A request sent again (a Retry) keeps the key it was first sent with.
+        if request.operation_id.is_none() && idempotency::is_mutation(&request.method) {
             Ok(request.with_operation_id(idempotency::fresh_key()?))
         } else {
             Ok(request)
@@ -251,6 +258,23 @@ pub(crate) fn refuse(reason: &str) -> Plan {
     Plan::Refuse { code: FailureCode::UnsupportedByBackend, message: reason.to_owned() }
 }
 
+/// The conversation actions an MLS group does not take in this build: the
+/// group interface has no reply, edit, delete, mute or disappearing setting
+/// yet (GROUP-MLS-UI). Attachments are gated by kind in the capability table.
+const GROUP_MLS_GAPS: [&str; 5] = [
+    methods::MESSAGE_REPLY,
+    methods::MESSAGE_EDIT,
+    methods::MESSAGE_DELETE,
+    methods::CONTEXT_MUTE,
+    methods::CONTEXT_DISAPPEARING,
+];
+
+/// Whether `method` names a group conversation that cannot take it yet.
+fn group_mls_gap(method: &str, body: &Value, known: &impl Known) -> bool {
+    GROUP_MLS_GAPS.contains(&method)
+        && known.context_kind(&ContextId::new(text(body, "context_id"))) == Some(ContextKind::Group)
+}
+
 pub(crate) fn refuse_invalid(message: &str) -> Plan {
     Plan::Refuse { code: FailureCode::Daemon("invalid".to_owned()), message: message.to_owned() }
 }
@@ -272,6 +296,9 @@ fn map(
 ) -> Plan {
     let acct = account.map(AccountId::as_str);
     let node = || json!({ "node_id": text(body, "node_id") });
+    if group_mls_gap(method, body, known) {
+        return refuse(capabilities::reason::GROUP_MLS);
+    }
     match method {
         methods::NODE_ADD => {
             call(BusRequest::new(None, "node", "node.add", json!({ "url": text(body, "url") })))
@@ -466,10 +493,9 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         methods::MESSAGE_REPLY | methods::MESSAGE_EDIT | methods::MESSAGE_DELETE => {
             message::mutate(acct, method, body, known)
         }
+        methods::PRX_HISTORY_ERASE_RETRY => message::erase_retry(body, known),
         methods::GROUP_LEAVE => group::leave(acct, body, known),
-        methods::GROUP_INVITATION_ACCEPT | methods::GROUP_INVITATION_DECLINE => {
-            group::invitation(acct, method, body)
-        }
+        methods::GROUP_INVITATION_ACCEPT | methods::GROUP_INVITATION_DECLINE => group::invitation(),
         methods::USERNAME_CONTACT_ADD => contact::username_add(acct, body),
         methods::USERNAME_RESOLVE => username::resolve(acct, body),
         methods::CONVERSATION_START => conversation::start(acct, body, known),
@@ -484,17 +510,17 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         methods::GROUP_KICK
         | methods::GROUP_REMOVE_MEMBER
         | methods::GROUP_SET_ROLE
-        | methods::GROUP_ADD_MEMBER => group::governance(acct, method, body, known),
+        | methods::GROUP_ADD_MEMBER => group::governance(),
         methods::SAFETY_VERIFY => contact::verify(acct, body, known),
         methods::SURFACE_REQUEST_RESYNC => surface::request_resync(acct, body, known),
         methods::CONTACT_CARD_IMPORT => contact_card::import(acct, body),
         methods::CONTACT_CARD_EXPORT => contact_card::export(acct),
-        methods::GROUP_CREATE => group_create::create(acct, body, known),
+        methods::GROUP_CREATE => group_create::create(),
         methods::CALL_INVITE
         | methods::CALL_ANSWER
         | methods::CALL_REJECT
         | methods::CALL_HANGUP => call::call_effect(acct, method, body),
-        methods::CONTEXT_RENAME => group_create::rename(acct, body, known),
+        methods::CONTEXT_RENAME => group_create::rename(),
         methods::TASK_START | methods::TASK_CANCEL | methods::TASK_RESOLVE => {
             task::task_call(acct, method, body, known)
         }

@@ -32,33 +32,13 @@ fn fixture_with_authority(
     fixture_with_calls(cx, locked, authority_blocked, false)
 }
 
-#[derive(Default)]
-struct MediaLatch {
-    entered: AtomicBool,
-    released: std::sync::Mutex<bool>,
-    changed: std::sync::Condvar,
-}
-impl MediaLatch {
-    fn wait(&self) {
-        self.entered.store(true, Ordering::SeqCst);
-        let mut released = self.released.lock().expect("media latch");
-        while !*released {
-            released = self.changed.wait(released).expect("media latch");
-        }
-    }
-    fn release(&self) {
-        *self.released.lock().expect("media latch") = true;
-        self.changed.notify_all();
-    }
-}
-
 fn fixture_with_calls(
     cx: &mut TestAppContext,
     locked: bool,
     authority_blocked: bool,
     call_api: bool,
 ) -> (FakeBus, common::Opened) {
-    fixture_with_media(cx, locked, authority_blocked, call_api, None, false)
+    fixture_with_media(cx, locked, authority_blocked, call_api, false)
 }
 
 fn fixture_with_media(
@@ -66,7 +46,6 @@ fn fixture_with_media(
     locked: bool,
     authority_blocked: bool,
     call_api: bool,
-    media: Option<Arc<MediaLatch>>,
     background: bool,
 ) -> (FakeBus, common::Opened) {
     let path = socket_path("s5-ui");
@@ -78,10 +57,6 @@ fn fixture_with_media(
     let fake = FakeBus::start(&path, move |method, _, _| {
         let unlocked = opened.load(Ordering::SeqCst);
         match method {
-            "call.media.session" if media.is_some() => {
-                media.as_ref().expect("media latch").wait();
-                Reply::Error("ValidationFailed", "media-latch".into())
-            }
             "account.list" if background => Reply::Ok(
                 json!({"accounts":[{"id":"acct-main","display_name":"","locked":false},{"id":"background","display_name":"","locked":false}],"account_details":[{"id":"acct-main","state":"unlocked","networking":"live"},{"id":"background","state":"unlocked","networking":"live"}]}),
             ),
@@ -529,9 +504,7 @@ fn ui_wakes_on_bridge_event_within_one_frame(cx: &mut TestAppContext) {
         }
     }
     let _locale = locale_guard();
-    let media_latch = Arc::new(MediaLatch::default());
-    let (fake, (handle, shell)) =
-        fixture_with_media(cx, false, false, false, Some(media_latch.clone()), false);
+    let (fake, (handle, shell)) = fixture_with_media(cx, false, false, false, false);
     wait_for_workspace(cx, &shell);
     wait(cx, "stream", |_| fake.streaming("acct-main"));
     let store = store_handle(cx, &shell);
@@ -559,20 +532,19 @@ fn ui_wakes_on_bridge_event_within_one_frame(cx: &mut TestAppContext) {
         background
             .drain(Timestamp(0))
             .iter()
-            .any(|e| matches!(&e.event, DomainEvent::CapabilitiesUpdated(c) if c.unsupported_reason("call.invite").is_none()))
+            .any(|e| matches!(&e.event, DomainEvent::CapabilitiesUpdated(c) if c.unsupported_reason("call.hangup").is_none()))
     });
     background.drain(Timestamp(0));
     // Late attach notifications may still arrive from the hub threads.
     drop(register_waiter(|| wake.notified(), &mut context, &mut |_| {}));
-    background.request_call_media(&CallId::new("background-call"));
-    without_time(cx, |_| media_latch.entered.load(Ordering::SeqCst));
-    // Attach may have consumed the earlier waiter. Re-register under the
-    // reply latch; never clear the counter after registering this waiter.
+    // Attach may have consumed the earlier waiter. Re-register before the
+    // request (the bridge answers a media request at once while calls wait
+    // for their new transport); never clear the counter after registering.
     counter.0.store(0, Ordering::SeqCst);
     let mut pending = register_waiter(|| wake.notified(), &mut context, &mut |_| {});
-    media_latch.release();
+    background.request_call_media(&CallId::new("background-call"));
     let mut media_answer = None;
-    without_time_named(cx, "latched media completion", |_| {
+    without_time_named(cx, "media completion", |_| {
         if media_answer.is_none() {
             media_answer = background.take_call_media();
         }
@@ -783,9 +755,7 @@ fn late_phrase_handoff(cx: &mut TestAppContext) {
 fn background_account_media_drains_without_render_ticks(cx: &mut TestAppContext) {
     use ramflux_desktop_core::CallId;
     let _locale = locale_guard();
-    let latch = Arc::new(MediaLatch::default());
-    let (fake, (_window, shell)) =
-        fixture_with_media(cx, false, false, true, Some(latch.clone()), true);
+    let (fake, (_window, shell)) = fixture_with_media(cx, false, false, true, true);
     wait_for_workspace(cx, &shell);
     let store = store_handle(cx, &shell);
     without_time(cx, |cx| {
@@ -802,19 +772,20 @@ fn background_account_media_drains_without_render_ticks(cx: &mut TestAppContext)
     };
     let id = row["call_id"].as_str().expect("id").to_owned();
     calls.peer_answers(&id);
-    fake.publish("acct-main", "call.changed", calls.row(&id).expect("row"));
-    without_time(cx, |_| latch.entered.load(Ordering::SeqCst));
-    cx.update(|cx| {
-        store.update(cx, |s, cx| s.set_active_account(&AccountId::new("background"), cx))
-    });
     let before = cx.executor().now();
-    latch.release();
+    fake.publish("acct-main", "call.changed", calls.row(&id).expect("row"));
+    // The media request is answered by the bridge at once (CALL-TRANSPORT),
+    // and the answer is applied without render ticks.
     without_time(cx, |cx| {
         cx.update(|cx| {
             store.read(cx).call_audio().is_some_and(|a| {
-                a.call_id == CallId::new(&id) && a.error.as_deref() == Some("media-latch")
+                a.call_id == CallId::new(&id)
+                    && a.error.as_deref() == Some("backend.gap.call_transport")
             })
         })
+    });
+    cx.update(|cx| {
+        store.update(cx, |s, cx| s.set_active_account(&AccountId::new("background"), cx))
     });
     assert_eq!(
         cx.update(|cx| store.read(cx).active_account().cloned()),

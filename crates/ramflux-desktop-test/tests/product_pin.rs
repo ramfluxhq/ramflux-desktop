@@ -15,9 +15,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const PINNED_REV: &str = "0ae75fd48fa0520f2f7c42b0255e29a1cb1fd5dc";
+const PINNED_REV: &str = "bd16a383d76330455151b15062796e9039d300e7";
 const PRODUCT_SOURCE: &str = "git+https://github.com/ramfluxhq/ramflux.git";
-const PRODUCT_CRATES: [&str; 11] = [
+const PRODUCT_CRATES: [&str; 14] = [
     "ramflux-card",
     "ramflux-core",
     "ramflux-crypto",
@@ -29,6 +29,9 @@ const PRODUCT_CRATES: [&str; 11] = [
     "ramflux-storage",
     "ramflux-sync",
     "ramflux-transport",
+    "ramflux-webrtc",
+    "rtc-media",
+    "rtc-rtp",
 ];
 const BASELINE: &str = include_str!("fixtures/product_pin_lock_baseline.txt");
 
@@ -71,8 +74,8 @@ fn product_pin_single_rev_and_lock_scope() {
     let revs = manifest_revs(&root_file("Cargo.toml"));
     assert_eq!(
         revs.len(),
-        5,
-        "sdk, protocol, crypto, the PRX client and the card runtime are pinned"
+        7,
+        "sdk, protocol, crypto, the PRX client, the card runtime and the two vendored rtc patches are pinned"
     );
     assert!(revs.iter().all(|r| r == PINNED_REV), "all product revs equal the pin: {revs:?}");
 
@@ -98,8 +101,8 @@ fn product_pin_single_rev_and_lock_scope() {
     let actual: BTreeSet<String> = packages
         .iter()
         .filter(|(name, _, source, _)| {
-            !name.starts_with("ramflux-")
-                || !source.is_empty() && !source.starts_with(PRODUCT_SOURCE)
+            !source.starts_with(PRODUCT_SOURCE)
+                && !(source.is_empty() && name.starts_with("ramflux-"))
         })
         .map(|(name, version, source, checksum)| format!("{name}|{version}|{source}|{checksum}"))
         .collect();

@@ -2,38 +2,29 @@
 // Copyright (c) 2026 Span Brain
 
 //! Call controls of message schema v1, built only with the generated types.
-//! Every action carries recognisable key material so tests can prove it never
+//! Every control carries a recognisable signature so tests can prove it never
 //! reaches a model.
 
 use ramflux_protocol::message::{
-    Call, CallAction, CallActionAck, CallActionAnswer, CallActionAnsweredElsewhere, CallActionBusy,
-    CallActionFailed, CallActionHangup, CallActionInvite, CallActionReady, CallActionReject,
-    CallActionRekey, CallActionRekeyAck, CallActionRinging, CallActionTimeout, CallControl,
-    CallEndpoint, Content, EventIdentity, MessageUpdate, VoiceLeaseConsent, VoicePeerAllocation,
-    call, call_action::Value as Action, content::Value, message_update::State,
+    Call, CallAction, CallActionAnswer, CallActionAnsweredElsewhere, CallActionBusy,
+    CallActionFailed, CallActionHangup, CallActionInvite, CallActionReject, CallActionRinging,
+    CallActionTimeout, CallControl, CallEndpoint, Content, EventIdentity, MessageUpdate, call,
+    call_action::Value as Action, content::Value, message_update::State,
 };
 
-/// The key material every fixture action carries.
-pub const SECRET_KEY: &str = "SECRET-BASE-KEY-0xC0FFEE";
-
-/// The thirteen actions, in the schema's order, with their wire names.
+/// The nine voice actions, in the schema's order, with their wire names.
 #[must_use]
 pub fn all_actions() -> Vec<(&'static str, CallAction)> {
-    let key = || SECRET_KEY.to_owned();
     [
-        ("invite", Action::Invite(CallActionInvite { base_key: key(), video_offer: None })),
+        ("invite", Action::Invite(CallActionInvite { video_offer: None })),
         ("ringing", Action::Ringing(CallActionRinging {})),
-        ("answer", Action::Answer(CallActionAnswer { base_key: key(), video_selection: None })),
-        ("ack", Action::Ack(CallActionAck { allocation: Some(VoicePeerAllocation::default()) })),
-        ("ready", Action::Ready(CallActionReady { consent: Some(VoiceLeaseConsent::default()) })),
+        ("answer", Action::Answer(CallActionAnswer { video_selection: None })),
         ("reject", Action::Reject(CallActionReject {})),
         ("busy", Action::Busy(CallActionBusy {})),
         ("hangup", Action::Hangup(CallActionHangup {})),
         ("timeout", Action::Timeout(CallActionTimeout {})),
         ("failed", Action::Failed(CallActionFailed {})),
         ("answered_elsewhere", Action::AnsweredElsewhere(CallActionAnsweredElsewhere {})),
-        ("rekey", Action::Rekey(CallActionRekey { generation: 1, base_key: key() })),
-        ("rekey_ack", Action::RekeyAck(CallActionRekeyAck { generation: 1, base_key: key() })),
     ]
     .into_iter()
     .map(|(name, value)| (name, CallAction { value: Some(value) }))
@@ -43,21 +34,10 @@ pub fn all_actions() -> Vec<(&'static str, CallAction)> {
 /// An action by wire name.
 ///
 /// # Panics
-/// On a name that is not one of the thirteen.
+/// On a name that is not one of the nine.
 #[must_use]
 pub fn action(name: &str) -> CallAction {
     all_actions().into_iter().find(|(n, _)| *n == name).expect("a known call action").1
-}
-
-/// A rekey or ack of `generation`.
-#[must_use]
-pub fn rekey(generation: u64, ack: bool) -> CallAction {
-    let value = if ack {
-        Action::RekeyAck(CallActionRekeyAck { generation, base_key: SECRET_KEY.to_owned() })
-    } else {
-        Action::Rekey(CallActionRekey { generation, base_key: SECRET_KEY.to_owned() })
-    };
-    CallAction { value: Some(value) }
 }
 
 /// An endpoint of `principal`.

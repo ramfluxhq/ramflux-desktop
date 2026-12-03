@@ -324,7 +324,11 @@ fn every_key_is_used() {
     let plurals = plural_bases(&source);
     let workspace = crate_dir().join("../..");
     let used = used_keys(
-        &[crate_dir().join("src"), workspace.join("crates/ramflux-desktop-sdk/src")],
+        &[
+            crate_dir().join("src"),
+            workspace.join("crates/ramflux-desktop-sdk/src"),
+            workspace.join("crates/ramflux-desktop-core/src"),
+        ],
         &groups(&source),
     );
     let names: BTreeSet<&str> = ramflux_desktop_ui::i18n::locale::SHIPPED

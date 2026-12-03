@@ -58,6 +58,7 @@ pub fn ui_event_name(event: &UiEvent) -> &'static str {
         UiEventKind::TaskRequested { .. } => "TaskRequested",
         UiEventKind::CancelPressed => "CancelPressed",
         UiEventKind::RetryMessagePressed => "RetryMessagePressed",
+        UiEventKind::RetryHistoryErasePressed => "RetryHistoryErasePressed",
         UiEventKind::RetryDecisionPressed => "RetryDecisionPressed",
         UiEventKind::ProposalAccepted => "ProposalAccepted",
         UiEventKind::PinToggled { .. } => "PinToggled",
@@ -107,6 +108,7 @@ pub fn intent_name(intent: &Intent) -> &'static str {
 pub fn intent_kind_name(kind: &IntentKind) -> &'static str {
     match kind {
         IntentKind::RetryMessage { .. } => "RetryMessage",
+        IntentKind::RetryHistoryErase { .. } => "RetryHistoryErase",
         IntentKind::SendMessage { .. } => "SendMessage",
         IntentKind::ReplyMessage { .. } => "ReplyMessage",
         IntentKind::EditMessage { .. } => "EditMessage",
