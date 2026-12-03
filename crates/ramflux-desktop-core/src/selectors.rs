@@ -208,6 +208,36 @@ pub fn in_flight(store: &Store) -> Vec<MomentId> {
     moments.into_iter().map(|m| m.id.clone()).collect()
 }
 
+/// An AI agent currently running a turn in `context_id`, returning
+/// `(agent_account_id, optional_turn_id)` so the conversation header can offer
+/// an inline Stop control (`agent.turn.stop`) in both DMs and MLS groups.
+pub fn active_agent_turn(
+    store: &Store,
+    context_id: &ContextId,
+) -> Option<(String, Option<String>)> {
+    if let Some(task) = store.tasks().find(|t| {
+        t.context_id == *context_id
+            && matches!(
+                t.state,
+                crate::model::TaskState::Running | crate::model::TaskState::NeedsMe
+            )
+            && store
+                .participant(&t.assignee)
+                .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+    }) {
+        return Some((task.assignee.as_str().to_owned(), Some(task.id.as_str().to_owned())));
+    }
+    store
+        .in_progress()
+        .find(|m| {
+            m.context_id == *context_id
+                && store
+                    .participant(&m.origin)
+                    .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+        })
+        .map(|m| (m.origin.as_str().to_owned(), None))
+}
+
 /// Moments of one context ordered by `(at, id)`; O(k) in the context's size.
 pub fn timeline<'a>(store: &'a Store, context_id: &ContextId) -> Vec<&'a Moment> {
     store.context_moments(context_id).collect()

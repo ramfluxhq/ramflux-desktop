@@ -255,7 +255,16 @@ pub fn compose(notice: &Notice, level: PreviewLevel) -> Shown {
         _ => nonempty(notice.sender.as_ref(), clean_name),
     };
     let text = match level {
-        PreviewLevel::SenderAndText => nonempty(notice.text.as_ref(), preview),
+        PreviewLevel::SenderAndText => notice.text.as_deref().and_then(|raw| {
+            // Defense-in-depth: never expose an MLS group invite bearer link in
+            // an OS notification body regardless of how the notice was built.
+            if ramflux_desktop_core::mls_group::contains_invite_link(raw) {
+                Some(tr("group.invite.dm_card_title").to_string())
+            } else {
+                let cleaned = preview(raw);
+                (!cleaned.is_empty()).then_some(cleaned)
+            }
+        }),
         _ => None,
     };
     let title = match notice.kind {
@@ -1390,6 +1399,22 @@ mod tests {
     #[test]
     fn markup_is_escaped() {
         assert_eq!(escape_markup("<b>a & 'b'</b>"), "&lt;b&gt;a &amp; &#39;b&#39;&lt;/b&gt;");
+    }
+
+    #[test]
+    fn invite_links_are_never_exposed_in_notification_body() {
+        let invite = Notice {
+            text: Some("Join us: ramflux://group/join?l=secret-bearer-token-123".into()),
+            ..notice(NoticeKind::Message)
+        };
+        for level in PreviewLevel::ALL {
+            let shown = compose(&invite, level);
+            assert!(!shown.body.contains("ramflux://"), "{level:?}: {shown:?}");
+            assert!(!shown.body.contains("secret-bearer-token-123"), "{level:?}: {shown:?}");
+            assert!(!shown.summary.contains("secret-bearer-token-123"), "{level:?}: {shown:?}");
+        }
+        let full = compose(&invite, PreviewLevel::SenderAndText);
+        assert_eq!(full.body, tr("group.invite.dm_card_title").as_ref());
     }
 
     #[test]

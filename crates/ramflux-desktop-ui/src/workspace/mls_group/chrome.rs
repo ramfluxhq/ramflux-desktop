@@ -106,6 +106,14 @@ pub fn header(
                         .child(text)
                 })),
         )
+        .when_some(
+            ramflux_desktop_core::selectors::active_agent_turn(store, &context.id),
+            |row, (agent_id, turn_id)| {
+                row.child(crate::workspace::conversation::header::stop_agent_turn_button(
+                    agent_id, turn_id, &sink,
+                ))
+            },
+        )
         .child(refresh)
         .child(panel(
             "mls-header-members-button",

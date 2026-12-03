@@ -98,6 +98,41 @@ pub struct MessagePayload {
     pub delete_scope: Option<DeleteScope>,
 }
 
+/// An unfinished `conversation.send` operation reported by
+/// `conversation.send.pending` and reconciled via `conversation.send.status`
+/// after reconnect or unlock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSend {
+    /// Operation id of the send.
+    pub operation_id: String,
+    /// Client message id allocated by the daemon.
+    pub client_message_id: String,
+    /// Conversation the send belongs to.
+    pub context_id: ContextId,
+    /// Group id, when the send targets a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Current send phase (`reserved`, `preparing`, `delivering`, `uncommitted`,
+    /// `committed`, `granted`, `admitted`, `cleaning`, `failed`, `completed`).
+    pub phase: String,
+    /// Whether the daemon paused draining this send.
+    #[serde(default)]
+    pub drain_paused: bool,
+    /// Whether an upload worker is actively running for this operation.
+    #[serde(default)]
+    pub live: bool,
+    /// Unix timestamp (seconds) when the pending send expires.
+    #[serde(default)]
+    pub expires_at: u64,
+    /// Delivery status from `conversation.send.status`: `Some(true)` once
+    /// submitted, `Some(false)` when not delivered/fenced, `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+    /// Allocated message id once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
 /// Delivery receipt of an outbound message.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Receipt {

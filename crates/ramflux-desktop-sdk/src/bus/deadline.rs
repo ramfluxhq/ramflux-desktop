@@ -27,6 +27,9 @@ pub enum Weight {
     /// budget plus the window the code sheet has. Its budget is 90 s, as on
     /// the phones.
     Attended,
+    /// `device.pair.join`: 60 s for the attended account-code setup prompt plus
+    /// network round trips and key derivation (150 s, PAIR-01-desktop §A.1).
+    PairingJoin,
     /// Locks or switches the active account.
     Session,
     /// Changes local daemon state only.
@@ -59,10 +62,15 @@ const NETWORK: &[&str] = &[
     "account.backup.cancel",
     // The daemon stages the agent and publishes its runtime settings.
     "agent.create",
+    "agent.turn.stop",
     "account.passphrase.rotate",
     "node.add",
     "node.probe",
     "device.revoke",
+    "device.pair.begin",
+    "device.pair.confirm",
+    "device.pair.approve",
+    "device.pair.cancel",
     "message.receive",
     "group.send",
     "message.submit",
@@ -111,6 +119,7 @@ const READS: &[&str] = &[
     "account.status",
     "account.app_lock.state",
     "device.list",
+    "device.pair.status",
     "conversation.list",
     "group.list",
     "contact.list",
@@ -118,6 +127,8 @@ const READS: &[&str] = &[
     "grant.list",
     "grant.list_standing_approvals",
     "message.read",
+    "conversation.send.pending",
+    "conversation.send.status",
     "object.list",
     "mcp.tool.list",
     "mcp.server.list",
@@ -146,6 +157,8 @@ pub fn weight(method: &str) -> Weight {
         Weight::Unlock
     } else if method == "account.app_lock.configure" {
         Weight::Attended
+    } else if method == "device.pair.join" {
+        Weight::PairingJoin
     } else if matches!(method, "account.lock" | "account.switch") {
         Weight::Session
     } else if MLS_OP.contains(&method) {
@@ -168,6 +181,8 @@ pub struct Deadlines {
     pub unlock: Duration,
     /// An app lock change that may wait for the account code.
     pub attended: Duration,
+    /// `device.pair.join` (60 s attended setup prompt + network).
+    pub pairing_join: Duration,
     /// Account lock and switch.
     pub session: Duration,
     /// Local changes.
@@ -187,6 +202,7 @@ impl Deadlines {
             read: Duration::from_secs(2),
             unlock: Duration::from_secs(10),
             attended: Duration::from_secs(90),
+            pairing_join: Duration::from_secs(150),
             session: Duration::from_secs(5),
             local: Duration::from_secs(20),
             network: Duration::from_secs(60),
@@ -201,6 +217,7 @@ impl Deadlines {
             read: budget,
             unlock: budget,
             attended: budget,
+            pairing_join: budget,
             session: budget,
             local: budget,
             network: budget,
@@ -215,6 +232,7 @@ impl Deadlines {
             Weight::Read => self.read,
             Weight::Unlock => self.unlock,
             Weight::Attended => self.attended,
+            Weight::PairingJoin => self.pairing_join,
             Weight::Session => self.session,
             Weight::Local => self.local,
             Weight::Network => self.network,

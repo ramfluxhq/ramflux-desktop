@@ -41,6 +41,7 @@ pub mod fetch;
 pub mod media;
 pub mod message;
 pub mod mls_group;
+pub mod pairing;
 pub mod surface;
 pub mod task;
 pub mod username;

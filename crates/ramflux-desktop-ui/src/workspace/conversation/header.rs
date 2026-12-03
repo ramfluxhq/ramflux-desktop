@@ -212,6 +212,9 @@ pub fn render(
             ))
         })
         .child(v_flex().flex_1().min_w_0().gap(gpui_kit::px(2.)).child(title).child(context_line))
+        .when_some(selectors::active_agent_turn(store, &context.id), |row, (agent_id, turn_id)| {
+            row.child(stop_agent_turn_button(agent_id, turn_id, &sink))
+        })
         .when(context.kind == ContextKind::Direct, |row| {
             row.child(call_button(store, context, &sink, cx))
         })
@@ -304,6 +307,34 @@ pub fn render(
         .child(row)
         .children(identity)
         .children(warnings.into_iter().map(|participant| identity_banner(&participant, &sink, cx)))
+        .into_any_element()
+}
+
+/// Inline Stop button shown in the conversation header while an AI agent is
+/// actively replying (`agent.turn.stop`), shared by direct and MLS group chats.
+pub(crate) fn stop_agent_turn_button(
+    agent_account_id: String,
+    turn_id: Option<String>,
+    sink: &EventSink,
+) -> AnyElement {
+    let sink = sink.clone();
+    Button::new("agent-turn-stop")
+        .danger()
+        .small()
+        .icon(IconName::Square)
+        .label(tr("agent.turn.stop"))
+        .accessibility_label(tr("agent.turn.stop"))
+        .tooltip(tr("agent.turn.stop_tooltip"))
+        .on_click(move |_, window, cx| {
+            sink.emit(
+                UiEventKind::AgentTurnStopRequested {
+                    agent_account_id: agent_account_id.clone(),
+                    turn_id: turn_id.clone(),
+                },
+                window,
+                cx,
+            );
+        })
         .into_any_element()
 }
 

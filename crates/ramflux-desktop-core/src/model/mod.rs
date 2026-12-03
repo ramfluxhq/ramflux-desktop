@@ -117,9 +117,9 @@ pub use moment::{
     AgentSurfacePayload, CallPayload, ConflictPayload, ConflictResolution, ConflictSide,
     ContactRequestPayload, FallbackPayload, HandoffPayload, IdentityChangeKind,
     IdentityChangePayload, InterventionPayload, Lifecycle, MessagePayload, Moment, MomentKind,
-    NameChangePayload, ObjectTransferPayload, PrivacyRevealPayload, Receipt, RevealRecord,
-    SecurityNoticePayload, SystemLevel, SystemPayload, TaskEventKind, TaskEventPayload,
-    TaskProgressPayload, history_erase,
+    NameChangePayload, ObjectTransferPayload, PendingSend, PrivacyRevealPayload, Receipt,
+    RevealRecord, SecurityNoticePayload, SystemLevel, SystemPayload, TaskEventKind,
+    TaskEventPayload, TaskProgressPayload, history_erase,
 };
 pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
 pub use order::OrderKey;

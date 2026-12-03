@@ -905,6 +905,8 @@ impl Task {
                 if self.config.backup_api {
                     reads.push(Fetch::BackupJobs);
                 }
+                // Reconcile unfinished prepare sends on reconnect/unlock.
+                reads.push(Fetch::PendingSends);
                 reads
             }
         }

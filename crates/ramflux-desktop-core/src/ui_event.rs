@@ -93,6 +93,13 @@ pub enum UiEventKind {
         /// Text.
         text: String,
     },
+    /// Stop an actively replying AI agent's current turn in this conversation.
+    AgentTurnStopRequested {
+        /// The agent's account id.
+        agent_account_id: String,
+        /// Optional turn id, if known.
+        turn_id: Option<String>,
+    },
     /// Reply chosen in a message's menu: the composer quotes the message
     /// (view-local; the reply itself is [`Self::SubmitReply`]).
     ReplyPressed,

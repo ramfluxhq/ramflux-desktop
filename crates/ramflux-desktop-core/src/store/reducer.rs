@@ -129,6 +129,38 @@ impl Store {
                     changes.accounts.insert(account_id.clone());
                 }
             }
+            DomainEvent::PendingSendsReplaced(rows) => {
+                let next: std::collections::BTreeMap<String, crate::model::PendingSend> =
+                    rows.iter().cloned().map(|row| (row.operation_id.clone(), row)).collect();
+                if self.pending_sends != next {
+                    for row in self.pending_sends.values().chain(next.values()) {
+                        changes.contexts.insert(row.context_id.clone());
+                    }
+                    self.pending_sends = next;
+                }
+            }
+            DomainEvent::PendingSendStatusUpdated {
+                operation_id,
+                phase,
+                delivered,
+                message_id,
+            } => {
+                if *delivered == Some(true) || phase == "completed" {
+                    if let Some(removed) = self.pending_sends.remove(operation_id) {
+                        changes.contexts.insert(removed.context_id);
+                    }
+                } else if let Some(entry) = self.pending_sends.get_mut(operation_id) {
+                    let changed = entry.phase != *phase
+                        || entry.delivered != *delivered
+                        || entry.message_id != *message_id;
+                    if changed {
+                        entry.phase.clone_from(phase);
+                        entry.delivered = *delivered;
+                        entry.message_id.clone_from(message_id);
+                        changes.contexts.insert(entry.context_id.clone());
+                    }
+                }
+            }
             DomainEvent::AppLockCodeSheet { account_id, open } => {
                 if *open {
                     self.app_lock_sheets.insert(account_id.clone());
@@ -605,6 +637,7 @@ impl Store {
                     // a lock is read again, nothing vouches for it. The lock
                     // states the lock screen reads stay as they are.
                     self.app_lock_reports.clear();
+                    self.pending_sends.clear();
                 }
             }
             DomainEvent::OwnAvatarUpdated(state) => {

@@ -119,10 +119,7 @@ pub fn read_plan(area: Area, account: &AccountId) -> ReadPlan {
             vec![Fetch::AgentList, Fetch::AgentApprovals],
             AGENT_GAPS.iter().map(|reason| ContractGap::Agent(*reason)).collect(),
         ),
-        Area::Devices => (
-            vec![Fetch::DeviceList],
-            vec![ContractGap::WebDeviceFacts, ContractGap::DevicePairingApproval],
-        ),
+        Area::Devices => (vec![Fetch::DeviceList], vec![ContractGap::WebDeviceFacts]),
         Area::Backup => (vec![Fetch::BackupJobs], vec![]),
         Area::Settings => (
             vec![
@@ -277,8 +274,12 @@ mod tests {
             "missing configuration cannot be represented as a successful identity read"
         );
         assert!(
-            read_plan(Area::Devices, &account).gaps.contains(&ContractGap::DevicePairingApproval),
-            "joining with a code is not authority to approve another device"
+            read_plan(Area::Devices, &account).gaps.contains(&ContractGap::WebDeviceFacts),
+            "web device origin facts remain gapped while native device pairing is supported"
+        );
+        assert!(
+            !read_plan(Area::Devices, &account).gaps.contains(&ContractGap::DevicePairingApproval),
+            "native device pairing approval is no longer gapped"
         );
         assert!(
             read_plan(Area::Settings, &account).gaps.contains(&ContractGap::AccountPrivacy),

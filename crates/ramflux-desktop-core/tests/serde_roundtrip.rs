@@ -58,6 +58,8 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AppLockCodeRefused { .. } => "AppLockCodeRefused",
         DomainEvent::AppLockLifecycleAnswered { .. } => "AppLockLifecycleAnswered",
         DomainEvent::AppLockReported { .. } => "AppLockReported",
+        DomainEvent::PendingSendsReplaced(_) => "PendingSendsReplaced",
+        DomainEvent::PendingSendStatusUpdated { .. } => "PendingSendStatusUpdated",
         DomainEvent::NodeSettingsChanged { .. } => "NodeSettingsChanged",
         DomainEvent::NodeProbed { .. } => "NodeProbed",
         DomainEvent::NodeRemoved { .. } => "NodeRemoved",
@@ -132,7 +134,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::ContactAvatarEvicted { .. } => "ContactAvatarEvicted",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 108;
+const DOMAIN_EVENT_VARIANTS: usize = 110;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -192,6 +194,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::ResolveConflict { .. } => "ResolveConflict",
         IntentKind::StartTask { .. } => "StartTask",
         IntentKind::CancelTask { .. } => "CancelTask",
+        IntentKind::StopAgentTurn { .. } => "StopAgentTurn",
         IntentKind::RetryTaskDecision { .. } => "RetryTaskDecision",
         IntentKind::AcceptTaskProposal { .. } => "AcceptTaskProposal",
         IntentKind::PinContext { .. } => "PinContext",
@@ -315,7 +318,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 142;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 143;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -345,6 +348,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::RevealPressed => "RevealPressed",
         UiEventKind::ConflictResolved { .. } => "ConflictResolved",
         UiEventKind::TaskRequested { .. } => "TaskRequested",
+        UiEventKind::AgentTurnStopRequested { .. } => "AgentTurnStopRequested",
         UiEventKind::CancelPressed => "CancelPressed",
         UiEventKind::RetryDecisionPressed => "RetryDecisionPressed",
         UiEventKind::ProposalAccepted => "ProposalAccepted",
@@ -425,7 +429,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::ContactAvatarLoadRequested { .. } => "ContactAvatarLoadRequested",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 104;
+const UI_EVENT_KIND_VARIANTS: usize = 105;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -767,6 +771,24 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
                 remaining_ms: 300_000,
                 at: Some(std::time::Duration::from_millis(1_000_250)),
             },
+        },
+        DomainEvent::PendingSendsReplaced(vec![PendingSend {
+            operation_id: "op-1".into(),
+            client_message_id: "cm-1".into(),
+            context_id: ContextId::new("c-1"),
+            group_id: None,
+            phase: "preparing".into(),
+            drain_paused: false,
+            live: false,
+            expires_at: 1_700_000_000,
+            delivered: None,
+            message_id: None,
+        }]),
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id: "op-1".into(),
+            phase: "completed".into(),
+            delivered: Some(true),
+            message_id: Some("msg-1".into()),
         },
         DomainEvent::NodeSettingsChanged {
             node_id: NodeId::new("n-1"),
@@ -1218,6 +1240,11 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         },
         IntentKind::AcceptTaskProposal { task_id: TaskId::new("t-1") },
         IntentKind::CancelTask { task_id: TaskId::new("t-1") },
+        IntentKind::StopAgentTurn {
+            context_id: ContextId::new("c-1"),
+            agent_account_id: "p-orbit".into(),
+            turn_id: Some("turn-1".into()),
+        },
         IntentKind::RetryTaskDecision { task_id: TaskId::new("t-1") },
         IntentKind::PinContext { context_id: ContextId::new("c-1") },
         IntentKind::UnpinContext { context_id: ContextId::new("c-1") },
@@ -1410,6 +1437,10 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::TaskRequested {
             assignee: ParticipantId::new("p-orbit"),
             text: "Summarize".into(),
+        },
+        UiEventKind::AgentTurnStopRequested {
+            agent_account_id: "p-orbit".into(),
+            turn_id: Some("turn-1".into()),
         },
         UiEventKind::ProposalAccepted,
         UiEventKind::CancelPressed,

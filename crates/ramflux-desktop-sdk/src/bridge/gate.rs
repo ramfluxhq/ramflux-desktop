@@ -88,6 +88,8 @@ pub(super) fn is_message_read(fetch: &Fetch) -> bool {
         Fetch::Messages(_)
         | Fetch::MessagesBefore(..)
         | Fetch::MessageChanges(..)
+        | Fetch::PendingSends
+        | Fetch::SendStatus(_)
         | Fetch::Surfaces(..)
         | Fetch::Surface(_)
         | Fetch::Tasks(..)

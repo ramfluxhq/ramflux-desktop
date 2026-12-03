@@ -39,6 +39,13 @@ fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::TaskRequested { assignee, text } => {
             IntentKind::StartTask { context_id, assignee: assignee.clone(), text: text.clone() }
         }
+        UiEventKind::AgentTurnStopRequested { agent_account_id, turn_id } => {
+            IntentKind::StopAgentTurn {
+                context_id,
+                agent_account_id: agent_account_id.clone(),
+                turn_id: turn_id.clone(),
+            }
+        }
         UiEventKind::PinToggled { pinned: true } => IntentKind::PinContext { context_id },
         UiEventKind::PinToggled { pinned: false } => IntentKind::UnpinContext { context_id },
         UiEventKind::MuteToggled { muted } => IntentKind::MuteContext { context_id, muted: *muted },

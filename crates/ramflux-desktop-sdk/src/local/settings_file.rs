@@ -82,6 +82,11 @@ pub fn read(path: &Path) -> Option<DesktopSettings> {
 }
 
 fn read_any(path: &Path) -> Option<DesktopSettings> {
+    // Refuse symlinks or non-regular files.
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -105,13 +110,48 @@ pub fn update(path: &Path, change: impl FnOnce(&mut DesktopSettings)) -> Result<
     let text =
         serde_json::to_string_pretty(&settings).map_err(|e| SettingsError::Io(e.to_string()))?;
     if let Some(dir) = path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e| SettingsError::Io(e.to_string()))?;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(dir).map_err(|e| SettingsError::Io(e.to_string()))?;
     }
     // A unique sibling per write: two writers never share a partial file.
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let n = WRITES.fetch_add(1, Ordering::Relaxed);
     let partial = path.with_extension(format!("json.{}-{n}.partial", std::process::id()));
-    std::fs::write(&partial, text).map_err(|e| SettingsError::Io(e.to_string()))?;
+    let _ = std::fs::remove_file(&partial);
+    {
+        use std::io::Write as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&partial).map_err(|e| SettingsError::Io(e.to_string()))?;
+        file.write_all(text.as_bytes()).map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            SettingsError::Io(e.to_string())
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        file.sync_all().map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            SettingsError::Io(e.to_string())
+        })?;
+    }
     std::fs::rename(&partial, path).map_err(|e| {
         let _ = std::fs::remove_file(&partial);
         SettingsError::Io(e.to_string())
@@ -166,6 +206,22 @@ mod tests {
         assert_eq!(read(&path), None);
         assert_eq!(update(&path, |_| {}), Err(SettingsError::NewerSchema(2)));
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(newer));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_file_uses_private_permissions_and_refuses_symlinks() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = dir("private");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("desktop-settings.json");
+        update(&path, |s| s.appearance.theme = Some("dark".into())).expect("write");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = dir.join("link-settings.json");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(read(&link), None, "symlinks are refused");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

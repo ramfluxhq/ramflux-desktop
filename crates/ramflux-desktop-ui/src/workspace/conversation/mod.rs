@@ -10,7 +10,7 @@
 //! moment level consumes expand and field edits (rule B1) and adds collected
 //! form values to surface actions before they bubble on (rule B3).
 
-mod header;
+pub(crate) mod header;
 mod rows;
 mod selection;
 mod view_state;

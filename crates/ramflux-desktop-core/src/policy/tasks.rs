@@ -73,6 +73,24 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 }),
             ))
         }),
+        IntentKind::StopAgentTurn { context_id, agent_account_id, turn_id } => {
+            if agent_account_id.trim().is_empty() {
+                return Some(Err(IntentError::Empty("agent_account_id")));
+            }
+            if p.store.context(context_id).is_none() {
+                return Some(Err(IntentError::UnknownContext(context_id.clone())));
+            }
+            let conversation_id = crate::mls_group::group_of(context_id)
+                .map_or_else(|| context_id.as_str().to_owned(), str::to_owned);
+            let mut body = json!({
+                "agent_account_id": agent_account_id,
+                "conversation_id": conversation_id,
+            });
+            if let Some(turn_id) = turn_id.as_deref().filter(|t| !t.is_empty()) {
+                body["turn_id"] = json!(turn_id);
+            }
+            Ok(Decision::Call(methods::AGENT_TURN_STOP, body))
+        }
         IntentKind::RetryTaskDecision { task_id } => task(p, task_id).and_then(|task| {
             requester(p, task)?;
             let Some(TaskAnswer::DecisionUndelivered { grant_id, approved, .. }) = &task.answer

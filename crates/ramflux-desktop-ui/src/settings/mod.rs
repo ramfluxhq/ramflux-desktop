@@ -31,6 +31,7 @@ pub mod appearance;
 pub mod backup;
 pub(crate) mod design;
 pub mod device_approval;
+pub mod device_pairing;
 pub mod devices;
 pub mod diagnostics;
 mod errors;

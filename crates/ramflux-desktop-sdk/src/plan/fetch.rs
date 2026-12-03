@@ -88,6 +88,10 @@ pub enum Fetch {
     MessagesBefore(ContextId, String),
     /// `message.read` of the rows changed after journal sequence `after`.
     MessageChanges(ContextId, u64),
+    /// `conversation.send.pending`: unfinished prepare sends on reconnect/unlock.
+    PendingSends,
+    /// `conversation.send.status`: read-only reconciliation of one pending send.
+    SendStatus(String),
     /// `surface.list` of one conversation; `None` asks for the first page.
     Surfaces(ContextId, Option<String>),
     /// `surface.get` of one surface, by the daemon's scoped `surface_ref`.
@@ -267,6 +271,15 @@ impl Fetch {
                 "message",
                 "message.read",
                 json!({ "conversation_id": context, "after_sequence": after, "limit": PAGE_LIMIT }),
+            ),
+            Self::PendingSends => {
+                BusRequest::new(account, "message", "conversation.send.pending", json!({}))
+            }
+            Self::SendStatus(operation_id) => BusRequest::new(
+                account,
+                "message",
+                "conversation.send.status",
+                json!({ "operation_id": operation_id }),
             ),
             Self::Surfaces(context, cursor) => BusRequest::new(
                 account,

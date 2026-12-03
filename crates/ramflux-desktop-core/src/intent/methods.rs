@@ -316,6 +316,8 @@ pub const AGENT_JOB_LIST: &str = "agent.job.list";
 pub const AGENT_APPROVAL_LIST: &str = "agent.approval.list";
 /// Approve or deny one approval of an agent.
 pub const AGENT_APPROVAL_DECIDE: &str = "agent.approval.decide";
+/// Ask the agent host to stop a running turn in a conversation.
+pub const AGENT_TURN_STOP: &str = "agent.turn.stop";
 /// Begin recovering an account from its phrase (user-started only).
 pub const RECOVER_BEGIN: &str = "account.recover.begin";
 /// Check the fingerprint, the phrase and the passphrase and recover (carries
@@ -325,6 +327,18 @@ pub const RECOVER_CONFIRM: &str = "account.recover.confirm";
 pub const RECOVER_CANCEL: &str = "account.recover.cancel";
 /// Revoke a device.
 pub const DEVICE_REVOKE: &str = "device.revoke";
+/// Begin a device-pairing ceremony on the primary device.
+pub const DEVICE_PAIR_BEGIN: &str = "device.pair.begin";
+/// Join an existing account as a new device (attended `setup` credential).
+pub const DEVICE_PAIR_JOIN: &str = "device.pair.join";
+/// Read the current status of a device-pairing ceremony.
+pub const DEVICE_PAIR_STATUS: &str = "device.pair.status";
+/// Confirm or reject SAS comparison during device pairing.
+pub const DEVICE_PAIR_CONFIRM: &str = "device.pair.confirm";
+/// Approve or decline device enrollment on the primary device.
+pub const DEVICE_PAIR_APPROVE: &str = "device.pair.approve";
+/// Cancel an active device-pairing ceremony.
+pub const DEVICE_PAIR_CANCEL: &str = "device.pair.cancel";
 /// Give a device a private name.
 pub const DEVICE_RENAME: &str = "device.rename";
 /// Export own-device sync data.

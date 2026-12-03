@@ -113,6 +113,8 @@ pub struct Store {
     identity_failure_seq: u64,
     /// Direct conversations whose last send an identity change refused.
     send_blocked: BTreeMap<ContextId, (ParticipantId, Option<MomentId>)>,
+    /// Unfinished `conversation.send` operations reconciled on reconnect/unlock.
+    pending_sends: BTreeMap<String, crate::model::PendingSend>,
     contexts: BTreeMap<ContextId, Context>,
     moments: BTreeMap<MomentId, Moment>,
     objects: BTreeMap<ObjectId, Object>,
@@ -272,6 +274,17 @@ impl Store {
     /// Current source status.
     pub fn source_status(&self) -> SourceStatus {
         self.source_status
+    }
+
+    /// Unfinished `conversation.send` operations reconciled via
+    /// `conversation.send.pending` / `conversation.send.status`.
+    pub fn pending_sends(&self) -> impl Iterator<Item = &crate::model::PendingSend> {
+        self.pending_sends.values()
+    }
+
+    /// One unfinished `conversation.send` operation by `operation_id`.
+    pub fn pending_send(&self, operation_id: &str) -> Option<&crate::model::PendingSend> {
+        self.pending_sends.get(operation_id)
     }
 
     /// Most recent rejections, oldest first, at most [`MAX_REJECTIONS`].

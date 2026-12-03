@@ -535,6 +535,75 @@ impl Translator {
                 self.messages(context, fetch, value, now)
             }
             Fetch::MessageChanges(context, _) => self.message_changes(context, value, now),
+            Fetch::PendingSends => {
+                let mut rows = Vec::new();
+                let mut follow = Vec::new();
+                if let Some(sends) = value.get("sends").and_then(Value::as_array) {
+                    for row in sends {
+                        let Some(operation_id) = row
+                            .get("operation_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let client_message_id = row
+                            .get("client_message_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let intent = row.get("intent");
+                        let context_id = intent
+                            .and_then(|i| i.get("conversation_id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if context_id.is_empty() {
+                            continue;
+                        }
+                        let group_id = intent
+                            .and_then(|i| i.get("group_id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let phase = row
+                            .get("phase")
+                            .and_then(Value::as_str)
+                            .unwrap_or("reserved")
+                            .to_owned();
+                        let drain_paused =
+                            row.get("drain_paused").and_then(Value::as_bool).unwrap_or(false);
+                        let live = row.get("live").and_then(Value::as_bool).unwrap_or(false);
+                        let expires_at = row.get("expires_at").and_then(Value::as_u64).unwrap_or(0);
+                        if !live {
+                            follow.push(Fetch::SendStatus(operation_id.to_owned()));
+                        }
+                        rows.push(ramflux_desktop_core::PendingSend {
+                            operation_id: operation_id.to_owned(),
+                            client_message_id,
+                            context_id: ContextId::new(context_id),
+                            group_id,
+                            phase,
+                            drain_paused,
+                            live,
+                            expires_at,
+                            delivered: None,
+                            message_id: None,
+                        });
+                    }
+                }
+                Translated { events: vec![DomainEvent::PendingSendsReplaced(rows)], follow }
+            }
+            Fetch::SendStatus(operation_id) => {
+                let phase =
+                    value.get("phase").and_then(Value::as_str).unwrap_or("uncommitted").to_owned();
+                let delivered = value.get("delivered").and_then(Value::as_bool);
+                let message_id = value.get("message_id").and_then(Value::as_str).map(str::to_owned);
+                Translated::events(vec![DomainEvent::PendingSendStatusUpdated {
+                    operation_id: operation_id.clone(),
+                    phase,
+                    delivered,
+                    message_id,
+                }])
+            }
             Fetch::Surfaces(context, _) => {
                 Translated { events: Vec::new(), follow: self.surface_list(context, value) }
             }

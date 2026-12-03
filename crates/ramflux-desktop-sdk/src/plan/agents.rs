@@ -70,6 +70,7 @@ pub fn is_agent_method(method: &str) -> bool {
             | methods::AGENT_JOB_RESUME
             | methods::AGENT_JOB_REMOVE
             | methods::AGENT_APPROVAL_DECIDE
+            | methods::AGENT_TURN_STOP
             | methods::AGENT_JOB_LIST
             | methods::AGENT_WATCH
     )
@@ -149,6 +150,22 @@ pub fn agent_effect(method: &str, body: &Value, account: Option<&AccountId>) -> 
                 Err("the watch names the journal cursor it follows".to_owned())
             } else {
                 Ok((json!({ "journal_cursor": cursor }), Vec::new()))
+            }
+        }
+        methods::AGENT_TURN_STOP => {
+            let agent_id = text(body, "agent_account_id");
+            let conversation_id = text(body, "conversation_id");
+            if agent_id.is_empty() || conversation_id.is_empty() {
+                Err("agent.turn.stop names the agent and conversation".to_owned())
+            } else {
+                let mut out = Map::new();
+                out.insert("agent_account_id".into(), json!(agent_id));
+                out.insert("conversation_id".into(), json!(conversation_id));
+                let turn_id = text(body, "turn_id");
+                if !turn_id.is_empty() {
+                    out.insert("turn_id".into(), json!(turn_id));
+                }
+                Ok((Value::Object(out), Vec::new()))
             }
         }
         methods::AGENT_APPROVAL_DECIDE => {

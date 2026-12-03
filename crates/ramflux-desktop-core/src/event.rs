@@ -327,6 +327,22 @@ pub enum DomainEvent {
         /// The report.
         report: crate::model::LockReport,
     },
+    /// Unfinished `conversation.send` operations reported by
+    /// `conversation.send.pending` on reconnect or unlock.
+    PendingSendsReplaced(Vec<crate::model::PendingSend>),
+    /// Reconciled status of one pending send from `conversation.send.status`.
+    PendingSendStatusUpdated {
+        /// Operation id.
+        operation_id: String,
+        /// Projected send phase.
+        phase: String,
+        /// Delivery certainty (`Some(true)` completed, `Some(false)` undelivered, `None` unknown).
+        #[serde(default)]
+        delivered: Option<bool>,
+        /// Allocated message id, when present.
+        #[serde(default)]
+        message_id: Option<String>,
+    },
     /// Local node settings changed. Setting a default clears the previous one.
     NodeSettingsChanged {
         /// Node.

@@ -245,6 +245,15 @@ pub enum IntentKind {
         /// Task.
         task_id: TaskId,
     },
+    /// Ask the agent host to stop an actively running turn in a conversation.
+    StopAgentTurn {
+        /// Conversation where the agent is replying.
+        context_id: ContextId,
+        /// The agent's account id.
+        agent_account_id: String,
+        /// Optional turn id, if known.
+        turn_id: Option<String>,
+    },
     /// Send again the decision on a task step that could not be delivered
     /// to the assignee: the same signed decision, unchanged. Only its
     /// requester may.

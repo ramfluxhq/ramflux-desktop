@@ -238,8 +238,8 @@ fn device_directory_states_follow_source_and_unknown_origin_stays_cautious(
     in_window(cx, handle, |w, _| {
         assert_eq!(
             w.find("settings-link-device").disabled(),
-            Some(true),
-            "unsupported pairing cannot generate a code"
+            None,
+            "native device linking is available when connected"
         )
     });
 }

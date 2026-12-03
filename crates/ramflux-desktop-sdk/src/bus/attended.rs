@@ -35,14 +35,21 @@ pub(crate) struct CodeRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CodeBusy;
 
-/// The configure that holds the gate.
+/// What kind of attended credential call holds the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArmKind {
+    /// App-lock configure weakening (`action == "unlock"`, single copy).
+    Unlock { prompt: bool },
+    /// `device.pair.join` account-code setup (`action == "setup"`, passphrase + confirmation).
+    JoinSetup,
+}
+
+/// The call that holds the gate.
 struct Armed {
-    /// The account the configure changes.
+    /// The account the call targets.
     account: AccountId,
-    /// Whether the configure weakens the stored lock, so the daemon may ask
-    /// for the account code. A strengthening one holds the gate (one
-    /// configure at a time) but has every prompt refused.
-    prompt: bool,
+    /// Which attended action is allowed for this call.
+    kind: ArmKind,
 }
 
 /// The attended provider of one scope's request connection.
@@ -74,7 +81,22 @@ impl CodeGate {
         if slot.is_some() {
             return Err(CodeBusy);
         }
-        *slot = Some(Armed { account, prompt });
+        *slot = Some(Armed { account, kind: ArmKind::Unlock { prompt } });
+        Ok(ArmGuard(Arc::clone(self)))
+    }
+
+    /// Arms the gate for `device.pair.join` (`action == "setup"`) on the
+    /// joining `account` until the returned guard is dropped.
+    #[allow(dead_code)]
+    pub(crate) fn arm_join_setup(
+        self: &Arc<Self>,
+        account: AccountId,
+    ) -> Result<ArmGuard, CodeBusy> {
+        let mut slot = self.armed.lock();
+        if slot.is_some() {
+            return Err(CodeBusy);
+        }
+        *slot = Some(Armed { account, kind: ArmKind::JoinSetup });
         Ok(ArmGuard(Arc::clone(self)))
     }
 
@@ -93,22 +115,28 @@ impl Drop for ArmGuard {
 
 impl LocalCredentialProvider for CodeGate {
     fn provide(&self, request: &CredentialRequest) -> Result<CredentialOutcome, SdkError> {
-        // Only the code of a weakening, for the account this client is weakening.
-        let for_armed_account = self.armed.lock().as_ref().is_some_and(|armed| {
-            armed.prompt && armed.account.as_str() == request.local_account_id
+        let armed_kind = self.armed.lock().as_ref().and_then(|armed| {
+            (armed.account.as_str() == request.local_account_id).then_some(armed.kind)
         });
-        if request.action != "unlock" || !for_armed_account {
-            return Ok(CredentialOutcome::Refused);
-        }
+        let need_confirmation = match (armed_kind, request.action.as_str()) {
+            (Some(ArmKind::Unlock { prompt: true }), "unlock") => false,
+            (Some(ArmKind::JoinSetup), "setup") => true,
+            _ => return Ok(CredentialOutcome::Refused),
+        };
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         if self.requests.send(CodeRequest { reply }).is_err() {
             return Ok(CredentialOutcome::Refused);
         }
         match answer.recv_timeout(CODE_WAIT) {
-            Ok(secret) if !secret.is_empty() => Ok(CredentialOutcome::Provided {
-                passphrase: SecretUtf8::from_bytes(secret.expose().as_bytes())?,
-                confirmation: None,
-            }),
+            Ok(secret) if !secret.is_empty() => {
+                let passphrase = SecretUtf8::from_bytes(secret.expose().as_bytes())?;
+                let confirmation = if need_confirmation {
+                    Some(SecretUtf8::from_bytes(secret.expose().as_bytes())?)
+                } else {
+                    None
+                };
+                Ok(CredentialOutcome::Provided { passphrase, confirmation })
+            }
             _ => Ok(CredentialOutcome::Refused),
         }
     }

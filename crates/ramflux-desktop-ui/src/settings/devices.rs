@@ -43,6 +43,7 @@ pub(crate) fn page(
     // Listed per account: one account's answer never ends another's loading.
     let listed = errors.devices_listed(rendered.as_ref()) && store.is_listed(Listing::Devices);
     let offline = store.source_status() == SourceStatus::Disconnected;
+    let store_offline = store.source_status() != SourceStatus::Connected;
     // Only a directory failure newer than the last success, switch or
     // reconnect for this account explains an empty list.
     let failure = errors
@@ -253,6 +254,8 @@ pub(crate) fn page(
     // then the sync section.
     let linked = SettingItem::render(move |_, window, cx: &mut App| {
         let rows = render_list(window, cx);
+        let offline = store_offline;
+        let offline_reason = offline.then(|| tr("settings.devices.link_offline"));
         super::design::section("devices-linked", SharedString::default(), cx)
             .child(
                 h_flex()
@@ -267,13 +270,11 @@ pub(crate) fn page(
                     .child(crate::gate::gated(
                         crate::style::primary_button("settings-link-device", cx)
                             .label(tr("settings_ui.link_device")),
-                        Some(presentation::contract_reason(
-                            ramflux_desktop_sdk::business::ContractGap::DevicePairingApproval,
-                        )),
+                        offline_reason.clone(),
                         cx,
                     )),
             )
-            .child(super::design::help(tr("settings.devices.link_unavailable"), cx))
+            .children(offline_reason.map(|reason| super::design::help(reason, cx)))
             .child(rows)
             .into_any_element()
     });

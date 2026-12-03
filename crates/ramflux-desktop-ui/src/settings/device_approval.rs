@@ -137,7 +137,7 @@ pub fn dialog(
             Button::new("device-approval-approve")
                 .design_primary(cx)
                 .design_label(tr("settings.devices.approve.approve")),
-            Some(super::presentation::contract_reason(ContractGap::DevicePairingApproval)),
+            Some(super::presentation::contract_reason(ContractGap::WebDeviceFacts)),
             cx,
         ))
         .render(cx)
