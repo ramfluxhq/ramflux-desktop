@@ -468,6 +468,21 @@ impl AccountSession {
         self.source_mut().take_call_transport()
     }
 
+    /// Asks the source for a call's live H.264 AVCC video transport (`call.transport.video_*`).
+    pub fn request_call_video_transport(&mut self, call: &ramflux_desktop_core::CallId) {
+        self.source_mut().request_call_video_transport(call);
+    }
+
+    /// A call video transport that arrived from the source, if any.
+    pub fn take_call_video_transport(
+        &mut self,
+    ) -> Option<(
+        ramflux_desktop_core::CallId,
+        Result<ramflux_desktop_core::CallVideoTransport, String>,
+    )> {
+        self.source_mut().take_call_video_transport()
+    }
+
     /// The recovery phrase the source handed out for the running creation
     /// ceremony, once (a secret: it is not part of the store).
     pub fn take_recovery_phrase(&mut self) -> Option<ramflux_desktop_core::RecoveryPhrase> {

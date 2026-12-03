@@ -77,7 +77,17 @@ impl Effect {
 /// The body with any secret, invite link, or raw media/avatar payload replaced, for `Debug`.
 fn redacted(body: &Value) -> Value {
     let mut body = body.clone();
-    for key in ["link", "invite", "pcm_b64", "bytes_base64", "frame_b64", "sdp", "candidate"] {
+    for key in [
+        "link",
+        "invite",
+        "pcm_b64",
+        "bytes_base64",
+        "frame_b64",
+        "au_b64",
+        "video_au_b64",
+        "sdp",
+        "candidate",
+    ] {
         if let Some(secret) = body.get_mut(key) {
             *secret = Value::from("<redacted>");
         }
@@ -127,12 +137,16 @@ mod tests {
             body: json!({
                 "bytes_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
                 "pcm_b64": "AAAA_secret_pcm_payload_BBBB",
+                "au_b64": "AAAA_secret_avcc_au_payload_CCCC",
+                "video_au_b64": "AAAA_secret_video_au_payload_DDDD",
                 "candidate": "candidate:1 1 UDP 12345 192.0.2.1 54321 typ host",
             }),
         };
         let printed = format!("{effect:?}");
         assert!(!printed.contains("iVBORw0KGgo"), "{printed}");
         assert!(!printed.contains("secret_pcm_payload"), "{printed}");
+        assert!(!printed.contains("secret_avcc_au_payload"), "{printed}");
+        assert!(!printed.contains("secret_video_au_payload"), "{printed}");
         assert!(!printed.contains("192.0.2.1"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
     }

@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use ramflux_desktop_core::{
-    AccountId, CALL_PCM_SAMPLES, CallId, CallTransport, CallTransportStats,
+    AccountId, CALL_PCM_SAMPLES, CallId, CallTransport, CallTransportStats, CallVideoTransport,
 };
 use ramflux_desktop_media::device::{self, DeviceChoice, Ringer, Streams};
 use ramflux_desktop_media::{Capture as _, Playback as _, Quality};
@@ -131,20 +131,33 @@ pub struct CallAudioView {
     pub error: Option<String>,
 }
 
-/// The audio link of the current call.
+/// The audio and optional video link of the current call.
 pub(super) struct CallLink {
     pub(super) account: AccountId,
     pub(super) call_id: CallId,
     pub(super) live: Option<Box<dyn LiveCall>>,
     pub(super) muted: bool,
     pub(super) error: Option<String>,
-    /// The transport was asked for (once per call).
+    /// The PCM transport was asked for (once per call).
     pub(super) requested: bool,
+    /// The H.264 AVCC video transport was asked for (once per video-negotiated call).
+    pub(super) video_requested: bool,
+    /// Active video transport handle; dropped automatically on call end, lock, or switch.
+    pub(super) video_transport: Option<CallVideoTransport>,
 }
 
 impl CallLink {
     pub(super) fn new(account: AccountId, call_id: CallId) -> Self {
-        Self { account, call_id, live: None, muted: false, error: None, requested: false }
+        Self {
+            account,
+            call_id,
+            live: None,
+            muted: false,
+            error: None,
+            requested: false,
+            video_requested: false,
+            video_transport: None,
+        }
     }
 
     pub(super) fn view(&self) -> CallAudioView {

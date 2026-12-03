@@ -55,8 +55,19 @@ impl Store {
             return Err(ApplyError::DuplicateMoment(moment_id));
         }
         let exists = record.is_some();
-        changes.calls.insert(call.id.clone());
-        self.calls.insert(call.id.clone(), call.clone());
+        // Iron camera rule: local camera is never active outside an active,
+        // video-negotiated call, and peer_video_enabled never activates local
+        // camera. Ended calls always clear both video flags.
+        let mut normalized = call.clone();
+        if normalized.state != CallState::Active || !normalized.video_negotiated {
+            normalized.local_video_enabled = false;
+        }
+        if normalized.state.is_ended() {
+            normalized.local_video_enabled = false;
+            normalized.peer_video_enabled = false;
+        }
+        changes.calls.insert(normalized.id.clone());
+        self.calls.insert(normalized.id.clone(), normalized);
         if exists {
             self.follow_task(at, &moment_id, call.state.moment_lifecycle(), changes);
             changes.moments.insert(moment_id);

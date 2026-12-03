@@ -118,8 +118,11 @@ impl Render for IncomingCall {
         let palette = ramflux_desktop_navigation::palette(cx);
         let more = selectors::ringing_calls(store).len().saturating_sub(1);
         let answer_blocked = i18n::unsupported(store, methods::CALL_ANSWER);
-        let (decline, answer) = (self.sink.clone(), self.sink.clone());
-        let (decline_id, answer_id) = (call.id.clone(), call.id.clone());
+        let is_video = call.video_negotiated;
+        let (decline, answer_audio, answer_video) =
+            (self.sink.clone(), self.sink.clone(), self.sink.clone());
+        let (decline_id, answer_audio_id, answer_video_id) =
+            (call.id.clone(), call.id.clone(), call.id.clone());
         v_flex()
             .id("incoming-call")
             .role(Role::Alert)
@@ -143,7 +146,10 @@ impl Render for IncomingCall {
                         peer_avatar.as_deref(),
                         palette,
                     ))
-                    .child(Icon::new(IconName::PhoneIncoming).text_color(cx.theme().success))
+                    .child(
+                        Icon::new(if is_video { IconName::Video } else { IconName::PhoneIncoming })
+                            .text_color(cx.theme().success),
+                    )
                     .child(
                         v_flex()
                             .min_w_0()
@@ -151,7 +157,11 @@ impl Render for IncomingCall {
                                 div()
                                     .text_size(text_caption())
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(tr("moment.call.incoming")),
+                                    .child(tr(if is_video {
+                                        "moment.call.incoming_video"
+                                    } else {
+                                        "moment.call.incoming"
+                                    })),
                             )
                             .child(
                                 div()
@@ -173,6 +183,7 @@ impl Render for IncomingCall {
             })
             .child(
                 h_flex()
+                    .flex_wrap()
                     .justify_row_end()
                     .gap(space(2.))
                     .child(
@@ -186,6 +197,7 @@ impl Render for IncomingCall {
                                     UiEventKind::CallAnswered {
                                         call_id: decline_id.clone(),
                                         accept: false,
+                                        video: false,
                                     },
                                     window,
                                     cx,
@@ -197,20 +209,51 @@ impl Render for IncomingCall {
                             .small()
                             .success()
                             .icon(IconName::Phone)
-                            .label(tr("call.answer"))
+                            .label(tr(if is_video {
+                                "call.answer_audio_only"
+                            } else {
+                                "call.answer"
+                            }))
                             .disabled(answer_blocked.is_some())
-                            .when_some(answer_blocked, |button, reason| button.tooltip(reason))
+                            .when_some(answer_blocked.clone(), |button, reason| {
+                                button.tooltip(reason)
+                            })
                             .on_click(move |_, window, cx| {
-                                answer.emit(
+                                answer_audio.emit(
                                     UiEventKind::CallAnswered {
-                                        call_id: answer_id.clone(),
+                                        call_id: answer_audio_id.clone(),
                                         accept: true,
+                                        video: false,
                                     },
                                     window,
                                     cx,
                                 );
                             }),
-                    ),
+                    )
+                    .when(is_video, |actions| {
+                        actions.child(
+                            Button::new("incoming-answer-video")
+                                .small()
+                                .success()
+                                .icon(IconName::Video)
+                                .label(tr("call.answer_with_video"))
+                                .disabled(answer_blocked.is_some())
+                                .when_some(answer_blocked.clone(), |button, reason| {
+                                    button.tooltip(reason)
+                                })
+                                .on_click(move |_, window, cx| {
+                                    answer_video.emit(
+                                        UiEventKind::CallAnswered {
+                                            call_id: answer_video_id.clone(),
+                                            accept: true,
+                                            video: true,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                    }),
             )
             .test_support()
             .into_any_element()
@@ -366,6 +409,7 @@ impl CallBar {
         let again_reason = call_blocked(store, &call.context_id);
         let sink = self.sink.scoped(ramflux_desktop_core::Scope::Context(call.context_id.clone()));
         let id = call.id.clone();
+        let video_again = call.video_negotiated;
         h_flex()
             .id("call-failed")
             .role(Role::Alert)
@@ -398,7 +442,11 @@ impl CallBar {
                     .icon(IconName::Phone)
                     .design_label(tr("call_ui.again"))
                     .on_click(move |_, window, cx| {
-                        sink.emit(UiEventKind::CallStartRequested, window, cx);
+                        sink.emit(
+                            UiEventKind::CallStartRequested { video: video_again },
+                            window,
+                            cx,
+                        );
                     }),
                 again_reason,
                 cx,
@@ -445,8 +493,17 @@ impl Render for CallBar {
         let signal = audio.as_ref().and_then(quality);
         let headset_hint = audio.as_ref().is_some_and(|a| a.live.is_some()) && !blocked;
         let hang_up = self.sink.clone();
+        let video_toggle_sink = self.sink.clone();
         let call_id = call.id.clone();
+        let video_call_id = call.id.clone();
         let store_entity = self.store.clone();
+        let video_negotiated = call.video_negotiated;
+        let local_video = call.local_video_enabled;
+        let peer_video = call.peer_video_enabled;
+        let video_transport_offered = store.offers_call_video_transport();
+        let video_unsupported = i18n::unsupported(store, methods::CALL_SET_VIDEO)
+            .or_else(|| (!video_transport_offered).then(|| tr("backend.gap.call_video_transport")));
+        let video_toggle_disabled = call.state != CallState::Active || video_unsupported.is_some();
         let warn = |text: SharedString, action: Option<gpui_kit::AnyElement>, cx: &App| {
             h_flex()
                 .id("call-bar-warning")
@@ -532,6 +589,34 @@ impl Render for CallBar {
                         store_entity.update(cx, |store, cx| store.set_call_muted(!muted, cx));
                     }),
             )
+            .when(video_negotiated, |row| {
+                row.child(
+                    Button::new("call-video-toggle")
+                        .small()
+                        .design_secondary(cx)
+                        .selected(local_video)
+                        .icon(if local_video { IconName::Video } else { IconName::VideoOff })
+                        .design_label(tr(if local_video {
+                            "call.video.off"
+                        } else {
+                            "call.video.on"
+                        }))
+                        .disabled(video_toggle_disabled)
+                        .when_some(video_unsupported.clone(), |button, reason| {
+                            button.tooltip(reason)
+                        })
+                        .on_click(move |_, window, cx| {
+                            video_toggle_sink.emit(
+                                UiEventKind::CallVideoToggled {
+                                    call_id: video_call_id.clone(),
+                                    enabled: !local_video,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+            })
             .child(
                 Button::new("call-hang-up")
                     .small()
@@ -563,6 +648,97 @@ impl Render for CallBar {
                     .into_any_element()
             })
         };
+        let video_stage = (video_negotiated && call.state == CallState::Active).then(|| {
+            let remote_surface = if peer_video {
+                v_flex()
+                    .id("call-remote-video")
+                    .flex_1()
+                    .min_h(gpui_kit::px(140.0))
+                    .items_center()
+                    .justify_center()
+                    .gap(space(2.))
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .child(Icon::new(IconName::Video).text_color(cx.theme().success))
+                    .child(div().text_size(text_secondary()).font_semibold().child(name.clone()))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("call.video.peer_on")),
+                    )
+                    .test_support()
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .id("call-remote-avatar-fallback")
+                    .flex_1()
+                    .min_h(gpui_kit::px(140.0))
+                    .items_center()
+                    .justify_center()
+                    .gap(space(2.))
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .child(crate::avatar::avatar_sized_with_image(
+                        ramflux_desktop_navigation::row::initial(&name),
+                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                        peer_avatar.as_deref(),
+                        48.0,
+                        palette,
+                    ))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("call.video.peer_off")),
+                    )
+                    .test_support()
+                    .into_any_element()
+            };
+            let local_pip = local_video.then(|| {
+                v_flex()
+                    .id("call-local-preview")
+                    .w(gpui_kit::px(120.0))
+                    .h(gpui_kit::px(80.0))
+                    .items_center()
+                    .justify_center()
+                    .gap(space(1.))
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
+                    .child(Icon::new(IconName::Video).small().text_color(cx.theme().success))
+                    .child(div().text_size(text_caption()).child(tr("call.video.local_preview")))
+                    .test_support()
+            });
+            h_flex()
+                .id("call-video-stage")
+                .w_full()
+                .gap(space(3.))
+                .px(space(4.))
+                .pb(space(3.))
+                .items_end()
+                .child(remote_surface)
+                .children(local_pip)
+                .test_support()
+                .into_any_element()
+        });
+        let video_notice = (video_negotiated
+            && call.state == CallState::Active
+            && !video_transport_offered)
+            .then(|| {
+                h_flex()
+                    .id("call-video-unavailable")
+                    .gap(space(2.))
+                    .px(space(4.))
+                    .py(space(1.))
+                    .text_size(text_secondary())
+                    .bg(cx.theme().warning.opacity(0.12))
+                    .child(Icon::new(IconName::VideoOff).small().text_color(cx.theme().warning))
+                    .child(div().flex_1().min_w_0().child(tr("backend.gap.call_video_transport")))
+                    .test_support()
+                    .into_any_element()
+            });
         v_flex()
             .id("call-bar")
             .role(Role::Region)
@@ -572,6 +748,8 @@ impl Render for CallBar {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(row)
+            .children(video_stage)
+            .children(video_notice)
             .children(warning)
             .test_support()
             .into_any_element()

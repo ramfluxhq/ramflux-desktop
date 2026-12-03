@@ -160,7 +160,7 @@ fn starting_a_call_opens_local_bus_pcm_transport_and_closes_on_hangup() {
     for method in capabilities::CALL_METHODS {
         assert!(account.store.unsupported_reason(method).is_none(), "{method} supported");
     }
-    dispatch(&mut account, IntentKind::StartCall { context_id: ContextId::new(DM) });
+    dispatch(&mut account, IntentKind::StartCall { context_id: ContextId::new(DM), video: false });
     account.until("ringing out", state_is(CallState::OutgoingRinging));
     let call_id = account.store.calls().next().expect("call").id.clone();
     world.calls.peer_answers(call_id.as_str());
@@ -360,7 +360,7 @@ fn without_the_call_api_calls_are_unsupported_with_a_reason() {
     assert!(matches!(
         handle_intent(
             &account.store,
-            Intent::human(IntentKind::StartCall { context_id: ContextId::new(DM) }),
+            Intent::human(IntentKind::StartCall { context_id: ContextId::new(DM), video: false }),
             Timestamp(0)
         ),
         Err(IntentError::UnsupportedByBackend { method: "call.invite", .. })

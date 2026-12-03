@@ -523,7 +523,8 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         methods::CALL_INVITE
         | methods::CALL_ANSWER
         | methods::CALL_REJECT
-        | methods::CALL_HANGUP => call::call_effect(acct, method, body),
+        | methods::CALL_HANGUP
+        | methods::CALL_SET_VIDEO => call::call_effect(acct, method, body),
         methods::PROFILE_AVATAR_GET
         | methods::PROFILE_AVATAR_SET
         | methods::PROFILE_AVATAR_REMOVE

@@ -17,6 +17,7 @@
 
 mod app_lock;
 mod call_transport;
+pub(crate) mod call_video_transport;
 mod card_image;
 mod custody;
 mod effects;
@@ -42,7 +43,7 @@ use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 
 use ramflux_desktop_core::{
-    CallId, CallTransport, ContextId, DomainEvent, Effect, MomentId, Timestamp,
+    CallId, CallTransport, CallVideoTransport, ContextId, DomainEvent, Effect, MomentId, Timestamp,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -73,6 +74,9 @@ pub struct Delivery {
 /// A call's live PCM transport, or why it could not be opened (a locale key).
 pub type TransportAnswer = (CallId, Result<CallTransport, String>);
 
+/// A call's live H.264 AVCC video transport, or why it could not be opened (a locale key).
+pub type VideoTransportAnswer = (CallId, Result<CallVideoTransport, String>);
+
 /// A request from a source to the bridge.
 pub(crate) enum Command {
     #[cfg(feature = "test-support")]
@@ -96,6 +100,12 @@ pub(crate) enum Command {
         scope: Scope,
         call_id: CallId,
         reply: crate::completion::CompletionSender<TransportAnswer>,
+    },
+    /// The video driver needs a call's H.264 AVCC video transport pipe in `scope`.
+    CallVideoTransport {
+        scope: Scope,
+        call_id: CallId,
+        reply: crate::completion::CompletionSender<VideoTransportAnswer>,
     },
     /// Typed v1 updates for `scope`, through the projection test seam.
     #[cfg(feature = "test-support")]
@@ -250,6 +260,17 @@ async fn serve(
                 }
                 None => {
                     let _ = reply.send((call_id, Err("backend.call.media".to_owned())));
+                }
+            },
+            Command::CallVideoTransport { scope, call_id, reply } => match scopes.get(&scope) {
+                Some(tx) => {
+                    let _ = tx.send(scope::ScopeCommand::CallVideoTransport(call_id, reply));
+                }
+                None => {
+                    let _ = reply.send((
+                        call_id,
+                        Err(crate::capabilities::reason::CALL_VIDEO_TRANSPORT.to_owned()),
+                    ));
                 }
             },
             #[cfg(feature = "test-support")]

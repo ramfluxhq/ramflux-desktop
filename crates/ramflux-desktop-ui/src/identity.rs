@@ -331,6 +331,16 @@ pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// (`changed` names the contact), anything else places the call through
 /// `sink`.
 pub fn call_gate(changed: Option<ParticipantId>, sink: crate::bubble::EventSink) -> Click {
+    call_gate_with_video(changed, false, sink)
+}
+
+/// The gate for placing a voice or video call: opens the identity change sheet
+/// if the contact's identity changed, otherwise emits [`UiEventKind::CallStartRequested`].
+pub fn call_gate_with_video(
+    changed: Option<ParticipantId>,
+    video: bool,
+    sink: crate::bubble::EventSink,
+) -> Click {
     Box::new(move |_, window, cx| match &changed {
         Some(participant_id) => sink.emit(
             ramflux_desktop_core::UiEventKind::ReviewIdentityPressed {
@@ -339,6 +349,8 @@ pub fn call_gate(changed: Option<ParticipantId>, sink: crate::bubble::EventSink)
             window,
             cx,
         ),
-        None => sink.emit(ramflux_desktop_core::UiEventKind::CallStartRequested, window, cx),
+        None => {
+            sink.emit(ramflux_desktop_core::UiEventKind::CallStartRequested { video }, window, cx)
+        }
     })
 }

@@ -616,6 +616,14 @@ impl StoreHandle {
                     changed = true;
                 }
             }
+            while let Some((id, answer)) = session.take_call_video_transport() {
+                if let Some(link) =
+                    self.call.as_mut().filter(|l| l.call_id == id && &l.account == account)
+                {
+                    link.video_transport = answer.ok();
+                    changed = true;
+                }
+            }
         }
         let account =
             self.call.as_ref().map(|link| link.account.clone()).or_else(|| self.active.clone());
@@ -629,9 +637,16 @@ impl StoreHandle {
             }
             return;
         };
-        let (answered, active) = selectors::current_call(session.store())
+        let (answered, active, video_ready) = selectors::current_call(session.store())
             .filter(|c| matches!(c.state, CallState::Connecting | CallState::Active))
-            .map_or((None, false), |c| (Some(c.id.clone()), c.state == CallState::Active));
+            .map_or((None, false, false), |c| {
+                let active = c.state == CallState::Active;
+                let video_ready = active
+                    && c.video_negotiated
+                    && (c.local_video_enabled || c.peer_video_enabled)
+                    && session.store().offers_call_video_transport();
+                (Some(c.id.clone()), active, video_ready)
+            });
         let linked = self.call.as_ref().map(|l| (&l.account, &l.call_id));
         if answered.as_ref().map(|id| (&account, id)) != linked {
             self.call = answered.map(|id| call_audio::CallLink::new(account.clone(), id));
@@ -641,6 +656,13 @@ impl StoreHandle {
         if let Some(link) = self.call.as_mut().filter(|link| active && !link.requested) {
             link.requested = true;
             session.request_call_transport(&link.call_id);
+            changed = true;
+        }
+        // Open the daemon H.264 AVCC video transport once the call is active,
+        // video-negotiated, supported by the daemon, and either side has video enabled.
+        if let Some(link) = self.call.as_mut().filter(|link| video_ready && !link.video_requested) {
+            link.video_requested = true;
+            session.request_call_video_transport(&link.call_id);
             changed = true;
         }
         let store = session.store();

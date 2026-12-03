@@ -217,6 +217,7 @@ pub fn render(
         })
         .when(context.kind == ContextKind::Direct, |row| {
             row.child(call_button(store, context, &sink, cx))
+                .child(video_call_button(store, context, &sink, cx))
         })
         .children(tools)
         .child(
@@ -367,6 +368,37 @@ fn call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> 
         .disabled(changed.is_none() && blocked.is_some())
         .when_some(gate_note.or(blocked), |button, reason| button.tooltip(reason))
         .on_click(crate::identity::call_gate(changed.map(|(id, _)| id), sink))
+        .into_any_element()
+}
+
+/// The video call button of a direct conversation: shares the same call
+/// capability and identity-change gate as [`call_button`], emitting
+/// `CallStartRequested { video: true }`.
+fn video_call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> AnyElement {
+    let blocked = crate::workspace::call_blocked(store, &context.id);
+    let peer = ramflux_desktop_core::call_peer(store, &context.id);
+    let changed = peer
+        .as_ref()
+        .and_then(|id| store.participant(id))
+        .filter(|p| p.identity.is_changed())
+        .map(|p| (p.id.clone(), p.display.clone()));
+    let sink = sink.clone();
+    let name = selectors::participants(store, &context.id)
+        .into_iter()
+        .find(|p| Some(&p.id) == peer.as_ref())
+        .map_or_else(|| context.title.clone(), |p| p.display.clone());
+    let gate_note =
+        changed.as_ref().map(|(_, name)| tr_args("identity.changed.banner", &[("name", name)]));
+    let _ = cx;
+    Button::new("conversation-video-call")
+        .ghost()
+        .small()
+        .icon(gpui_kit::assets::IconName::Video)
+        .label(tr("call.video.start"))
+        .accessibility_label(tr_args("call.video.start_a11y", &[("name", &name)]))
+        .disabled(changed.is_none() && blocked.is_some())
+        .when_some(gate_note.or(blocked), |button, reason| button.tooltip(reason))
+        .on_click(crate::identity::call_gate_with_video(changed.map(|(id, _)| id), true, sink))
         .into_any_element()
 }
 

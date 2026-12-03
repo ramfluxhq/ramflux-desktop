@@ -84,6 +84,11 @@ pub(crate) enum ScopeCommand {
         ramflux_desktop_core::CallId,
         crate::completion::CompletionSender<super::TransportAnswer>,
     ),
+    /// The video driver needs a call's H.264 AVCC video transport pipe.
+    CallVideoTransport(
+        ramflux_desktop_core::CallId,
+        crate::completion::CompletionSender<super::VideoTransportAnswer>,
+    ),
     /// Daemon scope only: whether an account scope is attached (its own
     /// link follows the backup jobs then, so the daemon scope's closes).
     AccountsLive(bool),
@@ -311,6 +316,9 @@ pub(super) struct Task {
     /// Stop flags for live `call.transport.*` PCM pumps on this scope.
     pub(super) call_transports:
         BTreeMap<ramflux_desktop_core::CallId, Arc<std::sync::atomic::AtomicBool>>,
+    /// Stop flags for live `call.transport.video_*` pumps on this scope.
+    pub(super) call_video_transports:
+        BTreeMap<ramflux_desktop_core::CallId, Arc<std::sync::atomic::AtomicBool>>,
     /// The running attachment jobs.
     pub(super) media_jobs: super::media::MediaJobs,
 }
@@ -460,6 +468,7 @@ pub(super) fn build(
         transport_disconnected: false,
         ceremonies,
         call_transports: BTreeMap::new(),
+        call_video_transports: BTreeMap::new(),
     };
     (
         task,
@@ -1592,9 +1601,15 @@ impl Task {
         if matches!(fetch, Fetch::DaemonStatus)
             && let Ok(status) = &result
         {
-            // Only the daemon's own word offers creation with a phrase.
+            // Only the daemon's own word offers creation with a phrase and
+            // local-bus 1:1 video transport.
             let offered = status["born_v3_creation"].as_bool() == Some(true);
-            self.found_now(capabilities::Found { born_v3: offered, ..self.found });
+            let video_transport = status["call_video_transport"].as_bool() == Some(true);
+            self.found_now(capabilities::Found {
+                born_v3: offered,
+                call_video_transport: video_transport,
+                ..self.found
+            });
             // Once this epoch's status is known, a later one that differs
             // re-evaluates the gate (never before: an answer of an older
             // connection could otherwise open it).
@@ -1668,18 +1683,52 @@ impl Task {
         }
     }
 
-    /// Stops and removes the active PCM transport pump for `call_id`, if any.
+    /// Stops and removes the active PCM and video transport pumps for `call_id`, if any.
     pub(super) fn stop_call_transport(&mut self, call_id: &ramflux_desktop_core::CallId) {
         if let Some(stop) = self.call_transports.remove(call_id) {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        if let Some(stop) = self.call_video_transports.remove(call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
-    /// Stops all active PCM transport pumps on this scope (lock, detach, drop).
+    /// Stops all active PCM and video transport pumps on this scope (lock, detach, drop).
     pub(super) fn stop_all_call_transports(&mut self) {
         for (_, stop) in std::mem::take(&mut self.call_transports) {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        for (_, stop) in std::mem::take(&mut self.call_video_transports) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Opens a live H.264 AVCC video transport pipe (`call.transport.video_*`) for an active call.
+    fn call_video_transport(
+        &mut self,
+        call_id: ramflux_desktop_core::CallId,
+        reply: crate::completion::CompletionSender<super::VideoTransportAnswer>,
+    ) {
+        let Some(account) = self.account() else {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
+        };
+        if !self.found.calls {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
+        }
+        if !self.found.call_video_transport {
+            let _ =
+                reply.send((call_id, Err(capabilities::reason::CALL_VIDEO_TRANSPORT.to_owned())));
+            return;
+        }
+        if let Some(stop) = self.call_video_transports.remove(&call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let (transport, stop) =
+            super::call_video_transport::spawn(self.client.clone(), account, call_id.clone());
+        self.call_video_transports.insert(call_id.clone(), stop);
+        let _ = reply.send((call_id, Ok(transport)));
     }
 
     /// Opens a live PCM transport pipe (`call.transport.*`) for an active call.
@@ -1760,6 +1809,9 @@ impl Task {
                 });
             }
             ScopeCommand::CallTransport(call_id, reply) => self.call_transport(call_id, reply),
+            ScopeCommand::CallVideoTransport(call_id, reply) => {
+                self.call_video_transport(call_id, reply)
+            }
             ScopeCommand::AccountsLive(live) => self.accounts_live(live),
             ScopeCommand::RefreshDaemon => self.refresh_daemon(),
             ScopeCommand::ConnectionStatus(status) => self.connection_status(status),

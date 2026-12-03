@@ -85,18 +85,33 @@ impl Translator {
             CallDirection::Incoming => peer.to_owned(),
             CallDirection::Outgoing => self.directory.self_principal.clone()?,
         };
+        let parsed_state = state(row)?;
+        let video_negotiated =
+            row.get("video_negotiated").and_then(Value::as_bool).unwrap_or(false);
+        let peer_video_enabled =
+            row.get("peer_video_enabled").and_then(Value::as_bool).unwrap_or(false)
+                && !parsed_state.is_ended();
+        // Iron camera rule: local_video_enabled is never true unless the call is active
+        // and video-negotiated, and peer_video_enabled never enables it.
+        let local_video_enabled =
+            row.get("local_video_enabled").and_then(Value::as_bool).unwrap_or(false)
+                && parsed_state == CallState::Active
+                && video_negotiated;
         Some(Call {
             id: CallId::new(id),
             context_id: ContextId::new(conversation),
             peer: ParticipantId::new(peer),
             caller: ParticipantId::new(caller),
             direction,
-            state: state(row)?,
+            state: parsed_state,
             version: row["seq"].as_u64()?,
             started_at: row.get("created_at").and_then(seconds)?,
             answered_at: row.get("answered_at").and_then(seconds),
             ended_at: row.get("ended_at").and_then(seconds),
             failure_reason: failure_reason(row),
+            video_negotiated,
+            local_video_enabled,
+            peer_video_enabled,
             order: None,
         })
     }

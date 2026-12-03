@@ -24,6 +24,12 @@ pub struct Capabilities {
     /// says so, whatever `unsupported` lists.
     #[serde(default)]
     pub born_v3_creation: bool,
+    /// The daemon offers local-bus 1:1 video transport methods
+    /// (`call.transport.video_submit`, `video_take`, `video_status`,
+    /// `set_video`), reported via `daemon.status.call_video_transport`.
+    /// Off unless the daemon says so.
+    #[serde(default)]
+    pub call_video_transport: bool,
 }
 
 impl Capabilities {

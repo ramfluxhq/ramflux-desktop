@@ -174,7 +174,8 @@ impl Translator {
             methods::CALL_INVITE
             | methods::CALL_ANSWER
             | methods::CALL_REJECT
-            | methods::CALL_HANGUP => self.call_row(answer).events,
+            | methods::CALL_HANGUP
+            | methods::CALL_SET_VIDEO => self.call_row(answer).events,
             methods::PROFILE_AVATAR_GET
             | methods::PROFILE_AVATAR_SET
             | methods::PROFILE_AVATAR_REMOVE => self.own_avatar_answer(answer).events,

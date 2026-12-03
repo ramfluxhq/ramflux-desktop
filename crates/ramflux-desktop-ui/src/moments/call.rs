@@ -33,14 +33,26 @@ pub fn summary(call: &Call) -> (SharedString, Option<SharedString>, IconName, bo
     let outgoing = call.direction == CallDirection::Outgoing;
     let title = |missed: bool| {
         tr(if missed {
-            "moment.call.missed"
+            if call.video_negotiated { "moment.call.missed_video" } else { "moment.call.missed" }
         } else if outgoing {
-            "moment.call.outgoing"
+            if call.video_negotiated {
+                "moment.call.outgoing_video"
+            } else {
+                "moment.call.outgoing"
+            }
+        } else if call.video_negotiated {
+            "moment.call.incoming_video"
         } else {
             "moment.call.incoming"
         })
     };
-    let way = if outgoing { IconName::PhoneOutgoing } else { IconName::PhoneIncoming };
+    let way = if call.video_negotiated {
+        IconName::Video
+    } else if outgoing {
+        IconName::PhoneOutgoing
+    } else {
+        IconName::PhoneIncoming
+    };
     match (call.state, call.outcome()) {
         (_, Some(CallOutcome::Answered { duration_ms })) => {
             (title(false), Some(duration_text(duration_ms)), way, false)

@@ -230,6 +230,8 @@ pub const CALL_ANSWER: &str = "call.answer";
 pub const CALL_REJECT: &str = "call.reject";
 /// Hang up (or cancel) a call.
 pub const CALL_HANGUP: &str = "call.hangup";
+/// Enable or disable the local camera on an active video-negotiated call.
+pub const CALL_SET_VIDEO: &str = "call.set_video";
 /// Accept a handoff.
 pub const HANDOFF_ACCEPT: &str = "handoff.accept";
 /// Decline a handoff.

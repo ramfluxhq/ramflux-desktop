@@ -29,6 +29,24 @@ pub const CALL_PCM_SAMPLES: usize = 960;
 /// One 20 ms 48 kHz mono signed 16-bit PCM frame.
 pub type PcmFrame = [i16; CALL_PCM_SAMPLES];
 
+/// Maximum H.264 AVCC access unit size accepted by `call.transport.video_submit`
+/// and returned by `call.transport.video_take` (matches `RamfluxV2VideoFrame`).
+pub const CALL_VIDEO_MAX_AU_BYTES: usize = 48_000;
+
+/// Minimum PTS spacing in microseconds between consecutive submitted video frames
+/// (25 ms lower bound; there is no 80 ms upper bound).
+pub const CALL_VIDEO_MIN_PTS_SPACING_US: u64 = 25_000;
+
+/// Maximum valid quarter-turn clockwise rotation value (`0..=3`: 0°, 90°, 180°, 270°).
+pub const CALL_VIDEO_MAX_ROTATION: u16 = 3;
+
+/// Video frame flag indicating an IDR keyframe (`RamfluxV2VideoFrame::flags`).
+pub const CALL_VIDEO_FLAG_IDR: u16 = 1;
+
+/// Video frame flag indicating SPS/PPS configuration data is included
+/// (`RamfluxV2VideoFrame::flags`).
+pub const CALL_VIDEO_FLAG_CONFIG: u16 = 2;
+
 /// Why a failed call failed, as reported by the daemon (`failure_reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CallFailureReason {
@@ -177,6 +195,16 @@ pub struct Call {
     /// Why a failed call failed, when reported by the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<CallFailureReason>,
+    /// Whether 1:1 video was negotiated for this call (`call.changed.video_negotiated`).
+    #[serde(default)]
+    pub video_negotiated: bool,
+    /// Whether the local camera is enabled (`call.changed.local_video_enabled`).
+    /// Never enabled automatically by peer signaling.
+    #[serde(default)]
+    pub local_video_enabled: bool,
+    /// Whether the peer's video is enabled (`call.changed.peer_video_enabled`).
+    #[serde(default)]
+    pub peer_video_enabled: bool,
     /// Where the call's record sits in the conversation stream (D4), when
     /// the source knows it; it only matters when the call is first reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,6 +303,90 @@ impl std::fmt::Debug for CallTransport {
     }
 }
 
+/// One H.264 AVCC video access unit with `RamfluxV2VideoFrame` metadata.
+///
+/// Raw encoded bytes (`au`) are never printed by [`std::fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct CallVideoFrame {
+    /// Monotonic frame id per track.
+    pub frame_id: u64,
+    /// Capture timestamp in microseconds.
+    pub pts_us: u64,
+    /// Increments when camera or track restarts.
+    pub track_revision: u32,
+    /// Increments when SPS/PPS or resolution changes.
+    pub config_revision: u32,
+    /// Quarter-turn clockwise rotation (`0..=3`).
+    pub rotation: u16,
+    /// Bitmask (`CALL_VIDEO_FLAG_IDR = 1`, `CALL_VIDEO_FLAG_CONFIG = 2`).
+    pub flags: u16,
+    /// H.264 AVCC access unit bytes (max [`CALL_VIDEO_MAX_AU_BYTES`]).
+    pub au: Vec<u8>,
+}
+
+impl std::fmt::Debug for CallVideoFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallVideoFrame")
+            .field("frame_id", &self.frame_id)
+            .field("pts_us", &self.pts_us)
+            .field("track_revision", &self.track_revision)
+            .field("config_revision", &self.config_revision)
+            .field("rotation", &self.rotation)
+            .field("flags", &self.flags)
+            .field("au_len", &self.au.len())
+            .finish()
+    }
+}
+
+/// Public video transport status reported by `call.transport.video_status`
+/// (matching `RamfluxV2VideoStatus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallVideoStatus {
+    /// Target encoder bitrate in bits per second.
+    pub video_target_bps: u32,
+    /// Monotonic peer keyframe request revision.
+    pub keyframe_request_revision: u32,
+    /// Last keyframe request revision acknowledged by the encoder.
+    pub keyframe_ack_revision: u32,
+    /// True when the encoder must emit an immediate IDR+CONFIG frame next.
+    pub keyframe_needed: bool,
+    /// Whether the video transport has been closed or is unavailable.
+    pub closed: bool,
+}
+
+/// A live H.264 AVCC video pipe to the daemon's local-bus video transport
+/// (`call.transport.video_submit`, `video_take`, `video_status`).
+///
+/// Dropping `CallVideoTransport` signals the bridge video pump to stop
+/// immediately without affecting voice transport.
+pub struct CallVideoTransport {
+    /// The call.
+    pub call_id: CallId,
+    /// Outbound encoded H.264 AVCC frames (`call.transport.video_submit`).
+    pub submit_tx: SyncSender<CallVideoFrame>,
+    /// Inbound encoded H.264 AVCC frames (`call.transport.video_take`).
+    pub receive_rx: Receiver<CallVideoFrame>,
+    /// Latest video transport status updated by the bridge pump.
+    pub status: Arc<Mutex<CallVideoStatus>>,
+    /// Cooperative stop flag; set to `true` on drop.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Drop for CallVideoTransport {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for CallVideoTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallVideoTransport")
+            .field("call_id", &self.call_id)
+            .field("status", &*self.status.lock())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +430,9 @@ mod tests {
             answered_at: answered.then_some(Timestamp(2_000)),
             ended_at: Some(Timestamp(65_000)),
             failure_reason: None,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
             order: None,
         }
     }

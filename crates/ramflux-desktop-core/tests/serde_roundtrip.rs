@@ -244,6 +244,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AnswerCall { .. } => "AnswerCall",
         IntentKind::RejectCall { .. } => "RejectCall",
         IntentKind::HangUpCall { .. } => "HangUpCall",
+        IntentKind::SetCallVideo { .. } => "SetCallVideo",
         IntentKind::CancelBackupJob { .. } => "CancelBackupJob",
         IntentKind::BeginCeremony { .. } => "BeginCeremony",
         IntentKind::ShowRecoveryPhrase => "ShowRecoveryPhrase",
@@ -318,7 +319,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 143;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 144;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -379,12 +380,13 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::DiagnosticsExportRequested { .. } => "DiagnosticsExportRequested",
         UiEventKind::FieldChanged { .. } => "FieldChanged",
         UiEventKind::FocusMomentRequested { .. } => "FocusMomentRequested",
-        UiEventKind::CallStartRequested => "CallStartRequested",
+        UiEventKind::CallStartRequested { .. } => "CallStartRequested",
         UiEventKind::ContactRequestAnswered { .. } => "ContactRequestAnswered",
         UiEventKind::ContactRequestPolicySwitched { .. } => "ContactRequestPolicySwitched",
         UiEventKind::ClearRequestFloorsPressed => "ClearRequestFloorsPressed",
         UiEventKind::CallAnswered { .. } => "CallAnswered",
         UiEventKind::CallHangUpPressed { .. } => "CallHangUpPressed",
+        UiEventKind::CallVideoToggled { .. } => "CallVideoToggled",
         UiEventKind::MlsListRequested { .. } => "MlsListRequested",
         UiEventKind::MlsInfoRequested { .. } => "MlsInfoRequested",
         UiEventKind::MlsMembersRequested { .. } => "MlsMembersRequested",
@@ -429,7 +431,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::ContactAvatarLoadRequested { .. } => "ContactAvatarLoadRequested",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 105;
+const UI_EVENT_KIND_VARIANTS: usize = 106;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -845,6 +847,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
         DomainEvent::CapabilitiesUpdated(Capabilities {
             unsupported: [("task.start".to_owned(), "K3".to_owned())].into_iter().collect(),
             born_v3_creation: true,
+            call_video_transport: true,
         }),
         DomainEvent::CeremonyUpdated(Ceremony {
             phase: CeremonyPhase::Challenged { positions: [3, 11, 20] },
@@ -987,6 +990,9 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             answered_at: None,
             ended_at: Some(Timestamp(45_010)),
             failure_reason: Some(CallFailureReason::RelayUnavailable),
+            video_negotiated: true,
+            local_video_enabled: false,
+            peer_video_enabled: true,
             order: Some(OrderKey { hlc: 9, author: "a/d".into(), device_sequence: 3 }),
         }),
         DomainEvent::ContactRequestsListed(vec![contact_request()]),
@@ -1308,10 +1314,11 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             account_id: AccountId::new("a-1"),
             phase: AppLockPhase::Background,
         },
-        IntentKind::StartCall { context_id: "c-1".into() },
-        IntentKind::AnswerCall { call_id: "k-1".into() },
+        IntentKind::StartCall { context_id: "c-1".into(), video: true },
+        IntentKind::AnswerCall { call_id: "k-1".into(), video: true },
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
+        IntentKind::SetCallVideo { call_id: "k-1".into(), enabled: true },
         IntentKind::CancelBackupJob { job_id: "j-1".into() },
         IntentKind::BeginCeremony { label: "Alex".into() },
         IntentKind::ShowRecoveryPhrase,
@@ -1513,15 +1520,16 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::DiagnosticsExportRequested { path: "/tmp/d".into() },
         UiEventKind::FieldChanged { value: "x".into() },
         UiEventKind::FocusMomentRequested { moment_id: "m-1".into() },
-        UiEventKind::CallStartRequested,
+        UiEventKind::CallStartRequested { video: true },
         UiEventKind::ContactRequestAnswered {
             request_id: "rq-1".to_owned(),
             answer: RequestAnswer::Decline,
         },
         UiEventKind::ContactRequestPolicySwitched { auto_accept: true },
         UiEventKind::ClearRequestFloorsPressed,
-        UiEventKind::CallAnswered { call_id: "k-1".into(), accept: false },
+        UiEventKind::CallAnswered { call_id: "k-1".into(), accept: false, video: false },
         UiEventKind::CallHangUpPressed { call_id: "k-1".into() },
+        UiEventKind::CallVideoToggled { call_id: "k-1".into(), enabled: true },
     ]
 }
 

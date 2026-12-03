@@ -10,7 +10,7 @@
 use crate::event::EventEnvelope;
 use crate::ids::{CallId, ContextId, MomentId, Timestamp};
 use crate::intent::Effect;
-use crate::model::CallTransport;
+use crate::model::{CallTransport, CallVideoTransport};
 use crate::recovery::RecoveryPhrase;
 
 /// Executes effects and yields sequenced domain events.
@@ -45,6 +45,21 @@ pub trait Source {
     /// has arrived, or why it could not be opened (a locale key).
     /// `None` while nothing arrived.
     fn take_call_transport(&mut self) -> Option<(CallId, Result<CallTransport, String>)> {
+        None
+    }
+
+    /// The video driver needs a live H.264 AVCC video transport pipe for `call`
+    /// (`call.transport.video_*`). It arrives through
+    /// [`Source::take_call_video_transport`]. A source without video transport
+    /// ignores it.
+    fn request_call_video_transport(&mut self, _call: &CallId) {}
+
+    /// A call video transport asked for with [`Source::request_call_video_transport`]
+    /// that has arrived, or why it could not be opened (a locale key).
+    /// `None` while nothing arrived.
+    fn take_call_video_transport(
+        &mut self,
+    ) -> Option<(CallId, Result<CallVideoTransport, String>)> {
         None
     }
 

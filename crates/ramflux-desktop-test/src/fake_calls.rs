@@ -76,6 +76,9 @@ struct Held {
     ended_at: Option<i64>,
     /// Fake clock when it started ringing.
     rang_at: Duration,
+    video_negotiated: bool,
+    local_video_enabled: bool,
+    peer_video_enabled: bool,
 }
 
 impl Held {
@@ -96,6 +99,9 @@ impl Held {
             "answered_at": self.answered_at,
             "ended_at": self.ended_at,
             "media_generation": 0,
+            "video_negotiated": self.video_negotiated,
+            "local_video_enabled": self.local_video_enabled,
+            "peer_video_enabled": self.peer_video_enabled,
         })
     }
 }
@@ -275,9 +281,12 @@ impl FakeCalls {
                 }
                 "call.transport.take_pcm" => Self::transport_take_pcm(&mut inner, account, call_id),
                 "call.transport.close" => Self::transport_close(&mut inner, account, call_id),
+                "call.transport.set_video" => {
+                    Self::transport_set_video(&mut inner, account, call_id, body)
+                }
                 "call.list" => (Self::list(&inner, account), Vec::new()),
                 "call.answer" | "call.reject" | "call.hangup" => {
-                    Self::local(&mut inner, account, method, call_id)
+                    Self::local(&mut inner, account, method, call_id, body)
                 }
                 _ => (refused("Unsupported", &format!("unsupported method {method}")), Vec::new()),
             }
@@ -295,6 +304,7 @@ impl FakeCalls {
             return (refused("Busy", "another call is under way"), Vec::new());
         }
         let id = inner.fresh_id();
+        let video = body["video"].as_bool().unwrap_or(false);
         let held = Held {
             account: account.to_owned(),
             conversation: conversation.to_owned(),
@@ -307,18 +317,28 @@ impl FakeCalls {
             answered_at: None,
             ended_at: None,
             rang_at: inner.clock,
+            video_negotiated: video,
+            local_video_enabled: false,
+            peer_video_enabled: false,
         };
         let row = held.row(&id);
         inner.calls.insert(id, held);
         (Reply::Ok(row.clone()), vec![(account.to_owned(), row)])
     }
 
-    fn local(inner: &mut Inner, account: &str, method: &str, id: &str) -> (Reply, Vec<Event>) {
+    fn local(
+        inner: &mut Inner,
+        account: &str,
+        method: &str,
+        id: &str,
+        body: &Value,
+    ) -> (Reply, Vec<Event>) {
         let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
             return (refused("NotFound", "call not found"), Vec::new());
         };
         let ringing_here = held.state == "incoming_ringing";
         let reason = hangup_reason(held, true);
+        let answer_video = body["video"].as_bool().unwrap_or(false) && held.video_negotiated;
         let event = match method {
             "call.answer" if ringing_here => inner.set(id, "connecting", None),
             "call.reject" if ringing_here => inner.set(id, "ended", Some("declined")),
@@ -329,9 +349,30 @@ impl FakeCalls {
         let mut events = vec![event];
         if method == "call.answer" {
             // Signaling completes: the caller's ack reached this side.
+            if let Some(held) = inner.calls.get_mut(id) {
+                held.local_video_enabled = answer_video;
+            }
             events.push(inner.set(id, "active", None));
         }
         (reply, events)
+    }
+
+    fn transport_set_video(
+        inner: &mut Inner,
+        account: &str,
+        id: &str,
+        body: &Value,
+    ) -> (Reply, Vec<Event>) {
+        let Some(held) = inner.calls.get_mut(id).filter(|c| c.account == account) else {
+            return (refused("NotFound", "call not found"), Vec::new());
+        };
+        if held.state != "active" || !held.video_negotiated {
+            return (refused("InvalidState", "video not active"), Vec::new());
+        }
+        held.local_video_enabled = body["enabled"].as_bool().unwrap_or(false);
+        held.seq += 1;
+        let row = held.row(id);
+        (Reply::Ok(row.clone()), vec![(held.account.clone(), row)])
     }
 
     fn transport_status_body(id: &str, sent: u64, decoded: u64) -> Value {
@@ -426,6 +467,26 @@ impl FakeCalls {
     /// call under way the daemon answers the peer busy: the call is
     /// recorded here as ended (`busy`), a missed call. Returns the call id.
     pub fn incoming(&self, account: &str, conversation: &str) -> String {
+        self.incoming_with_video(account, conversation, false, false)
+    }
+
+    /// The peer of `conversation` places an incoming video call to `account`.
+    pub fn incoming_video(
+        &self,
+        account: &str,
+        conversation: &str,
+        peer_video_enabled: bool,
+    ) -> String {
+        self.incoming_with_video(account, conversation, true, peer_video_enabled)
+    }
+
+    fn incoming_with_video(
+        &self,
+        account: &str,
+        conversation: &str,
+        video_negotiated: bool,
+        peer_video_enabled: bool,
+    ) -> String {
         let (id, events) = {
             let mut inner = self.inner();
             let peer = inner.conversations.get(conversation).cloned().unwrap_or_default();
@@ -444,6 +505,9 @@ impl FakeCalls {
                 answered_at: None,
                 ended_at: busy.then_some(now),
                 rang_at: inner.clock,
+                video_negotiated,
+                local_video_enabled: false,
+                peer_video_enabled: !busy && peer_video_enabled,
             };
             let row = held.row(&id);
             inner.calls.insert(id.clone(), held);
@@ -451,6 +515,21 @@ impl FakeCalls {
         };
         self.publish(events);
         id
+    }
+
+    /// Toggles the peer's video stream on a live call and publishes `call.changed`.
+    pub fn set_peer_video(&self, id: &str, enabled: bool) {
+        let events = {
+            let mut inner = self.inner();
+            if let Some(held) = inner.calls.get_mut(id) {
+                held.peer_video_enabled = enabled;
+                held.seq += 1;
+                vec![(held.account.clone(), held.row(id))]
+            } else {
+                Vec::new()
+            }
+        };
+        self.publish(events);
     }
 
     fn peer(&self, id: &str, allowed: &[&str], state: &'static str, reason: Option<&'static str>) {

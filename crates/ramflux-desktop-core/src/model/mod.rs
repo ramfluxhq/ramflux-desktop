@@ -82,8 +82,10 @@ pub use backup::{
     BackupPhase, BackupProgress, BackupSummary, RestorePreview, RestoreReport,
 };
 pub use call::{
-    CALL_PCM_SAMPLES, Call, CallDirection, CallEndReason, CallFailureReason, CallOutcome,
-    CallState, CallTransport, CallTransportStats, PcmFrame,
+    CALL_PCM_SAMPLES, CALL_VIDEO_FLAG_CONFIG, CALL_VIDEO_FLAG_IDR, CALL_VIDEO_MAX_AU_BYTES,
+    CALL_VIDEO_MAX_ROTATION, CALL_VIDEO_MIN_PTS_SPACING_US, Call, CallDirection, CallEndReason,
+    CallFailureReason, CallOutcome, CallState, CallTransport, CallTransportStats, CallVideoFrame,
+    CallVideoStatus, CallVideoTransport, PcmFrame,
 };
 pub use card_tree::{
     CardApplyError, CardBatch, CardHostSlot, CardLifecycle, CardMutation, CardNode, CardPhase,

@@ -263,16 +263,22 @@ pub enum IntentKind {
     },
 
     // Calls.
-    /// Place a voice call to the other participant of a direct
+    /// Place a voice or video call to the other participant of a direct
     /// conversation. Human only.
     StartCall {
         /// The direct conversation.
         context_id: ContextId,
+        /// Request 1:1 video negotiation (local camera still awaits explicit activation once active).
+        #[serde(default)]
+        video: bool,
     },
     /// Answer a call ringing on this device. Human only.
     AnswerCall {
         /// The call.
         call_id: CallId,
+        /// Explicitly opt in to local video when answering a video call.
+        #[serde(default)]
+        video: bool,
     },
     /// Decline a call ringing on this device. Human only.
     RejectCall {
@@ -283,6 +289,13 @@ pub enum IntentKind {
     HangUpCall {
         /// The call.
         call_id: CallId,
+    },
+    /// Explicitly turn the local camera on or off during an active call. Human only.
+    SetCallVideo {
+        /// The call.
+        call_id: CallId,
+        /// Target local camera state.
+        enabled: bool,
     },
 
     // Moments.

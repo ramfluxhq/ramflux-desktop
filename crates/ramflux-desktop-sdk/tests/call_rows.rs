@@ -141,3 +141,49 @@ fn the_daemons_end_reasons_are_read_as_such() {
         );
     }
 }
+
+#[test]
+fn call_changed_video_fields_default_false_and_enforce_iron_camera_rule() {
+    let mut translator = translator();
+
+    // Absent video fields default to false (forward-compatible with bd16a383d).
+    let plain = translator.call_row(&row("dm-ana", "outgoing_ringing", 1));
+    let DomainEvent::CallUpserted(call) = &plain.events[0] else { unreachable!() };
+    assert!(!call.video_negotiated);
+    assert!(!call.local_video_enabled);
+    assert!(!call.peer_video_enabled);
+
+    // Active video call where peer has video enabled, local does not:
+    // peer_video_enabled: true MUST NEVER flip local_video_enabled to true.
+    let mut active_peer_only = row("dm-ana", "active", 2);
+    active_peer_only["video_negotiated"] = json!(true);
+    active_peer_only["local_video_enabled"] = json!(false);
+    active_peer_only["peer_video_enabled"] = json!(true);
+    let translated = translator.call_row(&active_peer_only);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert!(call.video_negotiated);
+    assert!(!call.local_video_enabled, "peer video must never activate local camera");
+    assert!(call.peer_video_enabled);
+
+    // Active video call where local explicitly opted in: both can be true.
+    let mut active_both = row("dm-ana", "active", 3);
+    active_both["video_negotiated"] = json!(true);
+    active_both["local_video_enabled"] = json!(true);
+    active_both["peer_video_enabled"] = json!(true);
+    let translated = translator.call_row(&active_both);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert!(call.video_negotiated);
+    assert!(call.local_video_enabled);
+    assert!(call.peer_video_enabled);
+
+    // Ended call clears both video flags.
+    let mut ended = row("dm-ana", "ended", 4);
+    ended["end_reason"] = json!("completed");
+    ended["video_negotiated"] = json!(true);
+    ended["local_video_enabled"] = json!(true);
+    ended["peer_video_enabled"] = json!(true);
+    let translated = translator.call_row(&ended);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert!(!call.local_video_enabled);
+    assert!(!call.peer_video_enabled);
+}

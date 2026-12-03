@@ -31,6 +31,8 @@ pub mod reason {
     pub const DEVICE_SYNC: &str = "backend.gap.device_sync";
     /// Voice calls need the daemon's call API (CALL-01).
     pub const CALLS: &str = "backend.gap.calls";
+    /// 1:1 video calls need the daemon's local-bus video transport (`call_video_transport`).
+    pub const CALL_VIDEO_TRANSPORT: &str = "backend.gap.call_video_transport";
     /// Contact requests need the daemon's request API (CONTACT-02).
     pub const CONTACT_REQUESTS: &str = "backend.gap.contact_requests";
     /// Full backup and restore need the daemon's job API (BACKUP-01).
@@ -70,6 +72,10 @@ pub struct Found {
     /// creates accounts with a recovery phrase and recovers them from it.
     /// An older daemon has no such field; absent means false.
     pub born_v3: bool,
+    /// The daemon reports `call_video_transport: true` in `daemon.status`:
+    /// it supports local-bus 1:1 video transport methods (`call.transport.video_*`
+    /// and `call.transport.set_video`). Absent means false.
+    pub call_video_transport: bool,
 }
 
 /// The voice call methods, which need the daemon's call API (CALL-01).
@@ -115,6 +121,10 @@ pub fn capabilities(found: Found) -> Capabilities {
         for method in CALL_METHODS {
             unsupported.insert(method.to_owned(), reason::CALLS.to_owned());
         }
+        unsupported.insert(methods::CALL_SET_VIDEO.to_owned(), reason::CALLS.to_owned());
+    } else if !found.call_video_transport {
+        unsupported
+            .insert(methods::CALL_SET_VIDEO.to_owned(), reason::CALL_VIDEO_TRANSPORT.to_owned());
     }
     if found.requests_missing {
         for method in REQUEST_METHODS {
@@ -126,9 +136,13 @@ pub fn capabilities(found: Found) -> Capabilities {
             unsupported.insert(method.to_owned(), reason::FULL_BACKUP.to_owned());
         }
     }
-    // Account creation with a recovery phrase is offered when the daemon
-    // says so in `daemon.status` (`born_v3_creation`; absent means false).
-    Capabilities { unsupported, born_v3_creation: found.born_v3 }
+    // Account creation with a recovery phrase and local-bus video transport are
+    // offered only when the daemon says so in `daemon.status` (absent means false).
+    Capabilities {
+        unsupported,
+        born_v3_creation: found.born_v3,
+        call_video_transport: found.call_video_transport,
+    }
 }
 
 /// Why `method` is unsupported, if it is.

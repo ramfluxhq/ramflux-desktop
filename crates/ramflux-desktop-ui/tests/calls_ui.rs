@@ -248,3 +248,92 @@ fn a_call_to_a_changed_contact_opens_the_identity_sheet_and_places_nothing(
         "closing accepts nothing"
     );
 }
+
+#[gpui_kit::test]
+fn video_call_header_button_incoming_options_and_iron_camera_rule(cx: &mut TestAppContext) {
+    let world = open_calls(cx, "ui-video-call", true);
+    // DM header offers Video call alongside Call.
+    assert!(exists(cx, world.handle, "conversation-call"));
+    assert!(exists(cx, world.handle, "conversation-video-call"));
+
+    // Clicking Video call sends call.invite with video: true.
+    click(cx, world.handle, "conversation-video-call");
+    wait(cx, "video outgoing", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.calls().any(|c| c.state == CallState::OutgoingRinging && c.video_negotiated)
+        })
+    });
+    let invite = world
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.method == "call.invite")
+        .expect("call.invite sent");
+    assert_eq!(invite.body["video"], true);
+    let out_id = with_store(cx, &world.shell, |s| s.calls().next().unwrap().id.clone());
+    // Cancel outgoing call so we can test incoming video call flow.
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "cancelled", |cx| {
+        call_state(cx, &world, &out_id) == Some(CallState::Ended(CallEndReason::Cancelled))
+    });
+
+    // Incoming video call offers Accept with video + Accept audio only + Decline.
+    let incoming = CallId::new(world.calls.incoming_video(ACCOUNT, DM, true));
+    wait(cx, "incoming video ringing", |cx| {
+        call_state(cx, &world, &incoming) == Some(CallState::IncomingRinging)
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "incoming-decline"));
+    assert!(exists(cx, world.handle, "incoming-answer"));
+    assert!(exists(cx, world.handle, "incoming-answer-video"));
+
+    // Accept audio only: peer_video_enabled is true, local_video_enabled MUST stay false
+    // (iron camera security rule: peer video NEVER activates local camera!).
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "active audio-only answer", |cx| {
+        call_state(cx, &world, &incoming) == Some(CallState::Active)
+    });
+    advance(cx, 100);
+    assert!(
+        exists(cx, world.handle, "call-remote-video"),
+        "peer video surface shown when peer_video_enabled is true"
+    );
+    assert!(
+        !exists(cx, world.handle, "call-local-preview"),
+        "local camera preview MUST NOT appear when peer_video_enabled is true and local did not opt in"
+    );
+    assert!(exists(cx, world.handle, "call-video-toggle"));
+
+    // Peer turns camera off -> seamless avatar fallback.
+    world.calls.set_peer_video(incoming.as_str(), false);
+    wait(cx, "peer video off", |cx| {
+        with_store(cx, &world.shell, |s| s.call(&incoming).is_some_and(|c| !c.peer_video_enabled))
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "call-remote-avatar-fallback"));
+    assert!(!exists(cx, world.handle, "call-local-preview"));
+
+    // Hang up cleanly.
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &incoming) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+
+    // Second incoming video call: Accept with video explicitly opts in -> local preview appears.
+    world.calls.advance(Duration::from_secs(5));
+    let incoming_vid = CallId::new(world.calls.incoming_video(ACCOUNT, DM, true));
+    wait(cx, "second incoming video", |cx| {
+        call_state(cx, &world, &incoming_vid) == Some(CallState::IncomingRinging)
+    });
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer-video");
+    wait(cx, "active with local video", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&incoming_vid)
+                .is_some_and(|c| c.state == CallState::Active && c.local_video_enabled)
+        })
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "call-remote-video"));
+    assert!(exists(cx, world.handle, "call-local-preview"));
+}

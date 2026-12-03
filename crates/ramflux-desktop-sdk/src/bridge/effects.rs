@@ -95,12 +95,26 @@ impl Task {
             return;
         }
         if !self.found.calls
-            && let Some(method) = effect.method().filter(|m| capabilities::CALL_METHODS.contains(m))
+            && let Some(method) = effect.method().filter(|m| {
+                capabilities::CALL_METHODS.contains(m)
+                    || *m == ramflux_desktop_core::methods::CALL_SET_VIDEO
+            })
         {
             let failure = EffectFailure {
                 method: method.to_owned(),
                 code: FailureCode::UnsupportedByBackend,
                 message: capabilities::reason::CALLS.to_owned(),
+            };
+            self.emit(vec![DomainEvent::EffectFailed(failure)]);
+            return;
+        }
+        if !self.found.call_video_transport
+            && effect.method() == Some(ramflux_desktop_core::methods::CALL_SET_VIDEO)
+        {
+            let failure = EffectFailure {
+                method: ramflux_desktop_core::methods::CALL_SET_VIDEO.to_owned(),
+                code: FailureCode::UnsupportedByBackend,
+                message: capabilities::reason::CALL_VIDEO_TRANSPORT.to_owned(),
             };
             self.emit(vec![DomainEvent::EffectFailed(failure)]);
             return;

@@ -231,6 +231,9 @@ pub(super) fn project(
             answered_at: None,
             ended_at: None,
             failure_reason: None,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
             order: Some(order_of(identity)),
         };
         let known = Known {

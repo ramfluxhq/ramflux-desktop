@@ -13,11 +13,13 @@
 use std::sync::mpsc as std_mpsc;
 
 use ramflux_desktop_core::{
-    AccountId, CallId, CallTransport, CeremonyPhase, ContextId, DomainEvent, Effect, EventEnvelope,
-    MomentId, RecoveryPhrase, Source, Timestamp,
+    AccountId, CallId, CallTransport, CallVideoTransport, CeremonyPhase, ContextId, DomainEvent,
+    Effect, EventEnvelope, MomentId, RecoveryPhrase, Source, Timestamp,
 };
 
-use crate::bridge::{Bridge, Command, Delivery, Handoff, PhraseAudit, TransportAnswer};
+use crate::bridge::{
+    Bridge, Command, Delivery, Handoff, PhraseAudit, TransportAnswer, VideoTransportAnswer,
+};
 use crate::bus::BusError;
 use crate::config::SdkConfig;
 use crate::translate::Scope;
@@ -124,6 +126,10 @@ pub struct SdkSource {
     inbox: std_mpsc::Receiver<Delivery>,
     transport:
         (crate::completion::CompletionSender<TransportAnswer>, std_mpsc::Receiver<TransportAnswer>),
+    video_transport: (
+        crate::completion::CompletionSender<VideoTransportAnswer>,
+        std_mpsc::Receiver<VideoTransportAnswer>,
+    ),
     last_seq: u64,
     /// Phrases the bridge moved here, not yet taken.
     phrases: std_mpsc::Receiver<Handoff>,
@@ -160,11 +166,19 @@ impl SdkSource {
         });
         let audit = bridge.audit().clone();
         let (transport_tx, transport_rx) = std_mpsc::channel();
+        let (video_transport_tx, video_transport_rx) = std_mpsc::channel();
         Self {
             bridge,
             scope,
             inbox,
-            transport: (crate::completion::CompletionSender::new(transport_tx, wake), transport_rx),
+            transport: (
+                crate::completion::CompletionSender::new(transport_tx, wake.clone()),
+                transport_rx,
+            ),
+            video_transport: (
+                crate::completion::CompletionSender::new(video_transport_tx, wake),
+                video_transport_rx,
+            ),
             last_seq: 0,
             phrases,
             parked: None,
@@ -263,6 +277,20 @@ impl Source for SdkSource {
         self.transport.1.try_recv().ok()
     }
 
+    fn request_call_video_transport(&mut self, call: &CallId) {
+        self.bridge.send(Command::CallVideoTransport {
+            scope: self.scope.clone(),
+            call_id: call.clone(),
+            reply: self.video_transport.0.clone(),
+        });
+    }
+
+    fn take_call_video_transport(
+        &mut self,
+    ) -> Option<(CallId, Result<CallVideoTransport, String>)> {
+        self.video_transport.1.try_recv().ok()
+    }
+
     /// The phrase the bridge moved here for the running creation ceremony,
     /// once. It is parsed in place (no copy); a phrase that is not 24 list
     /// words is erased and never shown.
@@ -315,11 +343,13 @@ mod tests {
         let (out, inbox) = std_mpsc::channel();
         let (phrase_tx, phrases) = std_mpsc::channel();
         let (media_tx, media_rx) = std_mpsc::channel();
+        let (video_tx, video_rx) = std_mpsc::channel();
         let mut source = SdkSource {
             bridge: Bridge::start(SdkConfig::new("/nonexistent/wake.sock")).expect("bridge"),
             scope: Scope::Daemon,
             inbox,
             transport: (CompletionSender::new(media_tx, wake.clone()), media_rx),
+            video_transport: (CompletionSender::new(video_tx, wake.clone()), video_rx),
             last_seq: 0,
             phrases,
             parked: None,

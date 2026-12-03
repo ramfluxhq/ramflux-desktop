@@ -52,7 +52,9 @@ fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::DisappearingChosen { seconds } => {
             IntentKind::SetDisappearing { context_id, seconds: *seconds }
         }
-        UiEventKind::CallStartRequested => IntentKind::StartCall { context_id },
+        UiEventKind::CallStartRequested { video } => {
+            IntentKind::StartCall { context_id, video: *video }
+        }
         UiEventKind::SubmitReply { target, text } => {
             IntentKind::ReplyMessage { moment_id: target.clone(), text: text.clone() }
         }
@@ -235,14 +237,17 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::UsernameStatusRefreshRequested { operation_id } => {
             IntentKind::UsernameStatusRefresh { operation_id: operation_id.clone() }
         }
-        UiEventKind::CallAnswered { call_id, accept: true } => {
-            IntentKind::AnswerCall { call_id: call_id.clone() }
+        UiEventKind::CallAnswered { call_id, accept: true, video } => {
+            IntentKind::AnswerCall { call_id: call_id.clone(), video: *video }
         }
-        UiEventKind::CallAnswered { call_id, accept: false } => {
+        UiEventKind::CallAnswered { call_id, accept: false, .. } => {
             IntentKind::RejectCall { call_id: call_id.clone() }
         }
         UiEventKind::CallHangUpPressed { call_id } => {
             IntentKind::HangUpCall { call_id: call_id.clone() }
+        }
+        UiEventKind::CallVideoToggled { call_id, enabled } => {
+            IntentKind::SetCallVideo { call_id: call_id.clone(), enabled: *enabled }
         }
         UiEventKind::ContactActionPressed { participant_id, action } => {
             IntentKind::Contact { participant_id: participant_id.clone(), action: *action }

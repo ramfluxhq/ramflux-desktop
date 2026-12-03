@@ -817,6 +817,11 @@ impl Store {
         self.capabilities.born_v3_creation
     }
 
+    /// Whether the daemon offers local-bus 1:1 video transport methods.
+    pub fn offers_call_video_transport(&self) -> bool {
+        self.capabilities.call_video_transport
+    }
+
     /// When a job was first seen, relative to the others (0 if unknown):
     /// orders jobs started within the same second.
     pub fn backup_job_order(&self, id: &BackupJobId) -> u64 {

@@ -254,4 +254,38 @@ fn voice_call_methods_map_to_the_call_api_with_retry_keys() {
     for method in capabilities::CALL_METHODS {
         assert!(found.unsupported_reason(method).is_none(), "{method} should be supported");
     }
+    // Without `call_video_transport`, `call.set_video` is gated cleanly while voice stays supported.
+    assert_eq!(
+        found.unsupported_reason(methods::CALL_SET_VIDEO),
+        Some(capabilities::reason::CALL_VIDEO_TRANSPORT)
+    );
+    assert!(!found.call_video_transport);
+
+    // With `call_video_transport: true`, `call.set_video` is enabled too.
+    let video_found = capabilities::capabilities(capabilities::Found {
+        calls: true,
+        call_video_transport: true,
+        ..Default::default()
+    });
+    assert!(video_found.call_video_transport);
+    assert!(video_found.unsupported_reason(methods::CALL_SET_VIDEO).is_none());
+
+    // Video invite, video answer, and set_video payloads map cleanly.
+    let (m, _, b, _) = mapped(call(
+        methods::CALL_INVITE,
+        json!({ "context_id": "dm-ana", "peer": "principal-ana", "video": true }),
+    ));
+    assert_eq!(
+        (m.as_str(), b),
+        ("call.invite", json!({ "conversation_id": "dm-ana", "video": true }))
+    );
+    let (m, _, b, _) =
+        mapped(call(methods::CALL_ANSWER, json!({ "call_id": "call-1", "video": true })));
+    assert_eq!((m.as_str(), b), ("call.answer", json!({ "call_id": "call-1", "video": true })));
+    let (m, _, b, _) =
+        mapped(call(methods::CALL_SET_VIDEO, json!({ "call_id": "call-1", "enabled": true })));
+    assert_eq!(
+        (m.as_str(), b),
+        ("call.transport.set_video", json!({ "call_id": "call-1", "enabled": true }))
+    );
 }

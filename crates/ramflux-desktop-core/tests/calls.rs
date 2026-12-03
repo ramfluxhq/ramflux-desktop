@@ -61,6 +61,9 @@ fn call(id: &str, direction: CallDirection, state: CallState, version: u64) -> C
         answered_at: matches!(state, CallState::Active).then_some(Timestamp(5_000)),
         ended_at: None,
         failure_reason: None,
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
         order: None,
     }
 }
@@ -166,7 +169,7 @@ fn human(store: &Store, kind: IntentKind) -> Result<Vec<Effect>, IntentError> {
 }
 
 fn start(context: &str) -> IntentKind {
-    IntentKind::StartCall { context_id: ContextId::new(context) }
+    IntentKind::StartCall { context_id: ContextId::new(context), video: false }
 }
 
 #[test]
@@ -232,7 +235,7 @@ fn agents_never_take_part_in_calls() {
     let k1 = || CallId::new("k1");
     assert!(matches!(agent(start("c-ana")), Err(IntentError::AgentForbidden(_))));
     assert!(matches!(
-        agent(IntentKind::AnswerCall { call_id: k1() }),
+        agent(IntentKind::AnswerCall { call_id: k1(), video: false }),
         Err(IntentError::AgentForbidden(_))
     ));
     assert!(matches!(
@@ -243,6 +246,10 @@ fn agents_never_take_part_in_calls() {
         agent(IntentKind::HangUpCall { call_id: k1() }),
         Err(IntentError::AgentForbidden(_))
     ));
+    assert!(matches!(
+        agent(IntentKind::SetCallVideo { call_id: k1(), enabled: true }),
+        Err(IntentError::AgentForbidden(_))
+    ));
 }
 
 #[test]
@@ -250,7 +257,8 @@ fn answer_and_decline_apply_to_a_ringing_call_hang_up_to_one_under_way() {
     let mut feed = feed();
     let k = |id: &str| CallId::new(id);
     feed.ok(2, upsert(call("in", CallDirection::Incoming, CallState::IncomingRinging, 1)));
-    let answer = human(&feed.store, IntentKind::AnswerCall { call_id: k("in") }).unwrap();
+    let answer =
+        human(&feed.store, IntentKind::AnswerCall { call_id: k("in"), video: false }).unwrap();
     assert_eq!(answer[0].method(), Some(methods::CALL_ANSWER));
     assert_eq!(answer[0].body().unwrap()["call_id"], "in");
     let reject = human(&feed.store, IntentKind::RejectCall { call_id: k("in") }).unwrap();
@@ -258,7 +266,8 @@ fn answer_and_decline_apply_to_a_ringing_call_hang_up_to_one_under_way() {
     let hang_up = human(&feed.store, IntentKind::HangUpCall { call_id: k("in") }).unwrap();
     assert_eq!(hang_up[0].method(), Some(methods::CALL_HANGUP));
     assert_eq!(
-        human(&feed.store, IntentKind::AnswerCall { call_id: k("none") }).unwrap_err(),
+        human(&feed.store, IntentKind::AnswerCall { call_id: k("none"), video: false })
+            .unwrap_err(),
         IntentError::UnknownCall(k("none"))
     );
 
@@ -272,13 +281,13 @@ fn answer_and_decline_apply_to_a_ringing_call_hang_up_to_one_under_way() {
         }),
     );
     assert_eq!(
-        human(&feed.store, IntentKind::AnswerCall { call_id: k("out") }).unwrap_err(),
+        human(&feed.store, IntentKind::AnswerCall { call_id: k("out"), video: false }).unwrap_err(),
         IntentError::CallState(k("out"))
     );
     // While this device is in (or placing) a call, a ringing one is not
     // answered over it; it can still be declined.
     assert_eq!(
-        human(&feed.store, IntentKind::AnswerCall { call_id: k("in") }).unwrap_err(),
+        human(&feed.store, IntentKind::AnswerCall { call_id: k("in"), video: false }).unwrap_err(),
         IntentError::CallInProgress
     );
     assert!(human(&feed.store, IntentKind::RejectCall { call_id: k("in") }).is_ok());
@@ -289,7 +298,7 @@ fn answer_and_decline_apply_to_a_ringing_call_hang_up_to_one_under_way() {
     };
     feed.ok(4, upsert(ended));
     for kind in [
-        IntentKind::AnswerCall { call_id: k("in") },
+        IntentKind::AnswerCall { call_id: k("in"), video: false },
         IntentKind::RejectCall { call_id: k("in") },
         IntentKind::HangUpCall { call_id: k("in") },
     ] {
@@ -323,8 +332,121 @@ fn calls_and_their_events_round_trip_through_serde() {
     assert_eq!(serde_json::from_str::<DomainEvent>(&json).unwrap(), event);
     let ui = UiEvent::new(
         Scope::Workspace,
-        UiEventKind::CallAnswered { call_id: CallId::new("k1"), accept: true },
+        UiEventKind::CallAnswered { call_id: CallId::new("k1"), accept: true, video: false },
     );
     let json = serde_json::to_string(&ui).unwrap();
     assert_eq!(serde_json::from_str::<UiEvent>(&json).unwrap(), ui);
+}
+
+#[test]
+fn video_call_policy_and_iron_camera_security_rule() {
+    let mut feed = feed();
+
+    // Caller inviting with video: true emits `video: true`, never opens camera on its own.
+    let invite = human(
+        &feed.store,
+        IntentKind::StartCall { context_id: ContextId::new("c-ana"), video: true },
+    )
+    .expect("video invite");
+    assert_eq!(invite[0].method(), Some(methods::CALL_INVITE));
+    assert_eq!(invite[0].body().unwrap()["video"], true);
+
+    // Incoming video call: callee can accept with video: true or audio-only (video omitted).
+    feed.ok(
+        2,
+        upsert(Call {
+            video_negotiated: true,
+            local_video_enabled: true, // Must be stripped by iron rule while still ringing!
+            peer_video_enabled: true,
+            ..call("vid-1", CallDirection::Incoming, CallState::IncomingRinging, 1)
+        }),
+    );
+    let stored = feed.store.call(&CallId::new("vid-1")).unwrap();
+    assert!(stored.video_negotiated);
+    assert!(!stored.local_video_enabled, "local camera must never activate while ringing");
+    assert!(stored.peer_video_enabled);
+
+    let accept_video =
+        human(&feed.store, IntentKind::AnswerCall { call_id: CallId::new("vid-1"), video: true })
+            .expect("answer with video");
+    assert_eq!(accept_video[0].method(), Some(methods::CALL_ANSWER));
+    assert_eq!(accept_video[0].body().unwrap()["video"], true);
+
+    // SetCallVideo(true) refused while ringing / connecting.
+    assert_eq!(
+        human(
+            &feed.store,
+            IntentKind::SetCallVideo { call_id: CallId::new("vid-1"), enabled: true }
+        )
+        .unwrap_err(),
+        IntentError::CallState(CallId::new("vid-1"))
+    );
+
+    // Move to Connecting -> Active with peer_video_enabled: true and local_video_enabled: false.
+    feed.ok(
+        3,
+        upsert(Call {
+            video_negotiated: true,
+            ..call("vid-1", CallDirection::Incoming, CallState::Connecting, 2)
+        }),
+    );
+    feed.ok(
+        4,
+        upsert(Call {
+            video_negotiated: true,
+            local_video_enabled: false,
+            peer_video_enabled: true,
+            ..call("vid-1", CallDirection::Incoming, CallState::Active, 3)
+        }),
+    );
+    let active = feed.store.call(&CallId::new("vid-1")).unwrap();
+    assert!(active.peer_video_enabled);
+    assert!(
+        !active.local_video_enabled,
+        "peer_video_enabled: true must NEVER activate local camera"
+    );
+
+    // Explicit human SetCallVideo(true) on active + video_negotiated call succeeds.
+    let enable = human(
+        &feed.store,
+        IntentKind::SetCallVideo { call_id: CallId::new("vid-1"), enabled: true },
+    )
+    .expect("enable local video");
+    assert_eq!(enable[0].method(), Some(methods::CALL_SET_VIDEO));
+    assert_eq!(enable[0].body().unwrap()["enabled"], true);
+
+    // Audio-only active call refuses SetCallVideo(true).
+    feed.ok(
+        5,
+        upsert(Call {
+            video_negotiated: false,
+            local_video_enabled: true, // Must be stripped when !video_negotiated!
+            peer_video_enabled: false,
+            ..call("aud-1", CallDirection::Outgoing, CallState::Active, 1)
+        }),
+    );
+    assert!(!feed.store.call(&CallId::new("aud-1")).unwrap().local_video_enabled);
+    assert_eq!(
+        human(
+            &feed.store,
+            IntentKind::SetCallVideo { call_id: CallId::new("aud-1"), enabled: true }
+        )
+        .unwrap_err(),
+        IntentError::CallState(CallId::new("aud-1"))
+    );
+
+    // Ending the video call clears both video flags.
+    feed.ok(
+        6,
+        upsert(Call {
+            video_negotiated: true,
+            local_video_enabled: true,
+            peer_video_enabled: true,
+            state: CallState::Ended(CallEndReason::Completed),
+            ..call("vid-1", CallDirection::Incoming, CallState::Active, 4)
+        }),
+    );
+    let ended = feed.store.call(&CallId::new("vid-1")).unwrap();
+    assert!(!ended.local_video_enabled);
+    assert!(!ended.peer_video_enabled);
 }

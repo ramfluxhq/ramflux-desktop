@@ -23,15 +23,20 @@ use crate::store::Store;
 /// Decides the call kinds; `None` for other kinds.
 pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decision, IntentError>> {
     let decision = match kind {
-        IntentKind::StartCall { context_id } => {
-            p.human_only("place a call").and_then(|()| start(p.store, context_id))
+        IntentKind::StartCall { context_id, video } => {
+            p.human_only("place a call").and_then(|()| start(p.store, context_id, *video))
         }
-        IntentKind::AnswerCall { call_id } => p.human_only("answer a call").and_then(|()| {
+        IntentKind::AnswerCall { call_id, video } => p.human_only("answer a call").and_then(|()| {
             let call = ringing(p.store, call_id)?;
             if selectors::current_call(p.store).is_some() {
                 return Err(IntentError::CallInProgress);
             }
-            Ok(Decision::Call(methods::CALL_ANSWER, json!({ "call_id": call.id })))
+            let body = if *video {
+                json!({ "call_id": call.id, "video": true })
+            } else {
+                json!({ "call_id": call.id })
+            };
+            Ok(Decision::Call(methods::CALL_ANSWER, body))
         }),
         IntentKind::RejectCall { call_id } => p.human_only("decline a call").and_then(|()| {
             let call = ringing(p.store, call_id)?;
@@ -44,14 +49,38 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             }
             Ok(Decision::Call(methods::CALL_HANGUP, json!({ "call_id": call.id })))
         }),
+        IntentKind::SetCallVideo { call_id, enabled } => {
+            p.human_only("change call video").and_then(|()| {
+                let call = known(p.store, call_id)?;
+                // Iron camera rule: local camera can only be enabled on an active,
+                // video-negotiated call by explicit human action. Disabling is
+                // permitted on any non-ended call (fail-closed).
+                if *enabled {
+                    if call.state != CallState::Active || !call.video_negotiated {
+                        return Err(IntentError::CallState(call_id.clone()));
+                    }
+                } else if call.state.is_ended() {
+                    return Err(IntentError::CallState(call_id.clone()));
+                }
+                Ok(Decision::Call(
+                    methods::CALL_SET_VIDEO,
+                    json!({ "call_id": call.id, "enabled": *enabled }),
+                ))
+            })
+        }
         _ => return None,
     };
     Some(decision)
 }
 
-fn start(store: &Store, context_id: &ContextId) -> Result<Decision, IntentError> {
+fn start(store: &Store, context_id: &ContextId, video: bool) -> Result<Decision, IntentError> {
     let peer = check_start_call(store, context_id)?;
-    Ok(Decision::Call(methods::CALL_INVITE, json!({ "context_id": context_id, "peer": peer })))
+    let body = if video {
+        json!({ "context_id": context_id, "peer": peer, "video": true })
+    } else {
+        json!({ "context_id": context_id, "peer": peer })
+    };
+    Ok(Decision::Call(methods::CALL_INVITE, body))
 }
 
 fn known<'a>(store: &'a Store, call_id: &CallId) -> Result<&'a Call, IntentError> {

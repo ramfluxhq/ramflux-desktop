@@ -541,19 +541,33 @@ pub enum UiEventKind {
         /// Accepted or declined.
         accept: bool,
     },
-    /// The call button of the scoped direct conversation was pressed.
-    CallStartRequested,
+    /// The voice or video call button of the scoped direct conversation was pressed.
+    CallStartRequested {
+        /// Request 1:1 video negotiation when true.
+        #[serde(default)]
+        video: bool,
+    },
     /// A ringing call was answered or declined.
     CallAnswered {
         /// The call.
         call_id: CallId,
         /// Answered (or declined).
         accept: bool,
+        /// Explicitly opt in to local video when accepting a video call.
+        #[serde(default)]
+        video: bool,
     },
     /// Hang up pressed on a call (or cancel on one still ringing).
     CallHangUpPressed {
         /// The call.
         call_id: CallId,
+    },
+    /// Camera On/Off toggled during an active video-negotiated call.
+    CallVideoToggled {
+        /// The call.
+        call_id: CallId,
+        /// Desired local camera state.
+        enabled: bool,
     },
     /// An incoming contact request was answered.
     ContactRequestAnswered {
