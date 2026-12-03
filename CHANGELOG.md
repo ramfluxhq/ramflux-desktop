@@ -36,6 +36,7 @@ Versioning.
 
 ### Fixed
 
+- Linux desktop builds: promoted `parking_lot` in `ramflux-desktop-ui` from macOS-only target dependencies to cross-platform `[dependencies]` so `app::call_audio` and call rehearsal tests compile on Linux.
 - MLS groups security hardening: redacted `invite` secrets in `Effect::Debug` and `plan::plan` for `agent.group.join`, stripped `ramflux://group/join?...` invite URIs in `app_log::redact`, gated `MlsInvites` create/revoke controls and the `AdmissionNeedsOnline` invite hint on `mls_is_admin`, cleared existing composer mentions before sending `/new` in `ConfirmResetAgent`, removed blind DM auto-targeting on invite links, and failed closed on `ConfirmDissolve` when group metadata is missing.
 - A media send the local service holds back for an identity change that is not accepted is never sent again by itself: the block is written into the send's outbox entry before it shows, the composer names the contact as for a text send, and no automatic path (the open pass after an unlock, the node connection coming back, the authority retry, a transfer resume, a late stop decision, a restart) issues the message send again. Only the person's own Retry does.
 - Restore of a new account: the done page now offers "Unlock with new code" while the restored account is still closed (the daemon opens it only with the new account code), and it opens that account's lock page. "Recover networking" and Done stay, with the unlock action last. A merge restore, and an account the daemon already reopened, never show "Unlock with new code".

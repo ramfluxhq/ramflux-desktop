@@ -37,6 +37,7 @@ base64 = { version = "0.22", optional = true }
 ramflux-desktop-test = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+parking_lot.workspace = true
 sys-locale.workspace = true
 unicode-segmentation.workspace = true
 # Local wall-clock time for moment headers (already in the dependency graph).
@@ -61,7 +62,6 @@ futures-lite = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString"] }
-parking_lot.workspace = true
 
 [build-dependencies]
 # Reads the string catalogues (locales/*.json) into static tables.
