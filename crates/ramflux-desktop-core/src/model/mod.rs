@@ -33,6 +33,7 @@ mod account;
 mod account_code;
 mod actor;
 mod agent;
+mod avatar;
 mod backend;
 mod backup;
 mod call;
@@ -72,6 +73,7 @@ pub use agent::{
     AgentUnavailable, CatalogModel, CatalogTool, LimitsChange, Owed, PromptChange, RuntimeActions,
     Submitted,
 };
+pub use avatar::{AvatarRevision, ContactAvatarState, OwnAvatarState, avatar_error_key};
 pub use backend::{
     Capabilities, DaemonInfo, DaemonSyncState, EffectFailure, FailureCode, SyncMode, SyncStatus,
 };
@@ -80,7 +82,8 @@ pub use backup::{
     BackupPhase, BackupProgress, BackupSummary, RestorePreview, RestoreReport,
 };
 pub use call::{
-    Call, CallDirection, CallEndReason, CallKey, CallMedia, CallOutcome, CallRebind, CallState,
+    CALL_PCM_SAMPLES, Call, CallDirection, CallEndReason, CallFailureReason, CallOutcome,
+    CallState, CallTransport, CallTransportStats, PcmFrame,
 };
 pub use card_tree::{
     CardApplyError, CardBatch, CardHostSlot, CardLifecycle, CardMutation, CardNode, CardPhase,

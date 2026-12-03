@@ -49,6 +49,7 @@ pub const READ_TOPICS: &[&str] = &[
     "surface.rejected",
     "task.changed",
     super::mls_group::GROUP_EVENT,
+    super::avatar::PROFILE_AVATAR_CHANGED,
 ];
 
 /// The daemon's state topics, read directly.
@@ -187,6 +188,15 @@ impl Translator {
             }
             if let Some(event) = super::mls_group::group_event(&enriched) {
                 events.push(event);
+            }
+        }
+        if topic == super::avatar::PROFILE_AVATAR_CHANGED {
+            let translated = self.own_avatar_changed(body);
+            events.extend(translated.events);
+            for fetch in translated.follow {
+                if !follow.contains(&fetch) {
+                    follow.push(fetch);
+                }
             }
         }
         super::Translated { events, follow }

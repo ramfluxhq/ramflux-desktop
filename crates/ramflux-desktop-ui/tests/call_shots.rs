@@ -38,7 +38,7 @@ mod shots {
         AppContext as _, Bounds, Entity, HeadlessAppContext, Point, Window, WindowBounds,
         WindowHandle, WindowOptions, px, size,
     };
-    use ramflux_desktop_core::{CallId, CallMedia, CallState, ContextId, Store, selectors};
+    use ramflux_desktop_core::{CallId, CallState, CallTransport, ContextId, Store, selectors};
     use ramflux_desktop_ui::AppAssets as Assets;
     use ramflux_desktop_ui::Shell;
     use ramflux_desktop_ui::app::{CallAudio, CallQuality, LiveCall, LiveStatus};
@@ -64,7 +64,7 @@ mod shots {
     }
 
     impl CallAudio for Audio {
-        fn start(&self, _: CallMedia) -> Result<Box<dyn LiveCall>, String> {
+        fn start(&self, _: CallTransport) -> Result<Box<dyn LiveCall>, String> {
             Ok(Box::new(Live(self.0.clone())))
         }
 

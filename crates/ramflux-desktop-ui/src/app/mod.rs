@@ -40,7 +40,7 @@ use ramflux_desktop_test::{Scenario, load_fixture};
 
 pub use call_audio::{
     CallAudio, CallAudioView, CallQuality, DeviceAudio, LiveCall, LiveStatus, NO_AUDIO,
-    media_session,
+    quality_from_stats,
 };
 pub use changes::ChangeSet;
 pub use inspector::{INSPECTOR_CAP, Inspector, InspectorEntry, UiOutcome};
@@ -608,11 +608,11 @@ impl StoreHandle {
         // Media completions may belong to the account whose call continues
         // while another account is rendered. Drain stale answers too.
         for (account, session) in &mut self.sessions {
-            while let Some((id, answer)) = session.take_call_media() {
+            while let Some((id, answer)) = session.take_call_transport() {
                 if let Some(link) =
                     self.call.as_mut().filter(|l| l.call_id == id && &l.account == account)
                 {
-                    link.media(answer, audio.as_ref());
+                    link.transport(answer, audio.as_ref());
                     changed = true;
                 }
             }
@@ -637,11 +637,10 @@ impl StoreHandle {
             self.call = answered.map(|id| call_audio::CallLink::new(account.clone(), id));
             changed = true;
         }
-        // The daemon hands the media session out once the call is active,
-        // and only once: it is asked for once per call.
+        // Open the daemon PCM transport once the call is active.
         if let Some(link) = self.call.as_mut().filter(|link| active && !link.requested) {
             link.requested = true;
-            session.request_call_media(&link.call_id);
+            session.request_call_transport(&link.call_id);
             changed = true;
         }
         let store = session.store();

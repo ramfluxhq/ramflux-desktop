@@ -7,10 +7,11 @@
 //! authorizes it, handed to the root as a secret). Masked inputs are cleared
 //! the moment they are taken.
 
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, SharedString, TestSupportExt as _, Window, div};
 use ramflux_desktop_core::{
@@ -49,6 +50,10 @@ pub struct AccountInputs {
     pub code_clock: std::rc::Rc<std::cell::Cell<Option<(u64, std::time::Instant)>>>,
     /// Whether a refresh for the app lock countdown is already scheduled.
     pub code_ticking: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Inline confirmation state for removing own avatar.
+    pub avatar_confirm_remove: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Local busy flag while an avatar upload or removal is in flight.
+    pub avatar_busy: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// How long the status refresh ignores further presses.
@@ -137,11 +142,16 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
     let current = {
         let account = account.clone();
         let store = context.store.clone();
+        let avatar_sink = sink.clone();
+        let avatar_confirm = inputs.avatar_confirm_remove.clone();
+        let avatar_busy = inputs.avatar_busy.clone();
         SettingItem::render(move |_, _, cx: &mut App| {
             // The username the directory reports, or why it cannot be used
             // (a daemon without a provisioned directory refuses; claiming
             // and changing then wait for it).
-            let username = match store.read(cx).store().username() {
+            let handle = store.read(cx);
+            let st = handle.store();
+            let username = match st.username() {
                 Some(ramflux_desktop_core::UsernameStatus::Known(Some(name))) => {
                     SharedString::from(format!("@{name}"))
                 }
@@ -154,6 +164,7 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 }
                 None => tr("settings.account.username_unknown"),
             };
+            let own_avatar = st.own_avatar().clone();
             let section =
                 design::section("account-current", tr("settings.account.current_title"), cx);
             let Some(a) = account.clone() else {
@@ -173,12 +184,160 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 .map_or_else(|| tr("settings.account.no_device"), SharedString::from);
             // The username rides on the account's own line (no taller page).
             let named = tr_args("settings.account.username_line", &[("username", &username)]);
+            let display = crate::entry::display_name(Some(&a));
+            let palette = ramflux_desktop_navigation::palette(cx);
+            let unlocked = a.lock_state == LockState::Unlocked;
+            let confirming = avatar_confirm.get();
+            let busy = own_avatar.busy || avatar_busy.get();
+            if own_avatar.error.is_some() || !own_avatar.busy {
+                avatar_busy.set(false);
+            }
+            let pick_sink = avatar_sink.clone();
+            let pick_busy = avatar_busy.clone();
+            let pick_confirm = avatar_confirm.clone();
+            let remove_confirm = avatar_confirm.clone();
+            let confirm_sink = avatar_sink.clone();
+            let confirm_flag = avatar_confirm.clone();
+            let confirm_busy = avatar_busy.clone();
+            let cancel_flag = avatar_confirm.clone();
+            let avatar_controls = h_flex()
+                .id("account-avatar-row")
+                .gap(space(3.))
+                .items_center()
+                .py(space(2.))
+                .child(crate::avatar::avatar_with_image(
+                    ramflux_desktop_navigation::row::initial(&display),
+                    ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                    own_avatar.local_path.as_deref(),
+                    palette,
+                ))
+                .child(
+                    gpui_kit::component::v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(space(1.))
+                        .child(
+                            h_flex()
+                                .gap(space(2.))
+                                .flex_wrap()
+                                .child(
+                                    gpui_kit::component::button::Button::new(
+                                        "account-avatar-change",
+                                    )
+                                    .small()
+                                    .design_secondary(cx)
+                                    .disabled(!unlocked || busy)
+                                    .design_label(tr("settings.account.avatar_change"))
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            pick_confirm.set(false);
+                                            let paths =
+                                                cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                                                    files: true,
+                                                    directories: false,
+                                                    multiple: false,
+                                                    prompt: Some(tr(
+                                                        "settings.account.avatar_pick_prompt",
+                                                    )),
+                                                });
+                                            let sink = pick_sink.clone();
+                                            let busy = pick_busy.clone();
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    if let Ok(Ok(Some(chosen))) = paths.await
+                                                        && let Some(path) =
+                                                            chosen.into_iter().next()
+                                                    {
+                                                        let source_path =
+                                                            path.to_string_lossy().into_owned();
+                                                        let _ = cx.update(|window, cx| {
+                                                            busy.set(true);
+                                                            sink.emit(
+                                                                UiEventKind::OwnAvatarSetRequested {
+                                                                    source_path,
+                                                                },
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                        },
+                                    ),
+                                )
+                                .when(own_avatar.has_avatar && !confirming, |row| {
+                                    row.child(
+                                        gpui_kit::component::button::Button::new(
+                                            "account-avatar-remove",
+                                        )
+                                        .small()
+                                        .ghost()
+                                        .disabled(!unlocked || busy)
+                                        .label(tr("settings.account.avatar_remove"))
+                                        .on_click(
+                                            move |_, window, _| {
+                                                remove_confirm.set(true);
+                                                window.refresh();
+                                            },
+                                        ),
+                                    )
+                                })
+                                .when(own_avatar.has_avatar && confirming, |row| {
+                                    row.child(
+                                        gpui_kit::component::button::Button::new(
+                                            "account-avatar-remove-confirm",
+                                        )
+                                        .small()
+                                        .design_danger(cx)
+                                        .disabled(!unlocked || busy)
+                                        .design_label(tr("settings.account.avatar_remove_confirm"))
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                confirm_flag.set(false);
+                                                confirm_busy.set(true);
+                                                confirm_sink.emit(
+                                                    UiEventKind::OwnAvatarRemoveRequested,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        gpui_kit::component::button::Button::new(
+                                            "account-avatar-remove-cancel",
+                                        )
+                                        .small()
+                                        .ghost()
+                                        .label(tr("action.cancel"))
+                                        .on_click(
+                                            move |_, window, _| {
+                                                cancel_flag.set(false);
+                                                window.refresh();
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
+                        .when(busy, |col| col.child(note("settings.account.avatar_updating", cx)))
+                        .when_some(own_avatar.error.as_deref(), |col, err_key| {
+                            col.child(
+                                div()
+                                    .id("account-avatar-error")
+                                    .text_size(ramflux_desktop_navigation::scale::text_secondary())
+                                    .text_color(gpui_kit::component::ActiveTheme::theme(cx).danger)
+                                    .child(tr(err_key))
+                                    .test_support(),
+                            )
+                        }),
+                )
+                .test_support();
             section
+                .child(avatar_controls)
                 .child(div().id("account-username").test_support().aria_label(username).child(
                     design::row(
-                        ramflux_desktop_navigation::row::list_text(&crate::entry::display_name(
-                            Some(&a),
-                        )),
+                        ramflux_desktop_navigation::row::list_text(&display),
                         i18n::join(&i18n::join(&i18n::account_kind(a.kind), &state), &named),
                         Some(design::chip(tr("settings.account.current_chip"), cx)),
                         cx,

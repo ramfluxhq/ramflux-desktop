@@ -319,9 +319,10 @@ impl Render for ContactProfile {
                         // listed for a contact yet.
                         SharedString::default(),
                         Some(
-                            crate::avatar::avatar(
+                            crate::avatar::avatar_with_image(
                                 ramflux_desktop_navigation::row::initial(&contact.display),
                                 super::contacts::avatar_kind(contact.kind),
+                                self.store.read(cx).store().contact_avatar_path(&contact.id),
                                 theme,
                             )
                             .into_any_element(),

@@ -22,7 +22,7 @@ use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use ramflux_desktop_core::{
-    CallEndReason, CallId, CallMedia, CallOutcome, CallState, ContextId, SyncMode, selectors,
+    CallEndReason, CallId, CallOutcome, CallState, CallTransport, ContextId, SyncMode, selectors,
 };
 use ramflux_desktop_ui::app::{CallAudio, CallQuality, LiveCall, LiveStatus};
 use ramflux_desktop_ui::i18n::tr_args;
@@ -35,7 +35,7 @@ const DM: &str = "dm-ana";
 /// What the stand-in audio saw and reports.
 #[derive(Default)]
 struct Audio {
-    started: Vec<(String, u16, u64, u64)>,
+    started: Vec<CallId>,
     running: bool,
     muted: bool,
     status: Option<LiveStatus>,
@@ -76,14 +76,9 @@ impl Drop for Ring {
 }
 
 impl CallAudio for FakeAudio {
-    fn start(&self, media: CallMedia) -> Result<Box<dyn LiveCall>, String> {
+    fn start(&self, transport: CallTransport) -> Result<Box<dyn LiveCall>, String> {
         let mut audio = self.0.borrow_mut();
-        audio.started.push((
-            media.endpoint.clone(),
-            media.suite,
-            media.send.kid(),
-            media.receive.kid(),
-        ));
+        audio.started.push(transport.call_id.clone());
         audio.running = true;
         Ok(Box::new(FakeLive(self.0.clone())))
     }
@@ -141,28 +136,34 @@ fn call_state(cx: &mut TestAppContext, world: &World, id: &CallId) -> Option<Cal
     with_store(cx, &world.shell, |s| s.call(id).map(|c| c.state))
 }
 
-/// CALL-TRANSPORT: with the call API, starting and answering a call wait
-/// for the core's new call transport; an incoming call still rings and can
-/// be declined (see `a_declined_or_unanswered_call_leaves_its_record`).
+/// Local bus voice transport: answering an incoming call transitions to
+/// active, starts live audio, supports muting, and tears down cleanly on hangup.
 #[gpui_kit::test]
-fn starting_and_answering_a_call_wait_for_the_call_transport(cx: &mut TestAppContext) {
+fn answering_a_call_starts_live_audio_and_hangup_tears_down(cx: &mut TestAppContext) {
     let world = open_calls(cx, "ui-call-transport", true);
     let disabled =
         in_window(cx, world.handle, |window, _| window.find("conversation-call").disabled());
-    assert_eq!(disabled, Some(true));
-    click(cx, world.handle, "conversation-call");
-    advance(cx, 300);
-    assert!(world.fake.seen().iter().all(|s| s.method != "call.invite"));
+    assert_ne!(disabled, Some(true), "call button is enabled when call API is available");
 
     let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
     wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
     advance(cx, 100);
     assert!(exists(cx, world.handle, "incoming-call"));
     click(cx, world.handle, "incoming-answer");
-    advance(cx, 300);
-    assert!(world.fake.seen().iter().all(|s| s.method != "call.answer"));
-    assert_eq!(call_state(cx, &world, &id), Some(CallState::IncomingRinging));
-    assert!(world.audio.0.borrow().started.is_empty(), "no media without the transport");
+    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+    wait(cx, "audio running", |_| world.audio.0.borrow().running);
+    assert_eq!(world.audio.0.borrow().started, vec![id.clone()]);
+
+    click(cx, world.handle, "call-mute");
+    advance(cx, 100);
+    assert!(world.audio.0.borrow().muted);
+
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+    advance(cx, 100);
+    assert!(!world.audio.0.borrow().running, "audio stops cleanly on hangup");
 }
 
 #[gpui_kit::test]

@@ -42,6 +42,7 @@
 pub mod account;
 pub mod agents;
 mod app_lock;
+pub mod avatar;
 pub mod backup;
 pub mod calls;
 pub mod card_session;
@@ -523,6 +524,7 @@ impl Translator {
                 }
                 Translated::events(events)
             }
+            Fetch::OwnAvatar => self.own_avatar_answer(value),
             Fetch::AgentList | Fetch::AgentListPage(_) => agents::list_page(fetch, value),
             Fetch::AgentApprovals
             | Fetch::AgentJobs(_)

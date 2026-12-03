@@ -36,6 +36,7 @@ fn the_call_bar_counts_on_the_session_clock(cx: &mut TestAppContext) {
         started_at: answered,
         answered_at: Some(answered),
         ended_at: None,
+        failure_reason: None,
         order: None,
     };
     cx.update(|cx| {

@@ -338,6 +338,7 @@ impl Workspace {
                 // Design B01: the avatar opens the identity popover (switch
                 // account; no lock, see `identity_popover`).
                 let store = self.store.downgrade();
+                let own_avatar = self.store.read(cx).store().own_avatar().local_path.clone();
                 gpui_kit::component::popover::Popover::new("identity-popover")
                     .anchor(gpui_kit::Anchor::BottomLeft)
                     .trigger(
@@ -348,18 +349,12 @@ impl Workspace {
                             .rounded(gpui_kit::px(palette.radius_full))
                             .accessibility_label(account_name.clone())
                             .tooltip(account_name)
-                            .child(
-                                div()
-                                    .size(rems(40.0 / 15.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(rems(palette.radius_full / 15.0))
-                                    .bg(palette.avatar_person)
-                                    .text_color(palette.on_avatar_person)
-                                    .font_semibold()
-                                    .child(initial),
-                            ),
+                            .child(crate::avatar::avatar_with_image(
+                                initial,
+                                ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                                own_avatar.as_deref(),
+                                palette,
+                            )),
                     )
                     .content(move |_, _, cx| identity_popover(&store, cx).into_any_element())
             })

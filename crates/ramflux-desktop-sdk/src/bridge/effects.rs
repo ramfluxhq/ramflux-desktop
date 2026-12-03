@@ -423,6 +423,28 @@ impl Task {
                 self.emit(vec![DomainEvent::AgentCursorReset]);
                 self.spawn_fetches(vec![Fetch::AgentList]);
             }
+            Err(error)
+                if matches!(
+                    method,
+                    methods::PROFILE_AVATAR_SET | methods::PROFILE_AVATAR_REMOVE
+                ) =>
+            {
+                let code = match &error {
+                    crate::bus::BusError::Daemon { code, .. } => code.as_str(),
+                    _ => "",
+                };
+                let key = ramflux_desktop_core::avatar_error_key(code).to_owned();
+                self.emit(vec![DomainEvent::OwnAvatarFailed { error: key }]);
+                if matches!(
+                    code,
+                    "avatar_conflict" | "avatar_operation_conflict" | "avatar_stale_authority"
+                ) {
+                    self.spawn_fetches(vec![Fetch::OwnAvatar]);
+                }
+                if error.is_connection_lost() {
+                    self.lost();
+                }
+            }
             Err(error) => {
                 // The typed refusal is read before the configure's sheet state
                 // is reset: a dismissed sheet is a cancellation.

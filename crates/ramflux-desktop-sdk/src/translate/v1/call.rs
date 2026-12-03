@@ -230,6 +230,7 @@ pub(super) fn project(
             started_at: at,
             answered_at: None,
             ended_at: None,
+            failure_reason: None,
             order: Some(order_of(identity)),
         };
         let known = Known {

@@ -24,6 +24,7 @@
 
 mod accounts;
 mod agents;
+mod avatar;
 mod backup;
 mod calls;
 mod cards;
@@ -161,6 +162,7 @@ pub fn handle_intent(
         .or_else(|| start::decide(&policy, &intent.kind))
         .or_else(|| mls_group::decide(&policy, &intent.kind))
         .or_else(|| calls::decide(&policy, &intent.kind))
+        .or_else(|| avatar::decide(&policy, &intent.kind))
         .or_else(|| accounts::decide(&policy, &intent.kind))
         .or_else(|| backup::decide(&policy, &intent.kind))
         .or_else(|| ceremony::decide(&policy, &intent.kind))

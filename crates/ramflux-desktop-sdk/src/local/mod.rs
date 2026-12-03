@@ -22,6 +22,7 @@
 
 pub mod app_log;
 pub mod appearance;
+pub mod avatar_cache;
 pub mod daemon_process;
 pub mod identity;
 pub mod launch;

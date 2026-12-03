@@ -214,6 +214,14 @@ pub const USERNAME_CLAIM: &str = "username.claim";
 
 /// Read this account's username status (`username.status`).
 pub const USERNAME_STATUS: &str = "username.status";
+/// Read this account's own avatar (`profile.avatar.get`).
+pub const PROFILE_AVATAR_GET: &str = "profile.avatar.get";
+/// Set this account's own avatar (`profile.avatar.set`).
+pub const PROFILE_AVATAR_SET: &str = "profile.avatar.set";
+/// Remove this account's own avatar (`profile.avatar.remove`).
+pub const PROFILE_AVATAR_REMOVE: &str = "profile.avatar.remove";
+/// Read a contact's avatar (`contact.avatar.get`).
+pub const CONTACT_AVATAR_GET: &str = "contact.avatar.get";
 /// Place a voice call in a direct conversation (CALL-01 §6 `call.invite`).
 pub const CALL_INVITE: &str = "call.invite";
 /// Answer a ringing call.

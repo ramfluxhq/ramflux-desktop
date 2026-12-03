@@ -126,9 +126,13 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::MlsEditOutcome { .. } => "MlsEditOutcome",
         DomainEvent::MlsReactOutcome { .. } => "MlsReactOutcome",
         DomainEvent::AgentGroupOutcome { .. } => "AgentGroupOutcome",
+        DomainEvent::OwnAvatarUpdated(_) => "OwnAvatarUpdated",
+        DomainEvent::OwnAvatarFailed { .. } => "OwnAvatarFailed",
+        DomainEvent::ContactAvatarUpdated(_) => "ContactAvatarUpdated",
+        DomainEvent::ContactAvatarEvicted { .. } => "ContactAvatarEvicted",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 104;
+const DOMAIN_EVENT_VARIANTS: usize = 108;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -304,10 +308,14 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::MlsMessageReact { .. } => "MlsMessageReact",
         IntentKind::AgentGroupJoin { .. } => "AgentGroupJoin",
         IntentKind::AgentGroupLeave { .. } => "AgentGroupLeave",
+        IntentKind::LoadOwnAvatar => "LoadOwnAvatar",
+        IntentKind::SetOwnAvatar { .. } => "SetOwnAvatar",
+        IntentKind::RemoveOwnAvatar => "RemoveOwnAvatar",
+        IntentKind::LoadContactAvatar { .. } => "LoadContactAvatar",
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 138;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 142;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -411,9 +419,13 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::MlsMessageReactPressed { .. } => "MlsMessageReactPressed",
         UiEventKind::AgentGroupJoinPressed { .. } => "AgentGroupJoinPressed",
         UiEventKind::AgentGroupLeavePressed { .. } => "AgentGroupLeavePressed",
+        UiEventKind::OwnAvatarLoadRequested => "OwnAvatarLoadRequested",
+        UiEventKind::OwnAvatarSetRequested { .. } => "OwnAvatarSetRequested",
+        UiEventKind::OwnAvatarRemoveRequested => "OwnAvatarRemoveRequested",
+        UiEventKind::ContactAvatarLoadRequested { .. } => "ContactAvatarLoadRequested",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 100;
+const UI_EVENT_KIND_VARIANTS: usize = 104;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -492,6 +504,18 @@ fn all_moment_kinds_base() -> Vec<MomentKind> {
 fn all_domain_events() -> Vec<DomainEvent> {
     let mut all = all_domain_events_base();
     all.extend(mls_samples::events());
+    all.extend([
+        DomainEvent::OwnAvatarUpdated(OwnAvatarState::default()),
+        DomainEvent::OwnAvatarFailed { error: "avatar.error.conflict".to_owned() },
+        DomainEvent::ContactAvatarUpdated(ContactAvatarState {
+            contact: ParticipantId::new("p-1"),
+            revision: AvatarRevision::default(),
+            has_avatar: false,
+            availability: "none".to_owned(),
+            local_path: None,
+        }),
+        DomainEvent::ContactAvatarEvicted { contact: ParticipantId::new("p-1") },
+    ]);
     all
 }
 
@@ -940,6 +964,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             started_at: Timestamp(10),
             answered_at: None,
             ended_at: Some(Timestamp(45_010)),
+            failure_reason: Some(CallFailureReason::RelayUnavailable),
             order: Some(OrderKey { hlc: 9, author: "a/d".into(), device_sequence: 3 }),
         }),
         DomainEvent::ContactRequestsListed(vec![contact_request()]),
@@ -1081,6 +1106,12 @@ fn sample_creation() -> AgentCreation {
 fn all_intent_kinds() -> Vec<IntentKind> {
     let mut all = all_intent_kinds_base();
     all.extend(mls_samples::intents());
+    all.extend([
+        IntentKind::LoadOwnAvatar,
+        IntentKind::SetOwnAvatar { source_path: "/tmp/a.png".to_owned() },
+        IntentKind::RemoveOwnAvatar,
+        IntentKind::LoadContactAvatar { contact: ParticipantId::new("p-1") },
+    ]);
     all
 }
 
@@ -1323,6 +1354,12 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
 fn all_ui_event_kinds() -> Vec<UiEventKind> {
     let mut all = all_ui_event_kinds_base();
     all.extend(mls_samples::ui_events());
+    all.extend([
+        UiEventKind::OwnAvatarLoadRequested,
+        UiEventKind::OwnAvatarSetRequested { source_path: "/tmp/a.png".to_owned() },
+        UiEventKind::OwnAvatarRemoveRequested,
+        UiEventKind::ContactAvatarLoadRequested { contact: ParticipantId::new("p-1") },
+    ]);
     all
 }
 

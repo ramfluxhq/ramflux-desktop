@@ -55,3 +55,58 @@ pub fn avatar(initial: gpui_kit::SharedString, kind: AvatarKind, theme: RFTheme)
         kind => frame.child(catalog::avatar(initial, kind, theme)),
     }
 }
+
+/// An avatar of `kind` showing a cached local PNG image when `image_path` is
+/// `Some`, falling back cleanly to [`avatar`] initials/glyph when unset.
+pub fn avatar_with_image(
+    initial: gpui_kit::SharedString,
+    kind: AvatarKind,
+    image_path: Option<&str>,
+    theme: RFTheme,
+) -> Div {
+    let Some(path) = image_path.filter(|p| !p.is_empty()) else {
+        return avatar(initial, kind, theme);
+    };
+    let container =
+        div().flex_none().size(design_px(40.0)).overflow_hidden().bg(theme.avatar_person);
+    let container = if matches!(kind, AvatarKind::Agent) {
+        container.rounded(design_px(10.0))
+    } else {
+        container.rounded_full()
+    };
+    container.child(
+        gpui_kit::img(std::path::PathBuf::from(path))
+            .size_full()
+            .object_fit(gpui_kit::ObjectFit::Cover),
+    )
+}
+
+/// A compact avatar (custom pixel edge) showing a cached local PNG image when
+/// present, falling back to an initial disc.
+pub fn avatar_sized_with_image(
+    initial: gpui_kit::SharedString,
+    kind: AvatarKind,
+    image_path: Option<&str>,
+    size_px: f32,
+    theme: RFTheme,
+) -> Div {
+    let base = div().flex_none().size(design_px(size_px)).overflow_hidden();
+    let base = if matches!(kind, AvatarKind::Agent) {
+        base.rounded(design_px((size_px * 0.25).max(6.0)))
+    } else {
+        base.rounded_full()
+    };
+    if let Some(path) = image_path.filter(|p| !p.is_empty()) {
+        return base.bg(theme.avatar_person).child(
+            gpui_kit::img(std::path::PathBuf::from(path))
+                .size_full()
+                .object_fit(gpui_kit::ObjectFit::Cover),
+        );
+    }
+    let (bg, fg) = if matches!(kind, AvatarKind::Agent) {
+        (theme.agent_av, theme.on_agent_av)
+    } else {
+        (theme.avatar_person, theme.on_avatar_person)
+    };
+    base.flex().items_center().justify_center().bg(bg).text_color(fg).font_semibold().child(initial)
+}

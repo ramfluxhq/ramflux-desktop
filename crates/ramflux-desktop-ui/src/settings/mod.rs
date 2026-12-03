@@ -235,6 +235,8 @@ impl SettingsPage {
             app_lock_code: masked("settings.app_lock.code", window, cx),
             code_clock: std::rc::Rc::default(),
             code_ticking: std::rc::Rc::default(),
+            avatar_confirm_remove: std::rc::Rc::default(),
+            avatar_busy: std::rc::Rc::default(),
         };
         // The account code sheet is dismissed when the window loses focus.
         let (dismiss_store, dismiss_root, dismiss_code) =

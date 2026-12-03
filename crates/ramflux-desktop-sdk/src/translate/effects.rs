@@ -175,6 +175,12 @@ impl Translator {
             | methods::CALL_ANSWER
             | methods::CALL_REJECT
             | methods::CALL_HANGUP => self.call_row(answer).events,
+            methods::PROFILE_AVATAR_GET
+            | methods::PROFILE_AVATAR_SET
+            | methods::PROFILE_AVATAR_REMOVE => self.own_avatar_answer(answer).events,
+            methods::CONTACT_AVATAR_GET => {
+                self.contact_avatar_answer(text(body, "contact"), answer).events
+            }
             methods::GRANT_DENY => {
                 self.resolve(&GrantId::new(text(body, "grant_id")), GrantState::Denied)
             }
@@ -208,7 +214,11 @@ impl Translator {
             | methods::CONTACT_REMOVE => {
                 // The daemon answers with the link record (the federated
                 // accept wraps it in `link`).
-                self.contact_record(answer.get("link").unwrap_or(answer))
+                let mut events = self.contact_record(answer.get("link").unwrap_or(answer));
+                if matches!(method, methods::CONTACT_REMOVE | methods::CONTACT_BLOCK) {
+                    events.extend(self.evict_contact_avatar(text(body, "participant_id")));
+                }
+                events
             }
             methods::CONTACT_CARD_EXPORT => crate::plan::contact_card::exported_card(answer)
                 .map(DomainEvent::OwnContactCardUpdated)

@@ -178,6 +178,10 @@ pub struct Store {
     username_lookups: BTreeMap<Option<AccountId>, crate::UsernameLookup>,
     /// Progress of the last username claim or change of each account.
     username_claims: BTreeMap<AccountId, crate::UsernameClaim>,
+    /// Own profile avatar state for this account.
+    own_avatar: crate::model::OwnAvatarState,
+    /// Contact avatars keyed by participant id.
+    contact_avatars: BTreeMap<ParticipantId, crate::model::ContactAvatarState>,
     failures: Vec<EffectFailure>,
     failures_total: u64,
     pin_order: Vec<ContextId>,
@@ -804,5 +808,26 @@ impl Store {
     /// orders jobs started within the same second.
     pub fn backup_job_order(&self, id: &BackupJobId) -> u64 {
         self.backup_order.get(id).copied().unwrap_or(0)
+    }
+
+    /// This account's own profile avatar state.
+    pub fn own_avatar(&self) -> &crate::model::OwnAvatarState {
+        &self.own_avatar
+    }
+
+    /// Cached avatar state for `contact`, if loaded.
+    pub fn contact_avatar(
+        &self,
+        contact: &ParticipantId,
+    ) -> Option<&crate::model::ContactAvatarState> {
+        self.contact_avatars.get(contact)
+    }
+
+    /// Cached local PNG path for `contact`, when `has_avatar` and `availability == "ready"`.
+    pub fn contact_avatar_path(&self, contact: &ParticipantId) -> Option<&str> {
+        self.contact_avatars
+            .get(contact)
+            .filter(|a| a.has_avatar && a.availability == "ready")
+            .and_then(|a| a.local_path.as_deref())
     }
 }

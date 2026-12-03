@@ -607,6 +607,26 @@ impl Store {
                     self.app_lock_reports.clear();
                 }
             }
+            DomainEvent::OwnAvatarUpdated(state) => {
+                self.own_avatar = state.clone();
+                changes.avatars = true;
+            }
+            DomainEvent::OwnAvatarFailed { error } => {
+                self.own_avatar.busy = false;
+                self.own_avatar.error = Some(error.clone());
+                changes.avatars = true;
+            }
+            DomainEvent::ContactAvatarUpdated(state) => {
+                self.contact_avatars.insert(state.contact.clone(), state.clone());
+                changes.participants.insert(state.contact.clone());
+                changes.avatars = true;
+            }
+            DomainEvent::ContactAvatarEvicted { contact } => {
+                if self.contact_avatars.remove(contact).is_some() {
+                    changes.participants.insert(contact.clone());
+                    changes.avatars = true;
+                }
+            }
         }
         Ok(())
     }
@@ -663,6 +683,13 @@ impl Store {
     fn drop_bodies(&mut self, changes: &mut Changes) {
         if self.bodies.clear() {
             changes.bodies_cleared = true;
+        }
+        if self.own_avatar != crate::model::OwnAvatarState::default()
+            || !self.contact_avatars.is_empty()
+        {
+            self.own_avatar = crate::model::OwnAvatarState::default();
+            self.contact_avatars.clear();
+            changes.avatars = true;
         }
         self.drop_request_content(changes);
     }

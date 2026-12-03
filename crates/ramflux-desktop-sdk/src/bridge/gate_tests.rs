@@ -1717,6 +1717,8 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
     // Message-class sites are gated at the client; reads go through
     // `spawn_reads` or `run_batch`.
     let known: &[(&str, usize, usize, usize)] = &[
+        // Live 1:1 voice PCM transport: status, push_pcm, take_pcm, and close.
+        ("call_transport.rs", 4, 0, 0),
         // The image read of a card slot: fetch, begin, read, finish and the
         // directory row, each an object-class request gated at the client.
         ("card_image.rs", 5, 0, 0),

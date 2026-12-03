@@ -1174,4 +1174,18 @@ pub enum IntentKind {
         /// The group id.
         group_id: String,
     },
+    /// Read this account's own avatar (`profile.avatar.get`). Read only.
+    LoadOwnAvatar,
+    /// Set this account's own avatar from a local image file (`profile.avatar.set`). Human only.
+    SetOwnAvatar {
+        /// Local image file path to center-crop, resize, and upload.
+        source_path: String,
+    },
+    /// Remove this account's own avatar (`profile.avatar.remove`). Human only.
+    RemoveOwnAvatar,
+    /// Read a contact's avatar (`contact.avatar.get`). Read only.
+    LoadContactAvatar {
+        /// The contact's account anchor / participant id.
+        contact: ParticipantId,
+    },
 }

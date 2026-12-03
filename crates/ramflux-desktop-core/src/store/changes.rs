@@ -333,6 +333,8 @@ pub struct Changes {
     /// MLS group state changed: the groups touched (the empty string stands
     /// for account-level state such as the group list and the join owner).
     pub mls: BTreeSet<String>,
+    /// Own or contact avatar state changed.
+    pub avatars: bool,
 }
 
 impl Changes {
@@ -367,6 +369,7 @@ impl Changes {
             && !self.bodies_cleared
             && !self.source_status
             && self.mls.is_empty()
+            && !self.avatars
     }
 
     /// Adds every change of `other` to `self`.
@@ -401,6 +404,7 @@ impl Changes {
             bodies_cleared,
             source_status,
             mls,
+            avatars,
         } = other;
         self.accounts.extend(accounts);
         self.app_locks.extend(app_locks);
@@ -435,5 +439,6 @@ impl Changes {
         self.bodies_cleared |= bodies_cleared;
         self.source_status |= source_status;
         self.mls.extend(mls);
+        self.avatars |= avatars;
     }
 }

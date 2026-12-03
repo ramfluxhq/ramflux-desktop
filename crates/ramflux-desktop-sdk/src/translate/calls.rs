@@ -21,7 +21,8 @@
 //! naming an unknown state, is dropped (nothing is guessed).
 
 use ramflux_desktop_core::{
-    Call, CallDirection, CallEndReason, CallId, CallState, ContextId, DomainEvent, ParticipantId,
+    Call, CallDirection, CallEndReason, CallFailureReason, CallId, CallState, ContextId,
+    DomainEvent, ParticipantId,
 };
 use serde_json::Value;
 
@@ -40,6 +41,18 @@ fn end_reason(row: &Value) -> CallEndReason {
         // An ended call whose reason this desktop does not know failed as
         // far as it can tell.
         _ => CallEndReason::Failed,
+    }
+}
+
+fn failure_reason(row: &Value) -> Option<CallFailureReason> {
+    match text(row, "failure_reason") {
+        "authority_unavailable" => Some(CallFailureReason::AuthorityUnavailable),
+        "authority_refused" => Some(CallFailureReason::AuthorityRefused),
+        "relay_unavailable" => Some(CallFailureReason::RelayUnavailable),
+        "media_lease_expired" => Some(CallFailureReason::MediaLeaseExpired),
+        "daemon_restarted" => Some(CallFailureReason::DaemonRestarted),
+        "signaling_unavailable" => Some(CallFailureReason::SignalingUnavailable),
+        _ => None,
     }
 }
 
@@ -83,6 +96,7 @@ impl Translator {
             started_at: row.get("created_at").and_then(seconds)?,
             answered_at: row.get("answered_at").and_then(seconds),
             ended_at: row.get("ended_at").and_then(seconds),
+            failure_reason: failure_reason(row),
             order: None,
         })
     }

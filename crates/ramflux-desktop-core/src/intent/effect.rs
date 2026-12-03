@@ -74,10 +74,10 @@ impl Effect {
     }
 }
 
-/// The body with any invite link/secret replaced, for `Debug`.
+/// The body with any secret, invite link, or raw media/avatar payload replaced, for `Debug`.
 fn redacted(body: &Value) -> Value {
     let mut body = body.clone();
-    for key in ["link", "invite"] {
+    for key in ["link", "invite", "pcm_b64", "bytes_base64", "frame_b64", "sdp", "candidate"] {
         if let Some(secret) = body.get_mut(key) {
             *secret = Value::from("<redacted>");
         }
@@ -112,5 +112,28 @@ impl std::fmt::Debug for Effect {
                 f.debug_struct("RequireConfirmation").field("intent", intent).finish()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn debug_redacts_pcm_and_avatar_base64_payloads() {
+        let effect = Effect::Call {
+            method: "profile.avatar.set".to_owned(),
+            body: json!({
+                "bytes_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
+                "pcm_b64": "AAAA_secret_pcm_payload_BBBB",
+                "candidate": "candidate:1 1 UDP 12345 192.0.2.1 54321 typ host",
+            }),
+        };
+        let printed = format!("{effect:?}");
+        assert!(!printed.contains("iVBORw0KGgo"), "{printed}");
+        assert!(!printed.contains("secret_pcm_payload"), "{printed}");
+        assert!(!printed.contains("192.0.2.1"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
     }
 }

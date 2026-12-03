@@ -117,6 +117,8 @@ pub enum Fetch {
     /// A claim's own operation id asks for that operation's state; `None`
     /// reads the current one.
     UsernameStatus(Option<String>),
+    /// `profile.avatar.get {include_bytes: true}`: this account's own avatar.
+    OwnAvatar,
     /// `agent.list`: the first page of the account's named agents.
     AgentList,
     /// `agent.list` from a page's `next` cursor: the rest of the roster.
@@ -235,6 +237,12 @@ impl Fetch {
                 "username",
                 "username.status",
                 json!({ "operation_id": operation_id }),
+            ),
+            Self::OwnAvatar => BusRequest::new(
+                account,
+                "profile",
+                "profile.avatar.get",
+                json!({ "include_bytes": true }),
             ),
             Self::Messages(context) => BusRequest::new(
                 account,

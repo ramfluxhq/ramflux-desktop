@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use ramflux_desktop_core::{
-    AccountId, AttentionReason, Call, CallEndReason, CallId, CallMedia, CallOutcome, CallState,
-    ContextId, EventEnvelope, FailureCode, Intent, IntentError, IntentKind, MomentKind, Source,
-    Store, SyncMode, Timestamp, handle_intent, methods, selectors,
+    AccountId, AttentionReason, CALL_PCM_SAMPLES, Call, CallEndReason, CallId, CallOutcome,
+    CallState, CallTransport, ContextId, EventEnvelope, FailureCode, Intent, IntentError,
+    IntentKind, MomentKind, Source, Store, SyncMode, Timestamp, handle_intent, methods, selectors,
 };
 use ramflux_desktop_sdk::{SdkConfig, capabilities};
 use ramflux_desktop_test::fake_calls::FakeCalls;
@@ -138,49 +138,55 @@ fn state_is(state: CallState) -> impl Fn(&Store, &[EventEnvelope]) -> bool {
     move |store, _| the_call(store).is_some_and(|c| c.state == state)
 }
 
-/// Asks the source for the media session of `call` and waits for it.
-fn media(account: &mut Fed, call: &CallId) -> Result<CallMedia, String> {
-    account.source.request_call_media(call);
+/// Asks the source for the live PCM transport of `call` and waits for it.
+fn transport(account: &mut Fed, call: &CallId) -> Result<CallTransport, String> {
+    account.source.request_call_transport(call);
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
         account.pump();
-        if let Some((id, answer)) = account.source.take_call_media() {
+        if let Some((id, answer)) = account.source.take_call_transport() {
             assert_eq!(&id, call);
             return answer;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for the media session");
+        assert!(Instant::now() < deadline, "timed out waiting for the call transport");
         account.idle();
     }
 }
 
 #[test]
-fn starting_a_call_and_its_media_wait_for_the_call_transport() {
-    // CALL-TRANSPORT: the core replaced the call key exchange with a new
-    // transport; this build neither starts calls nor hands out media keys.
+fn starting_a_call_opens_local_bus_pcm_transport_and_closes_on_hangup() {
     let world = World::start("outgoing", true);
     let mut account = live(&world, true, true);
-    assert!(account.store.unsupported_reason(methods::CALL_HANGUP).is_none());
-    assert_eq!(
-        account.store.unsupported_reason(methods::CALL_INVITE),
-        Some(capabilities::reason::CALL_TRANSPORT)
-    );
-    assert!(matches!(
-        handle_intent(
-            &account.store,
-            Intent::human(IntentKind::StartCall { context_id: ContextId::new(DM) }),
-            Timestamp(0)
-        ),
-        Err(IntentError::UnsupportedByBackend { .. })
-    ));
-    let incoming = CallId::new(world.calls.incoming(ACCOUNT, DM));
-    account.until("ringing in", state_is(CallState::IncomingRinging));
-    assert_eq!(
-        media(&mut account, &incoming).unwrap_err(),
-        capabilities::reason::CALL_TRANSPORT,
-        "refused locally"
-    );
-    assert!(world.requests("call.invite").is_empty());
-    assert!(world.calls.media_sessions().is_empty(), "no media session is asked for");
+    for method in capabilities::CALL_METHODS {
+        assert!(account.store.unsupported_reason(method).is_none(), "{method} supported");
+    }
+    dispatch(&mut account, IntentKind::StartCall { context_id: ContextId::new(DM) });
+    account.until("ringing out", state_is(CallState::OutgoingRinging));
+    let call_id = account.store.calls().next().expect("call").id.clone();
+    world.calls.peer_answers(call_id.as_str());
+    account.until("active", state_is(CallState::Active));
+
+    let pipe = transport(&mut account, &call_id).expect("live call transport");
+    pipe.capture_tx.send([42_i16; CALL_PCM_SAMPLES]).expect("send pcm frame");
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while world.requests("call.transport.push_pcm").is_empty()
+        || world.requests("call.transport.take_pcm").is_empty()
+    {
+        assert!(Instant::now() < deadline, "timed out waiting for push_pcm/take_pcm");
+        account.pump();
+        account.idle();
+    }
+    assert!(!world.requests("call.transport.status").is_empty());
+    drop(pipe);
+
+    dispatch(&mut account, IntentKind::HangUpCall { call_id: call_id.clone() });
+    account.until("ended", state_is(CallState::Ended(CallEndReason::Completed)));
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while world.requests("call.transport.close").is_empty() {
+        assert!(Instant::now() < deadline, "timed out waiting for call.transport.close");
+        account.pump();
+        account.idle();
+    }
     world.stop();
 }
 
@@ -199,15 +205,6 @@ fn an_incoming_call_rings_here_and_is_declined() {
     };
     assert_eq!(ringing_attention(&account.store), 1);
     assert_eq!(selectors::ringing_calls(&account.store)[0].id, first);
-    // Answering waits for the call transport; declining still works.
-    assert!(matches!(
-        handle_intent(
-            &account.store,
-            Intent::human(IntentKind::AnswerCall { call_id: first.clone() }),
-            Timestamp(0)
-        ),
-        Err(IntentError::UnsupportedByBackend { .. })
-    ));
     world.calls.peer_hangs_up(first.as_str());
     account.until("ended", |s, _| {
         s.call(&first).is_some_and(|c| matches!(c.state, CallState::Ended(_)))
@@ -379,11 +376,11 @@ fn without_the_call_api_calls_are_unsupported_with_a_reason() {
         })
     });
     assert_eq!(
-        media(&mut account, &CallId::new("call-x")).unwrap_err(),
+        transport(&mut account, &CallId::new("call-x")).unwrap_err(),
         ramflux_desktop_sdk::capabilities::reason::CALLS
     );
     assert!(world.requests("call.invite").is_empty());
-    assert!(world.requests("call.media.session").is_empty());
+    assert!(world.requests("call.transport.status").is_empty());
     // The stream does not ask a daemon without calls for call events.
     let subscribed = world.requests("bus.subscribe").pop().expect("subscribed");
     assert!(!subscribed["topics"].as_array().unwrap().iter().any(|t| t == "call.changed"));

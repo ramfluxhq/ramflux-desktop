@@ -10,7 +10,7 @@
 use crate::event::EventEnvelope;
 use crate::ids::{CallId, ContextId, MomentId, Timestamp};
 use crate::intent::Effect;
-use crate::model::CallMedia;
+use crate::model::CallTransport;
 use crate::recovery::RecoveryPhrase;
 
 /// Executes effects and yields sequenced domain events.
@@ -36,16 +36,15 @@ pub trait Source {
     /// ignore it.
     fn request_older(&mut self, _context: &ContextId) {}
 
-    /// The media engine needs the media session of `call` (relay
-    /// endpoint, allocation token, SFrame keys). It is secret, so it never
-    /// travels as an event: it arrives through [`Source::take_call_media`].
+    /// The audio driver needs a live PCM transport pipe for `call`
+    /// (`call.transport.*`). It arrives through [`Source::take_call_transport`].
     /// A source without calls ignores it.
-    fn request_call_media(&mut self, _call: &CallId) {}
+    fn request_call_transport(&mut self, _call: &CallId) {}
 
-    /// A media session asked for with [`Source::request_call_media`] that
-    /// has arrived, or why it could not be had (a locale key, as effect
-    /// failures carry). `None` while nothing arrived.
-    fn take_call_media(&mut self) -> Option<(CallId, Result<CallMedia, String>)> {
+    /// A call transport asked for with [`Source::request_call_transport`] that
+    /// has arrived, or why it could not be opened (a locale key).
+    /// `None` while nothing arrived.
+    fn take_call_transport(&mut self) -> Option<(CallId, Result<CallTransport, String>)> {
         None
     }
 

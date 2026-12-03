@@ -665,6 +665,20 @@ pub enum UiEventKind {
         /// The moment to show.
         moment_id: MomentId,
     },
+    /// Load this account's own avatar (`profile.avatar.get`).
+    OwnAvatarLoadRequested,
+    /// Set this account's own avatar from a chosen local image file.
+    OwnAvatarSetRequested {
+        /// Local path chosen via file picker.
+        source_path: String,
+    },
+    /// Remove this account's own avatar (after confirmation).
+    OwnAvatarRemoveRequested,
+    /// Load a contact's avatar (`contact.avatar.get`).
+    ContactAvatarLoadRequested {
+        /// The contact's participant id.
+        contact: ParticipantId,
+    },
 }
 
 /// A UI event with its bubbling path.

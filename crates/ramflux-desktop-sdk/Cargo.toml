@@ -17,6 +17,8 @@ bus-trace = []
 test-support = ["tokio/test-util"]
 
 [dependencies]
+# Canonical standard base64 for `profile.avatar.set` / `contact.avatar.get`.
+base64 = "0.22"
 # `clock`: the local time in the generated name of a re-encoded picture.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # Re-encoding pictures and making thumbnails; every package is already in the
@@ -24,6 +26,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 parking_lot.workspace = true
 ramflux-crypto.workspace = true
+# SHA-256 for account-scoped avatar cache keys (never interpolate writer_epoch).
+sha2 = "0.10"
 unicode-general-category.workspace = true
 # The current process user id and a clock that keeps running during sleep,
 # through safe wrappers (no `unsafe` here).

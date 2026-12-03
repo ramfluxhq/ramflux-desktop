@@ -826,6 +826,20 @@ pub enum DomainEvent {
         /// How it ended.
         result: AgentGroupResult,
     },
+    /// Own account avatar state updated (`profile.avatar.get/set/remove/changed`).
+    OwnAvatarUpdated(crate::model::OwnAvatarState),
+    /// An own avatar mutation (`profile.avatar.set/remove`) failed with a localized key.
+    OwnAvatarFailed {
+        /// Locale key describing the failure (`avatar.error.*`).
+        error: String,
+    },
+    /// A contact's avatar state updated (`contact.avatar.get`).
+    ContactAvatarUpdated(crate::model::ContactAvatarState),
+    /// A contact's avatar was evicted (contact removed or blocked).
+    ContactAvatarEvicted {
+        /// The contact's participant id.
+        contact: crate::ids::ParticipantId,
+    },
 }
 
 /// A call of an MLS group method that the source accepted.

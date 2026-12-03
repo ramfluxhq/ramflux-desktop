@@ -167,6 +167,17 @@ pub fn render(
                     .test_support(),
             )
         });
+    let peer_avatar = (context.kind == ContextKind::Direct && !peer_agent)
+        .then(|| {
+            let me = selectors::self_participant(store);
+            context
+                .participants
+                .iter()
+                .find(|id| Some(*id) != me.as_ref())
+                .and_then(|peer| store.contact_avatar_path(peer))
+                .map(str::to_owned)
+        })
+        .flatten();
     let row = h_flex()
         .w_full()
         .gap(space(3.))
@@ -191,6 +202,14 @@ pub fn render(
                         store, context,
                     ))),
             )
+        })
+        .when_some(peer_avatar, |row, path| {
+            row.child(crate::avatar::avatar_with_image(
+                ramflux_desktop_navigation::row::initial(&selectors::context_title(store, context)),
+                ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                Some(&path),
+                palette,
+            ))
         })
         .child(v_flex().flex_1().min_w_0().gap(gpui_kit::px(2.)).child(title).child(context_line))
         .when(context.kind == ContextKind::Direct, |row| {

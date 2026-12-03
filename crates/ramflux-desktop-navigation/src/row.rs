@@ -45,6 +45,8 @@ pub struct Row {
     pub avatar: bool,
     /// The AI marker after an agent's name (D-8), localized by the host.
     pub marker: Option<SharedString>,
+    /// Optional cached local PNG path for the row avatar; falls back to initials.
+    pub avatar_path: Option<String>,
 }
 
 impl Row {
@@ -62,6 +64,7 @@ impl Row {
             glyph: None,
             avatar: true,
             marker: None,
+            avatar_path: None,
         }
     }
 
@@ -89,24 +92,41 @@ impl Row {
             .min_w_0()
             .gap(space(3.))
             .when(self.avatar, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .size(rem(crate::geometry::AVATAR))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(if self.kind == AvatarKind::Agent {
-                            // The design's agent avatar: a 10 px corner on 40 px.
-                            rem(crate::geometry::AVATAR / 4.0)
-                        } else {
-                            rem(palette.radius_full)
-                        })
-                        .bg(background)
-                        .text_color(foreground)
-                        .font_semibold()
-                        .child(initial),
-                )
+                let radius = if self.kind == AvatarKind::Agent {
+                    // The design's agent avatar: a 10 px corner on 40 px.
+                    rem(crate::geometry::AVATAR / 4.0)
+                } else {
+                    rem(palette.radius_full)
+                };
+                if let Some(path) = self.avatar_path.as_deref().filter(|p| !p.is_empty()) {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(rem(crate::geometry::AVATAR))
+                            .overflow_hidden()
+                            .rounded(radius)
+                            .bg(background)
+                            .child(
+                                gpui_kit::img(std::path::PathBuf::from(path))
+                                    .size_full()
+                                    .object_fit(gpui_kit::ObjectFit::Cover),
+                            ),
+                    )
+                } else {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(rem(crate::geometry::AVATAR))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius)
+                            .bg(background)
+                            .text_color(foreground)
+                            .font_semibold()
+                            .child(initial),
+                    )
+                }
             })
             .child(
                 v_flex()

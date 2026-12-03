@@ -34,8 +34,8 @@ use gpui_kit::{
     App, Context, Entity, IntoElement, Render, Role, SharedString, Subscription, Task, Window, div,
 };
 use ramflux_desktop_core::{
-    Call, CallState, ContextId, IntentError, Store, UiEventKind, check_start_call, methods,
-    selectors,
+    Call, CallFailureReason, CallState, ContextId, IntentError, Store, UiEventKind,
+    check_start_call, methods, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 
@@ -114,6 +114,8 @@ impl Render for IncomingCall {
             return div().id("incoming-call").into_any_element();
         };
         let name = peer_name(store, call);
+        let peer_avatar = store.contact_avatar_path(&call.peer).map(str::to_owned);
+        let palette = ramflux_desktop_navigation::palette(cx);
         let more = selectors::ringing_calls(store).len().saturating_sub(1);
         let answer_blocked = i18n::unsupported(store, methods::CALL_ANSWER);
         let (decline, answer) = (self.sink.clone(), self.sink.clone());
@@ -134,6 +136,13 @@ impl Render for IncomingCall {
             .child(
                 h_flex()
                     .gap(space(3.))
+                    .items_center()
+                    .child(crate::avatar::avatar_with_image(
+                        ramflux_desktop_navigation::row::initial(&name),
+                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                        peer_avatar.as_deref(),
+                        palette,
+                    ))
                     .child(Icon::new(IconName::PhoneIncoming).text_color(cx.theme().success))
                     .child(
                         v_flex()
@@ -336,10 +345,22 @@ impl CallBar {
         use ramflux_desktop_core::CallEndReason;
         let store = self.store.read(cx).store();
         let name = peer_name(store, call);
-        let detail = match call.state {
-            CallState::Ended(CallEndReason::Busy) => "call_ui.busy",
-            CallState::Ended(CallEndReason::Declined) => "call_ui.declined",
-            CallState::Ended(CallEndReason::Timeout) => "call_ui.timeout",
+        let detail = match (call.state, call.failure_reason) {
+            (CallState::Ended(CallEndReason::Busy), _) => "call_ui.busy",
+            (CallState::Ended(CallEndReason::Declined), _) => "call_ui.declined",
+            (CallState::Ended(CallEndReason::Timeout), _) => "call_ui.timeout",
+            (_, Some(CallFailureReason::AuthorityUnavailable)) => {
+                "call_ui.failure.authority_unavailable"
+            }
+            (_, Some(CallFailureReason::AuthorityRefused)) => "call_ui.failure.authority_refused",
+            (_, Some(CallFailureReason::RelayUnavailable)) => "call_ui.failure.relay_unavailable",
+            (_, Some(CallFailureReason::MediaLeaseExpired)) => {
+                "call_ui.failure.media_lease_expired"
+            }
+            (_, Some(CallFailureReason::DaemonRestarted)) => "call_ui.failure.daemon_restarted",
+            (_, Some(CallFailureReason::SignalingUnavailable)) => {
+                "call_ui.failure.signaling_unavailable"
+            }
             _ => "call_ui.failed_help",
         };
         let again_reason = call_blocked(store, &call.context_id);
@@ -411,6 +432,8 @@ impl Render for CallBar {
         };
         let audio = handle.call_audio().filter(|a| a.call_id == call.id);
         let name = peer_name(store, &call);
+        let peer_avatar = store.contact_avatar_path(&call.peer).map(str::to_owned);
+        let palette = ramflux_desktop_navigation::palette(cx);
         // The session clock: scenario time on the mock source (deterministic
         // captures and tests), the live clock otherwise.
         let now = handle.session().map_or_else(wall_clock_now, |session| session.now());
@@ -442,6 +465,14 @@ impl Render for CallBar {
             .gap(space(3.))
             .px(space(4.))
             .py(space(2.))
+            .items_center()
+            .child(crate::avatar::avatar_sized_with_image(
+                ramflux_desktop_navigation::row::initial(&name),
+                ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                peer_avatar.as_deref(),
+                28.0,
+                palette,
+            ))
             .child(Icon::new(IconName::PhoneCall).small().text_color(cx.theme().success))
             .child(
                 div()

@@ -29,6 +29,7 @@
 //! - [`call`]: placing, answering, declining and hanging up voice calls.
 
 pub mod agents;
+pub mod avatar;
 pub mod backup;
 pub mod call;
 pub mod card_image;
@@ -522,6 +523,18 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         | methods::CALL_ANSWER
         | methods::CALL_REJECT
         | methods::CALL_HANGUP => call::call_effect(acct, method, body),
+        methods::PROFILE_AVATAR_GET
+        | methods::PROFILE_AVATAR_SET
+        | methods::PROFILE_AVATAR_REMOVE
+        | methods::CONTACT_AVATAR_GET => {
+            let mut planned = avatar::avatar_effect(acct, method, body);
+            if method == methods::PROFILE_AVATAR_SET
+                && let Plan::Call { ref mut refresh, .. } = planned
+            {
+                refresh.push(Fetch::OwnAvatar);
+            }
+            planned
+        }
         methods::TASK_START | methods::TASK_CANCEL | methods::TASK_RESOLVE => {
             task::task_call(acct, method, body, known)
         }

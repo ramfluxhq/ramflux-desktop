@@ -8068,6 +8068,7 @@ dependencies = [
 name = "ramflux-desktop-sdk"
 version = "0.2.6"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "image",
  "parking_lot",
@@ -8081,6 +8082,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "unicode-general-category",

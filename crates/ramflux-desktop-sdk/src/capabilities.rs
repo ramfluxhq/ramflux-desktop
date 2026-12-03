@@ -43,15 +43,7 @@ pub mod reason {
     /// the MLS group methods, which this desktop does not offer yet (batch
     /// GROUP-MLS-UI). Reading and sending in a group stay available.
     pub const GROUP_MLS: &str = "backend.gap.group_mls";
-    /// The pinned daemon has no media session for a call: call media moves
-    /// to the call transport methods, which this desktop does not use yet
-    /// (batch CALL-TRANSPORT). Starting and answering a call are not
-    /// offered; a ringing call can still be declined and a call hung up.
-    pub const CALL_TRANSPORT: &str = "backend.gap.call_transport";
 }
-
-/// The call methods that need call media (batch CALL-TRANSPORT).
-pub const CALL_TRANSPORT_METHODS: [&str; 2] = [methods::CALL_INVITE, methods::CALL_ANSWER];
 
 /// The contact request methods, which need the daemon's request API
 /// (CONTACT-02).
@@ -105,7 +97,6 @@ pub fn unsupported() -> BTreeMap<String, &'static str> {
         (methods::OBJECT_PAUSE_DOWNLOAD, reason::DOWNLOAD_PAUSE),
     ]
     .into_iter()
-    .chain(CALL_TRANSPORT_METHODS.into_iter().map(|method| (method, reason::CALL_TRANSPORT)))
     .map(|(method, why)| (method.to_owned(), why))
     .collect();
     table.insert(methods::in_context(methods::SEND_MESSAGE, ContextKind::Space), reason::SPACES);

@@ -542,17 +542,17 @@ fn ui_wakes_on_bridge_event_within_one_frame(cx: &mut TestAppContext) {
     // for their new transport); never clear the counter after registering.
     counter.0.store(0, Ordering::SeqCst);
     let mut pending = register_waiter(|| wake.notified(), &mut context, &mut |_| {});
-    background.request_call_media(&CallId::new("background-call"));
+    background.request_call_transport(&CallId::new("background-call"));
     let mut media_answer = None;
     without_time_named(cx, "media completion", |_| {
         if media_answer.is_none() {
-            media_answer = background.take_call_media();
+            media_answer = background.take_call_transport();
         }
         media_answer.is_some() && counter.0.load(Ordering::SeqCst) > 0
     });
     assert!(matches!(pending.as_mut().poll(&mut context), Poll::Ready(())));
     assert_eq!(media_answer.expect("media-only answer").0, CallId::new("background-call"));
-    assert!(background.take_call_media().is_none());
+    assert!(background.take_call_transport().is_none());
 
     // A send before waiter registration must remain ready too.
     wake.notify();

@@ -223,26 +223,18 @@ fn local_and_unsupported_methods_never_reach_the_daemon() {
 fn voice_call_methods_map_to_the_call_api_with_retry_keys() {
     // Starting and answering wait for the new call transport (CALL-TRANSPORT).
     let account = AccountId::new("acct-main");
-    for (method, body) in [
-        (
-            methods::CALL_INVITE,
-            json!({ "context_id": "dm-ana", "peer": "principal-ana", "proposed_by": "Human" }),
-        ),
-        (methods::CALL_ANSWER, json!({ "call_id": "call-1" })),
+    let (m, _, b, _) = mapped(call(
+        methods::CALL_INVITE,
+        json!({ "context_id": "dm-ana", "peer": "principal-ana", "proposed_by": "Human" }),
+    ));
+    assert_eq!((m.as_str(), b), ("call.invite", json!({ "conversation_id": "dm-ana" })));
+    for (method, daemon) in [
+        (methods::CALL_ANSWER, "call.answer"),
+        (methods::CALL_REJECT, "call.reject"),
+        (methods::CALL_HANGUP, "call.hangup"),
     ] {
-        let refused = plan(Some(&account), call(method, body), &fake());
-        assert!(
-            matches!(&refused.plan, Plan::Refuse { code: FailureCode::UnsupportedByBackend, message }
-                if message == capabilities::reason::CALL_TRANSPORT),
-            "{method}"
-        );
-    }
-    for (method, daemon) in
-        [(methods::CALL_REJECT, "call.reject"), (methods::CALL_HANGUP, "call.hangup")]
-    {
         let (m, _, b, _) = mapped(call(method, json!({ "call_id": "call-1" })));
         assert_eq!((m.as_str(), b), (daemon, json!({ "call_id": "call-1" })));
-        let account = AccountId::new("acct-main");
         let Plan::Call { request, .. } =
             plan(Some(&account), call(method, json!({ "call_id": "call-1" })), &fake()).plan
         else {
@@ -259,9 +251,7 @@ fn voice_call_methods_map_to_the_call_api_with_retry_keys() {
     }
     let calls = capabilities::Found { calls: true, ..Default::default() };
     let found = capabilities::capabilities(calls);
-    assert_eq!(
-        found.unsupported_reason(methods::CALL_INVITE),
-        Some(capabilities::reason::CALL_TRANSPORT)
-    );
-    assert!(found.unsupported_reason(methods::CALL_HANGUP).is_none());
+    for method in capabilities::CALL_METHODS {
+        assert!(found.unsupported_reason(method).is_none(), "{method} should be supported");
+    }
 }

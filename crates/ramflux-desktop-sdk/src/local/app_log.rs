@@ -35,7 +35,7 @@ pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub const KEEP_ROTATED: usize = 3;
 
 /// Field names whose values are never logged.
-const SECRET_FIELDS: [&str; 10] = [
+const SECRET_FIELDS: [&str; 17] = [
     "secret",
     "token",
     "nonce",
@@ -46,6 +46,13 @@ const SECRET_FIELDS: [&str; 10] = [
     "signature",
     "code",
     "body",
+    "pcm_b64",
+    "bytes_base64",
+    "frame_b64",
+    "candidate",
+    "fingerprint",
+    "ice-ufrag",
+    "ice-pwd",
 ];
 
 /// Shortest run of opaque token characters that is redacted.
@@ -241,6 +248,12 @@ mod tests {
         let join = redact(r#"join failed url="ramflux://group/join?l=secret-invite-token""#);
         assert!(!join.contains("secret-invite-token"), "{join}");
         assert!(join.contains("ramflux://group/join?[redacted]"), "{join}");
+        let media = redact(
+            r#"{"pcm_b64": "AAECAwQF", "bytes_base64": "iVBORw0K", "candidate": "udp-cand"}"#,
+        );
+        for secret in ["AAECAwQF", "iVBORw0K", "udp-cand"] {
+            assert!(!media.contains(secret), "{secret} leaked: {media}");
+        }
     }
 
     #[test]

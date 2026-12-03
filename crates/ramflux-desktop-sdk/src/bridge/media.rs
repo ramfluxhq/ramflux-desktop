@@ -893,6 +893,7 @@ impl Task {
     /// at once, and its running jobs stop. Sends wait for the next open,
     /// deletes continue then, downloads start again then.
     pub(super) fn close_media(&mut self) {
+        self.stop_all_call_transports();
         // Another process may act for the account's media now.
         self.media_jobs.lock = None;
         if let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) {
@@ -900,6 +901,7 @@ impl Task {
             // Its outbox and private folder are neither read nor written
             // until it opens again.
             if let Some(folder) = self.media_folder(&account) {
+                crate::local::avatar_cache::evict_account(&folder);
                 media_gate::seal(&folder);
             }
         }

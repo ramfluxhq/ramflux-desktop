@@ -60,6 +60,7 @@ fn call(id: &str, direction: CallDirection, state: CallState, version: u64) -> C
         started_at: Timestamp(1_000),
         answered_at: matches!(state, CallState::Active).then_some(Timestamp(5_000)),
         ended_at: None,
+        failure_reason: None,
         order: None,
     }
 }

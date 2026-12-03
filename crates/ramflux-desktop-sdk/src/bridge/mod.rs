@@ -16,6 +16,7 @@
 //! - `effects`: performing a scope's effects.
 
 mod app_lock;
+mod call_transport;
 mod card_image;
 mod custody;
 mod effects;
@@ -41,7 +42,7 @@ use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 
 use ramflux_desktop_core::{
-    CallId, CallMedia, ContextId, DomainEvent, Effect, MomentId, Timestamp,
+    CallId, CallTransport, ContextId, DomainEvent, Effect, MomentId, Timestamp,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -69,8 +70,8 @@ pub struct Delivery {
     pub event: DomainEvent,
 }
 
-/// A call's media session, or why it could not be had (a locale key).
-pub type MediaAnswer = (CallId, Result<CallMedia, String>);
+/// A call's live PCM transport, or why it could not be opened (a locale key).
+pub type TransportAnswer = (CallId, Result<CallTransport, String>);
 
 /// A request from a source to the bridge.
 pub(crate) enum Command {
@@ -90,11 +91,11 @@ pub(crate) enum Command {
     Bodies { scope: Scope, moments: Vec<MomentId> },
     /// A view reached the oldest message shown of `context` in `scope`.
     Older { scope: Scope, context: ContextId },
-    /// The media engine needs a call's media session in `scope`.
-    CallMedia {
+    /// The audio driver needs a call's PCM transport pipe in `scope`.
+    CallTransport {
         scope: Scope,
         call_id: CallId,
-        reply: crate::completion::CompletionSender<MediaAnswer>,
+        reply: crate::completion::CompletionSender<TransportAnswer>,
     },
     /// Typed v1 updates for `scope`, through the projection test seam.
     #[cfg(feature = "test-support")]
@@ -243,9 +244,9 @@ async fn serve(
                     let _ = tx.send(scope::ScopeCommand::Older(context));
                 }
             }
-            Command::CallMedia { scope, call_id, reply } => match scopes.get(&scope) {
+            Command::CallTransport { scope, call_id, reply } => match scopes.get(&scope) {
                 Some(tx) => {
-                    let _ = tx.send(scope::ScopeCommand::CallMedia(call_id, reply));
+                    let _ = tx.send(scope::ScopeCommand::CallTransport(call_id, reply));
                 }
                 None => {
                     let _ = reply.send((call_id, Err("backend.call.media".to_owned())));

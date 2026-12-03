@@ -455,17 +455,17 @@ impl AccountSession {
         self.source_mut().request_older(context);
     }
 
-    /// Asks the source for a call's media session (for the media engine).
-    pub fn request_call_media(&mut self, call: &ramflux_desktop_core::CallId) {
-        self.source_mut().request_call_media(call);
+    /// Asks the source for a call's live PCM transport (`call.transport.*`).
+    pub fn request_call_transport(&mut self, call: &ramflux_desktop_core::CallId) {
+        self.source_mut().request_call_transport(call);
     }
 
-    /// A media session that arrived from the source, if any.
-    pub fn take_call_media(
+    /// A call transport that arrived from the source, if any.
+    pub fn take_call_transport(
         &mut self,
-    ) -> Option<(ramflux_desktop_core::CallId, Result<ramflux_desktop_core::CallMedia, String>)>
+    ) -> Option<(ramflux_desktop_core::CallId, Result<ramflux_desktop_core::CallTransport, String>)>
     {
-        self.source_mut().take_call_media()
+        self.source_mut().take_call_transport()
     }
 
     /// The recovery phrase the source handed out for the running creation

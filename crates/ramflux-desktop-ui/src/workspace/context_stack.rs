@@ -76,6 +76,8 @@ struct Entry {
     unread: u32,
     /// The peer of a direct conversation has an identity change that waits.
     identity_changed: bool,
+    /// Cached local PNG path for the peer or group avatar, if ready.
+    avatar_path: Option<String>,
 }
 
 /// Retained full-list state. The historical name keeps keyboard/API callers stable.
@@ -394,6 +396,21 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
                     && store.participant(id).is_some_and(|p| p.identity.is_changed())
             })
         },
+        avatar_path: match row.context.kind {
+            ContextKind::Direct => {
+                let me = ramflux_desktop_core::selectors::self_participant(store);
+                row.context
+                    .participants
+                    .iter()
+                    .find(|id| Some(*id) != me.as_ref())
+                    .and_then(|peer| store.contact_avatar_path(peer))
+                    .map(str::to_owned)
+            }
+            ContextKind::MlsGroup => ramflux_desktop_core::mls_group::group_of(&row.context.id)
+                .and_then(|g| store.mls_avatar_path(g))
+                .map(str::to_owned),
+            _ => None,
+        },
     })
 }
 
@@ -503,6 +520,7 @@ impl Render for ContextStack {
                         content.attention = entry.needs_me;
                         content.warning = entry.identity_changed;
                         content.kind = entry.kind;
+                        content.avatar_path.clone_from(&entry.avatar_path);
                         // The AI marker after an agent's name (D-8).
                         content.marker =
                             (entry.kind == AvatarKind::Agent).then(|| tr("stack.ai_marker"));

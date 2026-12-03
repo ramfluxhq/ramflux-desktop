@@ -24,13 +24,15 @@
 /// Methods that are planned as effects but do not change daemon state.
 /// `object.get` answers with the object's bytes, which must never be kept
 /// in a receipt; `contact.card.export` only reads this account's card.
-const NOT_MUTATIONS: [&str; 15] = [
+const NOT_MUTATIONS: [&str; 17] = [
     "node.probe",
     "object.get",
     "contact.card.export",
     "username.resolve",
     "contact.verification.status",
     "conversation.security",
+    "profile.avatar.get",
+    "contact.avatar.get",
     // MLS group reads.
     "group.info",
     "group.invite.list",

@@ -79,10 +79,10 @@ pub(crate) enum ScopeCommand {
     /// Reports what the gate holds (tests).
     #[cfg(feature = "test-support")]
     GateProbe(std::sync::mpsc::Sender<GateProbe>),
-    /// The media engine needs a call's media session.
-    CallMedia(
+    /// The audio driver needs a call's PCM transport pipe.
+    CallTransport(
         ramflux_desktop_core::CallId,
-        crate::completion::CompletionSender<super::MediaAnswer>,
+        crate::completion::CompletionSender<super::TransportAnswer>,
     ),
     /// Daemon scope only: whether an account scope is attached (its own
     /// link follows the backup jobs then, so the daemon scope's closes).
@@ -308,6 +308,9 @@ pub(super) struct Task {
     /// The request connection reported down and has not reported live since.
     pub(super) transport_disconnected: bool,
     pub(super) ceremonies: Ceremonies,
+    /// Stop flags for live `call.transport.*` PCM pumps on this scope.
+    pub(super) call_transports:
+        BTreeMap<ramflux_desktop_core::CallId, Arc<std::sync::atomic::AtomicBool>>,
     /// The running attachment jobs.
     pub(super) media_jobs: super::media::MediaJobs,
 }
@@ -456,6 +459,7 @@ pub(super) fn build(
         networking_revision: 0,
         transport_disconnected: false,
         ceremonies,
+        call_transports: BTreeMap::new(),
     };
     (
         task,
@@ -572,6 +576,13 @@ impl Task {
         }
         if let Some(id) = self.scope.account() {
             events.extend(Self::networking_failures(&events, id));
+        }
+        for event in &events {
+            if let DomainEvent::CallUpserted(call) = event
+                && call.state.is_ended()
+            {
+                self.stop_call_transport(&call.id);
+            }
         }
         self.persist_creations(&events);
         let any = !events.is_empty();
@@ -1655,21 +1666,39 @@ impl Task {
         }
     }
 
-    /// A call's media session for the engine: the pinned daemon has none
-    /// (call media moves to the call transport methods, batch
-    /// CALL-TRANSPORT), so the engine is told why at once and nothing is
-    /// asked of the daemon.
-    fn call_media(
-        &self,
+    /// Stops and removes the active PCM transport pump for `call_id`, if any.
+    pub(super) fn stop_call_transport(&mut self, call_id: &ramflux_desktop_core::CallId) {
+        if let Some(stop) = self.call_transports.remove(call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Stops all active PCM transport pumps on this scope (lock, detach, drop).
+    pub(super) fn stop_all_call_transports(&mut self) {
+        for (_, stop) in std::mem::take(&mut self.call_transports) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Opens a live PCM transport pipe (`call.transport.*`) for an active call.
+    fn call_transport(
+        &mut self,
         call_id: ramflux_desktop_core::CallId,
-        reply: crate::completion::CompletionSender<super::MediaAnswer>,
+        reply: crate::completion::CompletionSender<super::TransportAnswer>,
     ) {
-        let reason = if self.account().is_some() && self.found.calls {
-            capabilities::reason::CALL_TRANSPORT
-        } else {
-            capabilities::reason::CALLS
+        let Some(account) = self.account() else {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
         };
-        let _ = reply.send((call_id, Err(reason.to_owned())));
+        if !self.found.calls {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
+        }
+        self.stop_call_transport(&call_id);
+        let (transport, stop) =
+            super::call_transport::spawn(self.client.clone(), account, call_id.clone());
+        self.call_transports.insert(call_id.clone(), stop);
+        let _ = reply.send((call_id, Ok(transport)));
     }
 
     fn command(&mut self, command: ScopeCommand) {
@@ -1728,7 +1757,7 @@ impl Task {
                     plaintext: self.translator.plaintext_len(),
                 });
             }
-            ScopeCommand::CallMedia(call_id, reply) => self.call_media(call_id, reply),
+            ScopeCommand::CallTransport(call_id, reply) => self.call_transport(call_id, reply),
             ScopeCommand::AccountsLive(live) => self.accounts_live(live),
             ScopeCommand::RefreshDaemon => self.refresh_daemon(),
             ScopeCommand::ConnectionStatus(status) => self.connection_status(status),

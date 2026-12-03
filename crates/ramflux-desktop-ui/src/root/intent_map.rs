@@ -505,6 +505,14 @@ fn mls_group_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::AgentGroupLeavePressed { agent_id, group_id } => {
             IntentKind::AgentGroupLeave { agent_id: agent_id.clone(), group_id: group_id.clone() }
         }
+        UiEventKind::OwnAvatarLoadRequested => IntentKind::LoadOwnAvatar,
+        UiEventKind::OwnAvatarSetRequested { source_path } => {
+            IntentKind::SetOwnAvatar { source_path: source_path.clone() }
+        }
+        UiEventKind::OwnAvatarRemoveRequested => IntentKind::RemoveOwnAvatar,
+        UiEventKind::ContactAvatarLoadRequested { contact } => {
+            IntentKind::LoadContactAvatar { contact: contact.clone() }
+        }
         UiEventKind::MlsRetryPressed { context, local_id } => {
             let group_id = mls_group::group_of(context)?.to_owned();
             let item = store
