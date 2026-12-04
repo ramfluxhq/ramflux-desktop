@@ -47,7 +47,13 @@ pub fn header(
     let group_id = mls::group_of(&context.id).unwrap_or_default().to_owned();
     let summary = store.mls_group(&group_id);
     let read_only = store.mls_read_only(&group_id).is_some();
-    let members = summary.map(|g| tr_count("group.info.members", u64::from(g.members)));
+    let members = summary.map(|g| {
+        if !g.is_ready() {
+            tr("group.readiness.syncing")
+        } else {
+            tr_count("group.info.members", u64::from(g.members))
+        }
+    });
     let refresh = {
         let sink = sink.clone();
         let group = group_id.clone();

@@ -296,7 +296,8 @@ impl Render for MlsRequests {
                 .and_then(|f| {
                     super::failure_text(f).map(|text| super::Notice {
                         text,
-                        neutral: f.code == "request_not_found",
+                        neutral: f.code == "request_not_found"
+                            || mls::is_readiness_refusal(&f.code),
                         seq: f.seq,
                     })
                 });

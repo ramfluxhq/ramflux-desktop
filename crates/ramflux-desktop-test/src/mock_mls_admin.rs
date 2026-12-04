@@ -270,7 +270,13 @@ impl MockMls {
     }
 
     fn refusal(code: &str) -> AdminResult {
-        AdminResult::Refused { code: code.to_owned(), retry_at: None, head_log_seq: None }
+        AdminResult::Refused {
+            code: code.to_owned(),
+            retry_at: None,
+            head_log_seq: None,
+            retryable: false,
+            retry_after_s: None,
+        }
     }
 
     /// The answers to the M3 methods.
@@ -430,6 +436,8 @@ impl MockMls {
                         code: "paced".to_owned(),
                         retry_at: Some(Timestamp(now.0 + 5_000)),
                         head_log_seq: None,
+                        retryable: false,
+                        retry_after_s: None,
                     },
                 );
             }
@@ -486,6 +494,8 @@ impl MockMls {
                     code: "not_admin".to_owned(),
                     retry_at: None,
                     head_log_seq: None,
+                    retryable: false,
+                    retry_after_s: None,
                 },
             )
             .into_iter()
@@ -693,6 +703,8 @@ impl MockMls {
                         code: "void_not_head".to_owned(),
                         retry_at: None,
                         head_log_seq: Some(252),
+                        retryable: false,
+                        retry_after_s: None,
                     },
                 )
                 .map(|e| (400, e));

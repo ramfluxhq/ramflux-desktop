@@ -596,7 +596,7 @@ impl Store {
                 self.mls.admin.failure.remove(group);
                 self.mls_admin_resolved(group, &action, changes);
             }
-            AdminResult::Refused { code, retry_at, head_log_seq } => {
+            AdminResult::Refused { code, retry_at, head_log_seq, retryable, retry_after_s } => {
                 let seq = self.mls_next_action_id();
                 self.mls.admin.failure.insert(
                     group.to_owned(),
@@ -604,6 +604,8 @@ impl Store {
                         kind: action.kind,
                         code: code.clone(),
                         retry_at: *retry_at,
+                        retryable: *retryable,
+                        retry_after_s: *retry_after_s,
                         seq,
                     },
                 );
@@ -788,6 +790,8 @@ impl Store {
                         kind: AdminKind::Approve,
                         code: code.clone(),
                         retry_at: None,
+                        retryable: false,
+                        retry_after_s: None,
                         seq,
                     },
                 );

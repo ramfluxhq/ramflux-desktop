@@ -668,7 +668,7 @@ impl Render for MlsMembers {
                     .and_then(|f| {
                         super::failure_text(f).map(|text| super::Notice {
                             text,
-                            neutral: false,
+                            neutral: ramflux_desktop_core::mls_group::is_readiness_refusal(&f.code),
                             seq: f.seq,
                         })
                     })

@@ -18,9 +18,9 @@ use crate::model::{
 use crate::card_event::CardEvent;
 use crate::model::mls_group::{
     AdminKind, AdminResult, AdminTarget, AgentGroupResult, AvatarResult, BannedRow, DeclineResult,
-    DeleteResult, EditResult, GroupEventKind, HistoryDirection, Invite, JoinCancelResult,
-    JoinOutcome, JoinRecord, JoinRequest, LeaveResult, MemberRow, MlsGroupSummary, OpaqueId, Post,
-    PushResult, ReactResult, SendState, SkipResult,
+    DeleteResult, EditResult, GroupEventKind, GroupReadiness, HistoryDirection, Invite,
+    JoinCancelResult, JoinOutcome, JoinRecord, JoinRequest, LeaveResult, MemberRow,
+    MlsGroupSummary, OpaqueId, Post, PushResult, ReactResult, SendState, SkipResult,
 };
 pub use crate::surface_event::{SurfaceEvent, SurfaceSnapshot};
 use serde_json::Value as JsonValue;
@@ -550,7 +550,7 @@ pub enum DomainEvent {
         /// Whether this is the first page of a listing.
         first_page: bool,
     },
-    /// A typed failure of an MLS group method (the code only).
+    /// A typed failure of an MLS group method (the code plus retry hints).
     MlsFailed {
         /// The contract method.
         method: String,
@@ -562,6 +562,12 @@ pub enum DomainEvent {
         invite_id: Option<String>,
         /// The error code.
         code: String,
+        /// Whether `error.details.retryable` was `true`.
+        #[serde(default)]
+        retryable: bool,
+        /// Suggested wait in seconds from `error.details.retry_after_s`.
+        #[serde(default)]
+        retry_after_s: Option<u64>,
     },
     /// `group.info` of one group.
     MlsGroupInfoRead {
@@ -695,6 +701,9 @@ pub enum DomainEvent {
         group_id: String,
         /// The newest position the host reported.
         last_log_seq: u64,
+        /// Device readiness reported by the refresh row, when present.
+        #[serde(default)]
+        readiness: Option<GroupReadiness>,
     },
     /// `group.mark_read` answered.
     MlsMarkedRead {

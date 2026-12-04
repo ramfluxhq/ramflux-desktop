@@ -149,6 +149,40 @@ pub fn banners(
     let rejoin_forced =
         store.mls_warnings(group_id).iter().any(|w| matches!(w, WarningCode::RejoinNeeded { .. }));
     let catch_up = store.mls_catch_up(group_id).filter(|_| !rejoin_forced);
+    let has_catch_up = catch_up.is_some_and(|r| !matches!(r.state, CatchUpState::Idle));
+    if !rejoin_forced && !has_catch_up && store.mls_group(group_id).is_some_and(|g| !g.is_ready()) {
+        let text = tr("group.readiness.syncing");
+        rows.push(
+            card("mls-banner-readiness", Tone::Info, cx)
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .child(Icon::new(IconName::RefreshCw).xsmall())
+                .child(div().flex_1().min_w_0().child(text))
+                .into_any_element(),
+        );
+    }
+    if store.mls_mutation_notice(group_id).is_some() {
+        let text = tr("group.mutation.refused");
+        let handle = handle.clone();
+        let group = group_id.to_owned();
+        rows.push(
+            card("mls-banner-mutation-refused", Tone::Info, cx)
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .child(Icon::new(IconName::Info).xsmall())
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    Button::new("mls-banner-mutation-refused-close")
+                        .design_quiet(cx)
+                        .design_label(tr("common.close"))
+                        .on_click(move |_, _, cx| {
+                            handle.read(cx).store().mls_dismiss_mutation_notice(&group);
+                            cx.refresh_windows();
+                        }),
+                )
+                .into_any_element(),
+        );
+    }
     if let Some(record) = catch_up {
         match record.state {
             CatchUpState::Running => {

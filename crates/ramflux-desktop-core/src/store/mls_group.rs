@@ -91,6 +91,24 @@ pub(crate) struct MlsState {
     bans: BTreeMap<String, Vec<mls::BannedRow>>,
     /// Cached local avatar paths per group (`group.avatar.get`).
     avatars: BTreeMap<String, String>,
+    /// Queued or delayed edits awaiting ordered replay (`(group_id, post_id)`).
+    pending_edits: BTreeSet<(String, String)>,
+    /// Queued or delayed reactions awaiting ordered replay (`(group_id, post_id, token)`).
+    pending_reactions: BTreeSet<(String, String, String)>,
+    /// Subtle non-fatal notice when a queued edit or reaction is refused (`group_id -> reason`).
+    mutation_notices: MutationNotices,
+    /// Last retry hint recorded for a failure of `(method, group_id)`.
+    retry_hints: BTreeMap<(String, Option<String>), mls::RetryHint>,
+}
+
+/// Dismissible non-fatal mutation refusal notices (view-dismissible through `&Store`).
+#[derive(Debug, Default)]
+struct MutationNotices(parking_lot::Mutex<BTreeMap<String, String>>);
+
+impl Clone for MutationNotices {
+    fn clone(&self) -> Self {
+        Self(parking_lot::Mutex::new(self.0.lock().clone()))
+    }
 }
 
 /// Early post states kept at most.
@@ -297,6 +315,35 @@ impl Store {
     /// The error code of the last failure of `method` for `group_id`.
     pub fn mls_failure(&self, method: &str, group_id: Option<&str>) -> Option<&str> {
         self.mls.failures.get(&(method.to_owned(), group_id.map(str::to_owned))).map(String::as_str)
+    }
+
+    /// Retry metadata of the last failure of `method` for `group_id`, when any.
+    pub fn mls_retry_hint(&self, method: &str, group_id: Option<&str>) -> Option<mls::RetryHint> {
+        self.mls.retry_hints.get(&(method.to_owned(), group_id.map(str::to_owned))).copied()
+    }
+
+    /// Whether a queued or delayed edit is pending for `(group_id, post_id)`.
+    pub fn mls_edit_pending(&self, group_id: &str, post_id: &str) -> bool {
+        self.mls.pending_edits.contains(&(group_id.to_owned(), post_id.to_owned()))
+    }
+
+    /// Whether a queued or delayed reaction is pending for `(group_id, post_id, token)`.
+    pub fn mls_reaction_pending(&self, group_id: &str, post_id: &str, token: &str) -> bool {
+        self.mls.pending_reactions.contains(&(
+            group_id.to_owned(),
+            post_id.to_owned(),
+            token.to_owned(),
+        ))
+    }
+
+    /// The subtle non-fatal notice for a refused queued mutation in `group_id`, if any.
+    pub fn mls_mutation_notice(&self, group_id: &str) -> Option<String> {
+        self.mls.mutation_notices.0.lock().get(group_id).cloned()
+    }
+
+    /// Dismisses the non-fatal mutation refusal notice for `group_id`.
+    pub fn mls_dismiss_mutation_notice(&self, group_id: &str) {
+        self.mls.mutation_notices.0.lock().remove(group_id);
     }
 
     /// Why the last leave of a group did not take effect.
@@ -511,8 +558,14 @@ impl Store {
             DomainEvent::MlsGroupsListed { rows, cursor, first_page } => {
                 self.mls_listed(rows, cursor.clone(), *first_page, changes);
             }
-            DomainEvent::MlsFailed { method, group_id, invite_id, code } => {
-                self.mls_failed(method, group_id.as_deref(), invite_id.as_deref(), code, changes);
+            DomainEvent::MlsFailed { method, group_id, code, retryable, retry_after_s, .. } => {
+                self.mls_failed(
+                    method,
+                    group_id.as_deref(),
+                    code,
+                    mls::RetryHint { retryable: *retryable, retry_after_s: *retry_after_s },
+                    changes,
+                );
             }
             DomainEvent::MlsGroupInfoRead { summary, issued } => {
                 self.mls.failures.remove(&(
@@ -653,8 +706,18 @@ impl Store {
                 self.mls_delete_outcome(group_id, post_id, result, changes);
             }
             DomainEvent::MlsLeft { group_id, result } => self.mls_left(group_id, result, changes),
-            DomainEvent::MlsRefreshed { group_id, last_log_seq } => {
+            DomainEvent::MlsRefreshed { group_id, last_log_seq, readiness } => {
                 self.mls.refreshed_at.insert(group_id.clone(), at);
+                if let Some(readiness) = readiness
+                    && let Some(summary) = self.mls.groups.get_mut(group_id)
+                {
+                    summary.readiness = Some(readiness.clone());
+                    if readiness.ready {
+                        summary.roster_ready = true;
+                    }
+                    changes.mls.insert(group_id.clone());
+                    changes.mls.insert(String::new());
+                }
                 if let Some(tl) = self.mls.timelines.get_mut(group_id)
                     && tl.loaded
                     && !tl.tail_cut
@@ -715,19 +778,47 @@ impl Store {
                 changes.mls.insert(String::new());
             }
             DomainEvent::MlsEditOutcome { group_id, post_id, result } => {
-                if let mls::EditResult::Committed { revision, edited_at, .. } = result
-                    && let Some(tl) = self.mls.timelines.get_mut(group_id)
-                    && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
-                {
-                    post.revision = (*revision).max(post.revision);
-                    if edited_at.is_some() {
-                        post.edited_at = *edited_at;
+                let key = (group_id.clone(), post_id.clone());
+                match result {
+                    mls::EditResult::Queued | mls::EditResult::Delayed => {
+                        self.mls.pending_edits.insert(key);
+                        self.mls.mutation_notices.0.lock().remove(group_id);
                     }
-                    self.mls_reproject(group_id, changes);
+                    mls::EditResult::Committed { revision, edited_at, .. } => {
+                        self.mls.pending_edits.remove(&key);
+                        self.mls.mutation_notices.0.lock().remove(group_id);
+                        if let Some(tl) = self.mls.timelines.get_mut(group_id)
+                            && let Some(post) =
+                                tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                        {
+                            post.revision = (*revision).max(post.revision);
+                            if edited_at.is_some() {
+                                post.edited_at = *edited_at;
+                            }
+                            self.mls_reproject(group_id, changes);
+                        }
+                    }
+                    mls::EditResult::Conflict { .. } | mls::EditResult::Failed { .. } => {
+                        self.mls.pending_edits.remove(&key);
+                    }
                 }
                 changes.mls.insert(group_id.clone());
             }
-            DomainEvent::MlsReactOutcome { group_id, .. } => {
+            DomainEvent::MlsReactOutcome { group_id, post_id, token, result, .. } => {
+                let key = (group_id.clone(), post_id.clone(), token.clone());
+                match result {
+                    mls::ReactResult::Queued | mls::ReactResult::Delayed => {
+                        self.mls.pending_reactions.insert(key);
+                        self.mls.mutation_notices.0.lock().remove(group_id);
+                    }
+                    mls::ReactResult::Committed { .. } => {
+                        self.mls.pending_reactions.remove(&key);
+                        self.mls.mutation_notices.0.lock().remove(group_id);
+                    }
+                    mls::ReactResult::Failed { .. } => {
+                        self.mls.pending_reactions.remove(&key);
+                    }
+                }
                 changes.mls.insert(group_id.clone());
             }
             DomainEvent::AgentGroupOutcome { group_id, result, .. } => {
@@ -925,12 +1016,20 @@ impl Store {
         &mut self,
         method: &str,
         group: Option<&str>,
-        _invite: Option<&str>,
         code: &str,
+        hint: mls::RetryHint,
         changes: &mut Changes,
     ) {
-        self.mls.failures.insert((method.to_owned(), group.map(str::to_owned)), code.to_owned());
-        if method == crate::intent::methods::MLS_GROUP_LIST {
+        let key = (method.to_owned(), group.map(str::to_owned));
+        self.mls.failures.insert(key.clone(), code.to_owned());
+        if hint.retryable || hint.retry_after_s.is_some() {
+            self.mls.retry_hints.insert(key, hint);
+        } else {
+            self.mls.retry_hints.remove(&key);
+        }
+        if method == crate::intent::methods::MLS_GROUP_LIST
+            && !(mls::is_readiness_refusal(code) && !self.mls.groups.is_empty())
+        {
             self.mls.list.phase = ListPhase::Failed(code.to_owned());
         }
         if let (Some(group), crate::intent::methods::MLS_GROUP_HISTORY) = (group, method)
@@ -1178,6 +1277,8 @@ impl Store {
                 self.mls_post_event(at, group, post, kind, changes);
             }
             GroupEventKind::PostEdited { post_id, text, revision, edited_at, .. } => {
+                self.mls.pending_edits.remove(&(group.to_owned(), post_id.clone()));
+                self.mls.mutation_notices.0.lock().remove(group);
                 if let Some(tl) = self.mls.timelines.get_mut(group)
                     && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
                 {
@@ -1191,6 +1292,12 @@ impl Store {
                 changes.mls.insert(group.to_owned());
             }
             GroupEventKind::Reaction { post_id, token, remove, by, is_me, .. } => {
+                self.mls.pending_reactions.remove(&(
+                    group.to_owned(),
+                    post_id.clone(),
+                    token.clone(),
+                ));
+                self.mls.mutation_notices.0.lock().remove(group);
                 if let Some(tl) = self.mls.timelines.get_mut(group)
                     && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
                 {
@@ -1245,6 +1352,13 @@ impl Store {
                 self.mls_admin_forget(group);
                 changes.mls.insert(group.to_owned());
                 changes.mls.insert(String::new());
+            }
+            GroupEventKind::MutationRefused { post_id, reason, .. } => {
+                self.mls.pending_edits.remove(&(group.to_owned(), post_id.clone()));
+                self.mls.pending_reactions.retain(|(g, p, _)| !(g == group && p == post_id));
+                self.mls.mutation_notices.0.lock().insert(group.to_owned(), reason.clone());
+                self.mls_reproject(group, changes);
+                changes.mls.insert(group.to_owned());
             }
         }
     }
@@ -2125,6 +2239,8 @@ fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -
         avatar: None,
         pending_requests: None,
         head_commit_log_seq: None,
+        roster_ready: true,
+        readiness: None,
     }
 }
 

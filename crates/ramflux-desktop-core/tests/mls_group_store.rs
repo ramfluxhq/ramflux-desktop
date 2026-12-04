@@ -517,3 +517,92 @@ fn a_post_state_that_arrives_before_the_send_reply_is_applied_by_the_reply() {
     let own = feed.store.mls_timeline(G).map(|t| t.own.clone()).unwrap_or_default();
     assert!(matches!(own[0].send, SendState::NotSent(NotSentReason::Failed)));
 }
+
+#[test]
+fn group_readiness_and_retry_hint_are_tracked_calmly() {
+    let mut feed = feed();
+    let mut summary = mls_samples::summary();
+    summary.group_id = G.to_owned();
+    summary.roster_ready = false;
+    summary.owner = None;
+    summary.readiness = Some(GroupReadiness {
+        ready: false,
+        reasons: vec!["snapshot_pending".to_owned(), "owner_unknown".to_owned()],
+    });
+    feed.ok(
+        10,
+        DomainEvent::MlsGroupsListed { rows: vec![summary], cursor: None, first_page: true },
+    );
+    assert!(!feed.store.mls_group(G).expect("group").is_ready());
+
+    // Early readiness refusal on group.list does not overwrite an already-loaded list.
+    feed.ok(
+        11,
+        DomainEvent::MlsFailed {
+            method: methods::MLS_GROUP_LIST.to_owned(),
+            group_id: None,
+            invite_id: None,
+            code: "policy_not_ready".to_owned(),
+            retryable: true,
+            retry_after_s: Some(2),
+        },
+    );
+    assert_eq!(feed.store.mls_list().phase, ListPhase::Ready);
+    assert_eq!(
+        feed.store.mls_retry_hint(methods::MLS_GROUP_LIST, None),
+        Some(RetryHint { retryable: true, retry_after_s: Some(2) })
+    );
+
+    // Refresh reporting ready: true transitions the group to ready.
+    feed.ok(
+        12,
+        DomainEvent::MlsRefreshed {
+            group_id: G.to_owned(),
+            last_log_seq: 10,
+            readiness: Some(GroupReadiness { ready: true, reasons: vec![] }),
+        },
+    );
+    assert!(feed.store.mls_group(G).expect("group").is_ready());
+}
+
+#[test]
+fn mutation_refused_clears_pending_edit_and_reaction_and_sets_dismissible_notice() {
+    let mut feed = feed();
+    feed.ok(
+        20,
+        DomainEvent::MlsEditOutcome {
+            group_id: G.to_owned(),
+            post_id: "p-1".to_owned(),
+            result: EditResult::Queued,
+        },
+    );
+    feed.ok(
+        21,
+        DomainEvent::MlsReactOutcome {
+            group_id: G.to_owned(),
+            post_id: "p-1".to_owned(),
+            token: "thumbs_up".to_owned(),
+            remove: false,
+            result: ReactResult::Queued,
+        },
+    );
+    assert!(feed.store.mls_edit_pending(G, "p-1"));
+    assert!(feed.store.mls_reaction_pending(G, "p-1", "thumbs_up"));
+
+    event(
+        &mut feed,
+        200,
+        None,
+        GroupEventKind::MutationRefused {
+            post_id: "p-1".to_owned(),
+            operation_id: Some("op-1".to_owned()),
+            reason: "edit_conflict".to_owned(),
+        },
+    );
+    assert!(!feed.store.mls_edit_pending(G, "p-1"));
+    assert!(!feed.store.mls_reaction_pending(G, "p-1", "thumbs_up"));
+    assert_eq!(feed.store.mls_mutation_notice(G).as_deref(), Some("edit_conflict"));
+
+    feed.store.mls_dismiss_mutation_notice(G);
+    assert!(feed.store.mls_mutation_notice(G).is_none());
+}

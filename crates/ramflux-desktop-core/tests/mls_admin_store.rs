@@ -186,6 +186,8 @@ fn a_second_admin_action_on_a_busy_group_is_refused_and_a_typed_refusal_frees_th
             code: "host_unreachable".into(),
             retry_at: None,
             head_log_seq: None,
+            retryable: false,
+            retry_after_s: None,
         },
     );
     assert!(!feed.store.mls_admin_busy(G), "the slot is free");
@@ -286,6 +288,8 @@ fn a_result_of_an_old_epoch_after_a_lock_and_an_unlock_is_dropped() {
                 code: "generic".into(),
                 retry_at: None,
                 head_log_seq: None,
+                retryable: false,
+                retry_after_s: None,
             },
         },
     );
@@ -759,7 +763,13 @@ fn a_closed_refusal_notice_stays_closed_for_that_refusal_only() {
             body,
             AdminKind::Remove,
             AdminTarget::Member { anchor: anchor(who), admin: None },
-            AdminResult::Refused { code: "not_admin".into(), retry_at: None, head_log_seq: None },
+            AdminResult::Refused {
+                code: "not_admin".into(),
+                retry_at: None,
+                head_log_seq: None,
+                retryable: false,
+                retry_after_s: None,
+            },
         );
     };
     let (_, body) = remove(&mut feed, "anc-ben").expect("passes");

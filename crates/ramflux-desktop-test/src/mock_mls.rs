@@ -419,6 +419,8 @@ fn summary(group: &str, now: Timestamp, extra_unread: bool) -> MlsGroupSummary {
         avatar: None,
         pending_requests: None,
         head_commit_log_seq: None,
+        roster_ready: true,
+        readiness: None,
     }
 }
 
@@ -560,6 +562,8 @@ impl MockMls {
                         group_id: Some(group),
                         invite_id: None,
                         code: "not_member".to_owned(),
+                        retryable: false,
+                        retry_after_s: None,
                     },
                 )],
             },
@@ -945,6 +949,7 @@ impl MockMls {
             DomainEvent::MlsRefreshed {
                 group_id: group.to_owned(),
                 last_log_seq: *self.next_log.get(group).unwrap_or(&post_count(group)),
+                readiness: None,
             },
         )];
         // The first refresh of a group (opening it asks for one) brings its M3

@@ -269,6 +269,39 @@ impl fmt::Debug for BannedRow {
     }
 }
 
+/// Device readiness of an MLS group (`group.info`, `group.list`, `group.refresh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupReadiness {
+    /// Whether this device is ready to act on the group.
+    pub ready: bool,
+    /// Reasons the device is not yet ready (`snapshot_pending`, `catching_up`,
+    /// `rejoin_pending`, `outbox_pending`, `owner_unknown`, or future tokens).
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+/// Retry metadata carried on retryable group refusals (`not_ready`,
+/// `policy_not_ready`, `catch_up_running`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RetryHint {
+    /// Whether `error.details.retryable` was `true`.
+    #[serde(default)]
+    pub retryable: bool,
+    /// Suggested wait in seconds from `error.details.retry_after_s`.
+    #[serde(default)]
+    pub retry_after_s: Option<u64>,
+}
+
+/// Whether `code` is a transient group readiness refusal (`not_ready`,
+/// `policy_not_ready`, `catch_up_running`).
+pub fn is_readiness_refusal(code: &str) -> bool {
+    matches!(code, "not_ready" | "policy_not_ready" | "catch_up_running")
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// A group as `group.list` and `group.info` describe it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MlsGroupSummary {
@@ -335,12 +368,23 @@ pub struct MlsGroupSummary {
     /// Log position of the head commit, when reported by the SDK.
     #[serde(default)]
     pub head_commit_log_seq: Option<u64>,
+    /// Whether the group roster is verified and presentable (`roster_ready`).
+    #[serde(default = "default_true")]
+    pub roster_ready: bool,
+    /// Device readiness metadata (`readiness`).
+    #[serde(default)]
+    pub readiness: Option<GroupReadiness>,
 }
 
 impl MlsGroupSummary {
     /// Whether the group host sees this device's network address.
     pub fn host_ip_visible(&self) -> bool {
         self.warnings.iter().any(|w| w.code == "host_ip_visible" && !w.cleared)
+    }
+
+    /// Whether this device has a ready, presentable view of the group.
+    pub fn is_ready(&self) -> bool {
+        self.roster_ready && self.readiness.as_ref().is_none_or(|r| r.ready)
     }
 }
 
@@ -725,6 +769,16 @@ pub enum NotSentReason {
         /// Until when.
         until: Option<Timestamp>,
     },
+    /// The group is still joining or syncing on this device (`not_ready`,
+    /// `policy_not_ready`, `catch_up_running`).
+    NotReady {
+        /// Whether `error.details.retryable` was `true`.
+        #[serde(default)]
+        retryable: bool,
+        /// Suggested wait in seconds from `error.details.retry_after_s`.
+        #[serde(default)]
+        retry_after_s: Option<u64>,
+    },
     /// An error code this build does not know.
     Unknown,
     /// The SDK reported the post failed (from an event).
@@ -862,6 +916,16 @@ pub enum GroupEventKind {
         by: Option<Author>,
         /// Whether the closer could not be verified.
         closer_unverified: bool,
+    },
+    /// A queued edit or reaction was refused when ordered replay settled it.
+    MutationRefused {
+        /// The target post id.
+        post_id: String,
+        /// The SDK operation id, when reported.
+        #[serde(default)]
+        operation_id: Option<String>,
+        /// The refusal reason token.
+        reason: String,
     },
 }
 
@@ -1167,6 +1231,8 @@ pub fn error_key(code: &str) -> &'static str {
         "not_author" => "group.error.not_author",
         "void_not_head" => "group.error.void_not_head",
         "unavailable" => "group.error.unavailable",
+        "not_ready" | "policy_not_ready" | "catch_up_running" => "group.readiness.syncing",
+        "mutation_refused" => "group.mutation.refused",
         _ => "group.error.generic",
     }
 }
@@ -1199,6 +1265,7 @@ impl NotSentReason {
             Self::RejoinNeeded => "group.error.rejoin_needed",
             Self::HostUnreachable => "group.error.host_unreachable",
             Self::Paced { .. } => "group.error.paced",
+            Self::NotReady { .. } => "group.readiness.syncing",
             Self::Unknown | Self::Failed => "group.send.failed",
         }
     }
@@ -1214,6 +1281,10 @@ impl NotSentReason {
             "rejoin_needed" => Self::RejoinNeeded,
             "host_unreachable" => Self::HostUnreachable,
             "paced" => Self::Paced { until: ts("until").or_else(|| ts("resets_at")) },
+            "not_ready" | "policy_not_ready" | "catch_up_running" => Self::NotReady {
+                retryable: details.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+                retry_after_s: details.get("retry_after_s").and_then(Value::as_u64),
+            },
             "rate_limited" => Self::RateLimited {
                 resets_at: ts("resets_at"),
                 first_day: details.get("first_day").and_then(Value::as_bool).unwrap_or(false),
@@ -1558,6 +1629,12 @@ pub enum AdminResult {
         retry_at: Option<Timestamp>,
         /// For `void_not_head`: the head the SDK named.
         head_log_seq: Option<u64>,
+        /// Whether `error.details.retryable` was `true`.
+        #[serde(default)]
+        retryable: bool,
+        /// Suggested wait in seconds from `error.details.retry_after_s`.
+        #[serde(default)]
+        retry_after_s: Option<u64>,
     },
 }
 
@@ -1722,6 +1799,10 @@ pub struct AdminFailure {
     pub code: String,
     /// For `paced`: the time the SDK gave, when it gave one.
     pub retry_at: Option<Timestamp>,
+    /// Whether `error.details.retryable` was `true`.
+    pub retryable: bool,
+    /// Suggested wait in seconds from `error.details.retry_after_s`.
+    pub retry_after_s: Option<u64>,
     /// A number unique within the account's store: a closed notice stays
     /// closed for this refusal only, never for a later one.
     pub seq: u64,

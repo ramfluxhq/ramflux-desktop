@@ -51,6 +51,8 @@ pub fn summary() -> MlsGroupSummary {
         avatar: None,
         pending_requests: None,
         head_commit_log_seq: None,
+        roster_ready: true,
+        readiness: None,
     }
 }
 
@@ -114,6 +116,8 @@ pub fn events() -> Vec<DomainEvent> {
             group_id: Some("g-1".to_owned()),
             invite_id: None,
             code: "not_member".to_owned(),
+            retryable: false,
+            retry_after_s: None,
         },
         DomainEvent::MlsGroupInfoRead { summary: Box::new(summary()), issued: 0 },
         DomainEvent::MlsMembersPage {
@@ -171,7 +175,7 @@ pub fn events() -> Vec<DomainEvent> {
             result: DeleteResult::Committed { log_seq: 8 },
         },
         DomainEvent::MlsLeft { group_id: "g-1".to_owned(), result: LeaveResult::Committed },
-        DomainEvent::MlsRefreshed { group_id: "g-1".to_owned(), last_log_seq: 9 },
+        DomainEvent::MlsRefreshed { group_id: "g-1".to_owned(), last_log_seq: 9, readiness: None },
         DomainEvent::MlsMarkedRead {
             group_id: "g-1".to_owned(),
             read_log_seq: 9,

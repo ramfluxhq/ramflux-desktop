@@ -144,9 +144,13 @@ impl MlsGroupsSection {
                 if g.unread > 0 && g.unread_mentions > 0 {
                     facts.push(tr("group.list.mention"));
                 }
-                let preview = match g.last_post.as_ref().and_then(|p| p.snippet.clone()) {
-                    Some(snippet) => ramflux_desktop_navigation::row::list_text(&snippet),
-                    None => i18n::join_all(&facts),
+                let preview = if !g.is_ready() {
+                    tr("group.readiness.syncing")
+                } else {
+                    match g.last_post.as_ref().and_then(|p| p.snippet.clone()) {
+                        Some(snippet) => ramflux_desktop_navigation::row::list_text(&snippet),
+                        None => i18n::join_all(&facts),
+                    }
                 };
                 let time = g
                     .last_activity_at

@@ -41,12 +41,12 @@
 
 use ramflux_desktop_core::mls_group::{
     AdminResult, AgentGroupResult, Author, AvatarResult, BannedRow, CatchUp, CatchUpState,
-    DeclineResult, DeleteResult, ERROR_CODES, EditResult, GroupEventKind, HistoryDirection, Invite,
-    InviteLink, JoinCancelResult, JoinOutcome, JoinRecord, JoinRefusal, JoinRequest, LastPost,
-    LeaveResult, MemberRow, MembershipChange, MembershipKind, MlsAvatar, MlsGroupSummary,
-    MlsReaction, MlsRole, NotSentReason, OpaqueId, PendingReason, Post, PostBody, PostKind,
-    PostState, PrivacyDelay, PushResult, PushSetting, QueueReason, Quota, ReactResult, SendState,
-    SettingsChange, SkipResult, Warning, WarningCode,
+    DeclineResult, DeleteResult, ERROR_CODES, EditResult, GroupEventKind, GroupReadiness,
+    HistoryDirection, Invite, InviteLink, JoinCancelResult, JoinOutcome, JoinRecord, JoinRefusal,
+    JoinRequest, LastPost, LeaveResult, MemberRow, MembershipChange, MembershipKind, MlsAvatar,
+    MlsGroupSummary, MlsReaction, MlsRole, NotSentReason, OpaqueId, PendingReason, Post, PostBody,
+    PostKind, PostState, PrivacyDelay, PushResult, PushSetting, QueueReason, Quota, ReactResult,
+    RetryHint, SendState, SettingsChange, SkipResult, Warning, WarningCode,
 };
 use ramflux_desktop_core::{DomainEvent, Timestamp, methods};
 use serde_json::Value;
@@ -120,6 +120,27 @@ fn error_details(error: &BusError) -> Value {
         }
         _ => Value::Null,
     }
+}
+
+/// Parses `error.details.retryable` and `error.details.retry_after_s` (never
+/// `retry_after_ms`) on group refusals.
+pub fn retry_hint(error: &BusError) -> RetryHint {
+    let details = error_details(error);
+    RetryHint {
+        retryable: details.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+        retry_after_s: details.get("retry_after_s").and_then(Value::as_u64),
+    }
+}
+
+fn readiness(value: &Value) -> Option<GroupReadiness> {
+    let obj = value.get("readiness")?.as_object()?;
+    let ready = obj.get("ready").and_then(Value::as_bool)?;
+    let reasons = obj
+        .get("reasons")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    Some(GroupReadiness { ready, reasons })
 }
 
 fn role(token: &str) -> MlsRole {
@@ -261,6 +282,8 @@ pub fn summary(value: &Value) -> Option<MlsGroupSummary> {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok()),
         head_commit_log_seq: value.get("head_commit_log_seq").and_then(Value::as_u64),
+        roster_ready: value.get("roster_ready").and_then(Value::as_bool).unwrap_or(true),
+        readiness: readiness(value),
     })
 }
 
@@ -688,6 +711,14 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
                     || flag(body, "closer_unverified"),
             }
         }
+        "mutation_refused" => {
+            let body = frame.get("body").unwrap_or(frame);
+            GroupEventKind::MutationRefused {
+                post_id: opt_string(body, "post_id").or_else(|| opt_string(frame, "post_id"))?,
+                operation_id: opt_string(body, "operation_id"),
+                reason: opt_string(body, "reason").unwrap_or_else(|| "mutation_refused".to_owned()),
+            }
+        }
         // Anything else is skipped, without its payload.
         _ => return None,
     };
@@ -697,11 +728,16 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
 /// What a finished call of an MLS group method says to the store.
 pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> Vec<DomainEvent> {
     let group = || opt_string(body, "group_id");
-    let failed = |error: &BusError| DomainEvent::MlsFailed {
-        method: method.to_owned(),
-        group_id: group(),
-        invite_id: opt_string(body, "invite_id"),
-        code: error_code(error),
+    let failed = |error: &BusError| {
+        let hint = retry_hint(error);
+        DomainEvent::MlsFailed {
+            method: method.to_owned(),
+            group_id: group(),
+            invite_id: opt_string(body, "invite_id"),
+            code: error_code(error),
+            retryable: hint.retryable,
+            retry_after_s: hint.retry_after_s,
+        }
     };
     let reply = match result {
         Ok(reply) => reply,
@@ -808,15 +844,16 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
                         Some(DomainEvent::MlsRefreshed {
                             group_id: opt_string(g, "group_id")?,
                             last_log_seq: number(g, "last_log_seq"),
+                            readiness: readiness(g),
                         })
                     })
                     .collect();
             }
-            let last = array(reply, "groups")
-                .iter()
-                .find(|g| str_of(g, "group_id") == Some(id.as_str()))
-                .map_or(0, |g| number(g, "last_log_seq"));
-            DomainEvent::MlsRefreshed { group_id: id, last_log_seq: last }
+            let row =
+                array(reply, "groups").iter().find(|g| str_of(g, "group_id") == Some(id.as_str()));
+            let last = row.map_or(0, |g| number(g, "last_log_seq"));
+            let row_readiness = row.and_then(readiness);
+            DomainEvent::MlsRefreshed { group_id: id, last_log_seq: last, readiness: row_readiness }
         }
         methods::MLS_GROUP_MARK_READ => DomainEvent::MlsMarkedRead {
             group_id: group().unwrap_or_default(),
@@ -851,6 +888,8 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
                             code: "generic".to_owned(),
                             retry_at: None,
                             head_log_seq: None,
+                            retryable: false,
+                            retry_after_s: None,
                         },
                     }
                 }
@@ -858,6 +897,8 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
                     code: "generic".to_owned(),
                     retry_at: None,
                     head_log_seq: None,
+                    retryable: false,
+                    retry_after_s: None,
                 },
             };
             return admin_event(method, body, result).into_iter().collect();
@@ -969,7 +1010,7 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
 /// The code a refusal shows: a code with its own text stays; any other is
 /// logged by its token (nothing else) and read as generic.
 fn typed_code(code: String) -> String {
-    const OTHERS: [&str; 17] = [
+    const OTHERS: [&str; 20] = [
         "void_not_head",
         "unavailable",
         "generic",
@@ -986,7 +1027,10 @@ fn typed_code(code: String) -> String {
         "avatar_too_large",
         "avatar_invalid_image",
         "settings_conflict",
+        "not_ready",
         "policy_not_ready",
+        "catch_up_running",
+        "mutation_refused",
     ];
     if ERROR_CODES.contains(&code.as_str()) || OTHERS.contains(&code.as_str()) {
         code
@@ -1082,9 +1126,12 @@ fn error_outcome(method: &str, body: &Value, error: &BusError) -> Option<DomainE
             } else {
                 typed_code(code)
             };
+            let hint = retry_hint(error);
             let result = AdminResult::Refused {
                 retry_at: if code == "paced" { time(&details, "retry_at") } else { None },
                 head_log_seq: details.get("head_log_seq").and_then(Value::as_u64),
+                retryable: hint.retryable,
+                retry_after_s: hint.retry_after_s,
                 code,
             };
             return admin_event(method, body, result);
@@ -1325,5 +1372,195 @@ mod tests {
                 "{op} must carry a frame operation_id"
             );
         }
+    }
+
+    #[test]
+    fn a690777a4_readiness_retry_hint_and_mutation_refused_translate() {
+        // group.list / group.info readiness + roster_ready + nullable owner.
+        let pending = summary(&json!({
+            "group_id": "g-sync",
+            "name": "Syncing",
+            "state": "active",
+            "owner": null,
+            "roster_ready": false,
+            "readiness": {
+                "ready": false,
+                "reasons": [
+                    "snapshot_pending",
+                    "catching_up",
+                    "rejoin_pending",
+                    "outbox_pending",
+                    "owner_unknown"
+                ]
+            }
+        }))
+        .expect("summary");
+        assert!(!pending.roster_ready);
+        assert!(pending.owner.is_none());
+        assert!(!pending.is_ready());
+        let r = pending.readiness.as_ref().expect("readiness");
+        assert!(!r.ready);
+        assert_eq!(
+            r.reasons,
+            vec![
+                "snapshot_pending",
+                "catching_up",
+                "rejoin_pending",
+                "outbox_pending",
+                "owner_unknown"
+            ]
+        );
+
+        // group.refresh carries readiness too.
+        let refreshed = outcome(
+            methods::MLS_GROUP_REFRESH,
+            &json!({ "group_id": "g-sync" }),
+            &Ok(json!({
+                "groups": [{
+                    "group_id": "g-sync",
+                    "last_log_seq": 12,
+                    "new_posts": 0,
+                    "readiness": { "ready": true, "reasons": [] }
+                }]
+            })),
+        );
+        assert!(matches!(
+            refreshed.as_slice(),
+            [DomainEvent::MlsRefreshed {
+                group_id,
+                last_log_seq: 12,
+                readiness: Some(GroupReadiness { ready: true, reasons }),
+            }] if group_id == "g-sync" && reasons.is_empty()
+        ));
+
+        // Retryable readiness refusals parse retryable + retry_after_s (never retry_after_ms).
+        for code in ["not_ready", "policy_not_ready", "catch_up_running"] {
+            let err = BusError::Daemon {
+                code: code.to_owned(),
+                message: "syncing".to_owned(),
+                reason_code: None,
+                retry_after_ms: Some(9_999),
+                details: Some(Box::new(json!({
+                    "details": { "detail": "syncing", "retryable": true, "retry_after_s": 2 }
+                }))),
+                cause: None,
+                code_attempts: None,
+            };
+            let hint = retry_hint(&err);
+            assert!(hint.retryable, "{code} must be retryable");
+            assert_eq!(hint.retry_after_s, Some(2), "{code} must read retry_after_s");
+
+            // MlsFailed carries retryable + retry_after_s.
+            let failed = outcome(
+                methods::MLS_GROUP_INFO,
+                &json!({ "group_id": "g-sync" }),
+                &Err(err.clone()),
+            );
+            assert!(matches!(
+                failed.as_slice(),
+                [DomainEvent::MlsFailed {
+                    code: c,
+                    retryable: true,
+                    retry_after_s: Some(2),
+                    ..
+                }] if c == code
+            ));
+
+            // AdminResult::Refused preserves code + retryable + retry_after_s.
+            let admin = outcome(
+                methods::MLS_GROUP_SETTINGS_SET,
+                &json!({ "group_id": "g-sync", "name": "X", "epoch": 1, "action_id": 3 }),
+                &Err(err.clone()),
+            );
+            assert!(matches!(
+                admin.as_slice(),
+                [DomainEvent::MlsAdminOutcome {
+                    result: AdminResult::Refused {
+                        code: c,
+                        retryable: true,
+                        retry_after_s: Some(2),
+                        ..
+                    },
+                    ..
+                }] if c == code
+            ));
+
+            // Send refusal maps to NotSentReason::NotReady with retryable + retry_after_s.
+            let send = outcome(
+                methods::MLS_GROUP_SEND,
+                &json!({ "group_id": "g-sync", "local_id": "l-1" }),
+                &Err(err),
+            );
+            assert!(matches!(
+                send.as_slice(),
+                [DomainEvent::MlsSendOutcome {
+                    state: SendState::NotSent(NotSentReason::NotReady {
+                        retryable: true,
+                        retry_after_s: Some(2),
+                    }),
+                    ..
+                }]
+            ));
+
+            // Error with only retry_after_ms and no retry_after_s leaves retry_after_s as None.
+            let ms_only = BusError::Daemon {
+                code: code.to_owned(),
+                message: "syncing".to_owned(),
+                reason_code: None,
+                retry_after_ms: Some(5_000),
+                details: Some(Box::new(json!({ "retryable": true }))),
+                cause: None,
+                code_attempts: None,
+            };
+            assert_eq!(retry_hint(&ms_only).retry_after_s, None);
+        }
+
+        // group.event kind == "mutation_refused".
+        let refused_event = group_event(&json!({
+            "seq": 20,
+            "group_id": "g-sync",
+            "kind": "mutation_refused",
+            "body": {
+                "post_id": "p-9",
+                "operation_id": "op-123",
+                "reason": "edit_conflict"
+            }
+        }));
+        assert!(matches!(
+            refused_event,
+            Some(DomainEvent::MlsGroupEvent {
+                seq: 20,
+                group_id,
+                kind: GroupEventKind::MutationRefused { post_id, operation_id, reason },
+                ..
+            }) if group_id == "g-sync"
+                && post_id == "p-9"
+                && operation_id.as_deref() == Some("op-123")
+                && reason == "edit_conflict"
+        ));
+
+        // group.message.edit and group.message.react accept state == "queued".
+        let edit_queued = outcome(
+            methods::MLS_GROUP_MESSAGE_EDIT,
+            &json!({ "group_id": "g-sync", "post_id": "p-9" }),
+            &Ok(
+                json!({ "post_id": "p-9", "state": "queued", "params": { "reason": "catching_up" } }),
+            ),
+        );
+        assert!(matches!(
+            edit_queued.as_slice(),
+            [DomainEvent::MlsEditOutcome { result: EditResult::Queued, .. }]
+        ));
+        let react_queued = outcome(
+            methods::MLS_GROUP_MESSAGE_REACT,
+            &json!({ "group_id": "g-sync", "post_id": "p-9", "token": "thumbs_up", "remove": false }),
+            &Ok(
+                json!({ "post_id": "p-9", "state": "queued", "params": { "reason": "catching_up" } }),
+            ),
+        );
+        assert!(matches!(
+            react_queued.as_slice(),
+            [DomainEvent::MlsReactOutcome { result: ReactResult::Queued, .. }]
+        ));
     }
 }

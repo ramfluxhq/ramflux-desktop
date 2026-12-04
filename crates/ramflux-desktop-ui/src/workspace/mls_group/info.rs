@@ -196,6 +196,15 @@ impl Render for MlsInfo {
                 }
                 facts
             })))
+            .children((!summary.is_ready()).then(|| {
+                div()
+                    .id("mls-info-readiness")
+                    .role(Role::Status)
+                    .test_support()
+                    .text_size(text_secondary())
+                    .text_color(muted)
+                    .child(tr("group.readiness.syncing"))
+            }))
             .children(host_ip.then(|| {
                 div().id("mls-info-host").test_support().text_size(text_secondary()).child(tr_args(
                     "group.warning.host_ip_visible",
