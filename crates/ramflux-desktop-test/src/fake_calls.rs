@@ -281,7 +281,7 @@ impl FakeCalls {
                 }
                 "call.transport.take_pcm" => Self::transport_take_pcm(&mut inner, account, call_id),
                 "call.transport.close" => Self::transport_close(&mut inner, account, call_id),
-                "call.transport.set_video" => {
+                "call.media.set_video" => {
                     Self::transport_set_video(&mut inner, account, call_id, body)
                 }
                 "call.list" => (Self::list(&inner, account), Vec::new()),

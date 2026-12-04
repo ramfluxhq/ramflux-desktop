@@ -83,6 +83,7 @@ fn redacted(body: &Value) -> Value {
         "pcm_b64",
         "bytes_base64",
         "frame_b64",
+        "au_base64",
         "au_b64",
         "video_au_b64",
         "sdp",
@@ -137,6 +138,7 @@ mod tests {
             body: json!({
                 "bytes_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB",
                 "pcm_b64": "AAAA_secret_pcm_payload_BBBB",
+                "au_base64": "AAAA_secret_avcc_au_base64_EEEE",
                 "au_b64": "AAAA_secret_avcc_au_payload_CCCC",
                 "video_au_b64": "AAAA_secret_video_au_payload_DDDD",
                 "candidate": "candidate:1 1 UDP 12345 192.0.2.1 54321 typ host",
@@ -145,6 +147,7 @@ mod tests {
         let printed = format!("{effect:?}");
         assert!(!printed.contains("iVBORw0KGgo"), "{printed}");
         assert!(!printed.contains("secret_pcm_payload"), "{printed}");
+        assert!(!printed.contains("secret_avcc_au_base64"), "{printed}");
         assert!(!printed.contains("secret_avcc_au_payload"), "{printed}");
         assert!(!printed.contains("secret_video_au_payload"), "{printed}");
         assert!(!printed.contains("192.0.2.1"), "{printed}");

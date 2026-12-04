@@ -74,7 +74,7 @@ pub struct Found {
     pub born_v3: bool,
     /// The daemon reports `call_video_transport: true` in `daemon.status`:
     /// it supports local-bus 1:1 video transport methods (`call.transport.video_*`
-    /// and `call.transport.set_video`). Absent means false.
+    /// and `call.media.set_video`). Absent means false.
     pub call_video_transport: bool,
 }
 

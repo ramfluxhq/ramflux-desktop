@@ -286,6 +286,6 @@ fn voice_call_methods_map_to_the_call_api_with_retry_keys() {
         mapped(call(methods::CALL_SET_VIDEO, json!({ "call_id": "call-1", "enabled": true })));
     assert_eq!(
         (m.as_str(), b),
-        ("call.transport.set_video", json!({ "call_id": "call-1", "enabled": true }))
+        ("call.media.set_video", json!({ "call_id": "call-1", "enabled": true }))
     );
 }
