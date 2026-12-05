@@ -7,6 +7,7 @@ Versioning.
 
 ## [Unreleased]
 
+- Core pinned to `2751c90b8e4c18b12c772db0b2ac16c06b42c360` (from `291f94afc5d171bf2bf2f5e6605d95902aca8ce3`).
 - Core pinned to `291f94afc5d171bf2bf2f5e6605d95902aca8ce3` (from `6fdc02f426843335d248c2842d6bbbdb2ca6fb22`).
 - Core pinned to `6fdc02f426843335d248c2842d6bbbdb2ca6fb22` (from `d19c68ed2637dcddc39ee50e27832ddd5382d85b`) and updated the built-in onboarding preset node (`crates/ramflux-desktop-sdk/data/builtin-nodes.json`) to `https://vd2-rf.sylvode.org:8443` with operator pin `MyS7G13m4mteXpSg4ch0F4Cf7vxTv2UgXOSL8NBdMHY`.
 - Core pinned to `d19c68ed2637dcddc39ee50e27832ddd5382d85b` (from `a690777a446dd4c83f568985d62608e5af3e17bc`) and 1:1 video local-bus transport wire alignment: aligned `call.transport.video_submit` (`{ call_id, frame: { version: 1, frame_id, pts_us, track_revision, config_revision, rotation, flags, reserved: 0 }, au_base64 }` with decimal string `frame_id`/`pts_us`), `call.transport.video_take` (`{ call_id, capacity: 48000 }`, nested `frame` + `au_base64` + `written` check), `call.transport.video_status`, and `call.media.set_video` byte-for-byte with Core, handled all finalized `response.body.code` values (`0` admitted, `9` / `not_ready`, `32` dropped -> IDR, `33` keyframeNeeded -> IDR, `34` tooFast, `35` invalidFrame, `36` notEnabled, `37` handleClosed -> stop pump, `38` busy, `39` bandwidthLimited -> IDR) without tearing down voice transport, added `au_base64` log redaction in `Effect::Debug` and `app_log::redact`, and added unit tests covering `0`, `9`, `not_ready`, and `32..=39`.
