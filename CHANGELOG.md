@@ -7,6 +7,7 @@ Versioning.
 
 ## [Unreleased]
 
+- Core pinned to `808d8eb1880b5253be16986946b20f8bd8617e56` (from `2751c90b8e4c18b12c772db0b2ac16c06b42c360`).
 - Core pinned to `2751c90b8e4c18b12c772db0b2ac16c06b42c360` (from `291f94afc5d171bf2bf2f5e6605d95902aca8ce3`).
 - Core pinned to `291f94afc5d171bf2bf2f5e6605d95902aca8ce3` (from `6fdc02f426843335d248c2842d6bbbdb2ca6fb22`).
 - Core pinned to `6fdc02f426843335d248c2842d6bbbdb2ca6fb22` (from `d19c68ed2637dcddc39ee50e27832ddd5382d85b`) and updated the built-in onboarding preset node (`crates/ramflux-desktop-sdk/data/builtin-nodes.json`) to `https://vd2-rf.sylvode.org:8443` with operator pin `MyS7G13m4mteXpSg4ch0F4Cf7vxTv2UgXOSL8NBdMHY`.
