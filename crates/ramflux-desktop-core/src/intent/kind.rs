@@ -523,6 +523,25 @@ pub enum IntentKind {
         /// The setting.
         policy: RequestPolicy,
     },
+    /// Set who may send unsolicited messages to this account (`account.reach.set`). Human only.
+    SetAccountReach {
+        /// Target reach mode.
+        mode: crate::AccountReachMode,
+    },
+    /// Start or continue an unsolicited open-account conversation by `@username`. Human only.
+    StartOpenConversation {
+        /// Target `@username` (with or without leading `@`).
+        name: String,
+        /// Message text.
+        text: String,
+    },
+    /// Reply to an incoming contact request or open-message thread without accepting. Human only.
+    ReplyContactRequest {
+        /// Request ID or open conversation ID.
+        request_id: String,
+        /// Reply message text.
+        text: String,
+    },
     /// Forget the daemon's entries of closed contact requests, so that it
     /// can take new ones again. Human only; needs the confirmation.
     ClearRequestFloors,

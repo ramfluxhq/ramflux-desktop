@@ -2257,5 +2257,15 @@
   "username.error.other": "問題が発生しました。もう一度お試しください。",
   "username.error.retry": "%{seconds}秒後にもう一度お試しください。",
   "username.error.taken": "そのユーザー名はすでに使われています。",
-  "username.error.unreachable": "ユーザー名サービスに接続できません。メッセージは引き続き利用できます。"
+  "username.error.unreachable": "ユーザー名サービスに接続できません。メッセージは引き続き利用できます。",
+  "dock.contacts.reach.open": "ユーザー名を知る人からのメッセージを許可",
+  "dock.contacts.reach.open_help": "承認済みの連絡先のみが会話を開始できます。",
+  "dock.contacts.reach.open_on_help": "ユーザー名を知る人なら誰でもメッセージリクエストを送れます。",
+  "dock.contacts.add.open_placeholder": "メッセージを入力…",
+  "dock.contacts.add.send_message": "送信",
+  "backend.open.reach_closed": "相手は連絡先からのメッセージのみ受け付けています。",
+  "backend.open.recipient_blocked": "このメッセージを配信できませんでした。",
+  "backend.open.policy_unavailable": "メッセージ設定を一時的に取得できません。後でもう一度お試しください。",
+  "backend.open.send_cost": "送信チェックを完了できませんでした。もう一度お試しください。",
+  "backend.open.reach_conflict": "別のデバイスで設定が更新されました。確認してもう一度お試しください。"
 }

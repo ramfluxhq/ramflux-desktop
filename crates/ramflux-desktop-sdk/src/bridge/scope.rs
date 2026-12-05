@@ -1507,6 +1507,14 @@ impl Task {
             };
             return self.emit(crate::translate::account::username_unavailable(reason));
         }
+        // A daemon without a provisioned username directory refuses
+        // `account.reach.get`; hide the reach switch quietly without noise.
+        if let (Fetch::AccountReach, Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            return self.emit(vec![DomainEvent::AccountReachUpdated(None)]);
+        }
         // The daemon refuses an account's reads while its app lock holds the
         // account closed: the lock screen takes over, and nothing is retried
         // or reported as a failure.

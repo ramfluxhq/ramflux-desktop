@@ -2351,5 +2351,15 @@
   "username.error.other": "Algo salió mal. Inténtalo de nuevo.",
   "username.error.retry": "Inténtalo de nuevo en %{seconds} s.",
   "username.error.taken": "Ese nombre de usuario ya está en uso.",
-  "username.error.unreachable": "No se puede acceder al servicio de nombres de usuario; la mensajería sigue funcionando."
+  "username.error.unreachable": "No se puede acceder al servicio de nombres de usuario; la mensajería sigue funcionando.",
+  "dock.contacts.reach.open": "Permitir mensajes de cualquiera con mi nombre de usuario",
+  "dock.contacts.reach.open_help": "Solo los contactos aceptados pueden iniciar una conversación contigo.",
+  "dock.contacts.reach.open_on_help": "Cualquiera que conozca tu nombre de usuario puede enviarte una solicitud de mensaje.",
+  "dock.contacts.add.open_placeholder": "Escribe un mensaje…",
+  "dock.contacts.add.send_message": "Enviar mensaje",
+  "backend.open.reach_closed": "Esta persona solo acepta mensajes de contactos.",
+  "backend.open.recipient_blocked": "No se pudo entregar este mensaje.",
+  "backend.open.policy_unavailable": "La configuración de mensajes no está disponible temporalmente. Inténtalo más tarde.",
+  "backend.open.send_cost": "No se pudo completar la comprobación de entrega. Inténtalo de nuevo.",
+  "backend.open.reach_conflict": "La configuración se actualizó en otro dispositivo. Revísala e inténtalo de nuevo."
 }

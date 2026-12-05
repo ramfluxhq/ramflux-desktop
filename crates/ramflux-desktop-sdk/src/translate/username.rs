@@ -103,7 +103,8 @@ fn found(name: String, answer: &Value) -> UsernameLookup {
     let text = |key: &str| {
         profile[key].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
     };
-    UsernameLookup::Found { name, display_name: text("display_name"), bio: text("bio") }
+    let reach_open = answer["reach"]["policy"]["body"]["mode"].as_str() == Some("open");
+    UsernameLookup::Found { name, display_name: text("display_name"), bio: text("bio"), reach_open }
 }
 
 /// Where a claim stands after the daemon's last answer. An answer without a

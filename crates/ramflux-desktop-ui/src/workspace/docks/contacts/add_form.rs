@@ -120,6 +120,7 @@ enum Pending {
 /// View-local state of the form.
 pub struct AddForm {
     input: Entity<InputState>,
+    open_input: Entity<InputState>,
     note: Option<FormNote>,
     /// The last card was added (shown until the field is edited).
     card_added: bool,
@@ -153,8 +154,11 @@ impl AddForm {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         let input =
             i18n::localized_input("dock.contacts.add.placeholder", window, cx, |input| input);
+        let open_input =
+            i18n::localized_input("dock.contacts.add.open_placeholder", window, cx, |input| input);
         Self {
             input,
+            open_input,
             note: None,
             card_added: false,
             pending: None,
@@ -167,6 +171,33 @@ impl AddForm {
     /// The field.
     pub fn input(&self) -> &Entity<InputState> {
         &self.input
+    }
+
+    /// The inline open-message field (shown when a looked-up `@name` accepts
+    /// messages from anyone).
+    pub fn open_input(&self) -> &Entity<InputState> {
+        &self.open_input
+    }
+
+    /// Takes the target username and message text when the looked-up account
+    /// has open messaging enabled and the inline message field is non-empty.
+    pub fn take_open_message(
+        &mut self,
+        store: &Store,
+        account: Option<&AccountId>,
+        cx: &App,
+    ) -> Option<(String, String)> {
+        let name = match self.shown_lookup(store, account)? {
+            UsernameLookup::Found { name, reach_open: true, .. } => name.clone(),
+            _ => return None,
+        };
+        let text = self.open_input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            self.note = Some(FormNote::Error(tr("dock.contacts.add.error.empty")));
+            return None;
+        }
+        self.note = None;
+        Some((name, text))
     }
 
     /// The line under the field.
@@ -495,6 +526,8 @@ pub struct Controls<A, I> {
     pub on_import: I,
     /// Replace and Keep pressed on a root to confirm.
     pub on_root: RootHandlers,
+    /// Send unsolicited open message pressed (when `lookup` has `reach_open: true`).
+    pub on_open_send: super::rows::Click,
     /// The answer to the typed `@name` lookup, when this form shows one.
     pub lookup: Option<UsernameLookup>,
 }
@@ -543,8 +576,10 @@ where
     A: Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
     I: Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 {
-    let Controls { disabled, card_disabled, on_add, on_import, on_root, lookup } = controls;
+    let Controls { disabled, card_disabled, on_add, on_import, on_root, on_open_send, lookup } =
+        controls;
     let found = matches!(lookup, Some(UsernameLookup::Found { .. }));
+    let reach_open = matches!(lookup, Some(UsernameLookup::Found { reach_open: true, .. }));
     let button = Button::new("contact-add")
         .when(!dialog, |button| button.small().icon(IconName::Plus))
         .when(dialog, |button| button.design_primary(cx))
@@ -617,6 +652,23 @@ where
     });
     let hint = form.kind_hint(cx);
     let lookup_card = lookup.as_ref().map(|lookup| lookup_card(lookup, cx));
+    let open_composer = reach_open.then(|| {
+        let open_field = Input::new(form.open_input())
+            .id("contact-add-open-message")
+            .small()
+            .aria_label(tr("dock.contacts.add.open_placeholder"));
+        let send_btn = Button::new("contact-add-open-send")
+            .small()
+            .design_secondary(cx)
+            .design_label(tr("dock.contacts.add.send_message"))
+            .design_disabled(form.is_pending(), cx)
+            .on_click(on_open_send);
+        h_flex()
+            .id("contact-add-open-row")
+            .gap(space(2.))
+            .child(open_field.flex_1())
+            .child(send_btn)
+    });
     let field =
         Input::new(form.input()).id("contact-add-id").aria_label(tr("dock.contacts.add.label"));
     let button = crate::gate::gated(button, disabled.clone(), cx);
@@ -641,6 +693,7 @@ where
             .child(field)
             .child(kind)
             .children(lookup_card)
+            .children(open_composer)
             .children(note)
             .children(added)
             .children(confirm)
@@ -656,6 +709,7 @@ where
         .child(h_flex().gap(space(2.)).child(field.small().flex_1()).child(button))
         .child(kind)
         .children(lookup_card)
+        .children(open_composer)
         .children(note)
         .children(added)
         .children(confirm)
@@ -669,7 +723,7 @@ where
 fn lookup_card(lookup: &UsernameLookup, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let (title, details, color): (SharedString, Vec<SharedString>, _) = match lookup {
-        UsernameLookup::Found { name, display_name, bio } => {
+        UsernameLookup::Found { name, display_name, bio, .. } => {
             let title = tr_args("dock.contacts.add.found", &[("name", &format!("@{name}"))]);
             let details = [display_name, bio]
                 .into_iter()

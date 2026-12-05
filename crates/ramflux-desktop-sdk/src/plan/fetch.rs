@@ -121,6 +121,8 @@ pub enum Fetch {
     /// A claim's own operation id asks for that operation's state; `None`
     /// reads the current one.
     UsernameStatus(Option<String>),
+    /// `account.reach.get`: this account's open-account messaging reach mode and revision.
+    AccountReach,
     /// `profile.avatar.get {include_bytes: true}`: this account's own avatar.
     OwnAvatar,
     /// `agent.list`: the first page of the account's named agents.
@@ -242,6 +244,7 @@ impl Fetch {
                 "username.status",
                 json!({ "operation_id": operation_id }),
             ),
+            Self::AccountReach => BusRequest::new(account, "account", "account.reach.get", empty),
             Self::OwnAvatar => BusRequest::new(
                 account,
                 "profile",
@@ -347,6 +350,7 @@ impl Fetch {
             Self::McpTools,
             Self::first(Paged::McpServers),
             Self::UsernameStatus(None),
+            Self::AccountReach,
         ]
     }
 }

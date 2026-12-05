@@ -2257,5 +2257,15 @@
   "username.error.other": "發生問題，請再試一次。",
   "username.error.retry": "%{seconds} 秒後再試。",
   "username.error.taken": "該使用者名稱已被使用。",
-  "username.error.unreachable": "無法連線到使用者名稱服務；訊息功能不受影響。"
+  "username.error.unreachable": "無法連線到使用者名稱服務；訊息功能不受影響。",
+  "dock.contacts.reach.open": "允許知道我使用者名稱的人傳訊",
+  "dock.contacts.reach.open_help": "僅已接受的聯絡人可以向你發起對話。",
+  "dock.contacts.reach.open_on_help": "任何知道你使用者名稱的人都可以向你傳送訊息請求。",
+  "dock.contacts.add.open_placeholder": "輸入訊息…",
+  "dock.contacts.add.send_message": "傳送訊息",
+  "backend.open.reach_closed": "對方僅接收聯絡人的訊息。",
+  "backend.open.recipient_blocked": "無法送達此訊息。",
+  "backend.open.policy_unavailable": "訊息設定暫時無法使用，請稍後再試。",
+  "backend.open.send_cost": "未能完成傳送驗證，請重試。",
+  "backend.open.reach_conflict": "設定已在其他裝置上更新，請檢視後再試。"
 }

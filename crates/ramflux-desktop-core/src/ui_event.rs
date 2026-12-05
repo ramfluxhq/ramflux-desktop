@@ -261,6 +261,25 @@ pub enum UiEventKind {
     },
     /// The user asked to see this account's contact card to share it.
     ShareContactCardRequested,
+    /// The open-account messaging reach switch was toggled.
+    AccountReachSwitched {
+        /// `true` for open (`Anyone with my username`), `false` for `Contacts only`.
+        open: bool,
+    },
+    /// The user submitted an unsolicited message to an open `@username`.
+    StartOpenConversationSubmitted {
+        /// Target username (without `@`).
+        name: String,
+        /// Message text.
+        text: String,
+    },
+    /// The user submitted a reply to an incoming contact request or open thread.
+    ReplyContactRequestSubmitted {
+        /// Request ID or open conversation ID.
+        request_id: String,
+        /// Reply message text.
+        text: String,
+    },
     /// An action on a contact link was chosen.
     ContactActionPressed {
         /// Participant.

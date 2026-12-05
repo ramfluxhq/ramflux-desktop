@@ -13,8 +13,9 @@
 use ramflux_desktop_core::SecretInput;
 use serde_json::{Value, json};
 
+use super::fetch::{Fetch, Paged};
 use super::{Plan, call, refuse_invalid, text};
-use crate::bus::BusRequest;
+use crate::bus::{BusRequest, idempotency};
 
 /// One claim or change, run by the bridge in order. The phrase is consumed
 /// by the authorization step and dropped with it.
@@ -54,4 +55,88 @@ pub(super) fn claim(acct: Option<&str>, body: &Value, mut secrets: Vec<SecretInp
         name: name.to_owned(),
         phrase,
     }))
+}
+
+/// `account.reach.set` `{mode, expected_revision, operation_id}`.
+pub(super) fn reach_set(acct: Option<&str>, body: &Value) -> Plan {
+    let mode = text(body, "mode");
+    if ramflux_desktop_core::AccountReachMode::from_wire(mode).is_none() {
+        return refuse_invalid("unknown messaging reach mode");
+    }
+    let expected_revision = body["expected_revision"].as_u64().unwrap_or(0);
+    let op = match idempotency::fresh_key() {
+        Ok(key) => key,
+        Err(message) => return refuse_invalid(&message),
+    };
+    Plan::Call {
+        request: BusRequest::new(
+            acct,
+            "account",
+            "account.reach.set",
+            json!({
+                "mode": mode,
+                "expected_revision": expected_revision,
+                "operation_id": op,
+            }),
+        ),
+        refresh: vec![Fetch::AccountReach],
+    }
+}
+
+/// `conversation.start` `{name, text, operation_id}` for unsolicited open-account DMs.
+pub(super) fn open_start(acct: Option<&str>, body: &Value) -> Plan {
+    let name = text(body, "name");
+    let message = text(body, "text");
+    if name.is_empty() {
+        return refuse_invalid("no username given");
+    }
+    if message.is_empty() {
+        return refuse_invalid("no message given");
+    }
+    let op = match idempotency::fresh_key() {
+        Ok(key) => key,
+        Err(message) => return refuse_invalid(&message),
+    };
+    Plan::Call {
+        request: BusRequest::new(
+            acct,
+            "conversation",
+            "conversation.start",
+            json!({
+                "name": name,
+                "text": message,
+                "operation_id": op,
+            }),
+        ),
+        refresh: vec![Fetch::first(Paged::Conversations), Fetch::ContactRequests],
+    }
+}
+
+/// `contact.requests.reply` `{request_id, text, operation_id}` for replying without accepting.
+pub(super) fn request_reply(acct: Option<&str>, body: &Value) -> Plan {
+    let request_id = text(body, "request_id");
+    let message = text(body, "text");
+    if request_id.is_empty() {
+        return refuse_invalid("no contact request named");
+    }
+    if message.is_empty() {
+        return refuse_invalid("no message given");
+    }
+    let op = match idempotency::fresh_key() {
+        Ok(key) => key,
+        Err(message) => return refuse_invalid(&message),
+    };
+    Plan::Call {
+        request: BusRequest::new(
+            acct,
+            "contact",
+            "contact.requests.reply",
+            json!({
+                "request_id": request_id,
+                "text": message,
+                "operation_id": op,
+            }),
+        ),
+        refresh: vec![Fetch::ContactRequests, Fetch::first(Paged::Conversations)],
+    }
 }

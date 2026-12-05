@@ -505,6 +505,9 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         methods::PRX_HISTORY_ERASE_RETRY => message::erase_retry(body, known),
         methods::USERNAME_CONTACT_ADD => contact::username_add(acct, body),
         methods::USERNAME_RESOLVE => username::resolve(acct, body),
+        methods::ACCOUNT_REACH_SET => username::reach_set(acct, body),
+        methods::CONVERSATION_OPEN_START => username::open_start(acct, body),
+        methods::CONTACT_REQUESTS_REPLY => username::request_reply(acct, body),
         methods::CONVERSATION_START => conversation::start(acct, body, known),
         methods::ATTACH_OBJECT => media::send(body, known),
         methods::OBJECT_PULL

@@ -224,6 +224,23 @@ pub fn username_unavailable(reason: String) -> Vec<DomainEvent> {
     ))]
 }
 
+/// An `account.reach.get` or `account.reach.set` answer: the current reach mode
+/// and revision.
+pub fn account_reach(value: &Value) -> Vec<DomainEvent> {
+    let Some(mode) = value
+        .get("mode")
+        .and_then(Value::as_str)
+        .and_then(ramflux_desktop_core::AccountReachMode::from_wire)
+    else {
+        return Vec::new();
+    };
+    let revision = value.get("revision").and_then(Value::as_u64).unwrap_or(0);
+    vec![DomainEvent::AccountReachUpdated(Some(ramflux_desktop_core::AccountReachState {
+        mode,
+        revision,
+    }))]
+}
+
 #[cfg(test)]
 mod tests {
     use ramflux_desktop_core::Timestamp;

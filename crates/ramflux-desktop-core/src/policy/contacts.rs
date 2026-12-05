@@ -84,6 +84,50 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 )
             })
         }
+        IntentKind::SetAccountReach { mode } => {
+            p.human_only("change messaging reach setting").map(|()| {
+                let expected_revision = p.store.account_reach().map_or(0, |r| r.revision);
+                Decision::Call(
+                    methods::ACCOUNT_REACH_SET,
+                    json!({
+                        "mode": mode.wire(),
+                        "expected_revision": expected_revision,
+                    }),
+                )
+            })
+        }
+        IntentKind::StartOpenConversation { name, text } => {
+            p.human_only("send a message by username").and_then(|()| {
+                let name = name.trim().trim_start_matches('@').trim();
+                if name.is_empty() {
+                    return Err(IntentError::Empty("username"));
+                }
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err(IntentError::Empty("message"));
+                }
+                Ok(Decision::Call(
+                    methods::CONVERSATION_OPEN_START,
+                    json!({ "name": format!("@{name}"), "text": text }),
+                ))
+            })
+        }
+        IntentKind::ReplyContactRequest { request_id, text } => {
+            p.human_only("reply to a contact request").and_then(|()| {
+                let request_id = request_id.trim();
+                if request_id.is_empty() {
+                    return Err(IntentError::Empty("request_id"));
+                }
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err(IntentError::Empty("message"));
+                }
+                Ok(Decision::Call(
+                    methods::CONTACT_REQUESTS_REPLY,
+                    json!({ "request_id": request_id, "text": text }),
+                ))
+            })
+        }
         IntentKind::ClearRequestFloors => {
             p.human_only("forget old contact request entries").and_then(|()| {
                 // The daemon takes the account's current setting with the

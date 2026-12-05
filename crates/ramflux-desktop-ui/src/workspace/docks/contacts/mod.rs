@@ -191,6 +191,21 @@ impl ContactsDock {
         self.emit_submission(submission, window, cx);
     }
 
+    /// Sends an unsolicited open-account message to the looked-up `@username`.
+    pub fn submit_open_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = {
+            let handle = self.store.read(cx);
+            self.form.take_open_message(handle.store(), handle.active_account(), cx)
+        };
+        if let Some((name, text)) = open {
+            self.sink.emit(UiEventKind::StartOpenConversationSubmitted { name, text }, window, cx);
+            self.adding = false;
+            self.form.open_input().update(cx, |input, cx| input.set_value("", window, cx));
+            self.form.input().update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
     /// Adds the contact card in the file at `path` (what the Import card
     /// file… dialog chose).
     pub fn import_card_file(
@@ -281,6 +296,9 @@ impl ContactsDock {
                     cx.notify();
                 })),
             },
+            on_open_send: Box::new(cx.listener(|this, _, window, cx| {
+                this.submit_open_message(window, cx);
+            })),
             lookup: self.form.shown_lookup(store, account.as_ref()).cloned(),
         };
         if dialog {

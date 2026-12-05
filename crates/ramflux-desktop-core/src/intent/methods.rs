@@ -116,6 +116,14 @@ pub const CONTACT_REQUEST_DECLINE: &str = "contact.request.decline";
 pub const CONTACT_REQUEST_BLOCK: &str = "contact.request.block";
 /// Set how contact requests are answered (`manual` or `auto_accept`).
 pub const CONTACT_REQUESTS_POLICY: &str = "contact.requests.policy.set";
+/// Reply to an incoming contact request or open-message thread without granting friendship.
+pub const CONTACT_REQUESTS_REPLY: &str = "contact.requests.reply";
+/// Read this account's open-account messaging reach mode and revision.
+pub const ACCOUNT_REACH_GET: &str = "account.reach.get";
+/// Update this account's open-account messaging reach mode (`contacts_only` or `open`).
+pub const ACCOUNT_REACH_SET: &str = "account.reach.set";
+/// Start or continue an unsolicited open-account DM by `@username` (wire `conversation.start`).
+pub const CONVERSATION_OPEN_START: &str = "conversation.start.open";
 /// Read a contact's identity state (`contact.verification.status`).
 pub const IDENTITY_STATUS: &str = "identity.status";
 /// Accept a contact's changed identity (`contact.trust.accept_change`).

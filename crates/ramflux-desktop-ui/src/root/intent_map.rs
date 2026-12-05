@@ -264,6 +264,19 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 },
             }
         }
+        UiEventKind::AccountReachSwitched { open } => IntentKind::SetAccountReach {
+            mode: if *open {
+                ramflux_desktop_core::AccountReachMode::Open
+            } else {
+                ramflux_desktop_core::AccountReachMode::ContactsOnly
+            },
+        },
+        UiEventKind::StartOpenConversationSubmitted { name, text } => {
+            IntentKind::StartOpenConversation { name: name.clone(), text: text.clone() }
+        }
+        UiEventKind::ReplyContactRequestSubmitted { request_id, text } => {
+            IntentKind::ReplyContactRequest { request_id: request_id.clone(), text: text.clone() }
+        }
         UiEventKind::ClearRequestFloorsPressed => IntentKind::ClearRequestFloors,
         UiEventKind::ObjectActionPressed { object_id, action } => {
             let object_id = object_id.clone();

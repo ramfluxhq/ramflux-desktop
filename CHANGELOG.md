@@ -7,6 +7,7 @@ Versioning.
 
 ## [Unreleased]
 
+- Open-account messaging UI (`account.reach.get`, `account.reach.set`, `conversation.start`, `contact.requests.reply`): added `AccountReachMode` / `AccountReachState` to core store, events, intents, and SDK planners/translators with `reach_revision_conflict` state sync and typed refusal copy (`reach_closed`, `recipient_blocked`, `recipient_policy_unavailable`, `send_cost_required`/`send_cost_rejected`, `reach_revision_conflict`), added the "Allow messages from anyone with my username" toggle in Contacts, surfaced inline unsolicited "Send message" composer on open `@username` lookup results, and synced localized strings across all 6 beta locales and 15 catalogues.
 - Core pinned to `808d8eb1880b5253be16986946b20f8bd8617e56` (from `2751c90b8e4c18b12c772db0b2ac16c06b42c360`).
 - Core pinned to `2751c90b8e4c18b12c772db0b2ac16c06b42c360` (from `291f94afc5d171bf2bf2f5e6605d95902aca8ce3`).
 - Core pinned to `291f94afc5d171bf2bf2f5e6605d95902aca8ce3` (from `6fdc02f426843335d248c2842d6bbbdb2ca6fb22`).

@@ -2257,5 +2257,15 @@
   "username.error.other": "문제가 발생했어요. 다시 시도하세요.",
   "username.error.retry": "%{seconds}초 후에 다시 시도하세요.",
   "username.error.taken": "이미 사용 중인 사용자 이름이에요.",
-  "username.error.unreachable": "사용자 이름 서비스에 연결할 수 없어요. 메시지는 계속 사용할 수 있어요."
+  "username.error.unreachable": "사용자 이름 서비스에 연결할 수 없어요. 메시지는 계속 사용할 수 있어요.",
+  "dock.contacts.reach.open": "내 사용자 이름을 아는 사람의 메시지 허용",
+  "dock.contacts.reach.open_help": "수락된 연락처만 대화를 시작할 수 있습니다.",
+  "dock.contacts.reach.open_on_help": "내 사용자 이름을 아는 누구나 메시지 요청을 보낼 수 있습니다.",
+  "dock.contacts.add.open_placeholder": "메시지 입력…",
+  "dock.contacts.add.send_message": "메시지 보내기",
+  "backend.open.reach_closed": "상대방은 연락처의 메시지만 받습니다.",
+  "backend.open.recipient_blocked": "이 메시지를 전달할 수 없습니다.",
+  "backend.open.policy_unavailable": "메시지 설정을 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요.",
+  "backend.open.send_cost": "전송 확인을 완료할 수 없습니다. 다시 시도하세요.",
+  "backend.open.reach_conflict": "다른 기기에서 설정이 변경되었습니다. 확인 후 다시 시도하세요."
 }

@@ -460,6 +460,23 @@ impl Task {
                 }
             }
             Err(error) => {
+                // On `account.reach.set` revision conflict, adopt the server's
+                // reported mode & revision from `details` (or re-fetch).
+                if method == methods::ACCOUNT_REACH_SET
+                    && let BusError::Daemon { reason_code, details, .. } = &error
+                    && reason_code.as_deref() == Some("reach_revision_conflict")
+                {
+                    if let Some(details) = details {
+                        let synced = crate::translate::account::account_reach(details);
+                        if !synced.is_empty() {
+                            self.emit(synced);
+                        } else {
+                            self.spawn_fetches(vec![Fetch::AccountReach]);
+                        }
+                    } else {
+                        self.spawn_fetches(vec![Fetch::AccountReach]);
+                    }
+                }
                 // The typed refusal is read before the configure's sheet state
                 // is reset: a dismissed sheet is a cancellation.
                 let refusal = error

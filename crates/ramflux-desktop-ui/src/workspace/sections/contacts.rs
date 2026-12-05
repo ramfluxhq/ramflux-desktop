@@ -213,6 +213,8 @@ impl ContactsDirectory {
             .request_policy()
             .is_some()
             .then(|| requests::policy_switch(store, &self.sink, cx));
+        let reach =
+            store.account_reach().is_some().then(|| requests::reach_switch(store, &self.sink, cx));
         let request_count = pending.len() + links.len();
         let state = if filtered && list != ListState::Loading && contacts.is_empty() {
             Some(
@@ -249,8 +251,11 @@ impl ContactsDirectory {
         let section_title = |text: SharedString| {
             div().pt(space(2.)).text_size(rem(palette.size_subheading)).child(text)
         };
-        let show_requests =
-            request_count > 0 || policy.is_some() || read_error.is_some() || floors.is_some();
+        let show_requests = request_count > 0
+            || policy.is_some()
+            || reach.is_some()
+            || read_error.is_some()
+            || floors.is_some();
         let requests_block = show_requests.then(|| {
             v_flex()
                 .id("contacts-strangers-table")
@@ -279,6 +284,7 @@ impl ContactsDirectory {
                     )
                 })
                 .children(policy)
+                .children(reach)
         });
         let rows: Vec<AnyElement> = contacts
             .iter()

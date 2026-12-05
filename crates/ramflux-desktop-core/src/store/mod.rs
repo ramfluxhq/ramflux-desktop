@@ -175,6 +175,7 @@ pub struct Store {
     request_floors: Option<RequestFloors>,
     request_read_error: Option<String>,
     username: Option<crate::UsernameStatus>,
+    account_reach: Option<crate::AccountReachState>,
     /// The last `@name` lookup's answer of each account (`None`: a lookup
     /// made with no account open).
     username_lookups: BTreeMap<Option<AccountId>, crate::UsernameLookup>,
@@ -543,6 +544,11 @@ impl Store {
     /// This account's username as last reported.
     pub fn username(&self) -> Option<&crate::UsernameStatus> {
         self.username.as_ref()
+    }
+
+    /// This account's open-account messaging reach state, once reported.
+    pub fn account_reach(&self) -> Option<crate::AccountReachState> {
+        self.account_reach
     }
 
     /// The answer to the last `@name` lookup, when it was made for

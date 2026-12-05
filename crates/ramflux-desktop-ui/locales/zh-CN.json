@@ -2257,5 +2257,15 @@
   "username.error.other": "出了点问题，请重试。",
   "username.error.retry": "%{seconds} 秒后重试。",
   "username.error.taken": "该用户名已被占用。",
-  "username.error.unreachable": "用户名服务无法连接；消息功能不受影响。"
+  "username.error.unreachable": "用户名服务无法连接；消息功能不受影响。",
+  "dock.contacts.reach.open": "允许知道我用户名的人发消息",
+  "dock.contacts.reach.open_help": "仅已接受的联系人可以向你发起对话。",
+  "dock.contacts.reach.open_on_help": "任何知道你用户名的人都可以向你发送消息请求。",
+  "dock.contacts.add.open_placeholder": "输入消息…",
+  "dock.contacts.add.send_message": "发送消息",
+  "backend.open.reach_closed": "对方仅接收联系人的消息。",
+  "backend.open.recipient_blocked": "无法送达此消息。",
+  "backend.open.policy_unavailable": "消息设置暂时不可用，请稍后重试。",
+  "backend.open.send_cost": "未能完成发送校验，请重试。",
+  "backend.open.reach_conflict": "设置已在其他设备上更新，请查看后重试。"
 }

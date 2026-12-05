@@ -2351,5 +2351,15 @@
   "username.error.other": null,
   "username.error.retry": null,
   "username.error.taken": null,
-  "username.error.unreachable": null
+  "username.error.unreachable": null,
+  "dock.contacts.reach.open": "Allow messages from anyone with my username",
+  "dock.contacts.reach.open_help": "Only accepted contacts can start a conversation with you.",
+  "dock.contacts.reach.open_on_help": "Anyone who knows your username can send you a message request.",
+  "dock.contacts.add.open_placeholder": "Write a message…",
+  "dock.contacts.add.send_message": "Send message",
+  "backend.open.reach_closed": "This person only accepts messages from contacts.",
+  "backend.open.recipient_blocked": "Could not deliver this message.",
+  "backend.open.policy_unavailable": "Messaging settings are temporarily unavailable. Try again later.",
+  "backend.open.send_cost": "Could not complete delivery check. Try again.",
+  "backend.open.reach_conflict": "Settings were updated on another device. Please review and try again."
 }

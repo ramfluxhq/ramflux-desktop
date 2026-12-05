@@ -178,6 +178,16 @@ pub mod key {
     /// Re-asking a contact refused while their decline cools down (24 h;
     /// CONTACT-02 r2): `name`.
     pub const CONTACT_REQUEST_COOLDOWN: &str = "backend.contact.request_cooldown";
+    /// Open-account send refused: recipient only accepts messages from contacts.
+    pub const OPEN_REACH_CLOSED: &str = "backend.open.reach_closed";
+    /// Open-account send refused neutrally (recipient blocked).
+    pub const OPEN_RECIPIENT_BLOCKED: &str = "backend.open.recipient_blocked";
+    /// Open-account send refused: recipient policy temporarily unavailable.
+    pub const OPEN_POLICY_UNAVAILABLE: &str = "backend.open.policy_unavailable";
+    /// Open-account send refused: send-cost verification failed.
+    pub const OPEN_SEND_COST: &str = "backend.open.send_cost";
+    /// Open-account reach update conflicted with another device's revision.
+    pub const OPEN_REACH_CONFLICT: &str = "backend.open.reach_conflict";
     /// Contact request refusal `request_closed`: answered or expired already.
     pub const CONTACT_REQUEST_CLOSED: &str = "backend.contact.request_closed";
     /// Contact request refusal `request_not_found`: no such request.

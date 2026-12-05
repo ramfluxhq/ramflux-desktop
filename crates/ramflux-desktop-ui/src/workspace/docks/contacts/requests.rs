@@ -267,6 +267,40 @@ pub fn policy_switch(store: &Store, sink: &EventSink, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The open-account messaging reach setting: allow anyone with this account's
+/// `@username` to start a conversation (`account.reach.set`).
+pub fn reach_switch(store: &Store, sink: &EventSink, cx: &App) -> AnyElement {
+    let reach = store.account_reach();
+    let open = reach.is_some_and(|r| r.mode == ramflux_desktop_core::AccountReachMode::Open);
+    let sink = sink.clone();
+    v_flex()
+        .px(space(3.))
+        .py(space(1.))
+        .gap(space(1.))
+        .child(
+            Switch::new("contacts-open-reach")
+                .label(tr("dock.contacts.reach.open"))
+                .checked(open)
+                .disabled(reach.is_none())
+                .on_change(move |checked, window, cx| {
+                    sink.emit(UiEventKind::AccountReachSwitched { open: *checked }, window, cx);
+                }),
+        )
+        .child(
+            div()
+                .id("contacts-open-reach-help")
+                .test_support()
+                .text_size(text_caption())
+                .text_color(cx.theme().muted_foreground)
+                .child(tr(if open {
+                    "dock.contacts.reach.open_on_help"
+                } else {
+                    "dock.contacts.reach.open_help"
+                })),
+        )
+        .into_any_element()
+}
+
 /// This account's own request to a contact, while they have not accepted
 /// it: what the contact row says, and whether it offers to send it again.
 pub struct Outgoing {

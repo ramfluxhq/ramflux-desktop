@@ -92,6 +92,10 @@ const NETWORK: &[&str] = &[
     "username.contact.add",
     "username.mutate",
     "username.resolve",
+    "account.reach.get",
+    "account.reach.set",
+    "conversation.start",
+    "contact.requests.reply",
     // MLS groups.
     "group.invite.create",
     "group.invite.revoke",

@@ -404,6 +404,8 @@ pub enum DomainEvent {
     },
     /// This account's username, or why the directory cannot be used.
     UsernameStatusUpdated(crate::UsernameStatus),
+    /// This account's open-account messaging reach state (`account.reach.get` / `set`).
+    AccountReachUpdated(Option<crate::AccountReachState>),
     /// The answer to the last `@name` lookup made for `account` (`None`
     /// clears it). `None` as the account: a lookup made with no account open.
     UsernameLookupUpdated {

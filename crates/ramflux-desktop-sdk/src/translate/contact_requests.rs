@@ -268,6 +268,15 @@ impl Translator {
             Some("request_closed") => return Some(key::CONTACT_REQUEST_CLOSED.to_owned()),
             Some("request_not_found") => return Some(key::CONTACT_REQUEST_NOT_FOUND.to_owned()),
             Some("invalid_request_note") => return Some(key::CONTACT_REQUEST_NOTE.to_owned()),
+            Some("reach_closed") => return Some(key::OPEN_REACH_CLOSED.to_owned()),
+            Some("recipient_blocked") => return Some(key::OPEN_RECIPIENT_BLOCKED.to_owned()),
+            Some("recipient_policy_unavailable") => {
+                return Some(key::OPEN_POLICY_UNAVAILABLE.to_owned());
+            }
+            Some("send_cost_required" | "send_cost_rejected") => {
+                return Some(key::OPEN_SEND_COST.to_owned());
+            }
+            Some("reach_revision_conflict") => return Some(key::OPEN_REACH_CONFLICT.to_owned()),
             Some(_) => return None,
             None => {}
         }

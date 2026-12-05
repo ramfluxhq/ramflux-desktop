@@ -132,9 +132,10 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::OwnAvatarFailed { .. } => "OwnAvatarFailed",
         DomainEvent::ContactAvatarUpdated(_) => "ContactAvatarUpdated",
         DomainEvent::ContactAvatarEvicted { .. } => "ContactAvatarEvicted",
+        DomainEvent::AccountReachUpdated(_) => "AccountReachUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 110;
+const DOMAIN_EVENT_VARIANTS: usize = 111;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -316,10 +317,13 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SetOwnAvatar { .. } => "SetOwnAvatar",
         IntentKind::RemoveOwnAvatar => "RemoveOwnAvatar",
         IntentKind::LoadContactAvatar { .. } => "LoadContactAvatar",
+        IntentKind::SetAccountReach { .. } => "SetAccountReach",
+        IntentKind::StartOpenConversation { .. } => "StartOpenConversation",
+        IntentKind::ReplyContactRequest { .. } => "ReplyContactRequest",
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 144;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 147;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -429,9 +433,12 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::OwnAvatarSetRequested { .. } => "OwnAvatarSetRequested",
         UiEventKind::OwnAvatarRemoveRequested => "OwnAvatarRemoveRequested",
         UiEventKind::ContactAvatarLoadRequested { .. } => "ContactAvatarLoadRequested",
+        UiEventKind::AccountReachSwitched { .. } => "AccountReachSwitched",
+        UiEventKind::StartOpenConversationSubmitted { .. } => "StartOpenConversationSubmitted",
+        UiEventKind::ReplyContactRequestSubmitted { .. } => "ReplyContactRequestSubmitted",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 106;
+const UI_EVENT_KIND_VARIANTS: usize = 109;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -1002,6 +1009,10 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             ..contact_request()
         }),
         DomainEvent::ContactRequestPolicyUpdated(RequestPolicy::AutoAccept),
+        DomainEvent::AccountReachUpdated(Some(ramflux_desktop_core::AccountReachState {
+            mode: ramflux_desktop_core::AccountReachMode::Open,
+            revision: 2,
+        })),
         DomainEvent::ContactRequestFloorsUpdated(ramflux_desktop_core::RequestFloors {
             retained: 4096,
             clearable: 12,
@@ -1315,6 +1326,9 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             phase: AppLockPhase::Background,
         },
         IntentKind::StartCall { context_id: "c-1".into(), video: true },
+        IntentKind::SetAccountReach { mode: ramflux_desktop_core::AccountReachMode::Open },
+        IntentKind::StartOpenConversation { name: "@ana".into(), text: "hi".into() },
+        IntentKind::ReplyContactRequest { request_id: "rq-1".into(), text: "hello".into() },
         IntentKind::AnswerCall { call_id: "k-1".into(), video: true },
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
@@ -1412,6 +1426,12 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::AddContactByUsernameRequested { name: "@ana".into() },
         UiEventKind::ResolveUsernameRequested { name: "@ana".into() },
         UiEventKind::UsernameStatusRefreshRequested { operation_id: Some("op-1".into()) },
+        UiEventKind::AccountReachSwitched { open: true },
+        UiEventKind::StartOpenConversationSubmitted { name: "ana".into(), text: "hi".into() },
+        UiEventKind::ReplyContactRequestSubmitted {
+            request_id: "rq-1".into(),
+            text: "hello".into(),
+        },
         UiEventKind::StartConversationRequested {
             context_id: ContextId::new("c-new"),
             participant_id: ParticipantId::new("p-ana"),

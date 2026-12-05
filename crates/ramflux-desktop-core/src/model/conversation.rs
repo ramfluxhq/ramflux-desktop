@@ -234,6 +234,44 @@ pub enum UsernameStatus {
     Unavailable(String),
 }
 
+/// Who may start a direct message to this account (`account.reach.get` / `set`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountReachMode {
+    /// Only accepted contacts may message this account (default).
+    ContactsOnly,
+    /// Anyone with this account's `@username` may send an unsolicited message.
+    Open,
+}
+
+impl AccountReachMode {
+    /// Wire value used by `account.reach.get` and `account.reach.set`.
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::ContactsOnly => "contacts_only",
+            Self::Open => "open",
+        }
+    }
+
+    /// Parses a wire mode string.
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "contacts_only" => Some(Self::ContactsOnly),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
+}
+
+/// This account's open-account messaging reach state (`account.reach.get` / `set`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountReachState {
+    /// Current reach mode.
+    pub mode: AccountReachMode,
+    /// Monotonic revision used as `expected_revision` in `account.reach.set`.
+    pub revision: u64,
+}
+
 /// What a `@name` lookup found, for the add-contact form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UsernameLookup {
@@ -245,6 +283,9 @@ pub enum UsernameLookup {
         display_name: Option<String>,
         /// The bio the account published, if any.
         bio: Option<String>,
+        /// Whether this account accepts unsolicited messages from anyone (`reach.policy.body.mode == "open"`).
+        #[serde(default)]
+        reach_open: bool,
     },
     /// No account claims the name.
     NotFound {

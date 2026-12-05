@@ -100,9 +100,9 @@ pub use contact_request::{
     ContactRequest, RequestAnswer, RequestDirection, RequestFloors, RequestPolicy, RequestState,
 };
 pub use conversation::{
-    ContactCard, ContactLink, Context, ContextKind, ContextPreview, Disappearing, KindClaim,
-    NameWarnings, Participant, ParticipantKind, PeerKind, Role, RootSource, UsernameClaim,
-    UsernameLookup, UsernameStatus,
+    AccountReachMode, AccountReachState, ContactCard, ContactLink, Context, ContextKind,
+    ContextPreview, Disappearing, KindClaim, NameWarnings, Participant, ParticipantKind, PeerKind,
+    Role, RootSource, UsernameClaim, UsernameLookup, UsernameStatus,
 };
 pub use grant::{AuditEntry, Grant, GrantFailure, GrantState, Risk, StandingApproval};
 pub use identity::{

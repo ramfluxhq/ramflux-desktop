@@ -481,6 +481,12 @@ impl Store {
                     changes.contact_requests = true;
                 }
             }
+            DomainEvent::AccountReachUpdated(reach) => {
+                if self.account_reach != *reach {
+                    self.account_reach = *reach;
+                    changes.contact_requests = true;
+                }
+            }
             DomainEvent::ContactRequestFloorsUpdated(floors) => {
                 if self.request_floors != Some(*floors) {
                     self.request_floors = Some(*floors);
