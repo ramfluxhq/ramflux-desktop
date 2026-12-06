@@ -402,6 +402,8 @@
   "call.blocked.unavailable": "Aramalar burada kullanılamıyor",
   "call.blocked.unreachable": "Henüz ulaşılamıyor",
   "call.calling": "Aranıyor…",
+  "call.camera.blocked": null,
+  "call.camera.open_settings": null,
   "call.cancel": "İptal",
   "call.connecting": "Bağlanıyor…",
   "call.decline": "Reddet",

@@ -410,6 +410,8 @@
   "call.blocked.unavailable": "المكالمات غير متاحة هنا",
   "call.blocked.unreachable": "لا يمكن الوصول إليه بعد",
   "call.calling": "جارٍ الاتصال…",
+  "call.camera.blocked": null,
+  "call.camera.open_settings": null,
   "call.cancel": "إلغاء",
   "call.connecting": "جارٍ الاتصال…",
   "call.decline": "رفض",

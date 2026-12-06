@@ -402,6 +402,8 @@
   "call.blocked.unavailable": "Calls are not available here",
   "call.blocked.unreachable": "Not reachable yet",
   "call.calling": "Calling…",
+  "call.camera.blocked": "Ramflux Desktop can't use the camera. Allow it in System Settings > Privacy & Security > Camera.",
+  "call.camera.open_settings": "Open System Settings…",
   "call.cancel": "Cancel",
   "call.connecting": "Connecting…",
   "call.decline": "Decline",

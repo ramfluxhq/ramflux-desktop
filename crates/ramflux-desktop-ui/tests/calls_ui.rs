@@ -422,3 +422,143 @@ fn account_switch_tears_down_video_and_disables_local_camera(cx: &mut TestAppCon
         "switching accounts must disable local camera via call.set_video(enabled: false)"
     );
 }
+
+#[gpui_kit::test]
+fn expected_call_outcomes_use_neutral_status_and_camera_blocked_exposes_deep_link(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{
+        Call, CallDirection, CallFailureReason, Capabilities, DomainEvent, ParticipantId, Timestamp,
+    };
+    use ramflux_desktop_ui::workspace::{
+        CAMERA_SETTINGS, MICROPHONE_SETTINGS, is_call_failure_outcome,
+    };
+
+    assert_eq!(
+        MICROPHONE_SETTINGS,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    );
+    assert_eq!(
+        CAMERA_SETTINGS,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+    );
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Busy)));
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Declined)));
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Timeout)));
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Cancelled)));
+    assert!(is_call_failure_outcome(CallState::Ended(CallEndReason::Failed)));
+
+    let (handle, shell) = open(cx, "s02_daily");
+    advance(cx, 3_000);
+    let store = store_handle(cx, &shell);
+    let (context_id, peer_id, me_id) = cx.update(|cx| {
+        let h = store.read(cx);
+        let ctx = h
+            .store()
+            .contexts()
+            .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+            .expect("direct context")
+            .clone();
+        let me = selectors::self_participant(h.store()).expect("self participant");
+        let peer = ctx
+            .participants
+            .iter()
+            .find(|p| **p != me)
+            .cloned()
+            .unwrap_or_else(|| ParticipantId::new("p-peer"));
+        (ctx.id, peer, me)
+    });
+
+    // Busy outgoing call renders with neutral Role::Status (not Role::Alert).
+    let busy_call = Call {
+        id: CallId::new("call-busy-neutral"),
+        context_id: context_id.clone(),
+        peer: peer_id.clone(),
+        caller: me_id.clone(),
+        direction: CallDirection::Outgoing,
+        state: CallState::Ended(CallEndReason::Busy),
+        version: 1,
+        started_at: Timestamp(1_000),
+        answered_at: None,
+        ended_at: Some(Timestamp(2_000)),
+        failure_reason: None,
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut().expect("mock source").inject(0, DomainEvent::CallUpserted(busy_call));
+        });
+    });
+    advance(cx, 100);
+    let busy_role = in_window(cx, handle, |window, _| window.find("call-failed").role());
+    assert_eq!(busy_role, Some(gpui_kit::Role::Status), "busy outcome should use neutral status");
+
+    // Hard failure renders with Role::Alert.
+    let failed_call = Call {
+        id: CallId::new("call-failed-alert"),
+        context_id: context_id.clone(),
+        peer: peer_id.clone(),
+        caller: me_id.clone(),
+        direction: CallDirection::Outgoing,
+        state: CallState::Ended(CallEndReason::Failed),
+        version: 1,
+        started_at: Timestamp(3_000),
+        answered_at: None,
+        ended_at: Some(Timestamp(4_000)),
+        failure_reason: Some(CallFailureReason::RelayUnavailable),
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut().expect("mock source").inject(0, DomainEvent::CallUpserted(failed_call));
+        });
+    });
+    advance(cx, 100);
+    let failed_role = in_window(cx, handle, |window, _| window.find("call-failed").role());
+    assert_eq!(failed_role, Some(gpui_kit::Role::Alert), "actual call failure should use alert");
+
+    // Active video call with camera access denied shows camera guidance (+ macOS deep-link button).
+    let active_video = Call {
+        id: CallId::new("call-active-cam-blocked"),
+        context_id,
+        peer: peer_id,
+        caller: me_id,
+        direction: CallDirection::Outgoing,
+        state: CallState::Active,
+        version: 1,
+        started_at: Timestamp(5_000),
+        answered_at: Some(Timestamp(6_000)),
+        ended_at: None,
+        failure_reason: None,
+        video_negotiated: true,
+        local_video_enabled: true,
+        peer_video_enabled: false,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("mock source");
+            mock.inject(
+                0,
+                DomainEvent::CapabilitiesUpdated(Capabilities {
+                    call_video_transport: true,
+                    ..Capabilities::default()
+                }),
+            );
+            mock.inject(0, DomainEvent::CallUpserted(active_video));
+        });
+    });
+    advance(cx, 100);
+    cx.update(|cx| store.update(cx, |h, cx| h.set_call_camera_blocked(true, cx)));
+    advance(cx, 100);
+    assert!(exists(cx, handle, "call-bar-camera-warning"));
+    if cfg!(target_os = "macos") {
+        assert!(exists(cx, handle, "call-open-camera-settings"));
+    }
+}

@@ -400,6 +400,8 @@
   "call.blocked.unavailable": "此处无法通话",
   "call.blocked.unreachable": "暂时无法联系",
   "call.calling": "正在呼叫…",
+  "call.camera.blocked": "Ramflux Desktop 无法使用摄像头。请在“系统设置 > 隐私与安全性 > 摄像头”中允许。",
+  "call.camera.open_settings": "打开系统设置…",
   "call.cancel": "取消",
   "call.connecting": "正在连接…",
   "call.decline": "拒绝",

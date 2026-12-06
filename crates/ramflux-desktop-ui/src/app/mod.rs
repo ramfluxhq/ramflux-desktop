@@ -614,6 +614,16 @@ impl StoreHandle {
         }
     }
 
+    /// Marks whether camera permission is currently denied for the active call.
+    pub fn set_call_camera_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        if let Some(link) = self.call.as_mut()
+            && link.camera_blocked != blocked
+        {
+            link.camera_blocked = blocked;
+            cx.emit(StoreEvent::CallAudio);
+        }
+    }
+
     /// Makes the audio follow the calls: the ring tone while a call rings
     /// in the rendered account, the media engine while a call is under way.
     /// A call's audio stays with its account while another one is shown
@@ -636,7 +646,16 @@ impl StoreHandle {
                 if let Some(link) =
                     self.call.as_mut().filter(|l| l.call_id == id && &l.account == account)
                 {
-                    link.video_transport = answer.ok();
+                    match answer {
+                        Ok(transport) => {
+                            link.video_transport = Some(transport);
+                            link.camera_blocked = false;
+                        }
+                        Err(reason) => {
+                            link.video_transport = None;
+                            link.camera_blocked = call_audio::is_camera_permission_error(&reason);
+                        }
+                    }
                     changed = true;
                 }
             }
@@ -676,10 +695,11 @@ impl StoreHandle {
         // or backgrounded (voice continues uninterrupted on account switch).
         if let Some(link) = self.call.as_mut()
             && (locked || !is_active_account)
-            && (link.video_transport.is_some() || link.video_requested)
+            && (link.video_transport.is_some() || link.video_requested || link.camera_blocked)
         {
             link.video_transport = None;
             link.video_requested = false;
+            link.camera_blocked = false;
             changed = true;
         }
         // Open the daemon PCM transport once the call is active.

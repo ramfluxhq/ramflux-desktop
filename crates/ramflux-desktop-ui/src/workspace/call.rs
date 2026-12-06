@@ -45,8 +45,28 @@ use crate::i18n::{self, tr, tr_args};
 use crate::moments::call::duration_text;
 
 /// System Settings, Privacy & Security, Microphone (macOS).
-const MICROPHONE_SETTINGS: &str =
+pub const MICROPHONE_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+
+/// System Settings, Privacy & Security, Camera (macOS).
+pub const CAMERA_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+
+/// Whether an ended call's outcome represents an actual error (styled with
+/// danger emphasis) rather than an expected non-error outcome (`Busy`,
+/// `Declined`, `Timeout`, `Cancelled`), which uses neutral styling.
+pub const fn is_call_failure_outcome(state: CallState) -> bool {
+    use ramflux_desktop_core::CallEndReason;
+    !matches!(
+        state,
+        CallState::Ended(
+            CallEndReason::Busy
+                | CallEndReason::Declined
+                | CallEndReason::Timeout
+                | CallEndReason::Cancelled
+        )
+    )
+}
 
 /// Why a call cannot be placed in `context` now, translated; `None` when
 /// it can. Calls exist only in direct conversations (no button elsewhere).
@@ -406,23 +426,27 @@ impl CallBar {
             }
             _ => "call_ui.failed_help",
         };
+        let is_error = is_call_failure_outcome(call.state);
+        let bg = if is_error { cx.theme().danger.opacity(0.08) } else { cx.theme().secondary };
+        let icon_color = if is_error { cx.theme().danger } else { cx.theme().muted_foreground };
+        let role = if is_error { Role::Alert } else { Role::Status };
         let again_reason = call_blocked(store, &call.context_id);
         let sink = self.sink.scoped(ramflux_desktop_core::Scope::Context(call.context_id.clone()));
         let id = call.id.clone();
         let video_again = call.video_negotiated;
         h_flex()
             .id("call-failed")
-            .role(Role::Alert)
+            .role(role)
             .aria_label(tr_args("call_ui.failed_a11y", &[("name", &name), ("detail", &tr(detail))]))
             .test_support()
             .w_full()
             .gap(space(3.))
             .px(space(4.))
             .py(space(2.))
-            .bg(cx.theme().danger.opacity(0.08))
+            .bg(bg)
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(Icon::new(IconName::PhoneMissed).small().text_color(cx.theme().danger))
+            .child(Icon::new(IconName::PhoneMissed).small().text_color(icon_color))
             .child(
                 v_flex()
                     .flex_1()
@@ -489,6 +513,9 @@ impl Render for CallBar {
         let muted = audio.as_ref().is_some_and(|a| a.muted);
         let ringing = call.state == CallState::OutgoingRinging;
         let blocked = audio.as_ref().and_then(|a| a.live).is_some_and(|l| l.microphone_blocked);
+        let camera_blocked = call.video_negotiated
+            && call.state == CallState::Active
+            && audio.as_ref().is_some_and(|a| a.camera_blocked);
         let error = audio.as_ref().and_then(|a| a.error.clone());
         let signal = audio.as_ref().and_then(quality);
         let headset_hint = audio.as_ref().is_some_and(|a| a.live.is_some()) && !blocked;
@@ -504,9 +531,12 @@ impl Render for CallBar {
         let video_unsupported = i18n::unsupported(store, methods::CALL_SET_VIDEO)
             .or_else(|| (!video_transport_offered).then(|| tr("backend.gap.call_video_transport")));
         let video_toggle_disabled = call.state != CallState::Active || video_unsupported.is_some();
-        let warn = |text: SharedString, action: Option<gpui_kit::AnyElement>, cx: &App| {
+        let warn = |id: &'static str,
+                    text: SharedString,
+                    action: Option<gpui_kit::AnyElement>,
+                    cx: &App| {
             h_flex()
-                .id("call-bar-warning")
+                .id(id)
                 .gap(space(2.))
                 .px(space(4.))
                 .py(space(1.))
@@ -640,14 +670,33 @@ impl Render for CallBar {
                     .on_click(|_, _, cx| cx.open_url(MICROPHONE_SETTINGS))
                     .into_any_element()
             });
-            Some(warn(tr("call.microphone.blocked"), open, cx).into_any_element())
+            Some(
+                warn("call-bar-warning", tr("call.microphone.blocked"), open, cx)
+                    .into_any_element(),
+            )
         } else {
             error.map(|reason| {
                 let reason = audio_reason(&reason);
-                warn(tr_args("call.audio.failed", &[("reason", &reason)]), None, cx)
-                    .into_any_element()
+                warn(
+                    "call-bar-warning",
+                    tr_args("call.audio.failed", &[("reason", &reason)]),
+                    None,
+                    cx,
+                )
+                .into_any_element()
             })
         };
+        let camera_warning = camera_blocked.then(|| {
+            let open = cfg!(target_os = "macos").then(|| {
+                Button::new("call-open-camera-settings")
+                    .small()
+                    .design_secondary(cx)
+                    .design_label(tr("call.camera.open_settings"))
+                    .on_click(|_, _, cx| cx.open_url(CAMERA_SETTINGS))
+                    .into_any_element()
+            });
+            warn("call-bar-camera-warning", tr("call.camera.blocked"), open, cx).into_any_element()
+        });
         let video_stage = (video_negotiated && call.state == CallState::Active).then(|| {
             let remote_surface = if peer_video {
                 v_flex()
@@ -750,6 +799,7 @@ impl Render for CallBar {
             .child(row)
             .children(video_stage)
             .children(video_notice)
+            .children(camera_warning)
             .children(warning)
             .test_support()
             .into_any_element()

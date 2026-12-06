@@ -52,7 +52,10 @@ use crate::bubble::EventSink;
 use crate::confirm::ConfirmStrip;
 use crate::root::{ConfirmHost, IntentRoot, RootEvent};
 
-pub use call::{CallBar, IncomingCall, call_blocked, call_status};
+pub use call::{
+    CAMERA_SETTINGS, CallBar, IncomingCall, MICROPHONE_SETTINGS, call_blocked, call_status,
+    is_call_failure_outcome,
+};
 pub use composer::attachment::Staged;
 pub use composer::{Composer, ComposerMode, DraftTarget};
 pub use context_stack::{ContextStack, ContextStackEvent};

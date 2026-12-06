@@ -69,38 +69,38 @@ use crate::root::{ConfirmHost, IntentRoot, RootEvent};
 /// A settings section, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SettingsSection {
-    /// Account.
+    /// Account (profile, privacy, app lock, recovery).
     Account,
-    /// Full backup and restore.
-    Backup,
-    /// AI participants the open account custodies.
-    Agents,
+    /// Appearance and language.
+    Appearance,
+    /// Notifications.
+    Notifications,
     /// Devices.
     Devices,
+    /// Full backup and restore.
+    Backup,
     /// Nodes.
     Nodes,
+    /// AI participants the open account custodies.
+    Agents,
     /// MCP and A2I.
     Integrations,
     /// Diagnostics.
     Diagnostics,
-    /// Notifications.
-    Notifications,
-    /// Appearance.
-    Appearance,
 }
 
 impl SettingsSection {
     /// Every section in sidebar order.
     pub const ALL: [Self; 9] = [
         Self::Account,
-        Self::Backup,
-        Self::Agents,
+        Self::Appearance,
+        Self::Notifications,
         Self::Devices,
+        Self::Backup,
         Self::Nodes,
+        Self::Agents,
         Self::Integrations,
         Self::Diagnostics,
-        Self::Notifications,
-        Self::Appearance,
     ];
 
     /// Stable key, used for scopes and element ids.

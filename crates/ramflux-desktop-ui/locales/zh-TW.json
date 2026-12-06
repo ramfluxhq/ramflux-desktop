@@ -400,6 +400,8 @@
   "call.blocked.unavailable": "此處無法通話",
   "call.blocked.unreachable": "暫時無法聯絡",
   "call.calling": "撥號中…",
+  "call.camera.blocked": "Ramflux Desktop 無法使用相機。請在「系統設定 > 隱私權與安全性 > 相機」中允許。",
+  "call.camera.open_settings": "開啟系統設定…",
   "call.cancel": "取消",
   "call.connecting": "連線中…",
   "call.decline": "拒接",

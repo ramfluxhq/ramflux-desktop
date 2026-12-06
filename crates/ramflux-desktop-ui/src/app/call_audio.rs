@@ -129,6 +129,21 @@ pub struct CallAudioView {
     /// Why there is no audio (no audio installed, the transport or the
     /// devices failed).
     pub error: Option<String>,
+    /// Camera access was denied for a video-negotiated call.
+    pub camera_blocked: bool,
+}
+
+/// Returns whether a video transport / capture error indicates denied camera access.
+pub(super) fn is_camera_permission_error(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("privacy_camera")
+        || lower.contains("camera_permission")
+        || lower.contains("camera_denied")
+        || (lower.contains("camera")
+            && (lower.contains("denied")
+                || lower.contains("permission")
+                || lower.contains("not authorized")
+                || lower.contains("unauthorized")))
 }
 
 /// The audio and optional video link of the current call.
@@ -144,6 +159,8 @@ pub(super) struct CallLink {
     pub(super) video_requested: bool,
     /// Active video transport handle; dropped automatically on call end, lock, or switch.
     pub(super) video_transport: Option<CallVideoTransport>,
+    /// Camera permission was denied during this call.
+    pub(super) camera_blocked: bool,
 }
 
 impl CallLink {
@@ -157,6 +174,7 @@ impl CallLink {
             requested: false,
             video_requested: false,
             video_transport: None,
+            camera_blocked: false,
         }
     }
 
@@ -166,6 +184,7 @@ impl CallLink {
             muted: self.muted,
             live: self.live.as_ref().map(|live| live.status()),
             error: self.error.clone(),
+            camera_blocked: self.camera_blocked,
         }
     }
 

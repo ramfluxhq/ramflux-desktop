@@ -113,7 +113,7 @@ fn section_navigation_cancels_a_pending_device_confirmation_before_hiding_facts(
     });
     assert_eq!(
         cx.update(|cx| shell.read(cx).settings().read(cx).section()),
-        SettingsSection::Backup,
+        SettingsSection::Appearance,
         "keyboard navigation follows the same authoritative section selected by pointer"
     );
     assert!(effects(cx, &shell).is_empty(), "navigation cannot authorize revocation");

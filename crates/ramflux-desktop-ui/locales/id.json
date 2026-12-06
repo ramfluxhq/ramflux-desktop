@@ -400,6 +400,8 @@
   "call.blocked.unavailable": null,
   "call.blocked.unreachable": null,
   "call.calling": null,
+  "call.camera.blocked": null,
+  "call.camera.open_settings": null,
   "call.cancel": null,
   "call.connecting": null,
   "call.decline": null,

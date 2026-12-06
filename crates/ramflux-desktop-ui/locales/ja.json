@@ -400,6 +400,8 @@
   "call.blocked.unavailable": "ここでは通話を利用できません",
   "call.blocked.unreachable": "まだ到達できません",
   "call.calling": "呼び出し中…",
+  "call.camera.blocked": "Ramflux Desktop はカメラを使用できません。システム設定 > プライバシーとセキュリティ > カメラで許可してください。",
+  "call.camera.open_settings": "システム設定を開く…",
   "call.cancel": "キャンセル",
   "call.connecting": "接続中…",
   "call.decline": "拒否",

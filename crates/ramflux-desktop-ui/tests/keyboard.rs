@@ -260,10 +260,10 @@ fn settings_open_trap_focus_step_sections_and_close_back(cx: &mut TestAppContext
     let section =
         |cx: &mut TestAppContext| cx.update(|cx| shell.read(cx).settings().read(cx).section());
     press(cx, handle, "ctrl-tab");
-    assert_eq!(section(cx), SettingsSection::Backup);
+    assert_eq!(section(cx), SettingsSection::Appearance);
     press(cx, handle, "ctrl-shift-tab");
     press(cx, handle, "ctrl-shift-tab");
-    assert_eq!(section(cx), SettingsSection::Appearance, "wraps around");
+    assert_eq!(section(cx), SettingsSection::Diagnostics, "wraps around");
     for _ in 0..12 {
         press(cx, handle, "tab");
         let inside = in_window(cx, handle, |window, _| {

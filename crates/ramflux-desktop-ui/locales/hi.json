@@ -402,6 +402,8 @@
   "call.blocked.unavailable": "यहाँ कॉल उपलब्ध नहीं हैं",
   "call.blocked.unreachable": "अभी पहुँच में नहीं",
   "call.calling": "कॉल हो रही है…",
+  "call.camera.blocked": null,
+  "call.camera.open_settings": null,
   "call.cancel": "रद्द करें",
   "call.connecting": "कनेक्ट हो रहा है…",
   "call.decline": "अस्वीकार करें",
