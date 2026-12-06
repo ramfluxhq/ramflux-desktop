@@ -7,22 +7,24 @@
 //! it (the press is the submit's trigger), so the runtime sees what the user
 //! typed before it acts.
 
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState, Textarea};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, IntoElement, Window, div, px};
 use ramflux_desktop_core::{CardInput, CardNode, JsonValue};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::palette;
-use ramflux_desktop_navigation::scale::{space, text_caption};
+use ramflux_desktop_navigation::scale::{design_px, space, text_caption};
 
 use super::{FieldInput, View, attr_bool, attr_f64, attr_str, attr_text, errors, shown};
 use crate::i18n::tr;
 use crate::ids::domain_id;
-use crate::style::DesignButton as _;
+use crate::style::{ButtonKind, DesignButton as _};
 
 /// The label a control shows: its own `label`, as text (with ` *` when required).
 fn label_of(node: &CardNode, cx: &App) -> AnyElement {
@@ -49,6 +51,16 @@ fn errors_of(node: &CardNode, cx: &App) -> Vec<AnyElement> {
                 .into_any_element()
         })
         .collect()
+}
+
+/// Maps a card `Button` `variant` string to its design [`ButtonKind`].
+fn button_kind_for_variant(variant: &str) -> ButtonKind {
+    match variant {
+        "primary" => ButtonKind::Primary,
+        "danger" => ButtonKind::Danger,
+        "borderless" => ButtonKind::Quiet,
+        _ => ButtonKind::Secondary,
+    }
 }
 
 /// A Button: its label is the text of its first child; a press sends the
@@ -83,13 +95,9 @@ pub fn button(view: &View<'_>, node: &CardNode, window: &mut Window, cx: &mut Ap
         .collect();
     let button = Button::new(domain_id("card-button", &node.key))
         .small()
+        .design(button_kind_for_variant(variant), cx)
         .design_disabled(!enabled, cx)
         .design_label(label);
-    let button = match variant {
-        "primary" => button.design_primary(cx),
-        "borderless" => button.design_quiet(cx),
-        _ => button.design_secondary(cx),
-    };
     let on_press = move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
         for (field, entity, field_seen) in &drafts {
             let value = entity.value(cx);
@@ -172,7 +180,13 @@ pub fn date_time(view: &View<'_>, node: &CardNode, cx: &App) -> AnyElement {
     text_field(view, node, cx)
 }
 
-/// A CheckBox: a box and its label; a press sends the flipped value.
+/// Returns whether a card `CheckBox` should render as a toggle switch.
+fn is_toggle_variant(variant: Option<&str>) -> bool {
+    matches!(variant, Some("toggle"))
+}
+
+/// A CheckBox: a check box or native toggle switch (`variant == "toggle"`) and
+/// its label; a press sends the flipped value.
 pub fn check_box(
     view: &View<'_>,
     node: &CardNode,
@@ -182,59 +196,98 @@ pub fn check_box(
     let _ = window;
     let checked = attr_bool(node, "value");
     let enabled = view.enabled(node);
+    let label = attr_text(node, "label");
     let key = node.key.clone();
     let sink = view.sink.clone();
     let seen = view.seen(node);
-    let row = h_flex()
-        .id(domain_id("card-check", &node.key))
-        .gap(space(2.))
-        .items_center()
-        .cursor_pointer()
-        .child(
-            div()
-                .size(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(cx.theme().radius)
-                .border_1()
-                .border_color(cx.theme().border)
-                .when(checked, |b| b.bg(cx.theme().primary))
-                .when(checked, |b| {
-                    b.child(
-                        Icon::new(IconName::Check)
-                            .small()
-                            .text_color(cx.theme().primary_foreground),
-                    )
-                }),
-        )
-        .child(div().text_size(text_caption()).child(attr_text(node, "label")))
-        .when(enabled, |r| {
-            r.on_click(move |_, window, cx| {
+    let control: AnyElement = if is_toggle_variant(attr_str(node, "variant")) {
+        Switch::new(domain_id("card-check", &node.key))
+            .small()
+            .label(label)
+            .checked(checked)
+            .disabled(!enabled)
+            .on_change(move |next, window, cx| {
                 sink.emit(
                     ramflux_desktop_core::UiEventKind::CardInteracted {
                         key: key.clone(),
-                        event: CardInput::Input { value: JsonValue::Bool(!checked) },
+                        event: CardInput::Input { value: JsonValue::Bool(*next) },
                         seen: seen.clone(),
                     },
                     window,
                     cx,
                 );
             })
-        });
-    v_flex().w_full().child(row).children(errors_of(node, cx)).into_any_element()
+            .into_any_element()
+    } else {
+        h_flex()
+            .id(domain_id("card-check", &node.key))
+            .gap(space(2.))
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .when(checked, |b| b.bg(cx.theme().primary))
+                    .when(checked, |b| {
+                        b.child(
+                            Icon::new(IconName::Check)
+                                .small()
+                                .text_color(cx.theme().primary_foreground),
+                        )
+                    }),
+            )
+            .child(div().text_size(text_caption()).child(label))
+            .when(enabled, |r| {
+                r.on_click(move |_, window, cx| {
+                    sink.emit(
+                        ramflux_desktop_core::UiEventKind::CardInteracted {
+                            key: key.clone(),
+                            event: CardInput::Input { value: JsonValue::Bool(!checked) },
+                            seen: seen.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                })
+            })
+            .into_any_element()
+    };
+    v_flex().w_full().child(control).children(errors_of(node, cx)).into_any_element()
 }
 
-/// A ChoicePicker: options as buttons. Mutually exclusive choices send one
-/// value; multiple selection sends the list of chosen values.
-pub fn choice_picker(
-    view: &View<'_>,
-    node: &CardNode,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let options: Vec<(String, String)> = node
-        .attrs
+/// Visual hint for an individual `ChoicePicker` option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChoiceVariant {
+    Default,
+    Primary,
+    Danger,
+}
+
+fn parse_choice_variant(raw: Option<&str>) -> ChoiceVariant {
+    match raw {
+        Some("primary") => ChoiceVariant::Primary,
+        Some("danger") => ChoiceVariant::Danger,
+        _ => ChoiceVariant::Default,
+    }
+}
+
+/// One parsed option in a card `ChoicePicker`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChoiceOption {
+    value: String,
+    label: String,
+    description: Option<String>,
+    variant: ChoiceVariant,
+}
+
+fn parse_choice_options(node: &CardNode) -> Vec<ChoiceOption> {
+    node.attrs
         .get("options")
         .and_then(JsonValue::as_array)
         .map(|rows| {
@@ -242,11 +295,66 @@ pub fn choice_picker(
                 .map(|o| {
                     let value = o.get("value").and_then(JsonValue::as_str).unwrap_or_default();
                     let label = o.get("label").and_then(JsonValue::as_str).unwrap_or(value);
-                    (value.to_owned(), shown(label))
+                    let description = o
+                        .get("description")
+                        .and_then(JsonValue::as_str)
+                        .map(shown)
+                        .filter(|d| !d.is_empty());
+                    let variant =
+                        parse_choice_variant(o.get("variant").and_then(JsonValue::as_str));
+                    ChoiceOption {
+                        value: value.to_owned(),
+                        label: shown(label),
+                        description,
+                        variant,
+                    }
                 })
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn filter_choice_options(options: Vec<ChoiceOption>, query: &str) -> Vec<ChoiceOption> {
+    if query.is_empty() {
+        return options;
+    }
+    options
+        .into_iter()
+        .filter(|o| {
+            o.label.to_lowercase().contains(query)
+                || o.description.as_deref().is_some_and(|d| d.to_lowercase().contains(query))
+        })
+        .collect()
+}
+
+/// Maps a compact `ChoicePicker` option's variant and selection state to a
+/// design [`ButtonKind`].
+fn choice_button_kind(variant: ChoiceVariant, chosen: bool) -> ButtonKind {
+    match variant {
+        ChoiceVariant::Danger => {
+            if chosen {
+                ButtonKind::Danger
+            } else {
+                ButtonKind::DangerQuiet
+            }
+        }
+        ChoiceVariant::Primary => ButtonKind::Primary,
+        ChoiceVariant::Default => ButtonKind::Secondary,
+    }
+}
+
+/// A ChoicePicker: options as buttons (or descriptive rows when any option
+/// carries a `description`). Mutually exclusive choices send one value;
+/// multiple selection sends the list of chosen values.
+pub fn choice_picker(
+    view: &View<'_>,
+    node: &CardNode,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let p = palette(cx);
+    let options = parse_choice_options(node);
+    let has_descriptions = options.iter().any(|o| o.description.is_some());
     let filterable = attr_bool(node, "filterable") || options.len() > 6;
     let filter_input = filterable.then(|| {
         window.use_keyed_state(domain_id("card-choice-filter", &node.key), cx, |window, cx| {
@@ -267,50 +375,145 @@ pub fn choice_picker(
     let multiple = attr_str(node, "variant") == Some("multipleSelection");
     let enabled = view.enabled(node);
     let seen = view.seen(node);
-    let filtered: Vec<(String, String)> = options
-        .into_iter()
-        .filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query))
-        .collect();
+    let filtered = filter_choice_options(options, &query);
     let empty_matches = filtered.is_empty() && !query.is_empty();
-    let buttons = filtered.into_iter().map(|(value, label)| {
-        let chosen = current.contains(&value);
+    let buttons = filtered.into_iter().map(|opt| {
+        let chosen = current.contains(&opt.value);
         let next: JsonValue = if multiple {
             let mut list: Vec<String> = current.clone();
             if chosen {
-                list.retain(|v| v != &value);
+                list.retain(|v| v != &opt.value);
             } else {
-                list.push(value.clone());
+                list.push(opt.value.clone());
             }
             JsonValue::Array(list.into_iter().map(JsonValue::String).collect())
         } else {
             // The runtime takes a choice as a list of one option for every variant.
-            JsonValue::Array(vec![JsonValue::String(value.clone())])
+            JsonValue::Array(vec![JsonValue::String(opt.value.clone())])
         };
         let key = node.key.clone();
         let sink = view.sink.clone();
         let seen = seen.clone();
-        let button = Button::new(domain_id("card-choice", &format!("{}-{value}", node.key)))
-            .small()
-            .design_secondary(cx)
-            .selected(chosen)
-            .design_disabled(!enabled, cx)
-            .design_label(label);
-        if enabled {
-            button
-                .on_click(move |_, window, cx| {
-                    sink.emit(
-                        ramflux_desktop_core::UiEventKind::CardInteracted {
-                            key: key.clone(),
-                            event: CardInput::Input { value: next.clone() },
-                            seen: seen.clone(),
-                        },
-                        window,
-                        cx,
-                    );
+        if has_descriptions {
+            let (bg, border, label_color, desc_color) = match opt.variant {
+                ChoiceVariant::Danger => (
+                    if chosen { p.danger_bg } else { p.surface_white },
+                    p.danger,
+                    p.danger,
+                    p.secondary,
+                ),
+                ChoiceVariant::Primary => (
+                    if chosen { p.selected } else { p.surface_white },
+                    p.primary,
+                    p.text,
+                    p.secondary,
+                ),
+                ChoiceVariant::Default => (
+                    if chosen { p.selected } else { p.surface_white },
+                    if chosen { p.primary } else { p.line },
+                    p.text,
+                    p.secondary,
+                ),
+            };
+            let indicator = div()
+                .flex_none()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(multiple, |d| d.rounded(design_px(p.radius_xs)))
+                .when(!multiple, |d| d.rounded_full())
+                .border_1()
+                .border_color(if opt.variant == ChoiceVariant::Danger {
+                    p.danger
+                } else if chosen {
+                    p.primary
+                } else {
+                    p.line_strong
                 })
-                .into_any_element()
+                .when(chosen, |d| {
+                    d.bg(if opt.variant == ChoiceVariant::Danger { p.danger } else { p.primary })
+                        .child(Icon::new(IconName::Check).xsmall().text_color(
+                            if opt.variant == ChoiceVariant::Danger {
+                                p.on_danger
+                            } else {
+                                p.on_primary
+                            },
+                        ))
+                });
+            let row = h_flex()
+                .id(domain_id("card-choice", &format!("{}-{}", node.key, opt.value)))
+                .w_full()
+                .items_start()
+                .gap(space(2.))
+                .px(space(2.5))
+                .py(space(1.5))
+                .rounded(design_px(p.radius_button))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .when(!enabled, |d| d.opacity(0.55))
+                .child(div().pt(px(2.)).child(indicator))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(space(0.5))
+                        .child(
+                            div()
+                                .text_size(text_caption())
+                                .font_semibold()
+                                .text_color(label_color)
+                                .child(opt.label),
+                        )
+                        .when_some(opt.description, |col, desc| {
+                            col.child(
+                                div().text_size(text_caption()).text_color(desc_color).child(desc),
+                            )
+                        }),
+                );
+            if enabled {
+                row.cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        sink.emit(
+                            ramflux_desktop_core::UiEventKind::CardInteracted {
+                                key: key.clone(),
+                                event: CardInput::Input { value: next.clone() },
+                                seen: seen.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
         } else {
-            button.into_any_element()
+            let button =
+                Button::new(domain_id("card-choice", &format!("{}-{}", node.key, opt.value)))
+                    .small()
+                    .design(choice_button_kind(opt.variant, chosen), cx)
+                    .selected(chosen)
+                    .design_disabled(!enabled, cx)
+                    .design_label(opt.label);
+            if enabled {
+                button
+                    .on_click(move |_, window, cx| {
+                        sink.emit(
+                            ramflux_desktop_core::UiEventKind::CardInteracted {
+                                key: key.clone(),
+                                event: CardInput::Input { value: next.clone() },
+                                seen: seen.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element()
+            } else {
+                button.into_any_element()
+            }
         }
     });
     v_flex()
@@ -337,6 +540,8 @@ pub fn choice_picker(
                 .text_color(cx.theme().muted_foreground)
                 .child(tr("moment.card.no_matches"))
                 .into_any_element()
+        } else if has_descriptions {
+            v_flex().w_full().gap(space(1.)).children(buttons).into_any_element()
         } else {
             h_flex().flex_wrap().gap(space(1.)).children(buttons).into_any_element()
         })
@@ -398,4 +603,65 @@ pub fn slider(view: &View<'_>, node: &CardNode, window: &mut Window, cx: &mut Ap
         .child(h_flex().w_full().gap(space(0.5)).children(segments))
         .children(errors_of(node, cx))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_kind_maps_danger_and_other_variants() {
+        assert_eq!(button_kind_for_variant("danger"), ButtonKind::Danger);
+        assert_eq!(button_kind_for_variant("primary"), ButtonKind::Primary);
+        assert_eq!(button_kind_for_variant("borderless"), ButtonKind::Quiet);
+        assert_eq!(button_kind_for_variant("default"), ButtonKind::Secondary);
+        assert_eq!(button_kind_for_variant("unknown"), ButtonKind::Secondary);
+    }
+
+    #[test]
+    fn check_box_toggle_variant_detection() {
+        assert!(is_toggle_variant(Some("toggle")));
+        assert!(!is_toggle_variant(Some("checkbox")));
+        assert!(!is_toggle_variant(None));
+    }
+
+    #[test]
+    fn choice_picker_parses_description_variant_and_filters() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert(
+            "options".into(),
+            serde_json::json!([
+                {"value": "keep", "label": "Keep", "variant": "primary", "description": "Retain current state"},
+                {"value": "wipe", "label": "Delete", "variant": "danger", "description": "Irreversible removal"},
+                {"value": "skip", "label": "Skip", "description": ""}
+            ]),
+        );
+        let node = CardNode {
+            key: "cp1".into(),
+            component_id: "cp1".into(),
+            source_instance: Vec::new(),
+            scope: String::new(),
+            parent_key: None,
+            slot: JsonValue::Null,
+            children: Vec::new(),
+            kind: "ChoicePicker".into(),
+            attrs,
+        };
+        let options = parse_choice_options(&node);
+        assert_eq!(options.len(), 3);
+        assert_eq!(options[0].variant, ChoiceVariant::Primary);
+        assert_eq!(options[0].description.as_deref(), Some("Retain current state"));
+        assert_eq!(options[1].variant, ChoiceVariant::Danger);
+        assert_eq!(options[1].description.as_deref(), Some("Irreversible removal"));
+        assert_eq!(options[2].variant, ChoiceVariant::Default);
+        assert_eq!(options[2].description, None);
+
+        assert_eq!(choice_button_kind(ChoiceVariant::Danger, false), ButtonKind::DangerQuiet);
+        assert_eq!(choice_button_kind(ChoiceVariant::Danger, true), ButtonKind::Danger);
+        assert_eq!(choice_button_kind(ChoiceVariant::Primary, false), ButtonKind::Primary);
+
+        let matched = filter_choice_options(options, "irreversible");
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].value, "wipe");
+    }
 }

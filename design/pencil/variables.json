@@ -358,6 +358,34 @@
    "dark": "#D95926"
   },
   {
+   "name": "rf-chart-3",
+   "type": "color",
+   "themed": true,
+   "light": "#1E8A5A",
+   "dark": "#3FB57A"
+  },
+  {
+   "name": "rf-chart-4",
+   "type": "color",
+   "themed": true,
+   "light": "#8E44C9",
+   "dark": "#A974E0"
+  },
+  {
+   "name": "rf-chart-5",
+   "type": "color",
+   "themed": true,
+   "light": "#C2185B",
+   "dark": "#E5609A"
+  },
+  {
+   "name": "rf-chart-6",
+   "type": "color",
+   "themed": true,
+   "light": "#8A6D00",
+   "dark": "#C9A227"
+  },
+  {
    "name": "pilot-bg",
    "type": "color",
    "themed": false,

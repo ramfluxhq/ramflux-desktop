@@ -823,9 +823,9 @@ mod tests {
     fn the_repository_check_runs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let report = check(&root).unwrap();
-        assert_eq!(report.variables, 100);
-        // 88 rf-* variables in two modes.
-        assert_eq!(report.compared, 176);
+        assert_eq!(report.variables, 104);
+        // 92 rf-* variables in two modes.
+        assert_eq!(report.compared, 184);
         assert_eq!(report.count("legacy-not-in-code"), 12);
     }
 

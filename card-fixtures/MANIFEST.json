@@ -1,5 +1,5 @@
 {
-  "core_rev": "2e1c6752396547e4e1e6d568619fbaeebb601edf",
+  "core_rev": "2eb8946c3efa9359648033c0a3cb746db8f6417d",
   "files": [
     {
       "path": "fixtures/approval.edit.json",
@@ -122,6 +122,14 @@
       "blake3": "efe843e7dae306becebaed620d2b82843dd0e4f56428a56508cd3d839bb3395a"
     },
     {
+      "path": "host-fixtures/button/danger.input.json",
+      "blake3": "9a128ab66c13d2e643f8af6c58373328f850836c51248d15ba988593b7443f86"
+    },
+    {
+      "path": "host-fixtures/button/danger.tree.json",
+      "blake3": "71202fb8ee9775246bb2643cba41a3c40008eefc32b764477c037911b6a99db5"
+    },
+    {
       "path": "host-fixtures/button/default.input.json",
       "blake3": "0aee1be84990763d9e084dbe35efa6d445c0901c83d19ca7eda34c39fd33ae34"
     },
@@ -147,19 +155,27 @@
     },
     {
       "path": "host-fixtures/chart/unset.input.json",
-      "blake3": "b9a4f872f9b20b8bd89ffca8f73e2ba98483af94e8ea4e32241121fcd60b151d"
+      "blake3": "43149e7ed1452d63cabe609ddcc039007c22f8bb942a86cf47d219057946d27f"
     },
     {
       "path": "host-fixtures/chart/unset.tree.json",
-      "blake3": "27ee07c80023b42813ba76970c63b211f223c14c9156225abbf79939195f990c"
+      "blake3": "8250b52ef1240f73860f34ec80d3c941707367775be43c72b78e17cc3ca0b63d"
     },
     {
-      "path": "host-fixtures/check_box/unset.input.json",
-      "blake3": "fe8eb85f58151bdeb82813974bf1c5f2edfe2b55e70a249c74e926f17c804366"
+      "path": "host-fixtures/check_box/checkbox.input.json",
+      "blake3": "cee67ca478e62cc8fce37a1bbe471fe0a2c0a9d9578001bda1940c928942ed32"
     },
     {
-      "path": "host-fixtures/check_box/unset.tree.json",
-      "blake3": "8eaba8937239a7f8912ff368dd8d5a18108acbf2bd5892cefacd5b744299c8f6"
+      "path": "host-fixtures/check_box/checkbox.tree.json",
+      "blake3": "307c00cdca85d566308130593859b125c117f83fdb871c74b7b77d4fff4814da"
+    },
+    {
+      "path": "host-fixtures/check_box/toggle.input.json",
+      "blake3": "3e5e366a51a44811626b7006912eed1103f622dd7630301d3797bf65071075ab"
+    },
+    {
+      "path": "host-fixtures/check_box/toggle.tree.json",
+      "blake3": "5490ba099dd80f6664e49af42ba1c119c74f5355ad7f53e197cdf446f8d1e64b"
     },
     {
       "path": "host-fixtures/choice_picker/multipleSelection.input.json",
@@ -171,19 +187,19 @@
     },
     {
       "path": "host-fixtures/choice_picker/mutuallyExclusive.input.json",
-      "blake3": "e5656569d4f901b979a8f3627c26ea316642895701c800b1483f7a1622bb507e"
+      "blake3": "d78f4c143c81e15b76939ccd1a9021d2435f0b7cf6293c1991efc2b97ef1044d"
     },
     {
       "path": "host-fixtures/choice_picker/mutuallyExclusive.tree.json",
-      "blake3": "fb47e60fda12bf13c6f288afd6173033d56c1823cfb04f7d1dc50ab04c15cb04"
+      "blake3": "74f7ad84aef1be90ebc3ed342c29804409e618a7f9ac52ac722c581e3bf0482c"
     },
     {
       "path": "host-fixtures/column/unset.input.json",
-      "blake3": "3592edf4aa2fb259df5afa823a0221227fc7c827907382729fa78dabeb16ef7e"
+      "blake3": "469598cfefa2415e787e1d69de44e3779d8c0aacecf55db41238425715a456fa"
     },
     {
       "path": "host-fixtures/column/unset.tree.json",
-      "blake3": "a12d4cf461a908bc9af56a313cd50129d6e71d2504f1f267894fac59a59468db"
+      "blake3": "4a7d6a56b3e5865fb8230c285b373fd1c3a9293c25408cabdaa034da62ec4b0f"
     },
     {
       "path": "host-fixtures/date_time_input/unset.input.json",
@@ -259,7 +275,7 @@
     },
     {
       "path": "host-fixtures/index.json",
-      "blake3": "2b83f680e70db98146cadaa7a58dde724f9ad59f9dad6716a67ccc1c57bf79c3"
+      "blake3": "0fb367088f164619fc32cc913b220aaeb052b4ed1a9069252b1ea504dd3b5c82"
     },
     {
       "path": "host-fixtures/list/unset.input.json",
@@ -295,11 +311,11 @@
     },
     {
       "path": "host-fixtures/table/unset.input.json",
-      "blake3": "f6ae1441b3957a8d20c0b44c41ffe6b098e36d6fe10ac4828efa780cb33c0ad9"
+      "blake3": "eed072b17110c1fe79bc3d5dcc4fdfc12cb3dbb2263aae9068b00fa5411bd6a1"
     },
     {
       "path": "host-fixtures/table/unset.tree.json",
-      "blake3": "53bcde772c378fe4abd3f5fc7e8b6e23a12a13804d0c6d8a68b89269e3d63709"
+      "blake3": "da58b488f782ad49f476b8f2f8afe910efa689aaf95345342a6e856afbfce295"
     },
     {
       "path": "host-fixtures/tabs/unset.input.json",
@@ -311,11 +327,11 @@
     },
     {
       "path": "host-fixtures/task/unset.input.json",
-      "blake3": "9c19dbeed1184da37d85bdabb9dd2a28fcc48d0b7a9bda024e7b388eba4626a3"
+      "blake3": "e9fcd4822a53d20bfbe2a1e5531ab0b35ed175787088f93729e9f3e806095214"
     },
     {
       "path": "host-fixtures/task/unset.tree.json",
-      "blake3": "77d2d239d736517c2252beb09fb2a10fbc283db4f2142ac1497d194eeedf82d0"
+      "blake3": "a76524d41d3b7c8589ff074f8c2c3cd037738c7f7313d46fdad1e4528ad48152"
     },
     {
       "path": "host-fixtures/text/body.input.json",
@@ -367,7 +383,7 @@
     },
     {
       "path": "trust.json",
-      "blake3": "662c41227de98a0f166ea4e056a05feb9bb8f3b48eddaf7f20776f4b7341eb1a"
+      "blake3": "97cc7b21ff390a7f0f3f42d82e407bd769a9f6ff78681c7a0ff3b029eaf03ccd"
     }
   ]
 }
