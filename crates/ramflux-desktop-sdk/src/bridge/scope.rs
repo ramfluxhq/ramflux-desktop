@@ -1515,6 +1515,14 @@ impl Task {
             self.read_recovery.succeeded(fetch);
             return self.emit(vec![DomainEvent::AccountReachUpdated(None)]);
         }
+        // A daemon that does not expose `call.settings.get` leaves the relay
+        // switch quietly off/disabled without surfacing a read-recovery banner.
+        if let (Fetch::CallSettings, Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            return self.emit(vec![DomainEvent::CallAlwaysRelayUpdated(None)]);
+        }
         // The daemon refuses an account's reads while its app lock holds the
         // account closed: the lock screen takes over, and nothing is retried
         // or reported as a failure.

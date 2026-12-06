@@ -169,3 +169,11 @@ impl Translator {
         ready.iter().flat_map(|row| self.call_row(row).events).collect()
     }
 }
+
+/// A `call.settings.get` or `call.settings.set` answer: `{ always_relay: bool }`.
+pub fn call_settings(value: &Value) -> Vec<DomainEvent> {
+    let Some(always_relay) = value.get("always_relay").and_then(Value::as_bool) else {
+        return Vec::new();
+    };
+    vec![DomainEvent::CallAlwaysRelayUpdated(Some(always_relay))]
+}

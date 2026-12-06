@@ -185,6 +185,7 @@ impl ChangeSet {
             || !self.changes.devices.is_empty()
             || self.changes.integrations
             || self.changes.source_status
+            || self.changes.call_settings
     }
 
     /// The context stack: contexts, pin order, listings, and moments

@@ -271,6 +271,9 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 ramflux_desktop_core::AccountReachMode::ContactsOnly
             },
         },
+        UiEventKind::CallAlwaysRelaySwitched { always_relay } => {
+            IntentKind::SetCallAlwaysRelay { always_relay: *always_relay }
+        }
         UiEventKind::StartOpenConversationSubmitted { name, text } => {
             IntentKind::StartOpenConversation { name: name.clone(), text: text.clone() }
         }

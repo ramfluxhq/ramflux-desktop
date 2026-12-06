@@ -487,6 +487,12 @@ impl Store {
                     changes.contact_requests = true;
                 }
             }
+            DomainEvent::CallAlwaysRelayUpdated(always_relay) => {
+                if self.call_always_relay != *always_relay {
+                    self.call_always_relay = *always_relay;
+                    changes.call_settings = true;
+                }
+            }
             DomainEvent::ContactRequestFloorsUpdated(floors) => {
                 if self.request_floors != Some(*floors) {
                     self.request_floors = Some(*floors);

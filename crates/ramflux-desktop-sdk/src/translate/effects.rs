@@ -132,6 +132,7 @@ impl Translator {
                 self.set_lock(&id, LockState::Locked)
             }
             methods::ACCOUNT_REACH_SET => super::account::account_reach(answer),
+            methods::CALL_SETTINGS_SET => super::calls::call_settings(answer),
             // The daemon erased the account's local data: the account and
             // everything held for it leaves the store.
             methods::ACCOUNT_REMOVE_LOCAL if answer["removed"].as_bool() == Some(true) => {

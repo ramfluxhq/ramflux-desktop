@@ -335,6 +335,8 @@ pub struct Changes {
     pub mls: BTreeSet<String>,
     /// Own or contact avatar state changed.
     pub avatars: bool,
+    /// Account call settings (`always_relay`) changed.
+    pub call_settings: bool,
 }
 
 impl Changes {
@@ -370,6 +372,7 @@ impl Changes {
             && !self.source_status
             && self.mls.is_empty()
             && !self.avatars
+            && !self.call_settings
     }
 
     /// Adds every change of `other` to `self`.
@@ -405,6 +408,7 @@ impl Changes {
             source_status,
             mls,
             avatars,
+            call_settings,
         } = other;
         self.accounts.extend(accounts);
         self.app_locks.extend(app_locks);
@@ -440,5 +444,6 @@ impl Changes {
         self.source_status |= source_status;
         self.mls.extend(mls);
         self.avatars |= avatars;
+        self.call_settings |= call_settings;
     }
 }

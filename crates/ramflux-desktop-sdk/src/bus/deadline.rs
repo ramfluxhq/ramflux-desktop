@@ -142,6 +142,7 @@ const READS: &[&str] = &[
     "account.backup.jobs",
     "contact.verification.status",
     "conversation.security",
+    "call.settings.get",
     // MLS group reads.
     "group.info",
     "group.invite.list",
@@ -297,6 +298,8 @@ mod tests {
     fn methods_get_the_budget_of_what_they_do() {
         let deadlines = Deadlines::standard();
         assert_eq!(deadlines.budget("daemon.status"), deadlines.read);
+        assert_eq!(deadlines.budget("call.settings.get"), deadlines.read);
+        assert_eq!(deadlines.budget("call.settings.set"), deadlines.local);
         assert_eq!(deadlines.budget("contact.block"), deadlines.local);
         assert_eq!(deadlines.budget("group.send"), deadlines.network);
         assert_eq!(deadlines.budget("daemon.stop"), deadlines.stop);

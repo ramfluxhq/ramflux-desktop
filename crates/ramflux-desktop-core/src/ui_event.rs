@@ -266,6 +266,11 @@ pub enum UiEventKind {
         /// `true` for open (`Anyone with my username`), `false` for `Contacts only`.
         open: bool,
     },
+    /// The "Always relay calls" privacy switch was toggled.
+    CallAlwaysRelaySwitched {
+        /// `true` to route voice and video calls through the node's relay server.
+        always_relay: bool,
+    },
     /// The user submitted an unsolicited message to an open `@username`.
     StartOpenConversationSubmitted {
         /// Target username (without `@`).

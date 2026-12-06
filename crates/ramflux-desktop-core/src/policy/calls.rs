@@ -68,6 +68,11 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
+        IntentKind::SetCallAlwaysRelay { always_relay } => {
+            p.human_only("change call relay setting").map(|()| {
+                Decision::Call(methods::CALL_SETTINGS_SET, json!({ "always_relay": *always_relay }))
+            })
+        }
         _ => return None,
     };
     Some(decision)

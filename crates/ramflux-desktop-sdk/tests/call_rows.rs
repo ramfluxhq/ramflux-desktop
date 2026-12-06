@@ -187,3 +187,27 @@ fn call_changed_video_fields_default_false_and_enforce_iron_camera_rule() {
     assert!(!call.local_video_enabled);
     assert!(!call.peer_video_enabled);
 }
+
+#[test]
+fn call_settings_and_relay_unavailable_translation() {
+    use ramflux_desktop_core::CallFailureReason;
+
+    assert_eq!(
+        ramflux_desktop_sdk::translate::calls::call_settings(&json!({ "always_relay": true })),
+        vec![DomainEvent::CallAlwaysRelayUpdated(Some(true))]
+    );
+    assert_eq!(
+        ramflux_desktop_sdk::translate::calls::call_settings(&json!({ "always_relay": false })),
+        vec![DomainEvent::CallAlwaysRelayUpdated(Some(false))]
+    );
+    assert!(ramflux_desktop_sdk::translate::calls::call_settings(&json!({})).is_empty());
+
+    let mut translator = translator();
+    let mut failed = row("dm-ana", "ended", 1);
+    failed["end_reason"] = json!("failed");
+    failed["failure_reason"] = json!("relay_unavailable");
+    let translated = translator.call_row(&failed);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert_eq!(call.state, CallState::Ended(CallEndReason::Failed));
+    assert_eq!(call.failure_reason, Some(CallFailureReason::RelayUnavailable));
+}

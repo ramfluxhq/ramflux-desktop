@@ -574,29 +574,55 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 .into_any_element()
         })
     };
-    // The open-account switch (G25) has no backend contract yet: one
-    // section with the typed reason, its heading said once.
-    let privacy = SettingItem::render(|_, _, cx: &mut App| {
-        design::section("account-privacy", tr("settings_ui.privacy"), cx)
-            .child(
-                div()
-                    .id("account-privacy-unavailable")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .p(space(3.))
-                    .rounded(gpui_kit::rems(
-                        ramflux_desktop_navigation::palette(cx).radius_md / 15.0,
-                    ))
-                    .bg(ramflux_desktop_navigation::palette(cx).surface)
-                    .child(design::help(
-                        super::presentation::contract_reason(
-                            ramflux_desktop_sdk::business::ContractGap::AccountPrivacy,
-                        ),
-                        cx,
-                    )),
-            )
-            .into_any_element()
-    });
+    let privacy = {
+        let store = context.store.clone();
+        let sink = sink.clone();
+        let unlocked = account.as_ref().is_some_and(|a| a.lock_state == LockState::Unlocked);
+        SettingItem::render(move |_, _, cx: &mut App| {
+            let always_relay = store.read(cx).store().call_always_relay();
+            let enabled = always_relay.unwrap_or(false);
+            let relay_sink = sink.clone();
+            design::section("account-privacy", tr("settings_ui.privacy"), cx)
+                .child(
+                    gpui_kit::component::v_flex()
+                        .gap(space(1.))
+                        .child(
+                            Switch::new("account-privacy-always-relay")
+                                .label(tr("settings.privacy.always_relay"))
+                                .checked(enabled)
+                                .disabled(!unlocked || always_relay.is_none())
+                                .on_change(move |checked, window, cx| {
+                                    relay_sink.emit(
+                                        UiEventKind::CallAlwaysRelaySwitched {
+                                            always_relay: *checked,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .child(design::help(tr("settings.privacy.always_relay_help"), cx)),
+                )
+                .child(
+                    div()
+                        .id("account-privacy-unavailable")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .p(space(3.))
+                        .rounded(gpui_kit::rems(
+                            ramflux_desktop_navigation::palette(cx).radius_md / 15.0,
+                        ))
+                        .bg(ramflux_desktop_navigation::palette(cx).surface)
+                        .child(design::help(
+                            super::presentation::contract_reason(
+                                ramflux_desktop_sdk::business::ContractGap::AccountPrivacy,
+                            ),
+                            cx,
+                        )),
+                )
+                .into_any_element()
+        })
+    };
     SettingPage::new(tr("settings.section.account")).group(
         SettingGroup::new().item(current).item(rotation).item(claim).item(app_lock).item(privacy),
     )

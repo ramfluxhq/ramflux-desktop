@@ -176,6 +176,7 @@ pub struct Store {
     request_read_error: Option<String>,
     username: Option<crate::UsernameStatus>,
     account_reach: Option<crate::AccountReachState>,
+    call_always_relay: Option<bool>,
     /// The last `@name` lookup's answer of each account (`None`: a lookup
     /// made with no account open).
     username_lookups: BTreeMap<Option<AccountId>, crate::UsernameLookup>,
@@ -549,6 +550,11 @@ impl Store {
     /// This account's open-account messaging reach state, once reported.
     pub fn account_reach(&self) -> Option<crate::AccountReachState> {
         self.account_reach
+    }
+
+    /// This account's call relay-only ICE policy (`call.settings.get` / `set`).
+    pub fn call_always_relay(&self) -> Option<bool> {
+        self.call_always_relay
     }
 
     /// The answer to the last `@name` lookup, when it was made for

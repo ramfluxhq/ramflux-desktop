@@ -240,6 +240,10 @@ pub const CALL_REJECT: &str = "call.reject";
 pub const CALL_HANGUP: &str = "call.hangup";
 /// Enable or disable the local camera on an active video-negotiated call.
 pub const CALL_SET_VIDEO: &str = "call.set_video";
+/// Read this account's call relay policy (`always_relay`).
+pub const CALL_SETTINGS_GET: &str = "call.settings.get";
+/// Update this account's call relay policy (`always_relay`).
+pub const CALL_SETTINGS_SET: &str = "call.settings.set";
 /// Accept a handoff.
 pub const HANDOFF_ACCEPT: &str = "handoff.accept";
 /// Decline a handoff.

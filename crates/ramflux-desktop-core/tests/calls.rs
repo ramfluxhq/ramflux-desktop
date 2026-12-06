@@ -517,3 +517,49 @@ fn account_lock_and_app_lock_clear_call_video_flags() {
     assert!(!app_locked.local_video_enabled, "app lock must clear local_video_enabled");
     assert!(!app_locked.peer_video_enabled, "app lock must clear peer_video_enabled");
 }
+
+#[test]
+fn call_always_relay_store_and_policy() {
+    let mut feed = feed();
+    assert_eq!(feed.store.call_always_relay(), None);
+
+    let changes = feed.ok(2, DomainEvent::CallAlwaysRelayUpdated(Some(false)));
+    assert!(changes.call_settings);
+    assert_eq!(feed.store.call_always_relay(), Some(false));
+
+    // Human can toggle call.settings.set.
+    let effects = human(&feed.store, IntentKind::SetCallAlwaysRelay { always_relay: true })
+        .expect("human may toggle always_relay");
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].method(), Some(methods::CALL_SETTINGS_SET));
+    assert_eq!(
+        effects[0].body().and_then(|b| b.get("always_relay")),
+        Some(&serde_json::json!(true))
+    );
+
+    // Agent is refused.
+    feed.ok(
+        1,
+        DomainEvent::ParticipantUpserted(participant(
+            "p-bot",
+            ParticipantKind::Agent,
+            "Bot",
+            false,
+        )),
+    );
+    let agent_err = handle_intent(
+        &feed.store,
+        Intent::agent(
+            ParticipantId::new("p-bot"),
+            IntentKind::SetCallAlwaysRelay { always_relay: true },
+        ),
+        Timestamp(10),
+    )
+    .unwrap_err();
+    assert!(matches!(agent_err, IntentError::AgentForbidden(_)));
+
+    // Updating to true reflects in store.
+    let changes = feed.ok(3, DomainEvent::CallAlwaysRelayUpdated(Some(true)));
+    assert!(changes.call_settings);
+    assert_eq!(feed.store.call_always_relay(), Some(true));
+}

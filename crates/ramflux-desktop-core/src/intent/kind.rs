@@ -297,6 +297,12 @@ pub enum IntentKind {
         /// Target local camera state.
         enabled: bool,
     },
+    /// Set whether voice and video calls always route through the node's relay
+    /// server (`call.settings.set`). Human only.
+    SetCallAlwaysRelay {
+        /// `true` to force relay-only ICE candidates for future calls.
+        always_relay: bool,
+    },
 
     // Moments.
     /// Invoke an action of an agent surface.

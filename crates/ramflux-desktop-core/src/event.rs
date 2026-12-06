@@ -406,6 +406,8 @@ pub enum DomainEvent {
     UsernameStatusUpdated(crate::UsernameStatus),
     /// This account's open-account messaging reach state (`account.reach.get` / `set`).
     AccountReachUpdated(Option<crate::AccountReachState>),
+    /// This account's call relay-only ICE policy (`call.settings.get` / `set`).
+    CallAlwaysRelayUpdated(Option<bool>),
     /// The answer to the last `@name` lookup made for `account` (`None`
     /// clears it). `None` as the account: a lookup made with no account open.
     UsernameLookupUpdated {

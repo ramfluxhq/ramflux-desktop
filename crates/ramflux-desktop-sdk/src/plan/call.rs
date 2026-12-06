@@ -10,6 +10,7 @@
 use ramflux_desktop_core::methods;
 use serde_json::{Value, json};
 
+use super::fetch::Fetch;
 use super::{Plan, call, refuse_invalid, text};
 use crate::bus::BusRequest;
 
@@ -63,6 +64,20 @@ pub fn call_effect(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             call(crate::bridge::call_video_transport::build_set_video_request(
                 acct, call_id, enabled,
             ))
+        }
+        methods::CALL_SETTINGS_SET => {
+            let Some(always_relay) = body.get("always_relay").and_then(Value::as_bool) else {
+                return refuse_invalid("always_relay setting missing");
+            };
+            Plan::Call {
+                request: BusRequest::new(
+                    acct,
+                    API,
+                    "call.settings.set",
+                    json!({ "always_relay": always_relay }),
+                ),
+                refresh: vec![Fetch::CallSettings],
+            }
         }
         _ => refuse_invalid("no daemon counterpart"),
     }

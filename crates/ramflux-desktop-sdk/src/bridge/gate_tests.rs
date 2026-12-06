@@ -454,6 +454,8 @@ const INVENTORY: &[(&str, bool)] = &[
     ("call.invite", false),
     ("call.list", true),
     ("call.reject", false),
+    ("call.settings.get", false),
+    ("call.settings.set", false),
     ("contact.accept", false),
     ("contact.add", false),
     ("contact.block", false),

@@ -123,6 +123,8 @@ pub enum Fetch {
     UsernameStatus(Option<String>),
     /// `account.reach.get`: this account's open-account messaging reach mode and revision.
     AccountReach,
+    /// `call.settings.get`: this account's call relay-only ICE policy (`always_relay`).
+    CallSettings,
     /// `profile.avatar.get {include_bytes: true}`: this account's own avatar.
     OwnAvatar,
     /// `agent.list`: the first page of the account's named agents.
@@ -245,6 +247,7 @@ impl Fetch {
                 json!({ "operation_id": operation_id }),
             ),
             Self::AccountReach => BusRequest::new(account, "account", "account.reach.get", empty),
+            Self::CallSettings => BusRequest::new(account, "call", "call.settings.get", empty),
             Self::OwnAvatar => BusRequest::new(
                 account,
                 "profile",
@@ -351,6 +354,7 @@ impl Fetch {
             Self::first(Paged::McpServers),
             Self::UsernameStatus(None),
             Self::AccountReach,
+            Self::CallSettings,
         ]
     }
 }

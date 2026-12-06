@@ -133,9 +133,10 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::ContactAvatarUpdated(_) => "ContactAvatarUpdated",
         DomainEvent::ContactAvatarEvicted { .. } => "ContactAvatarEvicted",
         DomainEvent::AccountReachUpdated(_) => "AccountReachUpdated",
+        DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 111;
+const DOMAIN_EVENT_VARIANTS: usize = 112;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -320,10 +321,11 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SetAccountReach { .. } => "SetAccountReach",
         IntentKind::StartOpenConversation { .. } => "StartOpenConversation",
         IntentKind::ReplyContactRequest { .. } => "ReplyContactRequest",
+        IntentKind::SetCallAlwaysRelay { .. } => "SetCallAlwaysRelay",
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 147;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 148;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -436,9 +438,10 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AccountReachSwitched { .. } => "AccountReachSwitched",
         UiEventKind::StartOpenConversationSubmitted { .. } => "StartOpenConversationSubmitted",
         UiEventKind::ReplyContactRequestSubmitted { .. } => "ReplyContactRequestSubmitted",
+        UiEventKind::CallAlwaysRelaySwitched { .. } => "CallAlwaysRelaySwitched",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 109;
+const UI_EVENT_KIND_VARIANTS: usize = 110;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -1013,6 +1016,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             mode: ramflux_desktop_core::AccountReachMode::Open,
             revision: 2,
         })),
+        DomainEvent::CallAlwaysRelayUpdated(Some(true)),
         DomainEvent::ContactRequestFloorsUpdated(ramflux_desktop_core::RequestFloors {
             retained: 4096,
             clearable: 12,
@@ -1329,6 +1333,7 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::SetAccountReach { mode: ramflux_desktop_core::AccountReachMode::Open },
         IntentKind::StartOpenConversation { name: "@ana".into(), text: "hi".into() },
         IntentKind::ReplyContactRequest { request_id: "rq-1".into(), text: "hello".into() },
+        IntentKind::SetCallAlwaysRelay { always_relay: true },
         IntentKind::AnswerCall { call_id: "k-1".into(), video: true },
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
@@ -1427,6 +1432,7 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::ResolveUsernameRequested { name: "@ana".into() },
         UiEventKind::UsernameStatusRefreshRequested { operation_id: Some("op-1".into()) },
         UiEventKind::AccountReachSwitched { open: true },
+        UiEventKind::CallAlwaysRelaySwitched { always_relay: true },
         UiEventKind::StartOpenConversationSubmitted { name: "ana".into(), text: "hi".into() },
         UiEventKind::ReplyContactRequestSubmitted {
             request_id: "rq-1".into(),

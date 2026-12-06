@@ -525,6 +525,7 @@ impl Translator {
                 Translated::events(events)
             }
             Fetch::AccountReach => Translated::events(account::account_reach(value)),
+            Fetch::CallSettings => Translated::events(calls::call_settings(value)),
             Fetch::OwnAvatar => self.own_avatar_answer(value),
             Fetch::AgentList | Fetch::AgentListPage(_) => agents::list_page(fetch, value),
             Fetch::AgentApprovals

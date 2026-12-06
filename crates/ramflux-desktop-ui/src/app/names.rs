@@ -68,6 +68,7 @@ pub fn ui_event_name(event: &UiEvent) -> &'static str {
         UiEventKind::AddContactCardRequested { .. } => "AddContactCardRequested",
         UiEventKind::ShareContactCardRequested => "ShareContactCardRequested",
         UiEventKind::AccountReachSwitched { .. } => "AccountReachSwitched",
+        UiEventKind::CallAlwaysRelaySwitched { .. } => "CallAlwaysRelaySwitched",
         UiEventKind::StartOpenConversationSubmitted { .. } => "StartOpenConversationSubmitted",
         UiEventKind::ReplyContactRequestSubmitted { .. } => "ReplyContactRequestSubmitted",
         UiEventKind::ContactActionPressed { .. } => "ContactActionPressed",
@@ -308,6 +309,7 @@ pub fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::RemoveLocalAccount { .. } => "RemoveLocalAccount",
         IntentKind::ConfirmRecovery { .. } => "ConfirmRecovery",
         IntentKind::CancelRecovery => "CancelRecovery",
+        IntentKind::SetCallAlwaysRelay { .. } => "SetCallAlwaysRelay",
     }
 }
 
@@ -448,6 +450,7 @@ pub fn event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentCursorReset => "AgentCursorReset",
         DomainEvent::AgentJobsUpdated { .. } => "AgentJobsUpdated",
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
+        DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }
 
