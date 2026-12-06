@@ -172,6 +172,7 @@ impl Modal {
                                         .ghost()
                                         .icon(IconName::Close)
                                         .accessibility_label(tr("common.close"))
+                                        .tooltip(tr("common.close"))
                                         .on_click(move |_, window, cx| close_button(window, cx)),
                                 )
                             }),

@@ -467,7 +467,7 @@ impl Render for ContextStack {
         let this = cx.weak_entity();
         let new_menu = Button::new("stack-new")
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::Plus)
             .accessibility_label(tr("stack.new"))
             .tooltip(tr("stack.new"))

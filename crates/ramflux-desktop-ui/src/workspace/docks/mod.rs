@@ -310,6 +310,7 @@ impl Render for DockToolPanel {
                                 .small()
                                 .icon(IconName::Close)
                                 .accessibility_label(tr("common.close"))
+                                .tooltip(tr("common.close"))
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.close(&CloseDock, window, cx),
                                 )),

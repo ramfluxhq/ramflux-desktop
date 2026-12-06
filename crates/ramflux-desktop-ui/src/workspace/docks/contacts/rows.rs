@@ -333,11 +333,13 @@ fn rem(px: f32) -> gpui_kit::Rems {
 pub fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + use<> {
     let menu_sink = sink.clone();
     let id = contact.id.clone();
+    let actions_label = tr_args("dock.contacts.actions_for", &[("name", &contact.display)]);
     Button::new("contact-actions")
         .ghost()
-        .xsmall()
+        .small()
         .icon(IconName::Ellipsis)
-        .accessibility_label(tr_args("dock.contacts.actions_for", &[("name", &contact.display)]))
+        .accessibility_label(actions_label.clone())
+        .tooltip(actions_label)
         .dropdown_menu(move |menu, _, _| {
             let item = |action: ContactAction| {
                 let handler = action_handler(&menu_sink, &id, action);

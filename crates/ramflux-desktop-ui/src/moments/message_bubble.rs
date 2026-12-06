@@ -328,13 +328,16 @@ pub(crate) fn render(
         .items_center()
         .justify_center()
         .flex_none()
-        .size(design_px(24.0))
+        .size(design_px(28.0))
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(cx.theme().transparent)
         .hover(|style| style.bg(cx.theme().secondary_hover))
         .focus_visible(|style| style.border_color(cx.theme().ring))
         .accessibility_label(tr("message_ui.actions"))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tr("message_ui.actions")).build(window, cx)
+        })
         .child(Icon::new(IconName::Ellipsis).small());
     let dropdown = actions.clone();
     let menu = MenuTrigger(trigger).dropdown_menu(move |menu, _, _| dropdown.build(menu));

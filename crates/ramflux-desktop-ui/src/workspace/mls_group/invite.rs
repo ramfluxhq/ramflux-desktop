@@ -327,6 +327,9 @@ impl Render for MlsInvites {
                 },
             ]);
             let id = invite.invite_id.clone();
+            let active = !invite.revoked && !expired;
+            let row_copied = self.copied.as_ref() == Some(&invite.invite_id);
+            let for_copy = invite.clone();
             h_flex()
                 .id(SharedString::from(format!("mls-invite-row-{}", invite.invite_id)))
                 .test_support()
@@ -347,7 +350,25 @@ impl Render for MlsInvites {
                 .children(
                     badge.map(|text| div().text_size(text_caption()).text_color(muted).child(text)),
                 )
-                .children((admin && !invite.revoked && !expired).then(|| {
+                .children(active.then(|| {
+                    Button::new(SharedString::from(format!("mls-invite-copy-{}", invite.invite_id)))
+                        .ghost()
+                        .small()
+                        .icon(if row_copied {
+                            gpui_kit::assets::IconName::Check
+                        } else {
+                            gpui_kit::assets::IconName::Copy
+                        })
+                        .label(tr(if row_copied {
+                            "group.invite.copied"
+                        } else {
+                            "group.invite.copy"
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy(&for_copy, cx);
+                        }))
+                }))
+                .children((admin && active).then(|| {
                     Button::new(SharedString::from(format!(
                         "mls-invite-revoke-{}",
                         invite.invite_id

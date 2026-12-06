@@ -17,6 +17,7 @@ use std::rc::Rc;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, VirtualListScrollHandle, v_flex,
     v_virtual_list,
@@ -63,6 +64,7 @@ struct Entry {
 pub struct MlsGroupsSection {
     store: Entity<StoreHandle>,
     sink: EventSink,
+    search: directory::Search,
     selected: Option<ContextId>,
     rows: Rc<Vec<Entry>>,
     sizes: Rc<Vec<Size<Pixels>>>,
@@ -83,6 +85,7 @@ impl MlsGroupsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let search = directory::Search::new("group.list.search", window, cx);
         let subscriptions = vec![
             cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
                 if let StoreEvent::Changed(changes) = event
@@ -91,12 +94,24 @@ impl MlsGroupsSection {
                     cx.notify();
                 }
             }),
+            cx.subscribe(search.input(), |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.search.active = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(entry) = this.rows.first() {
+                        cx.emit(MlsSectionEvent::Selected(entry.id.clone()));
+                    }
+                }
+                _ => {}
+            }),
             i18n::on_locale_switch(cx, |_, cx| cx.notify()),
         ];
-        let _ = window;
         Self {
             store,
             sink: sink.scoped(ramflux_desktop_core::Scope::Panel("mls_groups".to_owned())),
+            search,
             selected: None,
             rows: Rc::new(Vec::new()),
             sizes: Rc::new(Vec::new()),
@@ -105,6 +120,11 @@ impl MlsGroupsSection {
             asked: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Focuses the group search field.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        self.search.focus(window, cx);
     }
 
     /// Marks the shown group.
@@ -185,7 +205,12 @@ impl Render for MlsGroupsSection {
         let now = handle.session().map(|s| s.now()).unwrap_or_default();
         let source = store.source_status();
         let list = store.mls_list().clone();
-        let entries = Self::entries(store, now);
+        let query = self.search.query(cx);
+        let filtering = !query.is_empty();
+        let entries: Vec<Entry> = Self::entries(store, now)
+            .into_iter()
+            .filter(|e| directory::matches(&query, &[e.title.as_ref(), e.preview.as_ref()]))
+            .collect();
         // A request past its expiry shows no more (nothing is called).
         let pending: Vec<_> = store
             .mls_join()
@@ -261,7 +286,7 @@ impl Render for MlsGroupsSection {
                     .on_click(cx.listener(|this, _, window, cx| this.ask(None, window, cx)))
                     .into_any_element(),
             )
-        } else if state_list == ListState::Empty {
+        } else if state_list == ListState::Empty && !filtering {
             Some(
                 h_flex()
                     .gap(space(2.))
@@ -304,8 +329,8 @@ impl Render for MlsGroupsSection {
                     loading: "group.list.loading",
                     offline: "group.list.offline",
                     failed: "group.list.error",
-                    empty: "group.list.empty",
-                    empty_help: "group.list.offline",
+                    empty: if filtering { "navigation.no_matches" } else { "group.list.empty" },
+                    empty_help: "group.list.empty_help",
                 },
                 action,
             },
@@ -389,6 +414,7 @@ impl Render for MlsGroupsSection {
                 h_flex().gap(space(1.)).child(refresh).child(join).child(create),
                 cx,
             ))
+            .child(self.search.field("mls-groups-search", tr("group.list.search"), cx))
             .children(pending.into_iter().map(|record| {
                 let online = record.reason
                     == ramflux_desktop_core::mls_group::PendingReason::AwaitingMemberOnline;

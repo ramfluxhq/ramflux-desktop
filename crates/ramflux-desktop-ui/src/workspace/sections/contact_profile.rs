@@ -256,9 +256,12 @@ impl Render for ContactProfile {
             cx,
         );
         let call_sink = direct.map(|context| self.sink.scoped(Scope::Context(context)));
+        let video_sink = call_sink.clone();
         // The same gate as the header's Call button: a contact whose identity
         // change waits opens the identity change sheet.
         let changed = contact.identity.is_changed().then(|| contact.id.clone());
+        let changed_video = changed.clone();
+        let video_call_reason = call_reason.clone();
         let call = crate::gate::gated(
             Button::new("contact-call")
                 .small()
@@ -273,6 +276,24 @@ impl Render for ContactProfile {
                     }
                 }),
             call_reason,
+            cx,
+        );
+        let video_call = crate::gate::gated(
+            Button::new("contact-video-call")
+                .small()
+                .design_secondary(cx)
+                .icon(IconName::Video)
+                .design_label(tr("call.video.start"))
+                .on_click(move |event, window, cx| {
+                    if let Some(sink) = &video_sink {
+                        crate::identity::call_gate_with_video(
+                            changed_video.clone(),
+                            true,
+                            sink.clone(),
+                        )(event, window, cx);
+                    }
+                }),
+            video_call_reason,
             cx,
         );
         let gate_palette = ramflux_desktop_navigation::palette(cx);
@@ -327,7 +348,12 @@ impl Render for ContactProfile {
                             )
                             .into_any_element(),
                         ),
-                        h_flex().gap(space(2.)).flex_wrap().child(message).child(call),
+                        h_flex()
+                            .gap(space(2.))
+                            .flex_wrap()
+                            .child(message)
+                            .child(call)
+                            .child(video_call),
                         theme,
                     ),
                 ),

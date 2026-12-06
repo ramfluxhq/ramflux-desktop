@@ -54,6 +54,8 @@ pub struct AccountInputs {
     pub avatar_confirm_remove: std::rc::Rc<std::cell::Cell<bool>>,
     /// Local busy flag while an avatar upload or removal is in flight.
     pub avatar_busy: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Set briefly after the user copies their own `@username`.
+    pub username_copied: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// How long the status refresh ignores further presses.
@@ -149,12 +151,19 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
         let avatar_sink = sink.clone();
         let avatar_confirm = inputs.avatar_confirm_remove.clone();
         let avatar_busy = inputs.avatar_busy.clone();
+        let username_copied = inputs.username_copied.clone();
         SettingItem::render(move |_, _, cx: &mut App| {
             // The username the directory reports, or why it cannot be used
             // (a daemon without a provisioned directory refuses; claiming
             // and changing then wait for it).
             let handle = store.read(cx);
             let st = handle.store();
+            let known_username = match st.username() {
+                Some(ramflux_desktop_core::UsernameStatus::Known(Some(name))) => {
+                    Some(SharedString::from(format!("@{name}")))
+                }
+                _ => None,
+            };
             let username = match st.username() {
                 Some(ramflux_desktop_core::UsernameStatus::Known(Some(name))) => {
                     SharedString::from(format!("@{name}"))
@@ -337,13 +346,52 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                         }),
                 )
                 .test_support();
+            let copied = username_copied.get();
+            let trailing = h_flex()
+                .gap(space(2.))
+                .items_center()
+                .children(known_username.map(|handle| {
+                    let copied_flag = username_copied.clone();
+                    gpui_kit::component::button::Button::new("account-username-copy")
+                        .ghost()
+                        .small()
+                        .icon(if copied {
+                            gpui_kit::assets::IconName::Check
+                        } else {
+                            gpui_kit::assets::IconName::Copy
+                        })
+                        .label(tr(if copied {
+                            "dock.contacts.card.copied"
+                        } else {
+                            "secret_field.copy"
+                        }))
+                        .accessibility_label(tr("settings.account.username_copy"))
+                        .tooltip(tr("settings.account.username_copy"))
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                handle.to_string(),
+                            ));
+                            copied_flag.set(true);
+                            window.refresh();
+                            let flag = copied_flag.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(REFRESH_COOLDOWN).await;
+                                    flag.set(false);
+                                    cx.update(|window, _| window.refresh()).ok();
+                                })
+                                .detach();
+                        })
+                }))
+                .child(design::chip(tr("settings.account.current_chip"), cx))
+                .into_any_element();
             section
                 .child(avatar_controls)
                 .child(div().id("account-username").test_support().aria_label(username).child(
                     design::row(
                         ramflux_desktop_navigation::row::list_text(&display),
                         i18n::join(&i18n::join(&i18n::account_kind(a.kind), &state), &named),
-                        Some(design::chip(tr("settings.account.current_chip"), cx)),
+                        Some(trailing),
                         cx,
                     ),
                 ))
@@ -560,11 +608,14 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                         }),
                 )
             });
+            let ready = !name.read(cx).value().trim().is_empty()
+                && !phrase.read(cx).value().trim().is_empty();
             section
                 .child(
                     h_flex().child(
                         crate::style::primary_button("settings-username-claim", cx)
                             .label(tr("settings.account.username_submit"))
+                            .design_disabled(!ready, cx)
                             .on_click(move |_, window, cx| {
                                 let typed = name.read(cx).value().trim().to_owned();
                                 if typed.is_empty() || phrase.read(cx).value().trim().is_empty() {

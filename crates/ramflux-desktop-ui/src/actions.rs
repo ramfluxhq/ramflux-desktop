@@ -103,6 +103,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-,", OpenSettings, None),
         KeyBinding::new("secondary-shift-t", ToggleTheme, None),
         KeyBinding::new("secondary-k", OpenPalette, None),
+        KeyBinding::new("secondary-n", OpenPalette, None),
         KeyBinding::new("secondary-f", FocusConversationSearch, None),
         KeyBinding::new("down", NextConversation, Some("ConversationList")),
         KeyBinding::new("up", PreviousConversation, Some("ConversationList")),

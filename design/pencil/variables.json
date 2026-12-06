@@ -54,7 +54,7 @@
    "type": "color",
    "themed": true,
    "light": "#E6E5E2",
-   "dark": "#222221"
+   "dark": "#2C2C2B"
   },
   {
    "name": "rf-overlay",
@@ -159,7 +159,7 @@
    "type": "color",
    "themed": true,
    "light": "#161616",
-   "dark": "#EBEBEB"
+   "dark": "#D8D8D8"
   },
   {
    "name": "rf-on-accent",

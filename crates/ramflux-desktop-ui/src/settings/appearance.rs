@@ -139,6 +139,8 @@ fn body(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .unwrap_or(0);
     let family_for_mode =
         families.get(current_family).map(|f| (f.light.clone(), f.dark.clone())).unwrap_or_default();
+    let is_dark = cx.theme().is_dark();
+    let active_segment_bg = if is_dark { palette.selected } else { palette.surface_white };
     let segment = |id: &'static str, key: &'static str, on: bool, choice: Option<ThemeChoice>| {
         Button::new(id)
             .ghost()
@@ -146,7 +148,11 @@ fn body(window: &mut Window, cx: &mut App) -> impl IntoElement {
             .flex_1()
             .h(rem(28.0))
             .rounded(gpui_kit::px(palette.radius_xs))
-            .when(on, |b| b.bg(palette.surface_white).font_semibold())
+            .when(on, |b| {
+                b.bg(active_segment_bg)
+                    .when(is_dark, |b| b.border_1().border_color(palette.line_strong))
+                    .font_semibold()
+            })
             // Board 00D `RF / Segmented`: the idle segment's label is the
             // control grey.
             .text_color(if on { palette.text } else { palette.secondary })

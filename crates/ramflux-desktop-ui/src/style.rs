@@ -32,6 +32,7 @@
 //! [`DesignButton::design_disabled`] (or `gate::gated`), which paints the
 //! design's disabled colours.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::prelude::*;
@@ -73,10 +74,26 @@ fn colours(kind: ButtonKind, cx: &App) -> Colours {
             Colours { fill: p.surface_white, label: p.text, hover: p.selected, edge: Some(p.text) }
         }
         ButtonKind::Danger => {
-            Colours { fill: p.danger, label: p.on_danger, hover: p.danger, edge: None }
+            let hover = Hsla {
+                l: if cx.theme().is_dark() {
+                    (p.danger.l + 0.06).min(1.0)
+                } else {
+                    (p.danger.l - 0.06).max(0.0)
+                },
+                ..p.danger
+            };
+            Colours { fill: p.danger, label: p.on_danger, hover, edge: None }
         }
         ButtonKind::DangerQuiet => {
-            Colours { fill: p.danger_bg, label: p.danger, hover: p.danger_bg, edge: None }
+            let hover = Hsla {
+                l: if cx.theme().is_dark() {
+                    (p.danger_bg.l + 0.05).min(1.0)
+                } else {
+                    (p.danger_bg.l - 0.05).max(0.0)
+                },
+                ..p.danger_bg
+            };
+            Colours { fill: p.danger_bg, label: p.danger, hover, edge: None }
         }
         ButtonKind::Quiet => {
             Colours { fill: p.surface, label: p.text, hover: p.selected, edge: None }

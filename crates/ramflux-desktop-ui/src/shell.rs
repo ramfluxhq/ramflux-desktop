@@ -706,6 +706,9 @@ impl Shell {
             PaletteChoice::OpenSettings => {
                 self.open_settings_at(SettingsSection::Account, cx);
             }
+            PaletteChoice::OpenSettingsSection(section) => {
+                self.open_settings_focused(section, window, cx);
+            }
             PaletteChoice::OpenDock(tool) => {
                 workspace.update(cx, |w, cx| w.open_tool(tool, window, cx))
             }

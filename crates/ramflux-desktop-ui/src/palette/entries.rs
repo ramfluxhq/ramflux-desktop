@@ -40,6 +40,8 @@ pub enum PaletteChoice {
     SwitchAccount(AccountId),
     /// Open settings.
     OpenSettings,
+    /// Open a specific settings section.
+    OpenSettingsSection(crate::settings::SettingsSection),
     /// Open a dock tool.
     OpenDock(DockTool),
     /// Open the contacts dock at its add-contact field.
@@ -244,6 +246,47 @@ fn actions(
         ));
     }
     entries.push(entry(tr("palette.settings"), IconName::Settings, PaletteChoice::OpenSettings));
+    for (section, icon, keywords) in [
+        (
+            crate::settings::SettingsSection::Account,
+            IconName::User,
+            &["account", "privacy", "username", "lock"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Appearance,
+            IconName::Palette,
+            &["appearance", "theme", "language", "dark", "light"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Notifications,
+            IconName::Bell,
+            &["notifications", "alerts"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Devices,
+            IconName::Cpu,
+            &["devices", "pair", "link"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Backup,
+            IconName::HardDrive,
+            &["backup", "restore", "recovery"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Nodes,
+            IconName::Globe,
+            &["nodes", "server", "network"][..],
+        ),
+    ] {
+        let title = tr(&format!("settings.section.{}", section.key()));
+        let mut e = entry(
+            tr_args("palette.settings_section", &[("section", title.as_ref())]),
+            icon,
+            PaletteChoice::OpenSettingsSection(section),
+        );
+        e.keywords = keywords.iter().map(|k| (*k).to_owned()).collect();
+        entries.push(e);
+    }
     entries.push(entry(tr("palette.theme"), IconName::Palette, PaletteChoice::ToggleTheme));
     Group { label: tr("palette.actions"), entries }
 }

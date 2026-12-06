@@ -383,7 +383,7 @@ fn the_rail_bottom_items_stay_inside_the_minimum_window(cx: &mut TestAppContext)
     let options = ramflux_desktop_ui::shell::ShellOptions::for_scenario("s02_daily", true);
     let (handle, _shell) = open_at(cx, options, 640., 480.);
     advance(cx, 300);
-    for id in ["nav-edit", "nav-settings", "nav-account", "nav-messages"] {
+    for id in ["nav-settings", "nav-account", "nav-messages"] {
         let (bounds, window) =
             in_window(cx, handle, move |w, _| (w.find(id).bounds(), w.viewport_size()));
         assert!(

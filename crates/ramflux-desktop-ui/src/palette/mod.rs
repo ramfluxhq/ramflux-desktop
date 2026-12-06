@@ -263,6 +263,7 @@ impl Render for CommandPalette {
                                     .small()
                                     .icon(IconName::Close)
                                     .accessibility_label(tr("common.close"))
+                                    .tooltip(tr("common.close"))
                                     .on_click(move |_, _, cx| {
                                         close.update(cx, |_, cx| cx.emit(PaletteEvent::Close)).ok();
                                     }),

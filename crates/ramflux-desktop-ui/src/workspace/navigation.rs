@@ -9,7 +9,7 @@ use crate::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _, v_flex,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, Window, div, rems};
@@ -182,7 +182,9 @@ impl Workspace {
         self.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         self.list_visible = true;
         match self.route {
-            WorkspaceRoute::Groups => {}
+            WorkspaceRoute::Groups => {
+                self.mls.section.update(cx, |section, cx| section.focus_search(window, cx));
+            }
             WorkspaceRoute::Contacts => {
                 self.contact_directory.update(cx, |list, cx| list.focus_search(window, cx));
             }
@@ -311,14 +313,6 @@ impl Workspace {
                         IconName::SquareCheck,
                         WorkspaceRoute::Tasks,
                     )),
-            )
-            // Design I01 "Edit navigation": customising the rail is not built
-            // yet; the item says so instead of doing nothing.
-            .child(
-                rail_item("nav-edit", "navigation.edit", IconName::Pencil, false, cx)
-                    .disabled(true)
-                    .accessibility_label(tr("navigation.edit_unavailable"))
-                    .tooltip(tr("navigation.edit_unavailable")),
             )
             .child(
                 Button::new("nav-settings")
@@ -476,7 +470,21 @@ fn identity_popover(
                     || tr("status.account.local_detail"),
                     |a| crate::i18n::account_kind(a.kind),
                 );
-                (id.clone(), name, detail, active.as_ref() == Some(id), handle.needs_me_count(id))
+                let username_store = handle.account_store(id).unwrap_or_else(|| handle.store());
+                let username = match username_store.username() {
+                    Some(ramflux_desktop_core::UsernameStatus::Known(Some(u))) => {
+                        Some(gpui_kit::SharedString::from(format!("@{u}")))
+                    }
+                    _ => None,
+                };
+                (
+                    id.clone(),
+                    name,
+                    detail,
+                    username,
+                    active.as_ref() == Some(id),
+                    handle.needs_me_count(id),
+                )
             })
             .collect();
         rows
@@ -527,7 +535,7 @@ fn identity_popover(
                         .child(Icon::new(IconName::Info).small()),
                 ),
         )
-        .children(rows.into_iter().map(|(id, name, detail, current, count)| {
+        .children(rows.into_iter().map(|(id, name, detail, username, current, count)| {
             let target = id.clone();
             let store = store.clone();
             let spoken = if count > 0 {
@@ -557,6 +565,43 @@ fn identity_popover(
                                 .font_medium()
                                 .child(ramflux_desktop_navigation::row::list_text(&name)),
                         )
+                        .children(username.map(|handle| {
+                            let copy_value = handle.to_string();
+                            h_flex()
+                                .gap(space(1.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(gpui_kit::SharedString::from(format!(
+                                            "identity-username-{id}"
+                                        )))
+                                        .test_support()
+                                        .text_size(rem(palette.size_secondary))
+                                        .text_color(palette.secondary)
+                                        .truncate()
+                                        .child(handle),
+                                )
+                                .child(
+                                    Button::new(gpui_kit::SharedString::from(format!(
+                                        "identity-copy-username-{id}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .accessibility_label(tr("settings.account.username_copy"))
+                                    .tooltip(tr("settings.account.username_copy"))
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui_kit::ClipboardItem::new_string(
+                                                    copy_value.clone(),
+                                                ),
+                                            );
+                                            cx.emit(DismissEvent);
+                                        },
+                                    )),
+                                )
+                        }))
                         .children(identity_short_id(&id, cx))
                         .child(
                             div()
