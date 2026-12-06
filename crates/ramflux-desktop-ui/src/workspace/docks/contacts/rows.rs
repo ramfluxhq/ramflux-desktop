@@ -165,7 +165,7 @@ pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement 
             id: from.id.as_str(),
             participant: Some(from),
             lines: Vec::new(),
-            actions: vec![block.into_any_element(), reject, reply_button(cx), accept],
+            actions: vec![block.into_any_element(), reject, accept],
         },
         cx,
     )
@@ -217,22 +217,6 @@ pub fn request_card(row_id: gpui_kit::ElementId, card: RequestCard<'_>, cx: &App
         )
         .child(h_flex().flex_none().gap(space(2.)).children(actions))
         .into_any_element()
-}
-
-/// Reply on a request: shown as on the phones, disabled with the reason
-/// while the backend cannot reply without accepting.
-pub fn reply_button(cx: &App) -> AnyElement {
-    crate::gate::gated(
-        Button::new("reply")
-            .small()
-            .design_secondary(cx)
-            .design_label(tr("sections.strangers.reply")),
-        Some(crate::workspace::sections::directory::unavailable(
-            ramflux_desktop_sdk::business::ContractGap::StrangerActions,
-        )),
-        cx,
-    )
-    .into_any_element()
 }
 
 fn answer_button(id: &'static str, accept: bool, name: &str, cx: &App) -> Button {

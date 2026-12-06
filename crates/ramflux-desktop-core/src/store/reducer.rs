@@ -384,6 +384,7 @@ impl Store {
                 changes.source_status = true;
             }
             DomainEvent::EffectSucceeded { method } => {
+                changes.succeeded_methods.insert(method.clone());
                 self.install_answered(method);
                 // A node confirmed or added clears what its earlier steps
                 // reported (a probe, the first add before the key check).

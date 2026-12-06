@@ -90,6 +90,15 @@ impl ContactsDock {
                 }
                 _ => {}
             });
+        let open_enter =
+            cx.subscribe_in(form.open_input(), window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_open_message(window, cx),
+                InputEvent::Change => {
+                    this.observe(None, window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            });
         Self {
             store,
             sink,
@@ -97,7 +106,7 @@ impl ContactsDock {
             card: MyCard::default(),
             adding: false,
             dialog_focus: cx.focus_handle(),
-            _subscriptions: vec![subscription, enter],
+            _subscriptions: vec![subscription, enter, open_enter],
         }
     }
 
@@ -199,9 +208,6 @@ impl ContactsDock {
         };
         if let Some((name, text)) = open {
             self.sink.emit(UiEventKind::StartOpenConversationSubmitted { name, text }, window, cx);
-            self.adding = false;
-            self.form.open_input().update(cx, |input, cx| input.set_value("", window, cx));
-            self.form.input().update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.notify();
     }
@@ -267,6 +273,7 @@ impl ContactsDock {
         if clear {
             self.adding = false;
             self.form.input().update(cx, |input, cx| input.set_value("", window, cx));
+            self.form.open_input().update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 }

@@ -285,6 +285,7 @@ impl EntryPage {
                 this.sync_picker(cx);
                 this.sync_lock_mark(window, cx);
                 this.sync_remove(cx);
+                this.sync_node_url(window, cx);
             }),
             cx.observe(&root, |_, _, cx| cx.notify()),
             cx.observe(&launcher, |_, _, cx| cx.notify()),

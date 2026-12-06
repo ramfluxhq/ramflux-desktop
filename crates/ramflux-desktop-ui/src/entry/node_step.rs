@@ -25,7 +25,8 @@ use super::{EntryPage, NodeCard};
 use crate::i18n::tr;
 
 impl EntryPage {
-    /// Submits the typed node address for discovery and clears the input.
+    /// Submits the typed node address for discovery. Keeps the field intact so
+    /// typos can be fixed if lookup fails; clears once confirmed in the store.
     pub fn add_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.inputs.node_url.read(cx).value().trim().to_owned();
         if url.is_empty() {
@@ -33,9 +34,28 @@ impl EntryPage {
         }
         self.node_looked_up = Some(url.clone());
         self.changed_dismissed = false;
-        self.inputs.node_url.update(cx, |input, cx| input.set_value("", window, cx));
         self.node_lookup = Some(self.store.read(cx).store().failures_total());
         self.sink.emit(UiEventKind::AddNodeRequested { url }, window, cx);
+    }
+
+    /// Clears the node URL field once the looked-up node is confirmed in the store.
+    pub(super) fn sync_node_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(looked_up) = self.node_looked_up.as_deref() else {
+            return;
+        };
+        let typed = self.inputs.node_url.read(cx).value().trim().to_owned();
+        if typed.is_empty() || origin_of(&typed) != origin_of(looked_up) {
+            return;
+        }
+        let target = origin_of(looked_up);
+        let confirmed = self.store.read(cx).store().nodes().any(|n| {
+            n.confirmed
+                && (n.id.as_str().eq_ignore_ascii_case(&target)
+                    || n.endpoints.iter().any(|e| origin_of(e) == target))
+        });
+        if confirmed {
+            self.inputs.node_url.update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     /// Looks up a built-in node like a typed address, with its operator pin

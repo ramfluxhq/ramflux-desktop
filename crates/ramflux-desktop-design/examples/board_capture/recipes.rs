@@ -779,8 +779,8 @@ pub fn plan(key: &str) -> Option<Plan> {
         }
         "G25" | "I29" => capture!(
             S02,
-            "board_zh settings, account: privacy gated (placeholder, ContractGap::AccountPrivacy)",
-            ["account-privacy-unavailable"],
+            "board_zh settings, account: privacy controls",
+            ["account-privacy"],
             |run| settings_board(run, SettingsSection::Account)
         ),
         "G02" => {

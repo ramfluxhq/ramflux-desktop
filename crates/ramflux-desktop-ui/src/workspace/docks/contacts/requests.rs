@@ -8,7 +8,7 @@
 //!   short warning on a name that could pass for another's), their note,
 //!   the messages they sent meanwhile (held until an answer: a "message
 //!   request", with a preview of the first), and Block (quiet), Decline,
-//!   Reply and Accept (Block drops anything they send from now on, and
+//!   and Accept (Block drops anything they send from now on, and
 //!   needs the confirmation). No safety number: trust is automatic;
 //! - the account's setting: accept every request automatically;
 //! - on a contact this account asked: that the request waits for them
@@ -46,7 +46,7 @@ pub fn reason(store: &Store) -> Option<SharedString> {
 
 /// A pending incoming request on the Contacts page: who asks with the
 /// short id line, their note, the messages they sent meanwhile, then Block
-/// (quiet), Decline, Reply and Accept (primary, rightmost).
+/// (quiet), Decline, and Accept (primary, rightmost).
 pub fn pending_row(
     request: &ContactRequest,
     from: Option<&Participant>,
@@ -144,7 +144,6 @@ pub fn pending_row(
             actions: vec![
                 answer("request-block", RequestAnswer::Block),
                 answer("request-decline", RequestAnswer::Decline),
-                super::rows::reply_button(cx),
                 answer("request-accept", RequestAnswer::Accept),
             ],
         },

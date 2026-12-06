@@ -244,6 +244,9 @@ impl Composer {
     }
 
     fn save_draft(&mut self, cx: &App) {
+        if matches!(self.action, Some(MessageAction::Edit { .. })) {
+            return;
+        }
         if let Some(id) =
             self.draft.as_ref().map(|draft| &draft.context_id).or(self.context.as_ref())
         {
@@ -273,7 +276,12 @@ impl Composer {
             return;
         }
         if matches!(self.action, Some(MessageAction::Edit { .. })) {
-            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            let restored = self
+                .context
+                .as_ref()
+                .and_then(|id| self.drafts.get(id).cloned())
+                .unwrap_or_default();
+            self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
         }
         self.set_mode(ComposerMode::Message, window, cx);
         self.action = Some(MessageAction::Reply { target, author, excerpt });
@@ -293,6 +301,7 @@ impl Composer {
         if self.draft.is_some() || self.context.is_none() {
             return;
         }
+        self.save_draft(cx);
         self.set_mode(ComposerMode::Message, window, cx);
         self.staged = None;
         self.action = Some(MessageAction::Edit { target });
@@ -302,11 +311,16 @@ impl Composer {
     }
 
     /// Stops the reply or edit being written (Escape, or the close
-    /// button); an edit's text is dropped.
+    /// button); an edit's text is dropped and any saved draft is restored.
     pub fn cancel_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(action) = self.action.take() {
             if matches!(action, MessageAction::Edit { .. }) {
-                self.input.update(cx, |input, cx| input.set_value("", window, cx));
+                let restored = self
+                    .context
+                    .as_ref()
+                    .and_then(|id| self.drafts.get(id).cloned())
+                    .unwrap_or_default();
+                self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
             }
             cx.notify();
         }
@@ -512,15 +526,25 @@ impl Composer {
             if text.is_empty() {
                 return;
             }
+            let is_edit = matches!(action, MessageAction::Edit { .. });
             let kind = match action {
                 MessageAction::Reply { target, .. } => UiEventKind::SubmitReply { target, text },
                 MessageAction::Edit { target } => UiEventKind::SubmitEdit { target, text },
             };
             self.action = None;
-            if let Some(id) = self.context.as_ref() {
-                self.drafts.remove(id);
+            if is_edit {
+                let restored = self
+                    .context
+                    .as_ref()
+                    .and_then(|id| self.drafts.get(id).cloned())
+                    .unwrap_or_default();
+                self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
+            } else {
+                if let Some(id) = self.context.as_ref() {
+                    self.drafts.remove(id);
+                }
+                self.input.update(cx, |input, cx| input.set_value("", window, cx));
             }
-            self.input.update(cx, |input, cx| input.set_value("", window, cx));
             sink.emit(kind, window, cx);
             cx.notify();
             return;

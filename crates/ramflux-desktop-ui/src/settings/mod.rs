@@ -265,6 +265,24 @@ impl SettingsPage {
                 }
             },
         ));
+        // Pressing Enter in the app lock code sheet submits the typed code.
+        let (submit_store, submit_root, submit_code) =
+            (store.clone(), root.clone(), inputs.app_lock_code.clone());
+        subscriptions.push(cx.subscribe_in(
+            &inputs.app_lock_code,
+            window,
+            move |_, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    account::submit_app_lock_code(
+                        &submit_store,
+                        &submit_root,
+                        &submit_code,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        ));
         // The mismatch line and the button follow what is typed.
         for input in [&inputs.next, &inputs.repeat] {
             subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {

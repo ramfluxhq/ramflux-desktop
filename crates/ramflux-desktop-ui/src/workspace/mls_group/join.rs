@@ -97,13 +97,6 @@ impl MlsJoin {
                 }
                 _ => {}
             }),
-            // The window going to the background closes the sheet; the
-            // outcome still lands in the store.
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
-                    this.close(window, cx);
-                }
-            }),
         ];
         Self {
             store,

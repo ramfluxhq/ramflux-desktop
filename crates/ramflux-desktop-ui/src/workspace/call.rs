@@ -439,7 +439,7 @@ impl CallBar {
                 Button::new("call-again")
                     .small()
                     .design_secondary(cx)
-                    .icon(IconName::Phone)
+                    .icon(if video_again { IconName::Video } else { IconName::Phone })
                     .design_label(tr("call_ui.again"))
                     .on_click(move |_, window, cx| {
                         sink.emit(

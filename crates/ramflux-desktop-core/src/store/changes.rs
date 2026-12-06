@@ -337,6 +337,8 @@ pub struct Changes {
     pub avatars: bool,
     /// Account call settings (`always_relay`) changed.
     pub call_settings: bool,
+    /// Effect methods that succeeded in this batch.
+    pub succeeded_methods: BTreeSet<String>,
 }
 
 impl Changes {
@@ -373,6 +375,7 @@ impl Changes {
             && self.mls.is_empty()
             && !self.avatars
             && !self.call_settings
+            && self.succeeded_methods.is_empty()
     }
 
     /// Adds every change of `other` to `self`.
@@ -409,6 +412,7 @@ impl Changes {
             mls,
             avatars,
             call_settings,
+            succeeded_methods,
         } = other;
         self.accounts.extend(accounts);
         self.app_locks.extend(app_locks);
@@ -445,5 +449,6 @@ impl Changes {
         self.mls.extend(mls);
         self.avatars |= avatars;
         self.call_settings |= call_settings;
+        self.succeeded_methods.extend(succeeded_methods);
     }
 }

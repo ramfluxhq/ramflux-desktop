@@ -61,6 +61,8 @@ pub enum FormNote {
     Adding(ParticipantId),
     /// Waiting for the daemon's answer about a contact card.
     AddingCard,
+    /// Waiting for the daemon's answer about an unsolicited open-account message.
+    SendingOpenMessage,
     /// The id or card was refused before or by the daemon.
     Error(SharedString),
     /// The card names another identity than the provisional (looked-up)
@@ -115,6 +117,8 @@ enum Pending {
     Card { since: u64, from_file: bool, card: String },
     /// By username; done when the answer names a contact.
     Username(u64),
+    /// Unsolicited open-account message; done when `conversation.start.open` succeeds.
+    OpenMessage(u64),
 }
 
 /// View-local state of the form.
@@ -127,6 +131,8 @@ pub struct AddForm {
     pending: Option<Pending>,
     /// The field value the note belongs to; editing it clears the note.
     noted_value: String,
+    /// The open-message field value the note belongs to; editing it clears the note.
+    noted_open_value: String,
     /// A card waiting for the user to confirm it replaces a looked-up root:
     /// the card and that root.
     confirming: Option<(String, String, bool)>,
@@ -163,6 +169,7 @@ impl AddForm {
             card_added: false,
             pending: None,
             noted_value: String::new(),
+            noted_open_value: String::new(),
             confirming: None,
             resolving: None,
         }
@@ -187,16 +194,23 @@ impl AddForm {
         account: Option<&AccountId>,
         cx: &App,
     ) -> Option<(String, String)> {
+        if self.pending.is_some() {
+            return None;
+        }
         let name = match self.shown_lookup(store, account)? {
             UsernameLookup::Found { name, reach_open: true, .. } => name.clone(),
             _ => return None,
         };
+        let value = self.input.read(cx).value().trim().to_owned();
         let text = self.open_input.read(cx).value().trim().to_owned();
+        self.noted_value = value;
+        self.noted_open_value.clone_from(&text);
         if text.is_empty() {
-            self.note = Some(FormNote::Error(tr("dock.contacts.add.error.empty")));
+            self.note = Some(FormNote::Error(tr("dock.contacts.add.error.open_empty")));
             return None;
         }
-        self.note = None;
+        self.pending = Some(Pending::OpenMessage(store.failures_total()));
+        self.note = Some(FormNote::SendingOpenMessage);
         Some((name, text))
     }
 
@@ -356,6 +370,7 @@ impl AddForm {
     /// be cleared.
     pub fn observe(&mut self, store: &Store, changes: Option<&ChangeSet>, cx: &App) -> bool {
         let value = self.input.read(cx).value().trim().to_owned();
+        let open_value = self.open_input.read(cx).value().trim().to_owned();
         if value != self.noted_value {
             // The user edited the field: what was said no longer applies.
             self.note = None;
@@ -364,6 +379,19 @@ impl AddForm {
             self.confirming = None;
             self.resolving = None;
             self.noted_value = value;
+            self.noted_open_value = open_value;
+            return false;
+        }
+        if open_value != self.noted_open_value {
+            // The user edited the open-message field: forget any open-message
+            // error or pending send while keeping the resolved `@username`.
+            if !matches!(self.note, Some(FormNote::ConfirmRoot(_))) {
+                self.note = None;
+            }
+            if matches!(self.pending, Some(Pending::OpenMessage(_))) {
+                self.pending = None;
+            }
+            self.noted_open_value = open_value;
             return false;
         }
         let (added, since, method, typed) = match self.pending.clone() {
@@ -384,15 +412,26 @@ impl AddForm {
                     .is_some_and(|changes| changes.participants().any(|id| is_contact(store, id)));
                 (named, since, methods::USERNAME_CONTACT_ADD, true)
             }
+            Some(Pending::OpenMessage(since)) => {
+                let sent = changes.is_some_and(|changes| {
+                    changes.domain().succeeded_methods.contains(methods::CONVERSATION_OPEN_START)
+                });
+                (sent, since, methods::CONVERSATION_OPEN_START, true)
+            }
         };
         if added {
             // A card's add is confirmed also when it named a contact that was
             // already known (a re-add), where nothing else on screen changes.
             self.card_added = matches!(self.pending, Some(Pending::Card { .. }));
+            let was_open = matches!(self.pending, Some(Pending::OpenMessage(_)));
             self.pending = None;
             self.note = None;
             if typed {
                 self.noted_value.clear();
+                self.noted_open_value.clear();
+            }
+            if was_open {
+                self.resolving = None;
             }
             return typed;
         }
@@ -407,8 +446,13 @@ impl AddForm {
                 self.note = Some(FormNote::ConfirmRoot(i18n::backend_text(&failure.message)));
                 return false;
             }
+            let key = if method == methods::CONVERSATION_OPEN_START {
+                "dock.contacts.add.open_failed"
+            } else {
+                "dock.contacts.add.failed"
+            };
             self.note = Some(FormNote::Error(tr_args(
-                "dock.contacts.add.failed",
+                key,
                 &[("reason", &i18n::backend_text(&failure.message))],
             )));
         }
@@ -606,6 +650,9 @@ where
             ),
             FormNote::AddingCard => {
                 (tr("dock.contacts.add.adding_card"), cx.theme().muted_foreground)
+            }
+            FormNote::SendingOpenMessage => {
+                (tr("dock.contacts.add.sending_open"), cx.theme().muted_foreground)
             }
             FormNote::Error(text) => (text.clone(), cx.theme().danger),
             FormNote::ConfirmRoot(text) => (text.clone(), cx.theme().warning),

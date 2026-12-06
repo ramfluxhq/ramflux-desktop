@@ -18,7 +18,7 @@ use ramflux_desktop_core::{
     Account, AccountId, AppLockCodeRefusal, AppLockState, IntentKind, LockState, SecretInput,
     Store, UiEventKind, UsernameClaim, methods,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::space;
 
 use super::{SectionContext, SettingsSection, design, note};
@@ -98,17 +98,21 @@ pub(super) fn active_account(context: &SectionContext, cx: &App) -> Option<Accou
 }
 
 /// The line under the username form: what the last claim or change of
-/// `account` says, and whether the status can be read again (the claim is
-/// still publishing and waits for a refresh).
-fn claim_status(
-    store: &Store,
-    account: &AccountId,
-) -> Option<(SharedString, Option<Option<String>>)> {
+/// `account` says, whether it is a failure, and whether the status can be
+/// read again (the claim is still publishing and waits for a refresh).
+struct ClaimStatus {
+    text: SharedString,
+    failed: bool,
+    refresh: Option<Option<String>>,
+}
+
+fn claim_status(store: &Store, account: &AccountId) -> Option<ClaimStatus> {
     let claim = store.username_claim(account)?;
     let refresh = match claim {
         UsernameClaim::StillPublishing { operation_id, .. } => Some(operation_id.clone()),
         _ => None,
     };
+    let failed = matches!(claim, UsernameClaim::Failed { .. });
     let text = match claim {
         UsernameClaim::Publishing { .. } => tr("settings.account.username_publishing"),
         UsernameClaim::StillPublishing { .. } => tr("settings.account.username_unsettled"),
@@ -121,7 +125,7 @@ fn claim_status(
             _ => i18n::username_refusal(code, *retry_after_ms),
         },
     };
-    Some((text, refresh))
+    Some(ClaimStatus { text, failed, refresh })
 }
 
 fn take(input: &Entity<InputState>, window: &mut Window, cx: &mut App) -> SecretInput {
@@ -512,9 +516,22 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 ),
                 cx,
             ))
-            .children(status.as_ref().map(|(text, _)| design::help(text.clone(), cx)));
+            .children(status.as_ref().map(|status| {
+                if status.failed {
+                    div()
+                        .id("account-username-error")
+                        .role(gpui_kit::Role::Alert)
+                        .test_support()
+                        .text_size(ramflux_desktop_navigation::scale::text_secondary())
+                        .text_color(ramflux_desktop_navigation::palette(cx).danger)
+                        .child(status.text.clone())
+                        .into_any_element()
+                } else {
+                    design::help(status.text.clone(), cx).into_any_element()
+                }
+            }));
             let cooling = cooldown.get();
-            let refresh = status.clone().and_then(|(_, refresh)| refresh).map(|operation_id| {
+            let refresh = status.and_then(|s| s.refresh).map(|operation_id| {
                 let cooldown = cooldown.clone();
                 h_flex().child(
                     crate::style::secondary_button("settings-username-refresh", cx)
@@ -549,14 +566,14 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                         crate::style::primary_button("settings-username-claim", cx)
                             .label(tr("settings.account.username_submit"))
                             .on_click(move |_, window, cx| {
-                                // The phrase is taken (and cleared) at once. The
-                                // name stays while the claim is refused before it
-                                // is sent.
-                                let secret = take(&phrase, window, cx);
                                 let typed = name.read(cx).value().trim().to_owned();
-                                if typed.is_empty() {
+                                if typed.is_empty() || phrase.read(cx).value().trim().is_empty() {
                                     return;
                                 }
+                                // The phrase is taken (and cleared) only after both
+                                // fields are non-empty. The name stays while the claim
+                                // is refused before it is sent.
+                                let secret = take(&phrase, window, cx);
                                 let kind = IntentKind::ClaimUsername {
                                     account_id: account_id.clone(),
                                     name: typed,
@@ -579,9 +596,15 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
         let sink = sink.clone();
         let unlocked = account.as_ref().is_some_and(|a| a.lock_state == LockState::Unlocked);
         SettingItem::render(move |_, _, cx: &mut App| {
-            let always_relay = store.read(cx).store().call_always_relay();
+            let handle = store.read(cx);
+            let st = handle.store();
+            let always_relay = st.call_always_relay();
             let enabled = always_relay.unwrap_or(false);
             let relay_sink = sink.clone();
+            let reach = st.account_reach();
+            let reach_open =
+                reach.is_some_and(|r| r.mode == ramflux_desktop_core::AccountReachMode::Open);
+            let reach_sink = sink.clone();
             design::section("account-privacy", tr("settings_ui.privacy"), cx)
                 .child(
                     gpui_kit::component::v_flex()
@@ -604,19 +627,27 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                         .child(design::help(tr("settings.privacy.always_relay_help"), cx)),
                 )
                 .child(
-                    div()
-                        .id("account-privacy-unavailable")
-                        .test_support()
-                        .role(gpui_kit::Role::Status)
-                        .p(space(3.))
-                        .rounded(gpui_kit::rems(
-                            ramflux_desktop_navigation::palette(cx).radius_md / 15.0,
-                        ))
-                        .bg(ramflux_desktop_navigation::palette(cx).surface)
+                    gpui_kit::component::v_flex()
+                        .gap(space(1.))
+                        .child(
+                            Switch::new("account-privacy-open-reach")
+                                .label(tr("dock.contacts.reach.open"))
+                                .checked(reach_open)
+                                .disabled(!unlocked || reach.is_none())
+                                .on_change(move |checked, window, cx| {
+                                    reach_sink.emit(
+                                        UiEventKind::AccountReachSwitched { open: *checked },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
                         .child(design::help(
-                            super::presentation::contract_reason(
-                                ramflux_desktop_sdk::business::ContractGap::AccountPrivacy,
-                            ),
+                            tr(if reach_open {
+                                "dock.contacts.reach.open_on_help"
+                            } else {
+                                "dock.contacts.reach.open_help"
+                            }),
                             cx,
                         )),
                 )
@@ -640,8 +671,7 @@ const APP_LOCK_TIMEOUTS: [(u64, &str, &str); 5] = [
 
 /// Settings · Account · App lock: the switch (off by default), the timeout
 /// after which the app asks for the account code, the account code sheet the
-/// daemon opens for a weakening, the wait after wrong codes, and the biometric
-/// row the daemon does not offer yet.
+/// daemon opens for a weakening, and the wait after wrong codes.
 fn app_lock_item(
     context: &SectionContext,
     account: Option<AccountId>,
@@ -772,13 +802,7 @@ fn app_lock_item(
                         }),
                 ),
             )
-            .children((!enabled).then(|| design::help(tr("settings.app_lock.lock_now_off"), cx)))
-            .child(design::row(
-                tr("settings.app_lock.biometric"),
-                tr("settings.app_lock.biometric_unavailable"),
-                None,
-                cx,
-            ));
+            .children((!enabled).then(|| design::help(tr("settings.app_lock.lock_now_off"), cx)));
         let section = section.children(sheet);
         let line = match refusal {
             Some(AppLockCodeRefusal::Wrong) => Some(tr("entry.app_lock.wrong_code")),
@@ -854,7 +878,25 @@ fn code_sheet(
         ))
         .child(
             h_flex()
+                .justify_row_end()
                 .gap(space(2.))
+                .child(
+                    crate::style::secondary_button("app-lock-code-cancel", cx)
+                        .label(tr("settings.app_lock.cancel"))
+                        .on_click(move |_, window, cx| {
+                            let _ = take(&cancel_code, window, cx);
+                            cancel_root.update(cx, |root, cx| {
+                                root.submit_secret(
+                                    IntentKind::AnswerAppLockCode {
+                                        account_id: cancel_id.clone(),
+                                        secret: SecretInput::new(String::new()),
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }),
+                )
                 .child(
                     crate::style::primary_button("app-lock-code-confirm", cx)
                         .label(tr("settings.app_lock.confirm"))
@@ -874,26 +916,29 @@ fn code_sheet(
                                 )
                             });
                         }),
-                )
-                .child(
-                    crate::style::secondary_button("app-lock-code-cancel", cx)
-                        .label(tr("settings.app_lock.cancel"))
-                        .on_click(move |_, window, cx| {
-                            let _ = take(&cancel_code, window, cx);
-                            cancel_root.update(cx, |root, cx| {
-                                root.submit_secret(
-                                    IntentKind::AnswerAppLockCode {
-                                        account_id: cancel_id.clone(),
-                                        secret: SecretInput::new(String::new()),
-                                    },
-                                    window,
-                                    cx,
-                                )
-                            });
-                        }),
                 ),
         )
         .into_any_element()
+}
+
+/// Submits the typed account code for the open app lock sheet (Enter pressed).
+pub(super) fn submit_app_lock_code(
+    store: &Entity<crate::app::StoreHandle>,
+    root: &Entity<crate::root::IntentRoot>,
+    code: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(account_id) = store.read(cx).entry_store().app_lock_sheets().next().cloned() else {
+        return;
+    };
+    let secret = take(code, window, cx);
+    if secret.is_empty() {
+        return;
+    }
+    root.update(cx, |root, cx| {
+        root.submit_secret(IntentKind::AnswerAppLockCode { account_id, secret }, window, cx)
+    });
 }
 
 /// Dismisses every open account code sheet when the window loses focus (see
