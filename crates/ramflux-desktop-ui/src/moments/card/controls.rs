@@ -8,26 +8,32 @@
 //! typed before it acts.
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, IntoElement, Window, div, px};
+use gpui_kit::{AnyElement, App, IntoElement, Window, div, px};
 use ramflux_desktop_core::{CardInput, CardNode, JsonValue};
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::palette;
 use ramflux_desktop_navigation::scale::{space, text_caption};
 
-use super::{View, attr_bool, attr_f64, attr_str, attr_text, errors, shown};
+use super::{FieldInput, View, attr_bool, attr_f64, attr_str, attr_text, errors, shown};
+use crate::i18n::tr;
 use crate::ids::domain_id;
 use crate::style::DesignButton as _;
 
-/// The label a control shows: its own `label`, as text.
+/// The label a control shows: its own `label`, as text (with ` *` when required).
 fn label_of(node: &CardNode, cx: &App) -> AnyElement {
+    let mut text = attr_text(node, "label");
+    if attr_bool(node, "required") && !text.is_empty() {
+        text.push_str(" *");
+    }
     div()
         .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
-        .child(attr_text(node, "label"))
+        .child(text)
         .into_any_element()
 }
 
@@ -66,7 +72,7 @@ pub fn button(view: &View<'_>, node: &CardNode, window: &mut Window, cx: &mut Ap
     let seen = view.seen(node);
     // Drafts of the text fields still in the tree, with what the user saw
     // of each field, sent before the press.
-    let drafts: Vec<(String, Entity<gpui_kit::component::input::InputState>, _)> = view
+    let drafts: Vec<(String, FieldInput, _)> = view
         .inputs
         .iter()
         .filter_map(|(k, e)| {
@@ -86,7 +92,7 @@ pub fn button(view: &View<'_>, node: &CardNode, window: &mut Window, cx: &mut Ap
     };
     let on_press = move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
         for (field, entity, field_seen) in &drafts {
-            let value = entity.read(cx).value().to_string();
+            let value = entity.value(cx);
             local.borrow_mut().sent.insert(field.clone(), value.clone());
             sink.emit(
                 ramflux_desktop_core::UiEventKind::CardInteracted {
@@ -119,24 +125,43 @@ pub fn button(view: &View<'_>, node: &CardNode, window: &mut Window, cx: &mut Ap
     el.into_any_element()
 }
 
-/// A TextField: a single-line input whose draft the runtime holds; the value
-/// shown at first is the runtime's own.
+/// A TextField: single-line, multi-line (`variant == "longText"`), or numeric
+/// (`variant == "number"`) input whose draft the runtime holds.
 pub fn text_field(view: &View<'_>, node: &CardNode, cx: &App) -> AnyElement {
     let label = attr_text(node, "label");
+    let is_number = attr_str(node, "variant") == Some("number");
+    let p = palette(cx);
     let mut col = v_flex().w_full().gap(space(1.)).child(label_of(node, cx));
     match view.inputs.get(&node.key) {
-        Some(input) => {
+        Some(FieldInput::Multi(textarea)) => {
             let enabled = view.enabled(node);
-            col = col.child(
-                Input::new(input)
-                    .id(domain_id("card-field", &node.key))
-                    .aria_label(label)
-                    .small()
-                    .disabled(!enabled),
-            );
+            col = col.child(div().id(domain_id("card-field", &node.key)).w_full().child(
+                Textarea::new(textarea).aria_label(label).small().w_full().disabled(!enabled),
+            ));
+        }
+        Some(FieldInput::Single(input)) => {
+            let enabled = view.enabled(node);
+            let field = Input::new(input)
+                .id(domain_id("card-field", &node.key))
+                .aria_label(label)
+                .small()
+                .disabled(!enabled);
+            col = col.child(if is_number {
+                div().w_full().font_family(p.font_mono).child(field).into_any_element()
+            } else {
+                field.into_any_element()
+            });
         }
         None => {
-            col = col.child(div().text_size(text_caption()).child(attr_text(node, "value")));
+            let value = attr_text(node, "value");
+            let placeholder = attr_text(node, "placeholder");
+            let shown_text = if value.is_empty() { placeholder } else { value };
+            col = col.child(
+                div()
+                    .text_size(text_caption())
+                    .when(is_number, |d| d.font_family(p.font_mono).text_end())
+                    .child(shown_text),
+            );
         }
     }
     col.children(errors_of(node, cx)).into_any_element()
@@ -208,7 +233,6 @@ pub fn choice_picker(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let _ = window;
     let options: Vec<(String, String)> = node
         .attrs
         .get("options")
@@ -223,6 +247,16 @@ pub fn choice_picker(
                 .collect()
         })
         .unwrap_or_default();
+    let filterable = attr_bool(node, "filterable") || options.len() > 6;
+    let filter_input = filterable.then(|| {
+        window.use_keyed_state(domain_id("card-choice-filter", &node.key), cx, |window, cx| {
+            InputState::new(window, cx).placeholder(tr("moment.card.filter_options"))
+        })
+    });
+    let query = filter_input
+        .as_ref()
+        .map(|input| input.read(cx).value().trim().to_lowercase())
+        .unwrap_or_default();
     let current: Vec<String> = match node.attrs.get("value") {
         Some(JsonValue::Array(items)) => {
             items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
@@ -233,7 +267,12 @@ pub fn choice_picker(
     let multiple = attr_str(node, "variant") == Some("multipleSelection");
     let enabled = view.enabled(node);
     let seen = view.seen(node);
-    let buttons = options.into_iter().map(|(value, label)| {
+    let filtered: Vec<(String, String)> = options
+        .into_iter()
+        .filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query))
+        .collect();
+    let empty_matches = filtered.is_empty() && !query.is_empty();
+    let buttons = filtered.into_iter().map(|(value, label)| {
         let chosen = current.contains(&value);
         let next: JsonValue = if multiple {
             let mut list: Vec<String> = current.clone();
@@ -276,9 +315,31 @@ pub fn choice_picker(
     });
     v_flex()
         .w_full()
-        .gap(space(1.))
+        .gap(space(1.5))
         .child(label_of(node, cx))
-        .child(h_flex().flex_wrap().gap(space(1.)).children(buttons))
+        .when_some(filter_input, |col, input| {
+            col.child(
+                Input::new(&input)
+                    .id(domain_id("card-choice-search", &node.key))
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .small()
+                    .disabled(!enabled),
+            )
+        })
+        .child(if empty_matches {
+            div()
+                .py(space(1.))
+                .text_size(text_caption())
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("moment.card.no_matches"))
+                .into_any_element()
+        } else {
+            h_flex().flex_wrap().gap(space(1.)).children(buttons).into_any_element()
+        })
         .children(errors_of(node, cx))
         .into_any_element()
 }

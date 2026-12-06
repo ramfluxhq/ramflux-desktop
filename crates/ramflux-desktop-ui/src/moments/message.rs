@@ -22,7 +22,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, IntoElement, SharedString, div};
+use gpui_kit::{App, IntoElement, SharedString, Window, div};
 use ramflux_desktop_core::{
     BlockId, Direction, MediaState, MediaView, MessagePayload, Object, ObjectAction, ObjectId,
     Scope, TransferState, UiEventKind,
@@ -32,7 +32,7 @@ use ramflux_desktop_navigation::scale::{
     DesignText as _, TextStyle, design_px, space, style, text_caption, text_secondary,
 };
 
-use super::{MomentRow, RowState, message_text};
+use super::{MomentRow, RowState, markdown, message_text};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args};
 use crate::style::DesignButton as _;
@@ -43,7 +43,8 @@ pub fn render(
     row: &MomentRow,
     state: &RowState,
     sink: &EventSink,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let body = row.body.as_ref();
     let refs = &row.refs;
@@ -177,6 +178,10 @@ pub fn render(
             .child(label)
             .test_support()
     });
+    let is_agent = refs
+        .people
+        .get(&row.moment.origin)
+        .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent || p.ai_flag);
     let body_size = gpui_kit::rems(ramflux_desktop_navigation::palette(cx).size_body / 15.0);
     v_flex()
         .id("message-body")
@@ -189,7 +194,15 @@ pub fn render(
         .children(forwarded)
         .children(reply)
         .when_some(text.filter(|t| !t.is_empty()), |col, text| {
-            if let Some(selection) = selection.filter(|_| payload.spans.is_empty()) {
+            if payload.spans.is_empty() && markdown::should_render_markdown(&text, is_agent) {
+                col.child(markdown::render_chat_markdown(
+                    &text,
+                    row.moment.id.as_str(),
+                    markdown::ChatMarkdownStyle { foreground, muted, outbound },
+                    window,
+                    cx,
+                ))
+            } else if let Some(selection) = selection.filter(|_| payload.spans.is_empty()) {
                 col.child(
                     // Kit insets a multi-line editor by its size's padding
                     // (4 px across, none down at the smallest size): the

@@ -21,6 +21,7 @@ use super::{CardSnapshot, shown};
 use crate::bubble::EventSink;
 use crate::i18n::tr;
 use crate::ids::domain_id;
+use crate::status::{Tone, status_chip, tip_bar};
 use crate::style::DesignButton as _;
 
 /// The status line of a card: its lifecycle chip and the notices that apply.
@@ -33,19 +34,23 @@ pub fn status(
     cx: &mut App,
 ) -> AnyElement {
     let _ = window;
-    let chip: Option<SharedString> = match record.status {
+    let chip: Option<(Tone, SharedString)> = match record.status {
         CardStatus::PendingSubmit if record.submit_failed => None,
-        CardStatus::PendingSubmit => Some(tr("moment.card.submitting")),
+        CardStatus::PendingSubmit => Some((Tone::Neutral, tr("moment.card.submitting"))),
         CardStatus::Consumed | CardStatus::AwaitingConfirmation => {
-            Some(tr("moment.card.waiting_confirmation"))
+            Some((Tone::Neutral, tr("moment.card.waiting_confirmation")))
         }
-        CardStatus::Stale => Some(tr("moment.card.updating")),
+        CardStatus::Stale => Some((Tone::Warning, tr("moment.card.updating"))),
         _ => match tree.phase() {
-            ramflux_desktop_core::CardPhase::Generating => Some(tr("moment.card.generating")),
-            ramflux_desktop_core::CardPhase::Closed | ramflux_desktop_core::CardPhase::Retired => {
-                Some(tr("moment.card.closed"))
+            ramflux_desktop_core::CardPhase::Generating => {
+                Some((Tone::Neutral, tr("moment.card.generating")))
             }
-            ramflux_desktop_core::CardPhase::Superseded => Some(tr("moment.card.updated")),
+            ramflux_desktop_core::CardPhase::Closed | ramflux_desktop_core::CardPhase::Retired => {
+                Some((Tone::Neutral, tr("moment.card.closed")))
+            }
+            ramflux_desktop_core::CardPhase::Superseded => {
+                Some((Tone::Warning, tr("moment.card.updated")))
+            }
             ramflux_desktop_core::CardPhase::Ready => None,
         },
     };
@@ -53,21 +58,24 @@ pub fn status(
     let superseded = tree.phase() == ramflux_desktop_core::CardPhase::Superseded;
     let resync_sink = sink.clone();
     let retry_sink = sink.clone();
-    let mut col = gpui_kit::component::v_flex().w_full().gap(space(1.));
-    if let Some(chip) = chip {
-        col = col.child(
-            div().text_size(text_caption()).text_color(cx.theme().muted_foreground).child(chip),
-        );
+    let mut col = gpui_kit::component::v_flex().w_full().gap(space(1.5));
+    if let Some((tone, label)) = chip {
+        col = col.child(h_flex().w_full().items_center().child(status_chip(tone, label, cx)));
     }
     if superseded {
-        col = col.child(div().text_size(text_caption()).child(tr("moment.card.updated_body")));
+        col = col.child(
+            div()
+                .text_size(text_caption())
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("moment.card.updated_body")),
+        );
     }
     if out_of_sync {
         col = col.child(
             h_flex()
                 .gap(space(2.))
                 .items_center()
-                .child(div().text_size(text_caption()).child(tr("moment.card.out_of_sync")))
+                .child(status_chip(Tone::Warning, tr("moment.card.out_of_sync"), cx))
                 .child(
                     Button::new(domain_id("card-resync", &snap.surface_id))
                         .small()
@@ -80,12 +88,7 @@ pub fn status(
         );
     }
     if record.draft_discarded {
-        col = col.child(
-            div()
-                .text_size(text_caption())
-                .text_color(cx.theme().warning)
-                .child(tr("moment.card.draft_discarded")),
-        );
+        col = col.child(tip_bar(Tone::Warning, None, tr("moment.card.draft_discarded"), cx));
     }
     if record.status == CardStatus::PendingSubmit && record.submit_failed {
         // The submit's answer is unknown: the button stays consumed, and the
@@ -94,12 +97,12 @@ pub fn status(
             h_flex()
                 .gap(space(2.))
                 .items_center()
-                .child(
-                    div()
-                        .text_size(text_caption())
-                        .text_color(cx.theme().warning)
-                        .child(tr("moment.card.submit_failed")),
-                )
+                .child(div().flex_1().min_w_0().child(tip_bar(
+                    Tone::Danger,
+                    None,
+                    tr("moment.card.submit_failed"),
+                    cx,
+                )))
                 .child(
                     Button::new(domain_id("card-submit-retry", &snap.surface_id))
                         .small()

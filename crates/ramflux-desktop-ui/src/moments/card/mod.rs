@@ -36,7 +36,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, IntoElement, RenderOnce, SharedString, Window};
 use ramflux_desktop_core::{
@@ -113,10 +113,73 @@ pub struct CardLocal {
     pub image: Option<String>,
     /// Keyboard focus was moved to the open full view.
     pub image_focused: bool,
+    /// Charts currently flipped to their accessible table alternative, by node key.
+    pub chart_table: BTreeSet<String>,
+    /// Currently hovered or selected point index per Chart node key.
+    pub chart_hover: BTreeMap<String, usize>,
+    /// Active sort `(column_index, ascending)` per Table node key.
+    pub table_sort: BTreeMap<String, (usize, bool)>,
+}
+
+/// Draft input handle for a card text or date field (single-line or multi-line).
+#[derive(Clone)]
+pub enum FieldInput {
+    Single(Entity<InputState>),
+    Multi(Entity<TextareaState>),
+}
+
+impl FieldInput {
+    /// Whether this draft uses a multi-line textarea.
+    pub fn is_multi(&self) -> bool {
+        matches!(self, Self::Multi(_))
+    }
+
+    /// Reads the current draft string.
+    pub fn value(&self, cx: &App) -> String {
+        match self {
+            Self::Single(entity) => entity.read(cx).value().to_string(),
+            Self::Multi(entity) => entity.read(cx).value().to_string(),
+        }
+    }
+
+    /// Replaces the draft string in the underlying input entity.
+    pub fn set_value(&self, value: String, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Single(entity) => {
+                entity.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+            Self::Multi(entity) => {
+                entity.update(cx, |area, cx| area.set_value(value, window, cx));
+            }
+        }
+    }
+
+    /// Creates the matching input entity for a `TextField` or `DateTimeInput` node.
+    pub fn for_node(node: &CardNode, value: String, window: &mut Window, cx: &mut App) -> Self {
+        let placeholder = node
+            .attrs
+            .get("placeholder")
+            .and_then(JsonValue::as_str)
+            .map(shown)
+            .unwrap_or_default();
+        let is_long = node.kind == "TextField"
+            && node.attrs.get("variant").and_then(JsonValue::as_str) == Some("longText");
+        if is_long {
+            Self::Multi(cx.new(|cx| {
+                let state = TextareaState::new(window, cx).auto_grow(3, 8).default_value(value);
+                if placeholder.is_empty() { state } else { state.placeholder(placeholder) }
+            }))
+        } else {
+            Self::Single(cx.new(|cx| {
+                let state = InputState::new(window, cx).default_value(value);
+                if placeholder.is_empty() { state } else { state.placeholder(placeholder) }
+            }))
+        }
+    }
 }
 
 /// Text field drafts of one card, by node key.
-pub type Inputs = Rc<BTreeMap<String, Entity<InputState>>>;
+pub type Inputs = Rc<BTreeMap<String, FieldInput>>;
 
 /// The shared view state of one card row.
 pub type Local = Rc<RefCell<CardLocal>>;
@@ -269,8 +332,8 @@ impl View<'_> {
             "Image" => content::image(self, node, window, cx),
             "Approval" => slots::approval(self, node, window, cx),
             "Task" => content::task(node, cx),
-            "Chart" => content::chart(node, cx),
-            "Table" => content::table(node, cx),
+            "Chart" => content::chart(self, node, window, cx),
+            "Table" => content::table(self, node, window, cx),
             _ => chrome::unsupported(cx),
         }
     }

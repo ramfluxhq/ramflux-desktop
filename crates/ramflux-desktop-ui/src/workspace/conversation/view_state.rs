@@ -10,11 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext as _, Entity, Window};
 use ramflux_desktop_core::{CardNode, JsonValue, MomentId, MomentKind};
 
-use crate::moments::card::{Inputs, Local};
+use crate::moments::card::{FieldInput, Inputs, Local};
 use crate::moments::{MomentRow, RowState};
 
 /// One text field's sync: the node key, the held value and whether a
@@ -30,21 +29,21 @@ struct FieldSync<'a> {
 /// for the field: typing the user has not sent is kept. A forced sync resets
 /// the draft regardless.
 fn sync_field(
-    entity: &Entity<InputState>,
+    entity: &FieldInput,
     sync: FieldSync<'_>,
     local: &crate::moments::card::Local,
     window: &mut Window,
     cx: &mut App,
 ) {
     let FieldSync { key, tree_value, forced } = sync;
-    let typed = entity.read(cx).value().to_string();
+    let typed = entity.value(cx);
     let mut state = local.borrow_mut();
     let changed = state.synced.get(key).map(String::as_str) != Some(tree_value);
     let shown = state.sent.get(key).or_else(|| state.synced.get(key)).cloned();
     let untouched = shown.as_deref().is_none_or(|shown| shown == typed);
     if forced || (changed && untouched) {
         if typed != tree_value {
-            entity.update(cx, |input, cx| input.set_value(tree_value.to_owned(), window, cx));
+            entity.set_value(tree_value.to_owned(), window, cx);
         }
         state.sent.remove(key);
         state.synced.insert(key.to_owned(), tree_value.to_owned());
@@ -138,12 +137,14 @@ impl ViewState {
                             .and_then(JsonValue::as_str)
                             .unwrap_or_default()
                             .to_owned();
+                        let wants_multi = node.kind == "TextField"
+                            && node.attrs.get("variant").and_then(JsonValue::as_str)
+                                == Some("longText");
                         let entity = match current.get(&node.key).cloned() {
-                            Some(entity) => entity,
-                            None => {
-                                let value = tree_value.clone();
+                            Some(entity) if entity.is_multi() == wants_multi => entity,
+                            _ => {
                                 let entity =
-                                    cx.new(|cx| InputState::new(window, cx).default_value(value));
+                                    FieldInput::for_node(node, tree_value.clone(), window, cx);
                                 let mut state = local.borrow_mut();
                                 state.sent.remove(&node.key);
                                 state.synced.insert(node.key.clone(), tree_value.clone());

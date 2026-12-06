@@ -82,75 +82,86 @@ pub(crate) fn render(
     let theme = palette(cx);
     // Native inputs need an explicit measure; shape the actual stored lines
     // with the same font and size rather than stretching every short reply.
-    let body_width = row.body.as_ref().filter(|_| state.message_text.is_some()).map(|body| {
-        let style = window.text_style();
-        // Measured in the face the body paints with (the window's text style
-        // is not the shell's while rendering).
-        let font = crate::assets::design_font(gpui_kit::FontWeight::NORMAL);
-        // Bodies use the design's body size (15 px on a 15 px rem).
-        let size = window.rem_size() * (theme.size_body / 15.0);
-        let mut width = gpui_kit::px(0.0);
-        let attachment = payload
-            .attachment
-            .as_ref()
-            .and_then(|id| row.refs.objects.get(id))
-            .and_then(|object| object.name.as_deref());
-        let quote =
-            row.refs.reply_excerpt.as_deref().map(ramflux_desktop_navigation::row::list_text);
-        let author = ramflux_desktop_navigation::row::list_text(&row.author);
-        let attachment = attachment.map(ramflux_desktop_navigation::row::list_text);
-        for line in body
-            .split('\n')
-            .chain(std::iter::once(author.as_ref()))
-            .chain(quote.as_deref())
-            .chain(attachment.as_deref())
-        {
-            let line: gpui_kit::SharedString = line.to_owned().into();
+    let is_agent_sender = row
+        .refs
+        .people
+        .get(&row.moment.origin)
+        .is_some_and(|p| p.kind == ParticipantKind::Agent || p.ai_flag);
+    let is_markdown = payload.spans.is_empty()
+        && row
+            .body
+            .as_deref()
+            .is_some_and(|b| super::markdown::should_render_markdown(b, is_agent_sender));
+    let body_width =
+        row.body.as_ref().filter(|_| state.message_text.is_some() && !is_markdown).map(|body| {
+            let style = window.text_style();
+            // Measured in the face the body paints with (the window's text style
+            // is not the shell's while rendering).
+            let font = crate::assets::design_font(gpui_kit::FontWeight::NORMAL);
+            // Bodies use the design's body size (15 px on a 15 px rem).
+            let size = window.rem_size() * (theme.size_body / 15.0);
+            let mut width = gpui_kit::px(0.0);
+            let attachment = payload
+                .attachment
+                .as_ref()
+                .and_then(|id| row.refs.objects.get(id))
+                .and_then(|object| object.name.as_deref());
+            let quote =
+                row.refs.reply_excerpt.as_deref().map(ramflux_desktop_navigation::row::list_text);
+            let author = ramflux_desktop_navigation::row::list_text(&row.author);
+            let attachment = attachment.map(ramflux_desktop_navigation::row::list_text);
+            for line in body
+                .split('\n')
+                .chain(std::iter::once(author.as_ref()))
+                .chain(quote.as_deref())
+                .chain(attachment.as_deref())
+            {
+                let line: gpui_kit::SharedString = line.to_owned().into();
+                let run = gpui_kit::TextRun {
+                    len: line.len(),
+                    font: font.clone(),
+                    color: style.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                width = width.max(window.text_system().shape_line(line, size, &[run], None).width);
+                if width >= window.rem_size() * (theme.bubble_max / REM_PX) {
+                    break;
+                }
+            }
+            // A file or image keeps its own width (its row and 4:3 box).
+            if !payload.media.is_empty() {
+                width = width.max(gpui_kit::px(super::message::MEDIA_WIDTH_PX));
+            }
+            // The time sits at the end of the body line (design `RF / Bubble`):
+            // reserve its width and the 8 px gap before it.
+            let time: gpui_kit::SharedString = i18n::time_of_day(row.moment.at).into();
             let run = gpui_kit::TextRun {
-                len: line.len(),
+                len: time.len(),
                 font: font.clone(),
                 color: style.color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            width = width.max(window.text_system().shape_line(line, size, &[run], None).width);
-            if width >= window.rem_size() * (theme.bubble_max / REM_PX) {
-                break;
-            }
-        }
-        // A file or image keeps its own width (its row and 4:3 box).
-        if !payload.media.is_empty() {
-            width = width.max(gpui_kit::px(super::message::MEDIA_WIDTH_PX));
-        }
-        // The time sits at the end of the body line (design `RF / Bubble`):
-        // reserve its width and the 8 px gap before it.
-        let time: gpui_kit::SharedString = i18n::time_of_day(row.moment.at).into();
-        let run = gpui_kit::TextRun {
-            len: time.len(),
-            font: font.clone(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let meta = window
-            .text_system()
-            .shape_line(time, window.rem_size() * (theme.size_caption / 15.0), &[run], None)
-            .width;
-        // Shell padding plus a small caret/glyph rounding allowance. Metadata
-        // and attachment/quote content retain their own intrinsic minimum.
-        // The selectable body keeps Kit's 4 px editor inset on each side.
-        width += window.rem_size() * (8.0 / 15.0);
-        // An own message also shows its receipt icon (12 px and a 4 px gap).
-        let receipt = if row.outbound {
-            window.rem_size() * ((RECEIPT_PX + 4.0) / 15.0)
-        } else {
-            gpui_kit::px(0.)
-        };
-        (width + meta + receipt + window.rem_size() * (8.0 / 15.0) + window.rem_size() * 2.0)
-            .max(window.rem_size() * 8.0)
-    });
+            let meta = window
+                .text_system()
+                .shape_line(time, window.rem_size() * (theme.size_caption / 15.0), &[run], None)
+                .width;
+            // Shell padding plus a small caret/glyph rounding allowance. Metadata
+            // and attachment/quote content retain their own intrinsic minimum.
+            // The selectable body keeps Kit's 4 px editor inset on each side.
+            width += window.rem_size() * (8.0 / 15.0);
+            // An own message also shows its receipt icon (12 px and a 4 px gap).
+            let receipt = if row.outbound {
+                window.rem_size() * ((RECEIPT_PX + 4.0) / 15.0)
+            } else {
+                gpui_kit::px(0.)
+            };
+            (width + meta + receipt + window.rem_size() * (8.0 / 15.0) + window.rem_size() * 2.0)
+                .max(window.rem_size() * 8.0)
+        });
     let agent =
         row.refs.people.get(&row.moment.origin).is_some_and(|p| p.kind == ParticipantKind::Agent);
     let kind = if row.outbound {

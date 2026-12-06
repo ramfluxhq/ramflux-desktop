@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -24,7 +23,7 @@ use super::fixtures::{self, Case, Trust};
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_args};
 use crate::moments::card::trace;
-use crate::moments::card::{CardBody, CardLocal, CardSnapshot, Inputs, Local};
+use crate::moments::card::{CardBody, CardLocal, CardSnapshot, FieldInput, Inputs, Local};
 use crate::style::DesignButton as _;
 
 /// What the gallery was launched with.
@@ -299,10 +298,9 @@ fn entry(
         for node in tree.nodes() {
             if node.kind == "TextField" || node.kind == "DateTimeInput" {
                 let text = node.attrs.get("value").and_then(|v| v.as_str()).unwrap_or_default();
-                let text = text.to_owned();
                 fields.insert(
                     node.key.clone(),
-                    cx.new(|cx| InputState::new(window, cx).default_value(text)),
+                    FieldInput::for_node(node, text.to_owned(), window, cx),
                 );
             }
         }

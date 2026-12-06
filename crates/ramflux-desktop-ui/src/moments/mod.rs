@@ -21,6 +21,7 @@ pub mod grant_failure;
 mod handoff;
 mod identity;
 mod intervention;
+pub(crate) mod markdown;
 mod message;
 pub(crate) mod message_bubble;
 pub(crate) mod message_text;
@@ -33,7 +34,7 @@ mod task_event;
 mod task_progress;
 mod task_status;
 
-use ramflux_desktop_navigation::scale::{DesignText as _, space, style, text_caption};
+use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style, text_caption};
 use std::collections::BTreeMap;
 
 use gpui_kit::TestSupportExt as _;
@@ -461,7 +462,7 @@ impl RenderOnce for MomentView {
         let lifecycle = moment.lifecycle;
         let body = match &moment.kind {
             MomentKind::Message(p) => {
-                message::render(p, &row, &state, &sink, cx).into_any_element()
+                message::render(p, &row, &state, &sink, window, cx).into_any_element()
             }
             MomentKind::AgentSurface(p) => match row.card.clone() {
                 Some(snap) => card::CardBody::new(
@@ -573,6 +574,45 @@ impl RenderOnce for MomentView {
                                 .child(header(&row, cx))
                                 .child(body),
                         ),
+                )
+                .into_any_element();
+        }
+        if matches!(moment.kind, MomentKind::AgentSurface(_)) {
+            let palette = ramflux_desktop_navigation::palette(cx);
+            let submitting = row.card.as_ref().and_then(|c| c.record.as_ref()).is_some_and(|r| {
+                r.status == ramflux_desktop_core::CardStatus::PendingSubmit && !r.submit_failed
+            });
+            return v_flex()
+                .id(domain_id("moment", &moment.id))
+                .role(Role::ListItem)
+                .aria_label(accessible_label(&row))
+                .aria_selected(state.highlighted)
+                .test_support()
+                .when_some(state.focus.as_ref(), |el, focus| el.track_focus(focus))
+                .w_full()
+                .min_w_0()
+                .gap(space(1.))
+                .when_some(row.day_header.clone(), |col, day| col.child(day_header(day, cx)))
+                .child(
+                    v_flex()
+                        .id("agent-card-surface")
+                        .w_full()
+                        .min_w_0()
+                        .max_w(design_px(640.0))
+                        .gap(space(3.))
+                        .p(space(4.))
+                        .rounded(design_px(palette.radius_card))
+                        .bg(palette.surface_white)
+                        .border_1()
+                        .border_color(if state.highlighted {
+                            cx.theme().ring
+                        } else {
+                            palette.line
+                        })
+                        .when(submitting, |r| r.opacity(0.6))
+                        .when(focused, |r| r.focus_ring_style(window, cx))
+                        .child(header(&row, cx))
+                        .child(body),
                 )
                 .into_any_element();
         }
