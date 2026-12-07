@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "먼저 제공업체 키를 추가하세요",
   "agents.catalog.empty": "PRX가 제공하는 모델이 없어요. 먼저 런타임을 설치하거나 다시 시작하세요.",
   "agents.catalog.loading": "PRX가 제공하는 모델을 읽는 중…",
+  "agents.catalog.refresh": "모델 새로고침",
   "agents.create.runtime_first": "런타임이 실행되면 에이전트를 만들 수 있습니다.",
   "agents.form.close": "닫기",
   "agents.form.save": "저장",

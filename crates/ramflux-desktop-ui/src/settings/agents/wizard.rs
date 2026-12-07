@@ -19,6 +19,7 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::spinner::Spinner;
@@ -316,6 +317,9 @@ impl AgentsPanel {
         let (provider, model) = (provider.to_owned(), model.to_owned());
         self.wizard_inputs.provider.update(cx, |input, cx| input.set_value(provider, window, cx));
         self.wizard_inputs.model.update(cx, |input, cx| input.set_value(model, window, cx));
+        if let Some(wizard) = self.wizard.as_mut() {
+            wizard.refusal = None;
+        }
         cx.notify();
     }
 
@@ -355,6 +359,7 @@ impl AgentsPanel {
             } else {
                 wizard.tone = Some(value);
             }
+            wizard.refusal = None;
         }
         cx.notify();
     }
@@ -363,6 +368,7 @@ impl AgentsPanel {
     pub fn choose_tools(&mut self, tools: AgentTools, cx: &mut Context<Self>) {
         if let Some(wizard) = self.wizard.as_mut() {
             wizard.draft.tools = Some(tools);
+            wizard.refusal = None;
         }
         cx.notify();
     }
@@ -376,6 +382,7 @@ impl AgentsPanel {
             } else {
                 access.group_inviters = mode;
             }
+            wizard.refusal = None;
         }
         cx.notify();
     }
@@ -534,8 +541,7 @@ impl AgentsPanel {
                     .test_support()
                     .role(Role::Alert)
                     .aria_label(text.clone())
-                    .whitespace_normal()
-                    .child(text)
+                    .child(Alert::error("agent-wizard-refusal-alert", text).small())
             }))
             .child(nav)
             .into_any_element()
@@ -549,9 +555,19 @@ impl AgentsPanel {
             .gap(space(2.))
             .child(muted(tr("agent_wizard.basics_help"), cx))
             .child(
-                Input::new(&self.wizard_inputs.name)
-                    .id("agent-wizard-name")
-                    .aria_label(tr("agent_wizard.name")),
+                v_flex()
+                    .gap(space(1.))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("agent_wizard.name")),
+                    )
+                    .child(
+                        Input::new(&self.wizard_inputs.name)
+                            .id("agent-wizard-name")
+                            .aria_label(tr("agent_wizard.name")),
+                    ),
             )
             .children(reserved.then(|| {
                 div()
@@ -563,9 +579,19 @@ impl AgentsPanel {
                     .child(tr("agent_wizard.name_reserved"))
             }))
             .child(
-                Input::new(&self.wizard_inputs.responsibility)
-                    .id("agent-wizard-responsibility")
-                    .aria_label(tr("agent_wizard.responsibility")),
+                v_flex()
+                    .gap(space(1.))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("agent_wizard.responsibility")),
+                    )
+                    .child(
+                        Input::new(&self.wizard_inputs.responsibility)
+                            .id("agent-wizard-responsibility")
+                            .aria_label(tr("agent_wizard.responsibility")),
+                    ),
             )
             .child(muted(tr("agent_wizard.avatar_help"), cx))
             .child(self.choice_row("glyph", &GLYPHS, glyph, cx))
@@ -603,20 +629,72 @@ impl AgentsPanel {
             .into_any_element()
     }
 
+    /// The last failed `agent.catalog` request message, if any.
+    pub(super) fn catalog_failure(&self, cx: &App) -> Option<SharedString> {
+        self.state(cx)
+            .failures()
+            .iter()
+            .rev()
+            .find(|failure| failure.method == methods::AGENT_CATALOG)
+            .map(|failure| tr(&failure.message))
+    }
+
     fn runtime_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let status = super::runtime::status_line(self.store.read(cx).store());
         let chosen = (
             self.wizard_inputs.provider.read(cx).value().to_string(),
             self.wizard_inputs.model.read(cx).value().to_string(),
         );
-        let models = self.state(cx).agent_catalog().map(|catalog| catalog.models.clone());
+        let catalog_error = self.catalog_failure(cx);
+        let mut models = self.state(cx).agent_catalog().map(|catalog| catalog.models.clone());
+        if let Some(list) = models.as_mut() {
+            // Put models with configured credentials first while preserving order.
+            list.sort_by_key(|model| !model.credentials_ready);
+        }
+        let retry_button = |id: &'static str, cx: &mut Context<Self>| {
+            Button::new(id)
+                .small()
+                .design_secondary(cx)
+                .design_label(tr("agents.catalog.refresh"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.submit(IntentKind::AgentCatalogRefresh, window, cx);
+                }))
+        };
         let choices = match models {
-            None => muted(tr("agents.catalog.loading"), cx).into_any_element(),
-            Some(models) if models.is_empty() => {
-                muted(tr("agents.catalog.empty"), cx).into_any_element()
+            None => {
+                if let Some(error) = catalog_error {
+                    v_flex()
+                        .gap(space(2.))
+                        .child(
+                            div()
+                                .id("agent-wizard-catalog-error")
+                                .role(Role::Alert)
+                                .aria_label(error.clone())
+                                .test_support()
+                                .child(
+                                    Alert::error("agent-wizard-catalog-error-alert", error).small(),
+                                ),
+                        )
+                        .child(h_flex().child(retry_button("agent-wizard-catalog-retry", cx)))
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .id("agent-wizard-catalog-loading")
+                        .gap(space(2.))
+                        .items_center()
+                        .child(Spinner::new().small())
+                        .child(muted(tr("agents.catalog.loading"), cx))
+                        .into_any_element()
+                }
             }
+            Some(models) if models.is_empty() => v_flex()
+                .gap(space(2.))
+                .child(muted(tr("agents.catalog.empty"), cx))
+                .child(h_flex().child(retry_button("agent-wizard-catalog-retry", cx)))
+                .into_any_element(),
             Some(models) => v_flex()
                 .id("agent-wizard-models")
+                .test_support()
                 .role(Role::List)
                 .gap(space(2.))
                 .children(models.into_iter().enumerate().map(|(ix, model)| {
@@ -704,14 +782,34 @@ impl AgentsPanel {
                     ),
             )
             .child(
-                Input::new(&self.wizard_inputs.turns)
-                    .id("agent-wizard-turns")
-                    .aria_label(tr("agent_wizard.turns")),
+                v_flex()
+                    .gap(space(1.))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("agent_wizard.turns")),
+                    )
+                    .child(
+                        Input::new(&self.wizard_inputs.turns)
+                            .id("agent-wizard-turns")
+                            .aria_label(tr("agent_wizard.turns")),
+                    ),
             )
             .child(
-                Input::new(&self.wizard_inputs.cost)
-                    .id("agent-wizard-cost")
-                    .aria_label(tr("agent_wizard.cost")),
+                v_flex()
+                    .gap(space(1.))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("agent_wizard.cost")),
+                    )
+                    .child(
+                        Input::new(&self.wizard_inputs.cost)
+                            .id("agent-wizard-cost")
+                            .aria_label(tr("agent_wizard.cost")),
+                    ),
             )
             .child(super::rows::unavailable_line(
                 "agent-wizard-skills",
@@ -795,41 +893,66 @@ impl AgentsPanel {
         let limit = |value: Option<u64>| {
             value.map_or_else(|| tr("agent_wizard.none"), |v| v.to_string().into())
         };
-        let facts: [(&str, SharedString); 8] = [
-            ("agent-review-name", tr("agent_wizard.name")),
-            (
-                "agent-review-avatar",
-                preset(wizard.glyph, wizard.tone)
-                    .map_or_else(|| tr("agent_wizard.none"), SharedString::from),
-            ),
-            (
-                "agent-review-provider",
-                SharedString::from(format!("{} / {}", draft.provider, draft.model)),
-            ),
-            ("agent-review-tools", tools),
-            ("agent-review-turns", limit(draft.max_concurrent_turns.map(u64::from))),
-            ("agent-review-cost", limit(draft.max_cost_per_day_cents)),
-            ("agent-review-dm", tr(access_key(draft.access.dm))),
-            ("agent-review-group", tr(access_key(draft.access.group_inviters))),
-        ];
+        let avatar = match (wizard.glyph, wizard.tone) {
+            (Some(glyph), Some(tone)) => SharedString::from(format!(
+                "{} / {}",
+                tr(choice_key("glyph", glyph)),
+                tr(choice_key("tone", tone))
+            )),
+            _ => tr("agent_wizard.none"),
+        };
+        let provider_model = if draft.provider.trim().is_empty() && draft.model.trim().is_empty() {
+            tr("agent_wizard.none")
+        } else {
+            SharedString::from(format!("{} / {}", draft.provider.trim(), draft.model.trim()))
+        };
         let name = draft.persona.name.trim().to_owned();
+        let facts: [(&str, SharedString, SharedString); 8] = [
+            (
+                "agent-review-name",
+                tr("agent_wizard.name"),
+                if name.is_empty() { tr("agent_wizard.none") } else { SharedString::from(name) },
+            ),
+            ("agent-review-avatar", tr("agent_wizard.field.avatar"), avatar),
+            ("agent-review-provider", tr("agent_wizard.model"), provider_model),
+            ("agent-review-tools", tr("agent_wizard.field.tools"), tools),
+            (
+                "agent-review-turns",
+                tr("agent_wizard.turns"),
+                limit(draft.max_concurrent_turns.map(u64::from)),
+            ),
+            ("agent-review-cost", tr("agent_wizard.cost"), limit(draft.max_cost_per_day_cents)),
+            ("agent-review-dm", tr("agent_wizard.access_dm"), tr(access_key(draft.access.dm))),
+            (
+                "agent-review-group",
+                tr("agent_wizard.access_group"),
+                tr(access_key(draft.access.group_inviters)),
+            ),
+        ];
         v_flex()
             .id("agent-wizard-review")
             .test_support()
             .gap(space(2.))
-            .child(
-                div()
-                    .text_size(text_secondary())
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .child(name),
-            )
-            .children(facts.into_iter().map(|(id, value)| {
-                div()
+            .children(facts.into_iter().map(|(id, label, value)| {
+                h_flex()
                     .id(id)
                     .test_support()
-                    .text_size(text_secondary())
-                    .whitespace_normal()
-                    .child(value)
+                    .gap(space(2.))
+                    .items_baseline()
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(text_secondary())
+                            .whitespace_normal()
+                            .child(value),
+                    )
             }))
             .child(muted(tr("agent_wizard.review_help"), cx))
             .into_any_element()

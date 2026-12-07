@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "先にプロバイダーキーを追加してください",
   "agents.catalog.empty": "PRX が提供するモデルがありません。先にランタイムをインストールまたは再起動してください。",
   "agents.catalog.loading": "PRX が提供するモデルを読み込んでいます…",
+  "agents.catalog.refresh": "モデルを再読み込み",
   "agents.create.runtime_first": "ランタイムが動いていれば、エージェントを作成できます。",
   "agents.form.close": "閉じる",
   "agents.form.save": "保存",

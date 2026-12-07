@@ -336,6 +336,9 @@ impl SettingsPage {
         if !waiting {
             self.errors.clear(account.as_ref(), section, handle.store());
         }
+        if section == SettingsSection::Agents {
+            self.agents.update(cx, |panel, cx| panel.on_open(cx));
+        }
         cx.notify();
     }
 

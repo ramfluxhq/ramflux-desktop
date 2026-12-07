@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "Añade primero la clave del proveedor",
   "agents.catalog.empty": "PRX no ofrece modelos. Instala o reinicia primero el entorno de ejecución.",
   "agents.catalog.loading": "Leyendo los modelos que ofrece PRX…",
+  "agents.catalog.refresh": "Actualizar modelos",
   "agents.create.runtime_first": "Podrás crear un agente cuando el entorno de ejecución esté en marcha.",
   "agents.form.close": "Cerrar",
   "agents.form.save": "Guardar",

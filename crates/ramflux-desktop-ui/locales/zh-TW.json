@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "請先新增供應商金鑰",
   "agents.catalog.empty": "PRX 沒有可用的模型。請先安裝或重新啟動執行環境。",
   "agents.catalog.loading": "正在讀取 PRX 提供的模型…",
+  "agents.catalog.refresh": "重新整理模型",
   "agents.create.runtime_first": "執行環境執行後，即可建立智慧代理。",
   "agents.form.close": "關閉",
   "agents.form.save": "儲存",

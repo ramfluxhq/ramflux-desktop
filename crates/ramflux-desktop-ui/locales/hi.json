@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "पहले प्रोवाइडर की कुंजी जोड़ें",
   "agents.catalog.empty": "PRX कोई मॉडल नहीं देता। पहले रनटाइम इंस्टॉल या रीस्टार्ट करें।",
   "agents.catalog.loading": "PRX जो मॉडल देता है उन्हें पढ़ा जा रहा है…",
+  "agents.catalog.refresh": "मॉडल रीफ़्रेश करें",
   "agents.create.runtime_first": null,
   "agents.form.close": "बंद करें",
   "agents.form.save": "सहेजें",

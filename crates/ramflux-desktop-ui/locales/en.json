@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "Add the provider key first",
   "agents.catalog.empty": "PRX offers no models. Install or restart the runtime first.",
   "agents.catalog.loading": "Reading the models PRX offers…",
+  "agents.catalog.refresh": "Refresh models",
   "agents.create.runtime_first": "You can create an agent once the runtime is running.",
   "agents.form.close": "Close",
   "agents.form.save": "Save",

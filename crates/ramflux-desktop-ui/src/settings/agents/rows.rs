@@ -13,6 +13,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
@@ -171,19 +172,44 @@ impl AgentsPanel {
         let roster_state = state.agent_roster();
         // "No agent yet" is said only once the roster has loaded empty.
         let loaded_empty = agents.is_empty() && roster_state == AgentRosterState::Ready;
-        let roster = match roster_state {
+        let roster_failed = match &roster_state {
+            AgentRosterState::Failed(refusal) => Some(refusal_key(refusal)),
+            _ => None,
+        };
+        let roster_el: Option<AnyElement> = match &roster_state {
             // A loading line never sits above a loaded list.
-            AgentRosterState::Loading => agents.is_empty().then(|| tr("agents.roster.loading")),
-            AgentRosterState::Offline => Some(tr("agents.roster.offline")),
-            AgentRosterState::Failed(refusal) => Some(tr(refusal_key(&refusal))),
+            AgentRosterState::Loading => agents.is_empty().then(|| {
+                h_flex()
+                    .id("agent-roster-loading")
+                    .gap(space(2.))
+                    .items_center()
+                    .child(Spinner::new().small())
+                    .child(muted(tr("agents.roster.loading"), cx))
+                    .into_any_element()
+            }),
+            AgentRosterState::Offline => Some(muted(tr("agents.roster.offline"), cx)),
+            AgentRosterState::Failed(refusal) => {
+                let text = tr(refusal_key(refusal));
+                Some(
+                    div()
+                        .id("agent-roster-failed")
+                        .role(Role::Alert)
+                        .aria_label(text.clone())
+                        .test_support()
+                        .child(Alert::warning("agent-roster-failed-alert", text).small())
+                        .into_any_element(),
+                )
+            }
             AgentRosterState::Ready => None,
         };
-        // A failure the runtime panel already shows is not shown twice.
+        // A failure the runtime panel or roster banner already shows is not shown twice.
         let shown_above = self.host_view(cx).1.map(|refusal| refusal_key(&refusal));
         let failure = self
             .last_failure(cx)
             .filter(|message| message.starts_with("backend.agent."))
-            .filter(|message| shown_above != Some(message.as_str()))
+            .filter(|message| {
+                shown_above != Some(message.as_str()) && roster_failed != Some(message.as_str())
+            })
             .map(|message| tr(&message));
         v_flex()
             .id("agent-list")
@@ -191,7 +217,7 @@ impl AgentsPanel {
             .aria_label(tr("agent.settings.list_title"))
             .test_support()
             .gap(space(3.))
-            .children(roster.map(|text| muted(text, cx)))
+            .children(roster_el)
             .children(failure.map(|text| {
                 div()
                     .id("agent-last-failure")

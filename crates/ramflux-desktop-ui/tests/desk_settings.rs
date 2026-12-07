@@ -1615,3 +1615,77 @@ fn the_panel_never_keeps_waiting_for_a_confirmation_that_ended(cx: &mut TestAppC
     }
     assert_eq!(newest_answer(cx, &shell), None, "no stop was sent");
 }
+
+#[gpui_kit::test]
+fn live_catalog_from_rfd_overrides_local_prx_lookup_failure_and_completes_wizard(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{AgentCatalog, CatalogModel};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    // Simulate local prx binary lookup returning prx_path_unsafe while rfd
+    // already serves a live agent.catalog.
+    feed_host(
+        cx,
+        &shell,
+        host_status(AgentHostState::Unknown, Some(AgentRefusal::PrxPathUnsafe), 1),
+    );
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::AgentCatalogLoaded(AgentCatalog {
+            prx_version: "0.8.171".to_owned(),
+            revision: "rev-1".to_owned(),
+            models: vec![
+                CatalogModel {
+                    provider: "anthropic".to_owned(),
+                    model: "claude-sonnet".to_owned(),
+                    credentials_ready: false,
+                },
+                CatalogModel {
+                    provider: "openai".to_owned(),
+                    model: "gpt-4o".to_owned(),
+                    credentials_ready: true,
+                },
+            ],
+            tools: Vec::new(),
+            default_autonomy: "full".to_owned(),
+            reserved_names: Vec::new(),
+        }),
+    );
+    assert!(
+        !exists(cx, handle, "agent-runtime-refusal"),
+        "live rfd catalog suppresses local prx_path_unsafe error banner"
+    );
+    assert!(
+        !exists(cx, handle, "agent-create-runtime-first"),
+        "create agent is not blocked when rfd catalog is live"
+    );
+    // Walk through all 5 steps of the Create Agent wizard.
+    click(cx, handle, "agent-create");
+    assert!(exists(cx, handle, "agent-wizard"));
+    type_into(cx, handle, "agent-wizard-name", "Helper");
+    type_into(cx, handle, "agent-wizard-responsibility", "Summarize daily updates");
+    click(cx, handle, "agent-wizard-glyph-spark");
+    click(cx, handle, "agent-wizard-tone-teal");
+    click(cx, handle, "agent-wizard-next");
+    // Step 2: ready model is sorted first (index 0) and selectable.
+    assert!(exists(cx, handle, "agent-wizard-models"));
+    assert_eq!(offered(cx, handle, "agent-wizard-model-0"), Some(true));
+    assert_eq!(offered(cx, handle, "agent-wizard-model-1"), Some(false));
+    click(cx, handle, "agent-wizard-model-0");
+    click(cx, handle, "agent-wizard-next");
+    // Step 3: capabilities.
+    click(cx, handle, "agent-wizard-tools-all");
+    type_into(cx, handle, "agent-wizard-turns", "4");
+    type_into(cx, handle, "agent-wizard-cost", "500");
+    click(cx, handle, "agent-wizard-next");
+    // Step 4: conversations.
+    click(cx, handle, "agent-wizard-next");
+    // Step 5: review renders all 8 rows and enables Create.
+    assert!(exists(cx, handle, "agent-wizard-review"));
+    assert!(exists(cx, handle, "agent-review-name"));
+    assert_eq!(offered(cx, handle, "agent-wizard-create"), Some(true));
+}

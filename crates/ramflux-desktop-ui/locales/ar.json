@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "أضف مفتاح المزوّد أولًا",
   "agents.catalog.empty": "لا يقدم PRX أي نماذج. ثبّت بيئة التشغيل أو أعد تشغيلها أولًا.",
   "agents.catalog.loading": "جارٍ قراءة النماذج التي يقدمها PRX…",
+  "agents.catalog.refresh": "تحديث النماذج",
   "agents.create.runtime_first": null,
   "agents.form.close": "إغلاق",
   "agents.form.save": "حفظ",

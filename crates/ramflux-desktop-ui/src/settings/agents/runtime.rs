@@ -77,8 +77,23 @@ impl Inputs {
 
 /// One line of the runtime's state, for the panel and the wizard.
 pub fn status_line(store: &Store) -> SharedString {
-    let Some(host) = store.agent_host() else { return tr("agents.runtime.checking") };
+    let catalog_version =
+        store.agent_catalog().map(|c| c.prx_version.as_str()).filter(|v| !v.is_empty());
+    let running_from_catalog = || match catalog_version {
+        Some(version) => tr_args("agents.runtime.running", &[("version", version)]),
+        None => tr("agents.runtime.running_unknown_version"),
+    };
+    let Some(host) = store.agent_host() else {
+        return if store.agent_catalog().is_some() {
+            running_from_catalog()
+        } else {
+            tr("agents.runtime.checking")
+        };
+    };
     match host.state {
+        AgentHostState::Unknown | AgentHostState::Absent if store.agent_catalog().is_some() => {
+            running_from_catalog()
+        }
         AgentHostState::Unknown => tr("agents.runtime.checking"),
         AgentHostState::Absent => tr("agents.runtime.absent"),
         AgentHostState::Installing => tr("agents.runtime.installing"),
@@ -86,7 +101,7 @@ pub fn status_line(store: &Store) -> SharedString {
         AgentHostState::Stale => tr("agents.runtime.stale"),
         AgentHostState::Starting => tr("agents.runtime.starting"),
         AgentHostState::Unreachable => tr("agents.runtime.unreachable"),
-        AgentHostState::Running => match host.prx_version.as_deref() {
+        AgentHostState::Running => match host.prx_version.as_deref().or(catalog_version) {
             Some(version) => tr_args("agents.runtime.running", &[("version", version)]),
             None => tr("agents.runtime.running_unknown_version"),
         },
@@ -156,9 +171,22 @@ impl AgentsPanel {
     /// The state the panel shows for the runtime (the rule is
     /// [`ramflux_desktop_core::RuntimeActions::view`]): an install or a
     /// restart under way over the stored status, and a restart nobody
-    /// answered as unreachable.
+    /// answered as unreachable. When `rfd` already serves a live PRX catalog,
+    /// a missing/untrusted local `prx` lookup or an absent managed runtime
+    /// does not block agent creation or show a false error banner.
     pub(super) fn host_view(&self, cx: &App) -> (Option<AgentHostState>, Option<AgentRefusal>) {
-        self.runtime.view(self.store.read(cx).store().agent_host())
+        let store = self.store.read(cx).store();
+        let (state, refusal) = self.runtime.view(store.agent_host());
+        if store.agent_catalog().is_some()
+            && matches!(state, None | Some(AgentHostState::Unknown | AgentHostState::Absent))
+            && matches!(
+                refusal,
+                None | Some(AgentRefusal::PrxPathUnsafe | AgentRefusal::PrxMissing)
+            )
+        {
+            return (Some(AgentHostState::Running), None);
+        }
+        (state, refusal)
     }
 
     /// A restart the panel submitted got no answer within [`RESTART_WAIT`]:
@@ -279,15 +307,16 @@ impl AgentsPanel {
     }
 
     /// The actions the runtime state allows: status, restart, stop and
-    /// uninstall. Restart is always there once a runtime is installed.
+    /// uninstall. Restart is always there once a runtime is installed locally.
     fn runtime_actions(
         &mut self,
         state: Option<AgentHostState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let installed = is_installed(state);
+        let managed = is_installed(self.store.read(cx).store().agent_host().map(|h| h.state));
+        let installed = is_installed(state) && managed;
         // Stop needs a runtime that answers; an unreachable one is restarted.
-        let running = state == Some(AgentHostState::Running);
+        let running = state == Some(AgentHostState::Running) && managed;
         let installing = state == Some(AgentHostState::Installing);
         // A restart under way offers only the status read: it is the way out
         // of a wait that does not end.

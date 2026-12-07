@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": null,
   "agents.catalog.empty": null,
   "agents.catalog.loading": null,
+  "agents.catalog.refresh": null,
   "agents.create.runtime_first": null,
   "agents.form.close": null,
   "agents.form.save": null,

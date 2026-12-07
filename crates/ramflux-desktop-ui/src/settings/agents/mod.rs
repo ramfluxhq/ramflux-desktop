@@ -123,7 +123,7 @@ impl AgentsPanel {
                 |i| i,
             ),
         };
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| match event {
                 StoreEvent::Changed(_) => {
                     this.follow(cx);
@@ -141,12 +141,37 @@ impl AgentsPanel {
                 | RootEvent::ReviewIdentity(_)
                 | RootEvent::MlsPanel(_) => {}
             }),
-            cx.subscribe(&wizard_inputs.name, |_, _, event: &InputEvent, cx| {
+        ];
+        for input in [
+            &wizard_inputs.name,
+            &wizard_inputs.responsibility,
+            &wizard_inputs.provider,
+            &wizard_inputs.model,
+            &wizard_inputs.turns,
+            &wizard_inputs.cost,
+        ] {
+            subscriptions.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(wizard) = this.wizard.as_mut() {
+                        wizard.refusal = None;
+                    }
+                    cx.notify();
+                }
+            }));
+        }
+        for input in [
+            &runtime_inputs.provider,
+            &runtime_inputs.model,
+            &runtime_inputs.key,
+            &persona_inputs.name,
+            &persona_inputs.responsibility,
+        ] {
+            subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
-            }),
-        ];
+            }));
+        }
         let account = store.read(cx).active_account().cloned();
         Self {
             store,
@@ -168,6 +193,24 @@ impl AgentsPanel {
             ),
             settings_sent: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Called when Settings › Agents becomes visible: on a live daemon
+    /// session, fetches the PRX catalog (which also refreshes the agent roster
+    /// and approvals) whenever either has not loaded yet.
+    pub(super) fn on_open(&mut self, cx: &mut Context<Self>) {
+        let handle = self.store.read(cx);
+        if !handle.is_live() {
+            return;
+        }
+        let store = handle.store();
+        if store.agent_catalog().is_none()
+            || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading
+        {
+            self.store.update(cx, |store, cx| {
+                store.dispatch(Intent::human(IntentKind::AgentCatalogRefresh), cx);
+            });
         }
     }
 

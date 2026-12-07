@@ -43,7 +43,7 @@ pub async fn run(
     let secret = key.map(SecretInput::into_zeroizing);
     // Resolved once: the host runs this exact file, not whatever `prx` the
     // search path names by the time it spawns.
-    let binary = resolve_prx(std::env::var_os("PATH").as_deref()).map_err(resolve_error)?;
+    let binary = resolve_prx(default_search_path().as_deref()).map_err(resolve_error)?;
     if confirmed_path.is_some_and(|confirmed| Path::new(confirmed) != binary) {
         return Err(path_changed());
     }
@@ -128,7 +128,36 @@ pub fn resolve_prx(search_path: Option<&std::ffi::OsStr>) -> Result<PathBuf, Res
 
 /// The `prx` the runtime panel would run, for the confirmation to show.
 pub fn resolved_prx() -> Result<PathBuf, ResolveError> {
-    resolve_prx(std::env::var_os("PATH").as_deref())
+    resolve_prx(default_search_path().as_deref())
+}
+
+/// The process `PATH` augmented with standard user/package-manager bin folders
+/// that macOS Finder / LaunchServices omits when launching an `.app` bundle.
+fn default_search_path() -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    {
+        let mut extras: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "macos")]
+        {
+            extras.push(PathBuf::from("/opt/homebrew/bin"));
+            extras.push(PathBuf::from("/usr/local/bin"));
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+            && home.is_absolute()
+        {
+            extras.push(home.join(".cargo").join("bin"));
+            extras.push(home.join(".local").join("bin"));
+        }
+        for dir in extras {
+            if !dirs.iter().any(|existing| existing == &dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    if dirs.is_empty() { None } else { std::env::join_paths(dirs).ok() }
 }
 
 /// The owners trusted for the file and the folders above it: root and the
@@ -164,13 +193,32 @@ fn trusted_dir(dir: &Path, owners: &[u32]) -> bool {
         && trusted_entry(dir, owners, false)
 }
 
+/// Groups whose write bit on a trusted-owner directory is still trusted:
+/// `root`/`wheel` (gid 0), and on macOS the `admin` group (gid 80) that
+/// Homebrew uses for `/opt/homebrew/bin` (`0775`, `<user>:admin`).
+#[cfg(unix)]
+fn trusted_group(gid: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        gid == 0 || gid == 80
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        gid == 0
+    }
+}
+
 /// Owner and mode of what `path` points at.
 #[cfg(unix)]
 fn trusted_entry(path: &Path, owners: &[u32], executable: bool) -> bool {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     std::fs::metadata(path).is_ok_and(|meta| {
         let mode = meta.permissions().mode();
-        owners.contains(&meta.uid()) && mode & 0o022 == 0 && (!executable || mode & 0o111 != 0)
+        let owner_ok = owners.contains(&meta.uid());
+        let world_ok = mode & 0o002 == 0;
+        let group_ok = mode & 0o020 == 0 || (!executable && trusted_group(meta.gid()));
+        let exec_ok = !executable || mode & 0o111 != 0;
+        owner_ok && world_ok && group_ok && exec_ok
     })
 }
 
@@ -385,6 +433,15 @@ mod tests {
             let path = std::env::join_paths([&bin]).expect("path");
             assert_eq!(resolve_prx(Some(&path)), Err(ResolveError::Unsafe));
             let _ = std::fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn trusted_group_accepts_wheel_and_macos_admin_only() {
+            assert!(trusted_group(0));
+            #[cfg(target_os = "macos")]
+            assert!(trusted_group(80));
+            assert!(!trusted_group(20)); // staff
+            assert!(!trusted_group(65534)); // nobody
         }
     }
 

@@ -16,8 +16,10 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, ElementId, Role, SharedString, Window, div};
@@ -174,9 +176,53 @@ impl AgentsPanel {
             autonomy.clone().unwrap_or_default(),
             *reset_prompt,
         );
-        let catalog = self.state(cx).agent_catalog().map(|catalog| catalog.models.clone());
+        let catalog_error = self.catalog_failure(cx);
+        let mut catalog = self.state(cx).agent_catalog().map(|catalog| catalog.models.clone());
+        if let Some(list) = catalog.as_mut() {
+            list.sort_by_key(|model| !model.credentials_ready);
+        }
         let models = match catalog {
-            None => muted(tr("agents.catalog.loading"), cx).into_any_element(),
+            None => {
+                if let Some(error) = catalog_error {
+                    v_flex()
+                        .gap(space(2.))
+                        .child(Alert::error("agent-settings-catalog-error", error).small())
+                        .child(
+                            h_flex().child(
+                                Button::new("agent-settings-catalog-retry")
+                                    .small()
+                                    .design_secondary(cx)
+                                    .design_label(tr("agents.catalog.refresh"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.read(IntentKind::AgentCatalogRefresh, cx);
+                                    })),
+                            ),
+                        )
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .gap(space(2.))
+                        .items_center()
+                        .child(Spinner::new().small())
+                        .child(muted(tr("agents.catalog.loading"), cx))
+                        .into_any_element()
+                }
+            }
+            Some(models) if models.is_empty() => v_flex()
+                .gap(space(2.))
+                .child(muted(tr("agents.catalog.empty"), cx))
+                .child(
+                    h_flex().child(
+                        Button::new("agent-settings-catalog-retry")
+                            .small()
+                            .design_secondary(cx)
+                            .design_label(tr("agents.catalog.refresh"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.read(IntentKind::AgentCatalogRefresh, cx);
+                            })),
+                    ),
+                )
+                .into_any_element(),
             Some(models) => v_flex()
                 .id("agent-settings-models")
                 .role(Role::List)

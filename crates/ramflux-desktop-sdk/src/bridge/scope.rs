@@ -1682,6 +1682,13 @@ impl Task {
                 self.locked();
                 true
             }
+            Err(error) if matches!(fetch, Fetch::AgentList) => {
+                // Report roster load failure so the UI leaves the loading state.
+                let refusal = crate::translate::agents::refusal_of(&error);
+                self.emit(vec![DomainEvent::AgentRosterStateChanged(
+                    ramflux_desktop_core::AgentRosterState::Failed(refusal),
+                )])
+            }
             // A refused read (for example a receive while the node is
             // unreachable) changes nothing; a later event or action can retry.
             Err(_) => false,

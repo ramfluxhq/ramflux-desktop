@@ -102,7 +102,7 @@ pub fn agent_effect(method: &str, body: &Value, account: Option<&AccountId>) -> 
         // The catalog and the configuration calls carry closed bodies core
         // built (`agent_anchor`, the revision, the changed fields only): they
         // go as they are, and the daemon refuses any field it does not know.
-        methods::AGENT_CATALOG => Ok((json!({}), vec![])),
+        methods::AGENT_CATALOG => Ok((json!({}), vec![Fetch::AgentList, Fetch::AgentApprovals])),
         methods::AGENT_GET => {
             let anchor = text(body, "agent_anchor");
             if anchor.is_empty() {

@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "Önce sağlayıcı anahtarını ekleyin",
   "agents.catalog.empty": "PRX hiç model sunmuyor. Önce çalışma ortamını kurun veya yeniden başlatın.",
   "agents.catalog.loading": "PRX'in sunduğu modeller okunuyor…",
+  "agents.catalog.refresh": "Modelleri yenile",
   "agents.create.runtime_first": null,
   "agents.form.close": "Kapat",
   "agents.form.save": "Kaydet",

@@ -693,10 +693,18 @@ async fn perform(
         }
         Plan::Calls { requests, refresh } => (in_order(client, requests).await, refresh),
         Plan::CardImage(job) => (super::card_image::load(client, &job).await, Vec::new()),
-        Plan::PrxHost { action, provider, model, key, confirmed_path } => (
-            crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref()).await,
-            Vec::new(),
-        ),
+        Plan::PrxHost { action, provider, model, key, confirmed_path } => {
+            let refresh = if action == ramflux_desktop_core::AgentRuntimeAction::Status {
+                vec![Fetch::AgentCatalog]
+            } else {
+                Vec::new()
+            };
+            (
+                crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref())
+                    .await,
+                refresh,
+            )
+        }
         Plan::Diagnostics { path } => (write_diagnostics(client, &path).await, Vec::new()),
         Plan::Username(job) => (super::username::claim(client, *job).await, Vec::new()),
         Plan::Local | Plan::Refuse { .. } | Plan::Media(_) => (Ok(Value::Null), Vec::new()),

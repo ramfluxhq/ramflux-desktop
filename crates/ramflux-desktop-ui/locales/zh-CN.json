@@ -85,6 +85,7 @@
   "agents.catalog.add_key_first": "请先添加提供商密钥",
   "agents.catalog.empty": "PRX 没有可用的模型。请先安装或重启运行环境。",
   "agents.catalog.loading": "正在读取 PRX 提供的模型……",
+  "agents.catalog.refresh": "刷新模型",
   "agents.create.runtime_first": "运行环境启动后，才能创建智能体。",
   "agents.form.close": "关闭",
   "agents.form.save": "保存",
