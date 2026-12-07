@@ -37,6 +37,21 @@ impl Translator {
         } else {
             self.sending.remove(message);
         }
+        if matches!(receipt, Receipt::Failed { .. }) {
+            self.failed_ids.insert(message.to_owned());
+            let body_text = text(body, "text").to_owned();
+            if !body_text.is_empty()
+                && !self.failed_sends.iter().any(|(ctx, id, _)| ctx == &context && id == message)
+            {
+                if self.failed_sends.len() >= 64 {
+                    self.failed_sends.remove(0);
+                }
+                self.failed_sends.push((context.clone(), message.to_owned(), body_text));
+            }
+        } else if matches!(receipt, Receipt::Sent | Receipt::Delivered | Receipt::Read) {
+            self.failed_ids.remove(message);
+            self.failed_sends.retain(|(_, id, _)| id != message);
+        }
         let moment = Moment {
             journal: None,
             order: None,

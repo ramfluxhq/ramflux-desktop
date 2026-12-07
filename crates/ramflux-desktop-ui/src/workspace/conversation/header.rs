@@ -215,7 +215,7 @@ pub fn render(
         .when_some(selectors::active_agent_turn(store, &context.id), |row, (agent_id, turn_id)| {
             row.child(stop_agent_turn_button(agent_id, turn_id, &sink))
         })
-        .when(context.kind == ContextKind::Direct, |row| {
+        .when(context.kind == ContextKind::Direct && !peer_agent, |row| {
             row.child(call_button(store, context, &sink, cx))
                 .child(video_call_button(store, context, &sink, cx))
         })

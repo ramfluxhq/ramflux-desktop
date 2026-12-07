@@ -91,12 +91,26 @@ impl Translator {
             return message;
         }
         if method == methods::SEND_MESSAGE
-            && let BusError::Daemon { message, .. } = error
-            && let Some(members) = unreachable_members(message)
+            && let BusError::Daemon { code, message, reason_code, .. } = error
         {
-            let names: Vec<String> =
-                members.iter().map(|device| self.member_name(device)).collect();
-            return keyed(key::GROUP_ROUTES_UNRESOLVED, &[("members", &names.join(", "))]);
+            if let Some(members) = unreachable_members(message) {
+                let names: Vec<String> =
+                    members.iter().map(|device| self.member_name(device)).collect();
+                return keyed(key::GROUP_ROUTES_UNRESOLVED, &[("members", &names.join(", "))]);
+            }
+            let reason = reason_code.as_deref().unwrap_or(code.as_str());
+            if matches!(reason, "send_cost_required" | "send_cost_rejected")
+                || message.contains("send_cost_required")
+                || message.contains("send_cost_rejected")
+            {
+                return key::OPEN_SEND_COST.to_owned();
+            }
+            if reason == "reach_closed" || message.contains("reach_closed") {
+                return key::OPEN_REACH_CLOSED.to_owned();
+            }
+            if reason == "recipient_blocked" || message.contains("recipient_blocked") {
+                return key::OPEN_RECIPIENT_BLOCKED.to_owned();
+            }
         }
         if method == methods::MESSAGE_EDIT
             && let BusError::Daemon { code, reason_code, .. } = error

@@ -26,20 +26,39 @@ pub const BUNDLED_FILE: &str = "username-center.json";
 /// The largest bundled file read; a pin is a few hundred bytes.
 const MAX_FILE_LEN: u64 = 4096;
 
+/// The built-in public beta username centre pin (`vd2`), used when neither
+/// the `RAMFLUX_USERNAME_CENTER_*` environment variables nor a beside-binary
+/// `username-center.json` overrides it.
+const BUILTIN_PIN_JSON: &str = include_str!("../data/username-center.json");
+
 /// The centre this computer uses now: the environment override when it is
-/// complete and valid, else the bundled file when it is present and valid.
+/// complete and valid, else the bundled file beside the executable when
+/// present and valid, else the built-in public beta default.
 pub fn current() -> Option<NativeDirectoryPin> {
     if let Ok(pin) = configured_center() {
         return Some(pin);
     }
-    bundled().and_then(|path| load(&path))
+    bundled().and_then(|path| load(&path)).or_else(builtin)
 }
 
-/// The bundled configuration file, if the app ships one.
+/// Parses and validates the built-in default pin.
+pub fn builtin() -> Option<NativeDirectoryPin> {
+    let pin: NativeDirectoryPin = serde_json::from_str(BUILTIN_PIN_JSON).ok()?;
+    validate_center(&pin).ok()?;
+    Some(pin)
+}
+
+/// The bundled configuration file, if the app ships one (beside the
+/// executable, or in `../Resources/` inside a macOS `.app` bundle).
 pub fn bundled() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.join(BUNDLED_FILE);
-    candidate.is_file().then_some(candidate)
+    let dir = exe.parent()?;
+    let beside = dir.join(BUNDLED_FILE);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let resources = dir.parent()?.join("Resources").join(BUNDLED_FILE);
+    resources.is_file().then_some(resources)
 }
 
 /// Reads and validates a pin file (a small JSON object with `url`, `id`,
@@ -55,4 +74,18 @@ pub fn load(path: &Path) -> Option<NativeDirectoryPin> {
     let pin: NativeDirectoryPin = serde_json::from_str(&text).ok()?;
     validate_center(&pin).ok()?;
     Some(pin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_pin_is_valid_vd2_default() {
+        let pin = builtin().expect("built-in vd2 username-center pin must be valid");
+        assert_eq!(pin.url, "https://central-rf.sylvode.org:59484");
+        assert_eq!(pin.id, "central-rf.sylvode.org");
+        assert_eq!(pin.public_key, "pYz74XngVfs3Tnq1NWz1czykQrY_W5xikG10vPawcBw");
+        assert_eq!(pin.generation, 1);
+    }
 }

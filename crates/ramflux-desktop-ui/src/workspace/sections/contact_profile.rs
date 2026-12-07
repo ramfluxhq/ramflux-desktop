@@ -348,12 +348,10 @@ impl Render for ContactProfile {
                             )
                             .into_any_element(),
                         ),
-                        h_flex()
-                            .gap(space(2.))
-                            .flex_wrap()
-                            .child(message)
-                            .child(call)
-                            .child(video_call),
+                        h_flex().gap(space(2.)).flex_wrap().child(message).when(
+                            contact.kind != ramflux_desktop_core::ParticipantKind::Agent,
+                            |row| row.child(call).child(video_call),
+                        ),
                         theme,
                     ),
                 ),

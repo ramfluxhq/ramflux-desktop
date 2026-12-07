@@ -135,6 +135,10 @@ if [ -n "$RF" ]; then
     echo "bundled rf from $RF"
 fi
 
+if [ -f crates/ramflux-desktop-sdk/data/username-center.json ]; then
+    cp crates/ramflux-desktop-sdk/data/username-center.json "$CONTENTS/Resources/username-center.json"
+fi
+
 # Icon: the committed .icns generated from packaging/brand/ramflux-mark.svg
 # by scripts/generate-icons.sh. A missing file only drops the icon.
 ICON_FILE=""
@@ -177,7 +181,7 @@ plutil -lint "$CONTENTS/Info.plist" >/dev/null || die "Info.plist does not lint"
 
 # Nothing but the expected files may be in the bundle.
 unexpected=$(cd "$APP" && find . -type f | sed 's|^\./||' | grep -v -E \
-    '^Contents/(Info\.plist|MacOS/(ramflux-desktop|rf)|Resources/AppIcon\.icns|Resources/licenses/[A-Za-z.-]+|_CodeSignature/CodeResources)$' || true)
+    '^Contents/(Info\.plist|MacOS/(ramflux-desktop|rf)|Resources/(AppIcon\.icns|username-center\.json)|Resources/licenses/[A-Za-z.-]+|_CodeSignature/CodeResources)$' || true)
 [ -z "$unexpected" ] || die "unexpected files in the bundle: $unexpected"
 
 if [ "$SIGN" -eq 1 ]; then

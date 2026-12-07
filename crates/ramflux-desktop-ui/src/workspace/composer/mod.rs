@@ -671,10 +671,9 @@ impl Render for Composer {
         let has_text = !self.input.read(cx).value().trim().is_empty() || self.staged.is_some();
         let agents = self.agents(cx);
         let can_ask = (!agents.is_empty() || self.has_unknown_member(cx)) && !in_draft;
-        // Board 04 draws the receiver line in a conversation with an agent;
-        // boards 02/I24 draw a group's composer without it. A group keeps
-        // the mode switch as an icon in the field and shows the line only
-        // while a task request is being written.
+        // Direct Agent conversations use the standard message composer directly
+        // without a task-vs-message mode split or receiver bar. Group chats keep
+        // the mode icon and show the receiver line only while composing a task.
         let direct = {
             let store = self.store.read(cx).store();
             self.context
@@ -695,7 +694,7 @@ impl Render for Composer {
                     this.set_mode(ComposerMode::Task, window, cx);
                 }))
         });
-        let receiver = (can_ask && (direct || task_mode)).then(|| {
+        let receiver = (can_ask && !direct && task_mode).then(|| {
             let name = self
                 .picked
                 .as_ref()
@@ -781,17 +780,21 @@ impl Render for Composer {
             .child(
                 Button::new("composer-send")
                     .design_primary(cx)
-                    // Design: a quiet surface button until there is text.
+                    // Design: a quiet surface button with a visible muted arrow until there is text.
                     .when(!has_text, |button| {
-                        button.ghost().bg(palette.surface).text_color(palette.control)
+                        button.ghost().bg(palette.surface).text_color(palette.secondary)
                     })
                     .small()
-                    .icon(IconName::ArrowUp)
+                    .icon(
+                        gpui_kit::component::Icon::new(IconName::ArrowUp).small().text_color(
+                            if has_text { palette.on_primary } else { palette.secondary },
+                        ),
+                    )
                     .when(ask_name.is_some(), |button| button.design_label(send_label.clone()))
                     .rounded(gpui_kit::px(palette.radius_xl))
                     .accessibility_label(send_label.clone())
                     .tooltip(send_label)
-                    .design_disabled(!can_send, cx)
+                    .disabled(!can_send)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );
         // A reply quotes its message with the design's quote excerpt (the

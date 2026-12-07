@@ -168,12 +168,29 @@ impl Translator {
             // that send: it is shown once its id is known (the send's
             // refresh reads it again), never as a second message.
             let id = text(row, "id");
-            if row["is_own"].as_bool().unwrap_or(false)
+            let is_own = row["is_own"].as_bool().unwrap_or(false);
+            if is_own
                 && !self.sending.is_empty()
                 && !self.local_ids.contains_key(id)
                 && !self.moments.contains_key(&message_moment_id(context, id))
             {
                 continue;
+            }
+            // If `message.submit` failed after persisting the message locally in
+            // the DM journal, reconcile the journal row onto the existing failed
+            // local moment instead of spawning a second `✓` bubble.
+            if is_own
+                && !id.is_empty()
+                && !self.local_ids.contains_key(id)
+                && !self.moments.contains_key(&message_moment_id(context, id))
+                && let Some(row_text) = row["text"].as_str()
+                && let Some(pos) = self
+                    .failed_sends
+                    .iter()
+                    .position(|(ctx, _, txt)| ctx == context && txt == row_text)
+            {
+                let (_, local_id, _) = self.failed_sends.remove(pos);
+                self.sent_as(&local_id, id);
             }
             // The newest content row a peer wrote is the conversation's read
             // mark (by its clock: a page of older history never moves it
@@ -260,6 +277,11 @@ impl Translator {
         let reply_to = reply_target(row).map(|target| ramflux_desktop_core::ReplyRef {
             message_id: message_moment_id(context, self.local_id(&target)),
         });
+        let row_failed = text(row, "delivery_state") == "failed"
+            || text(row, "status") == "failed"
+            || (own
+                && self.failed_ids.contains(message)
+                && !matches!(receipt(row), Receipt::Delivered | Receipt::Read));
         let kind = match text(row, "state") {
             "tombstone" => {
                 MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })
@@ -274,7 +296,11 @@ impl Translator {
                     .unwrap_or_default();
                 MomentKind::Message(MessagePayload {
                     text: body,
-                    receipt: if own { receipt(row) } else { Receipt::default() },
+                    receipt: if own {
+                        if row_failed { Receipt::Failed { retryable: false } } else { receipt(row) }
+                    } else {
+                        Receipt::default()
+                    },
                     media,
                     revision: row["revision"].as_u64().unwrap_or(0),
                     reply_to,
@@ -300,7 +326,7 @@ impl Translator {
             origin,
             at: row["hlc_ms"].as_u64().map_or(now, |ms| Timestamp(ms.try_into().unwrap_or(0))),
             kind,
-            lifecycle: Lifecycle::Done,
+            lifecycle: if row_failed { Lifecycle::Failed } else { Lifecycle::Done },
         };
         (moment, objects)
     }
@@ -382,5 +408,57 @@ impl Translator {
             )
             .with_operation_id(key.chars().take(64).collect()),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ramflux_desktop_core::{
+        AccountId, ContextId, DomainEvent, Lifecycle, MomentKind, Receipt, Timestamp,
+    };
+    use serde_json::json;
+
+    use crate::plan::fetch::Fetch;
+    use crate::translate::{Scope, Translator};
+
+    #[test]
+    fn failed_send_reconciles_journal_row_without_duplicate_sent_bubble() {
+        let mut translator = Translator::new(Scope::Account(AccountId::new("acct-1")), "test.sock");
+        let context = ContextId::new("dm:peer-1");
+        let body = json!({ "context_id": "dm:peer-1", "text": "hello agent" });
+        let _ = translator.outgoing_message(&body, "local-1", Receipt::Sending, Timestamp(100));
+        let _ = translator.outgoing_message(
+            &body,
+            "local-1",
+            Receipt::Failed { retryable: false },
+            Timestamp(100),
+        );
+        let journal = json!({
+            "messages": [{
+                "id": "daemon-99",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "hello agent",
+                "hlc_ms": 100,
+                "journal_sequence": 29,
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            }]
+        });
+        let translated = translator.fetched(&Fetch::Messages(context), &journal, Timestamp(101));
+        assert!(
+            !translated.events.iter().any(|ev| matches!(ev, DomainEvent::MomentAdded(_))),
+            "journal row for failed send must not spawn a duplicate bubble: {:?}",
+            translated.events
+        );
+        for ev in &translated.events {
+            if let DomainEvent::MomentUpdated { lifecycle, kind, .. } = ev {
+                assert_eq!(*lifecycle, Some(Lifecycle::Failed));
+                if let Some(MomentKind::Message(msg)) = kind {
+                    assert!(matches!(msg.receipt, Receipt::Failed { .. }));
+                }
+            }
+        }
     }
 }

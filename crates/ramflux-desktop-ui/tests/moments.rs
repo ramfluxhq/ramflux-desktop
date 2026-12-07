@@ -158,7 +158,14 @@ fn task_progress_runs_through_needs_me_to_done(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s06_in_progress");
     advance(cx, 200);
     let workspace = workspace(cx, &shell);
-    click(cx, handle, "composer-mode");
+    assert!(!exists(cx, handle, "composer-mode"), "agent DM uses clean message composer");
+    let ws = workspace.clone();
+    in_window(cx, handle, move |window, cx| {
+        ws.update(cx, |w, cx| {
+            w.ask_agent(ramflux_desktop_core::ParticipantId::new("p-orbit"), window, cx)
+        });
+    });
+    cx.run_until_parked();
     let mode = cx.update(|cx| workspace.read(cx).composer().read(cx).mode());
     assert_eq!(mode, ComposerMode::Task);
     type_into(cx, handle, "composer-input", "Book a train to Lyon on Friday morning");

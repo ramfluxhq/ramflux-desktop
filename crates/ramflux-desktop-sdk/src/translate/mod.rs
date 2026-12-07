@@ -213,6 +213,13 @@ pub struct Translator {
     local_ids: BTreeMap<String, String>,
     /// Messages this device is sending whose daemon id is not known yet.
     sending: BTreeSet<String>,
+    /// Failed outgoing sends `(context, local_id, text)` whose daemon id was
+    /// not returned on error: when the local DM journal lists the same own row,
+    /// reconcile it onto `local_id` as failed instead of showing a duplicate `✓` bubble.
+    failed_sends: Vec<(ContextId, String, String)>,
+    /// Local message ids whose send failed (never upgraded to `Receipt::Sent`
+    /// unless the journal carries an actual `delivered` or `read` receipt).
+    failed_ids: BTreeSet<String>,
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
@@ -332,6 +339,8 @@ impl Translator {
             upload_marks: BTreeMap::new(),
             local_ids: BTreeMap::new(),
             sending: BTreeSet::new(),
+            failed_sends: Vec::new(),
+            failed_ids: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
             read_sent: BTreeMap::new(),

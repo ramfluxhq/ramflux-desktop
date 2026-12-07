@@ -207,7 +207,12 @@ fn the_agents_section_opens_the_private_conversation_with_its_profile(cx: &mut T
     );
     // One profile entry: the rail's Profile, no second button in the header.
     assert!(!exists(cx, handle, "conversation-agent-profile"));
-    assert!(exists(cx, handle, "composer-receiver"), "the composer names the receiver");
+    // Agent DM uses the clean message composer directly (no task-vs-message split)
+    // and hides Voice/Video Call buttons.
+    assert!(!exists(cx, handle, "composer-receiver"));
+    assert!(!exists(cx, handle, "composer-mode"));
+    assert!(!exists(cx, handle, "conversation-call"));
+    assert!(!exists(cx, handle, "conversation-video-call"));
 }
 
 #[gpui_kit::test]
