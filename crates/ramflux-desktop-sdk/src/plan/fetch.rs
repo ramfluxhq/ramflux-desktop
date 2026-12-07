@@ -313,7 +313,7 @@ impl Fetch {
                 account,
                 "contact",
                 "contact.verification.status",
-                json!({ "contact": contact }),
+                json!({ "contact_identity_commitment": contact }),
             ),
             Self::ConversationSecurity(context) => BusRequest::new(
                 account,

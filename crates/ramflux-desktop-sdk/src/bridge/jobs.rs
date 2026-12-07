@@ -164,7 +164,9 @@ impl Task {
             self.translator.backup_stream_resynced();
         }
         // Whatever changed while the stream was not open.
-        self.request_reads(vec![Fetch::BackupJobs]);
+        if !self.backup_denied {
+            self.request_reads(vec![Fetch::BackupJobs]);
+        }
     }
 }
 

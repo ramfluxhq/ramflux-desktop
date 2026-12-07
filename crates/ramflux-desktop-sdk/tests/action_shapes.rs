@@ -145,7 +145,7 @@ fn the_identity_calls_name_the_contact_commitment_and_the_shown_anchor() {
     let status =
         one(planned(methods::IDENTITY_STATUS, json!({ "participant_id": "principal-ana" })));
     assert_eq!(status.method, "contact.verification.status");
-    assert_eq!(status.body, json!({ "contact": "cm-ana" }));
+    assert_eq!(status.body, json!({ "contact_identity_commitment": "cm-ana" }));
     let security = one(planned(methods::CONVERSATION_SECURITY, json!({ "context_id": "dm-ana" })));
     assert_eq!(security.method, "conversation.security");
     assert_eq!(security.body, json!({ "conversation_id": "dm-ana" }));

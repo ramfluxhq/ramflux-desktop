@@ -485,12 +485,15 @@ pub fn start_with_custody(
             let fixture = || all.get(method).cloned().unwrap_or(json!({}));
             Reply::Ok(match method {
                 "contact.verification.status" => {
-                    let contact = body["contact"].as_str().unwrap_or_default();
+                    let contact = body["contact_identity_commitment"]
+                        .as_str()
+                        .or_else(|| body["contact"].as_str())
+                        .unwrap_or_default();
                     let changed = state
                         .changed
                         .iter()
                         .any(|p| p == contact || p.replacen("principal-", "cm-", 1) == contact);
-                    json!({ "identity_state": if changed { "changed" } else { "tofu" } })
+                    json!({ "verification_state": if changed { "changed" } else { "unverified" } })
                 }
                 "contact.list" => {
                     let mut listed = contacts();

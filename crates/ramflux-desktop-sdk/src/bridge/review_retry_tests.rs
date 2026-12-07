@@ -89,6 +89,7 @@ async fn backup_permanent_refusal_sets_capability_and_finishes_listing() {
         let path = socket_path("backup-refusal");
         let fake = FakeBus::start(&path, move |_, _, _| Reply::Error(code, "not available".into()));
         let (mut task, mut inbox, delivered) = task();
+        task.config.backup_api = true;
         task.client = BusClient::new(path, Duration::from_secs(2), task.config.deadlines);
         task.backup_answered(true);
         task.spawn_fetches(vec![Fetch::BackupJobs]);
@@ -101,7 +102,32 @@ async fn backup_permanent_refusal_sets_capability_and_finishes_listing() {
         assert!(store.failures().is_empty(), "specialized answer is not a generic failure");
         assert!(task.read_recovery.next_due().is_none(), "permanent answer is never retried");
         assert_eq!(fake.seen().len(), 1);
+        if code == "CapabilityDenied" {
+            assert!(
+                !task.reads_for_snapshot().contains(&Fetch::BackupJobs),
+                "secondary/denied scopes must not re-poll account.backup.jobs on resync"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn account_reach_directory_refusal_settles_quietly() {
+    let path = socket_path("reach-refusal");
+    let fake = FakeBus::start(&path, |_, _, _| {
+        Reply::Error("UsernameDirectoryRefused", "directory unavailable".into())
+    });
+    let (mut task, mut inbox, delivered) = task();
+    task.client = BusClient::new(path, Duration::from_secs(2), task.config.deadlines);
+    task.spawn_fetches(vec![Fetch::AccountReach]);
+    answer(&mut task, &mut inbox).await;
+    let mut store = Store::new();
+    let mut seq = 0;
+    apply(&delivered, &mut store, &mut seq);
+    assert!(store.account_reach().is_none(), "reach remains hidden on directory refusal");
+    assert!(store.failures().is_empty(), "directory refusal never surfaces a failure banner");
+    assert!(task.read_recovery.next_due().is_none(), "directory refusal is not retried in a loop");
+    assert_eq!(fake.seen().len(), 1);
 }
 
 #[tokio::test]

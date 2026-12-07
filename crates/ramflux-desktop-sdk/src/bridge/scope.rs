@@ -296,6 +296,10 @@ pub(super) struct Task {
     /// the backup methods are declared unsupported). Only an unknown method
     /// says an API is missing; other refusals are read failures.
     pub(super) found: capabilities::Found,
+    /// The daemon refused `account.backup.jobs` with `CapabilityDenied` on
+    /// this scope (for example, a secondary device); skip re-polling backup
+    /// jobs on subsequent snapshots and resyncs.
+    pub(super) backup_denied: bool,
     /// The attended connection with the daemon-level job stream; the job
     /// requests are sent on it.
     pub(super) job_link: JobLink,
@@ -457,6 +461,7 @@ pub(super) fn build(
         listing_applied: BTreeMap::new(),
         renames,
         found: capabilities::Found::default(),
+        backup_denied: false,
         job_link,
         jobs: super::jobs::Jobs::Closed,
         jobs_open_at: None,
@@ -894,7 +899,7 @@ impl Task {
                 // Jobs are the daemon's: a restore runs with no account open
                 // (the entry page). The answer also says whether the daemon
                 // has the full backup job API.
-                if self.config.backup_api {
+                if self.config.backup_api && !self.backup_denied {
                     reads.push(Fetch::BackupJobs);
                 }
                 reads
@@ -911,7 +916,7 @@ impl Task {
                 reads.push(Fetch::ContactRequests);
                 // Jobs come back with every snapshot too; the answer also
                 // says whether the daemon has the full backup job API.
-                if self.config.backup_api {
+                if self.config.backup_api && !self.backup_denied {
                     reads.push(Fetch::BackupJobs);
                 }
                 // Reconcile unfinished prepare sends on reconnect/unlock.
@@ -1638,10 +1643,16 @@ impl Task {
             // missing (a daemon refusing backups to a non-human account
             // too); any other refusal is a read failure.
             match &result {
-                Ok(_) => self.backup_answered(true),
+                Ok(_) => {
+                    self.backup_denied = false;
+                    self.backup_answered(true);
+                }
                 Err(error @ BusError::Daemon { code, .. })
                     if error.is_unknown_method() || code == "CapabilityDenied" =>
                 {
+                    if code == "CapabilityDenied" {
+                        self.backup_denied = true;
+                    }
                     self.backup_answered(false);
                 }
                 Err(_) => {}

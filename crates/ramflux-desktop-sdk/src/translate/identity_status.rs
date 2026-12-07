@@ -37,12 +37,13 @@ pub(crate) const DEVICES_CHANGED: &str = "conversation.devices_changed";
 /// The refusal code of a send held back by an identity change.
 const SEND_PENDING: &str = "identity_change_pending";
 
-/// The state `identity_state` names; a token not known is read as `Tofu`.
+/// The state `identity_state` / `verification_state` names; a token not known
+/// is read as `Tofu`.
 pub(crate) fn identity_state(token: &str) -> IdentityState {
     match token {
         "verified" => IdentityState::Verified,
-        "tofu" => IdentityState::Tofu,
-        "changed" => IdentityState::Changed,
+        "tofu" | "unverified" => IdentityState::Tofu,
+        "changed" | "verification_stale" | "blocked_by_policy" => IdentityState::Changed,
         other => {
             crate::local::app_log::warn(&format!("unknown identity_state: {other}"));
             IdentityState::Tofu
@@ -169,7 +170,11 @@ impl Translator {
         participant: &ParticipantId,
         answer: &Value,
     ) -> Vec<DomainEvent> {
-        let Some(token) = answer["identity_state"].as_str() else { return Vec::new() };
+        let Some(token) =
+            answer["identity_state"].as_str().or_else(|| answer["verification_state"].as_str())
+        else {
+            return Vec::new();
+        };
         let state = identity_state(token);
         let mut events = self.update_identity(participant, |identity| {
             identity.state = state;
