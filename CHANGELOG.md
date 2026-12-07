@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Security dependency update: bumped `serde_json` from `1.0.154` to `1.0.157` in `Cargo.lock` to address `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
+
 - Desktop `call.list` ended-summary & nested `video` wire alignment: parsed Core's ended summary rows in `call.list` when `seq` and `peer_id` are omitted (falling back to `0` and `caller_principal_id` / `callee_principal_id`), and parsed Core's nested `video` object (`offered`, `negotiated`, `local_enabled`, `peer_enabled`) alongside flat keys while preserving the active-only camera rule.
 
 - Desktop startup RPC hygiene (`contact.verification.status`, `account.backup.jobs`, `account.reach.get`): sent `contact_identity_commitment` (matching Core's `LocalBusContactSafetyRequest`) in `contact.verification.status` and parsed Core's `verification_state` (`verified`, `unverified`, `changed`, `verification_stale`, `blocked_by_policy`) alongside `identity_state`; stopped re-polling `account.backup.jobs` on subsequent snapshots/resyncs or job-stream opens once a scope receives `CapabilityDenied` (e.g. secondary devices); and added regression coverage verifying `UsernameDirectoryRefused` on `account.reach.get` settles quietly without failure banners or retry loops.
