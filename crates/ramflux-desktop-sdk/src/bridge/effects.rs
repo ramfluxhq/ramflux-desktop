@@ -607,6 +607,8 @@ impl Task {
                 // error as well.
                 let on_task = self.translator.task_refused(method, body, &code, &message);
                 let mut events = if method == ramflux_desktop_core::methods::SURFACE_REQUEST_RESYNC
+                    || (method == ramflux_desktop_core::methods::AGENT_CATALOG
+                        && is_account_backpressure(&error))
                 {
                     Vec::new()
                 } else if on_task.is_empty() {
@@ -687,23 +689,42 @@ async fn perform(
             (node_lookup(client, request, local_network_retries).await, refresh)
         }
         Plan::Call { request, refresh } => {
-            let result = client.call(&request).await;
+            const BACKOFF: [Duration; 3] = [
+                Duration::from_millis(350),
+                Duration::from_millis(700),
+                Duration::from_millis(1_400),
+            ];
+            let retry_backpressure = request.method == methods::AGENT_CATALOG;
+            let mut attempt = 0;
+            let result = loop {
+                let res = client.call(&request).await;
+                if retry_backpressure
+                    && res.as_ref().is_err_and(is_account_backpressure)
+                    && let Some(&wait) = BACKOFF.get(attempt)
+                {
+                    attempt += 1;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                break res;
+            };
             wipe(request.body);
             (result, refresh)
         }
         Plan::Calls { requests, refresh } => (in_order(client, requests).await, refresh),
         Plan::CardImage(job) => (super::card_image::load(client, &job).await, Vec::new()),
         Plan::PrxHost { action, provider, model, key, confirmed_path } => {
-            let refresh = if action == ramflux_desktop_core::AgentRuntimeAction::Status {
+            let result =
+                crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref())
+                    .await;
+            let refresh = if action == ramflux_desktop_core::AgentRuntimeAction::Status
+                && !result.as_ref().is_ok_and(|v| v["state"].as_str() == Some("running"))
+            {
                 vec![Fetch::AgentCatalog]
             } else {
                 Vec::new()
             };
-            (
-                crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref())
-                    .await,
-                refresh,
-            )
+            (result, refresh)
         }
         Plan::Diagnostics { path } => (write_diagnostics(client, &path).await, Vec::new()),
         Plan::Username(job) => (super::username::claim(client, *job).await, Vec::new()),
@@ -725,6 +746,15 @@ fn header_account(plan: &Plan) -> Option<ramflux_desktop_core::AccountId> {
 
 fn is_node_lookup(method: &str) -> bool {
     matches!(method, methods::NODE_ADD | methods::NODE_PROBE)
+}
+
+fn is_account_backpressure(error: &BusError) -> bool {
+    matches!(
+        error,
+        BusError::Daemon { code, reason_code, .. }
+            if code == "AccountCommandBackpressure"
+                || reason_code.as_deref() == Some("account_command_backpressure")
+    )
 }
 
 /// A node lookup, repeated after each of `retries` while it fails the way

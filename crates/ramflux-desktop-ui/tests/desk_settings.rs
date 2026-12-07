@@ -1663,6 +1663,8 @@ fn live_catalog_from_rfd_overrides_local_prx_lookup_failure_and_completes_wizard
         !exists(cx, handle, "agent-create-runtime-first"),
         "create agent is not blocked when rfd catalog is live"
     );
+    assert!(!exists(cx, handle, "agent-unavailable"), "no developer unavailable dump in settings");
+    assert!(!exists(cx, handle, "agent-runtime-update"), "no signed-update unavailable footnote");
     // Walk through all 5 steps of the Create Agent wizard.
     click(cx, handle, "agent-create");
     assert!(exists(cx, handle, "agent-wizard"));

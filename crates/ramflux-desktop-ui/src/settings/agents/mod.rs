@@ -42,7 +42,6 @@ enum Part {
     Runtime,
     Create,
     List,
-    Unavailable,
 }
 
 /// The persona inputs of the edit form (name and responsibility).
@@ -197,19 +196,34 @@ impl AgentsPanel {
     }
 
     /// Called when Settings › Agents becomes visible: on a live daemon
-    /// session, fetches the PRX catalog (which also refreshes the agent roster
-    /// and approvals) whenever either has not loaded yet.
+    /// session, fetches the PRX catalog (which then refreshes the agent roster)
+    /// and probes local PRX status when neither has loaded yet.
     pub(super) fn on_open(&mut self, cx: &mut Context<Self>) {
         let handle = self.store.read(cx);
         if !handle.is_live() {
             return;
         }
         let store = handle.store();
-        if store.agent_catalog().is_none()
-            || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading
-        {
+        let need_catalog = store.agent_catalog().is_none()
+            || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading;
+        let need_host = store.agent_host().is_none() && store.agent_catalog().is_none();
+        if need_catalog {
             self.store.update(cx, |store, cx| {
                 store.dispatch(Intent::human(IntentKind::AgentCatalogRefresh), cx);
+            });
+        }
+        if need_host {
+            let nonce = self.next_host_nonce();
+            let kind = IntentKind::AgentRuntime {
+                action: ramflux_desktop_core::AgentRuntimeAction::Status,
+                provider: String::new(),
+                model: String::new(),
+                key: None,
+                nonce,
+                confirmed_path: None,
+            };
+            self.store.update(cx, |store, cx| {
+                store.dispatch(Intent::human(kind), cx);
             });
         }
     }
@@ -306,15 +320,18 @@ impl AgentsPanel {
         self.launcher.update(cx, |launcher, cx| launcher.restart_for_runtime(Some(state_dir), cx));
     }
 
-    /// The last failed agent request, as its translated message.
+    /// The last failed agent mutation/runtime request, as its translated message.
+    /// Background `agent.catalog` reads are surfaced inline in the model picker
+    /// rather than as a red banner above the agent roster.
     fn last_failure(&self, cx: &App) -> Option<String> {
         self.state(cx)
             .failures()
             .iter()
             .rev()
             .find(|failure| {
-                ramflux_desktop_sdk::plan::agents::is_agent_method(&failure.method)
-                    || failure.method == ramflux_desktop_sdk::plan::agents::RUNTIME_METHOD
+                failure.method != ramflux_desktop_core::methods::AGENT_CATALOG
+                    && (ramflux_desktop_sdk::plan::agents::is_agent_method(&failure.method)
+                        || failure.method == ramflux_desktop_sdk::plan::agents::RUNTIME_METHOD)
             })
             .map(|failure| failure.message.clone())
     }
@@ -340,7 +357,6 @@ impl AgentsPanel {
             Part::Runtime => self.render_runtime(cx),
             Part::Create => self.render_create(cx),
             Part::List => self.render_list(cx),
-            Part::Unavailable => self.render_unavailable(cx),
         }
     }
 }
@@ -363,11 +379,6 @@ pub fn page(panel: &Entity<AgentsPanel>) -> SettingPage {
             SettingGroup::new()
                 .title(tr("agent.settings.list_title"))
                 .item(item(panel, Part::List)),
-        )
-        .group(
-            SettingGroup::new()
-                .title(tr("agents.unavailable.title"))
-                .item(item(panel, Part::Unavailable)),
         )
 }
 

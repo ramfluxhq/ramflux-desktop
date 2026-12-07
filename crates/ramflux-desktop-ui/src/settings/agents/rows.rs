@@ -18,10 +18,9 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ElementId, Role, SharedString, Window, div};
-use ramflux_desktop_core::projection::agents::UNAVAILABLE;
 use ramflux_desktop_core::{
     AgentAccess, AgentAccessMode, AgentHostState, AgentJob, AgentJobAction, AgentJobKind,
-    AgentLifecycle, AgentPersona, AgentRecord, AgentRosterState, AgentUnavailable, IntentKind,
+    AgentLifecycle, AgentPersona, AgentRecord, AgentRosterState, IntentKind,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -40,26 +39,6 @@ fn note(id: &'static str, key: &str, cx: &App) -> AnyElement {
         .aria_label(tr(key))
         .test_support()
         .child(muted(tr(key), cx))
-        .into_any_element()
-}
-
-/// A feature shown as unavailable: a line with its typed reason. Nothing is
-/// sent for it.
-pub(super) fn unavailable_line(
-    id: impl Into<ElementId>,
-    reason: AgentUnavailable,
-    cx: &App,
-) -> AnyElement {
-    let text = tr(reason.key());
-    div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .test_support()
-        .text_size(text_caption())
-        .text_color(cx.theme().muted_foreground)
-        .whitespace_normal()
-        .child(text)
         .into_any_element()
 }
 
@@ -718,24 +697,6 @@ impl AgentsPanel {
                         this.job_action(&agent, &job, action, window, cx)
                     }))
             }))
-            .into_any_element()
-    }
-
-    /// The features shown as unavailable, with their reasons.
-    pub(super) fn render_unavailable(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .id("agent-unavailable")
-            .gap(space(2.))
-            // Signed runtime updates are said once, under the runtime buttons.
-            .children(
-                UNAVAILABLE
-                    .into_iter()
-                    .filter(|reason| *reason != AgentUnavailable::RuntimeUpdate)
-                    .enumerate()
-                    .map(|(ix, reason)| {
-                        unavailable_line(format!("agent-unavailable-{ix}"), reason, cx)
-                    }),
-            )
             .into_any_element()
     }
 }

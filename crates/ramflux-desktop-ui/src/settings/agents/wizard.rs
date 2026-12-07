@@ -678,12 +678,17 @@ impl AgentsPanel {
                         .child(h_flex().child(retry_button("agent-wizard-catalog-retry", cx)))
                         .into_any_element()
                 } else {
-                    h_flex()
-                        .id("agent-wizard-catalog-loading")
+                    v_flex()
                         .gap(space(2.))
-                        .items_center()
-                        .child(Spinner::new().small())
-                        .child(muted(tr("agents.catalog.loading"), cx))
+                        .child(
+                            h_flex()
+                                .id("agent-wizard-catalog-loading")
+                                .gap(space(2.))
+                                .items_center()
+                                .child(Spinner::new().small())
+                                .child(muted(tr("agents.catalog.loading"), cx)),
+                        )
+                        .child(h_flex().child(retry_button("agent-wizard-catalog-retry", cx)))
                         .into_any_element()
                 }
             }
@@ -811,22 +816,7 @@ impl AgentsPanel {
                             .aria_label(tr("agent_wizard.cost")),
                     ),
             )
-            .child(super::rows::unavailable_line(
-                "agent-wizard-skills",
-                ramflux_desktop_core::AgentUnavailable::Skills,
-                cx,
-            ))
-            .child(super::rows::unavailable_line(
-                "agent-wizard-autonomy",
-                ramflux_desktop_core::AgentUnavailable::AutonomyHonoured,
-                cx,
-            ))
             .child(muted(tr_args("agent_wizard.autonomy_fixed", &[("autonomy", AUTONOMY)]), cx))
-            .child(super::rows::unavailable_line(
-                "agent-wizard-per-tool",
-                ramflux_desktop_core::AgentUnavailable::PerToolApproval,
-                cx,
-            ))
             .into_any_element()
     }
 
@@ -841,11 +831,6 @@ impl AgentsPanel {
             .child(muted(tr("agent_wizard.conversations_help"), cx))
             .child(self.access_row(true, access.dm, cx))
             .child(self.access_row(false, access.group_inviters, cx))
-            .child(super::rows::unavailable_line(
-                "agent-wizard-sub-agent",
-                ramflux_desktop_core::AgentUnavailable::SubAgent,
-                cx,
-            ))
             .into_any_element()
     }
 

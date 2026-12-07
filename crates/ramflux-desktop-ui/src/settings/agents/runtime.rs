@@ -21,15 +21,13 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
-    AgentHostState, AgentRefusal, AgentRuntimeAction, AgentUnavailable, IntentKind, SecretInput,
-    Store, Submitted,
+    AgentHostState, AgentRefusal, AgentRuntimeAction, IntentKind, SecretInput, Store, Submitted,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use ramflux_desktop_sdk::translate::agents::{RESTART_HINT_KEYS, refusal_key};
 
 use super::AgentsPanel;
-use super::rows::unavailable_line;
 use crate::i18n::{tr, tr_args};
 use crate::root::{CONFIRMATION_REQUIRED, SUBMITTED};
 use crate::style::{ButtonKind, DesignButton as _};
@@ -302,7 +300,6 @@ impl AgentsPanel {
                     )
             }))
             .child(self.runtime_actions(host_state, cx))
-            .child(unavailable_line("agent-runtime-update", AgentUnavailable::RuntimeUpdate, cx))
             .into_any_element()
     }
 
