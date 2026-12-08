@@ -6,6 +6,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic
 Versioning.
 
 ## [Unreleased]
+- Updated security contact email to `soc@sylvode.org`.
 
 - Updated copyright headers, legal notices, security/conduct contacts, license header checks, and packaging metadata to Sylvode LLC (`sylvode.org`).
 
