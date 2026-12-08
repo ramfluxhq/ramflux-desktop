@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Core pinned to `4aafc295a5e2a4259a8c99ef05b7c5d27e20f170` (from `2eb8946c3efa9359648033c0a3cb746db8f6417d`; `cas-pin/4aafc295a5e2`, includes relay TCP-TLS fallback with QUIC race, stored group-host discovery origin routing, hosted-agent custodian open-account admission, verified DM send manifest reuse, and `serde_json` 1.0.157).
+
 - Fix stuck DM unread badge after incoming call summaries (missed/declined/completed calls):
   - Updated `ramflux-desktop-sdk` (`translate::messages`) to advance the per-conversation peer read mark (`newest_peer`) on incoming `kind == "call"` content rows (deriving millisecond display order from `content.call.summary` when Core's shared call-summary identity carries `hlc_ms = 0`) without spawning duplicate message moments.
   - Added a refused-read fallback in `Translator::read_failed` and `bridge::scope` when Core refuses `message.receipt.read` on an `hlc = 0` incoming call summary (`authorization_rejected` / `permission_denied`), advancing the local read cursor to the earliest subsequent non-deleted own `kind == "message"` row and refreshing the conversation list unread counts without looping.
