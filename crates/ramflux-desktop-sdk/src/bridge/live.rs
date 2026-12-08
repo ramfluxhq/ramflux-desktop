@@ -240,12 +240,16 @@ impl Task {
             return;
         }
         self.networking_revision = self.networking_revision.saturating_add(1);
+        let was_pending = self.translator.own_networking_pending();
         let events = self.translator.networking_changed(body);
         let live = events.iter().any(|event| matches!(event, DomainEvent::AccountUpdated(a) if a.networking == ramflux_desktop_core::Networking::Live));
         self.emit(events);
         self.media_networking(live);
         if live {
             self.retry_sends(true);
+            if was_pending {
+                self.request_reads(vec![Fetch::AgentList]);
+            }
         }
     }
 

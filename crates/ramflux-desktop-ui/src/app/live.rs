@@ -90,6 +90,15 @@ impl StoreHandle {
         self.live.as_ref().map(|link| link.hub.stop_daemon())
     }
 
+    /// Sends one `device.pair.*` request through the live SDK bridge;
+    /// `None` when the window plays scenarios.
+    pub fn call_pairing(
+        &self,
+        request: ramflux_desktop_sdk::bus::BusRequest,
+    ) -> Option<ramflux_desktop_sdk::PairingCall> {
+        self.live.as_ref().map(|link| link.hub.pairing_call(request))
+    }
+
     pub(super) fn advance_live(&mut self, ms: u64, cx: &mut Context<Self>) {
         let Some(link) = self.live.as_mut() else { return };
         let applied = link.daemon.advance(ms);

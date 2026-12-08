@@ -90,7 +90,9 @@ async fn backup_permanent_refusal_sets_capability_and_finishes_listing() {
         let fake = FakeBus::start(&path, move |_, _, _| Reply::Error(code, "not available".into()));
         let (mut task, mut inbox, delivered) = task();
         task.config.backup_api = true;
-        task.client = BusClient::new(path, Duration::from_secs(2), task.config.deadlines);
+        task.client = BusClient::new(path.clone(), Duration::from_secs(2), task.config.deadlines);
+        let (jobs_out, _jobs_rx) = mpsc::unbounded_channel();
+        task.job_link = JobLink::new(path, Duration::from_secs(2), task.config.deadlines, jobs_out);
         task.backup_answered(true);
         task.spawn_fetches(vec![Fetch::BackupJobs]);
         answer(&mut task, &mut inbox).await;
@@ -101,7 +103,11 @@ async fn backup_permanent_refusal_sets_capability_and_finishes_listing() {
         assert!(store.is_listed(Listing::BackupJobs), "permanent refusal ends loading");
         assert!(store.failures().is_empty(), "specialized answer is not a generic failure");
         assert!(task.read_recovery.next_due().is_none(), "permanent answer is never retried");
-        assert_eq!(fake.seen().len(), 1);
+        assert_eq!(
+            fake.seen().iter().filter(|s| s.method == "account.backup.jobs").count(),
+            1,
+            "single account.backup.jobs request"
+        );
         if code == "CapabilityDenied" {
             assert!(
                 !task.reads_for_snapshot().contains(&Fetch::BackupJobs),
@@ -109,6 +115,51 @@ async fn backup_permanent_refusal_sets_capability_and_finishes_listing() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn backup_jobs_probe_uses_attended_job_link_so_primary_accounts_succeed() {
+    let path = socket_path("backup-attended-probe");
+    let fake = FakeBus::start(&path, |method, _, _| {
+        if method == "account.backup.jobs" {
+            Reply::Ok(json!({ "jobs": [] }))
+        } else {
+            Reply::Ok(json!({}))
+        }
+    });
+    let (mut task, mut inbox, delivered) = task();
+    task.config.backup_api = true;
+    task.client = BusClient::new(path.clone(), Duration::from_secs(2), task.config.deadlines);
+    let (jobs_out, _jobs_rx) = mpsc::unbounded_channel();
+    task.job_link = JobLink::new(path, Duration::from_secs(2), task.config.deadlines, jobs_out);
+    assert!(!task.found.backup, "backup starts disabled before initial probe");
+
+    task.spawn_fetches(vec![Fetch::BackupJobs]);
+    answer(&mut task, &mut inbox).await;
+
+    let mut store = Store::new();
+    let mut seq = 0;
+    apply(&delivered, &mut store, &mut seq);
+    assert!(task.found.backup, "attended probe enables backup capability");
+    assert!(!task.backup_denied, "primary account is not marked denied");
+    assert!(store.is_listed(Listing::BackupJobs));
+
+    let seen = fake.seen();
+    let subscribe = seen
+        .iter()
+        .find(|s| {
+            s.method == "bus.subscribe"
+                && s.account.is_none()
+                && s.body["attended_frontend"] == true
+                && s.body["topics"] == json!([crate::bus::jobs::TOPIC])
+        })
+        .expect("job_link opened attended subscription before probing");
+    let jobs =
+        seen.iter().find(|s| s.method == "account.backup.jobs").expect("account.backup.jobs sent");
+    assert_eq!(
+        jobs.connection, subscribe.connection,
+        "account.backup.jobs must travel on the attended job_link connection"
+    );
 }
 
 #[tokio::test]

@@ -123,6 +123,11 @@ pub(crate) enum Command {
     Detach { scope: Scope },
     /// Ask the daemon to stop (`daemon.stop`) and report its answer.
     StopDaemon { reply: std_mpsc::Sender<Result<(), BusError>> },
+    /// Run one `device.pair.*` request on the bridge runtime and report its raw answer.
+    PairingCall {
+        request: BusRequest,
+        reply: std_mpsc::Sender<Result<serde_json::Value, BusError>>,
+    },
 }
 
 /// Handle to the bridge thread. Dropping every handle stops it.
@@ -314,6 +319,17 @@ async fn serve(
                 tokio::spawn(async move {
                     let request = BusRequest::new(None, "daemon", "daemon.stop", json!({}));
                     let answer = client.call(&request).await.and_then(stopping);
+                    let _ = reply.send(answer);
+                });
+            }
+            Command::PairingCall { request, reply } => {
+                let client = BusClient::new(
+                    config.socket_path.clone(),
+                    config.connect_timeout,
+                    config.deadlines,
+                );
+                tokio::spawn(async move {
+                    let answer = client.call(&request).await;
                     let _ = reply.send(answer);
                 });
             }

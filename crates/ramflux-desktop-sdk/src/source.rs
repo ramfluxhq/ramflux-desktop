@@ -83,6 +83,33 @@ impl SdkHub {
         self.bridge.send(Command::StopDaemon { reply });
         DaemonStop { answer, result: None }
     }
+
+    /// Sends one `device.pair.*` request through the bridge runtime.
+    /// Returns at once; the answer arrives on the handle.
+    pub fn pairing_call(&self, request: crate::bus::BusRequest) -> PairingCall {
+        let (reply, answer) = std_mpsc::channel();
+        self.bridge.send(Command::PairingCall { request, reply });
+        PairingCall { answer }
+    }
+}
+
+/// A pending `device.pair.*` request on the bridge runtime.
+#[derive(Debug)]
+pub struct PairingCall {
+    answer: std_mpsc::Receiver<Result<serde_json::Value, BusError>>,
+}
+
+impl PairingCall {
+    /// Non-blocking poll for the daemon's answer; `None` while in flight.
+    pub fn poll(&self) -> Option<Result<serde_json::Value, BusError>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(std_mpsc::TryRecvError::Empty) => None,
+            Err(std_mpsc::TryRecvError::Disconnected) => {
+                Some(Err(BusError::Transport("the bridge stopped".to_owned())))
+            }
+        }
+    }
 }
 
 /// A pending `daemon.stop`.

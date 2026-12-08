@@ -63,7 +63,8 @@ use crate::fake_bus::Reply;
 pub const TOPIC: &str = "account.backup.job.changed";
 
 /// The job requests the daemon takes only from an attended connection.
-pub const ATTENDED_METHODS: [&str; 4] = [
+pub const ATTENDED_METHODS: [&str; 5] = [
+    "account.backup.jobs",
     "account.backup.create",
     "account.restore.verify",
     "account.restore.install",

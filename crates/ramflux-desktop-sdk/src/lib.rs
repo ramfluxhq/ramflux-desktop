@@ -66,7 +66,7 @@ pub use plan::media::SEND_LIMIT as ATTACHMENT_LIMIT;
 /// `ramflux-crypto` dependencies are built from, read from `Cargo.lock` at
 /// build time (so it always names the commit compiled in).
 pub const PRODUCT_REV: &str = env!("RAMFLUX_PRODUCT_REV");
-pub use source::{DaemonStop, SdkHub, SdkSource};
+pub use source::{DaemonStop, PairingCall, SdkHub, SdkSource};
 pub use translate::Scope;
 
 // Test seams: only test targets enable `test-support`.

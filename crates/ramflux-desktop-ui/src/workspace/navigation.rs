@@ -89,6 +89,19 @@ impl Workspace {
                 });
                 self.agent_roster.update(cx, |roster, cx| roster.set_selected(agent, cx));
                 self.agent_roster.update(cx, |roster, cx| roster.focus_search(window, cx));
+                if self.store.read(cx).is_live()
+                    && self.store.read(cx).store().agent_roster()
+                        == ramflux_desktop_core::AgentRosterState::Loading
+                {
+                    self.store.update(cx, |store, cx| {
+                        store.dispatch(
+                            ramflux_desktop_core::Intent::human(
+                                ramflux_desktop_core::IntentKind::AgentCatalogRefresh,
+                            ),
+                            cx,
+                        );
+                    });
+                }
             }
             WorkspaceRoute::Messages => {
                 self.close_dock(window, cx);

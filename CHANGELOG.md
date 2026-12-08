@@ -7,6 +7,17 @@ Versioning.
 
 ## [Unreleased]
 
+- Desktop live E2E P0/P1 fixes across Backup, Device Pairing, Agent Wizard, Roster Loading, Account Username, Runtime Error Mapping, and Settings Error Banner:
+  - Routed `Fetch::BackupJobs` (`account.backup.jobs`) over the attended `JobLink` connection (`attended_frontend: true`) instead of the non-attended request client, resolving the `CapabilityDenied` bootstrap deadlock that permanently disabled Backup & Restore on primary human accounts while still stopping re-polls and closing `job_link` when a secondary/non-human scope receives `CapabilityDenied`.
+  - Wired `Settings › Devices` `"Link a new device"` (`settings-link-device`) to open and drive the native `device_pairing` inviter modal (`device.pair.begin` / `status` / `confirm` / `approve` / `cancel` via `SdkHub::pairing_call`), and removed the contradictory `"Linking a new device is not available yet."` (`settings.devices.link_unavailable`) copy across all 15 locale catalogues.
+  - Bounded the Create Agent Wizard Step 2 model picker (`max_h(320px)` with vertical scrolling, plus Settings model picker) and added an inline model search filter (`agents.catalog.search_placeholder` / `agents.catalog.no_matches`) so 200+ PRX models never push wizard navigation buttons off-screen.
+  - Triggered `Fetch::AgentList` on `NetworkingPending -> Live` transitions, on `agent.catalog` non-disconnect failures, and when navigating to the rail `Agents` section while `AgentRosterState::Loading`, preventing the Agents roster from stalling in loading state.
+  - Fixed Create Agent Wizard Step 5 confirmation & error isolation: kept the Review view active until confirmation is actually accepted (no premature `"Sending the request…"` spinner), gave `IntentKind::AgentCreate` a clear confirmation prompt (`confirm.agent_create` / `confirm.agent_create_unnamed`) with provider/model detail and non-destructive styling, and isolated `agent.create` failures strictly inside the wizard alert (preventing 3x duplication across Settings top banner / roster panel and preventing leakage into the workspace `StatusStrip`).
+  - Hid the `"Claim a username"` form in `Settings › Account` whenever the active node reports `UsernameStatus::Unavailable`.
+  - Expanded `i18n::known_code` to map `"transport error: …"`, `"local bus error: voice call: account busy"` (`backend.call.account_busy`), `"send_cost_required"` / `"send_cost_rejected"`, `"reach_closed"`, and `"recipient_blocked"` to localized messages without logging unmapped warnings.
+  - Suppressed the transient `"PRX is not installed"` / install-panel flash in `Settings › Agents` while the initial `agent.catalog` probe is still in flight, and added a close (`×`) button to the Settings top error banner (`settings-last-error-dismiss`).
+  - Synced all new and removed locale keys across all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), all 15 catalogues, and `docs/i18n-coverage.md`.
+
 - Security dependency update: bumped `serde_json` from `1.0.154` to `1.0.157` in `Cargo.lock` to address `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
 
 - Desktop `call.list` ended-summary & nested `video` wire alignment: parsed Core's ended summary rows in `call.list` when `seq` and `peer_id` are omitted (falling back to `0` and `caller_principal_id` / `callee_principal_id`), and parsed Core's nested `video` object (`offered`, `negotiated`, `local_enabled`, `peer_enabled`) alongside flat keys while preserving the active-only camera rule.

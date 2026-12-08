@@ -327,10 +327,26 @@ pub(super) struct Task {
     pub(super) media_jobs: super::media::MediaJobs,
 }
 
+/// Whether a `Fetch::BackupJobs` refusal means the daemon lacks the backup job
+/// API or permanently denies it for this scope (e.g. a secondary or non-human
+/// account).
+fn is_backup_unsupported(error: &BusError) -> bool {
+    error.is_unknown_method()
+        || matches!(
+            error,
+            BusError::Daemon { code, message, reason_code, .. }
+                if code == "CapabilityDenied"
+                    || reason_code.as_deref() == Some("daemon_scope_jobs_only")
+                    || message.contains("daemon_scope_jobs_only")
+        )
+}
+
 /// Sends one read; a listing's first page gets the next listing number
-/// just before it is sent.
+/// just before it is sent. `Fetch::BackupJobs` travels on the attended
+/// [`JobLink`] because core `authorize_backup` requires `attended_frontend: true`.
 async fn read(
     client: &BusClient,
+    job_link: &JobLink,
     fetch: Fetch,
     account: Option<&str>,
     sent: &AtomicU64,
@@ -342,7 +358,11 @@ async fn read(
     } else {
         matches!(fetch, Fetch::Page(_, None)).then(|| sent.fetch_add(1, Ordering::SeqCst))
     };
-    let result = client.call(&request).await;
+    let result = if matches!(fetch, Fetch::BackupJobs) {
+        job_link.call(&request).await
+    } else {
+        client.call(&request).await
+    };
     (fetch, number, result)
 }
 
@@ -899,7 +919,7 @@ impl Task {
                 // Jobs are the daemon's: a restore runs with no account open
                 // (the entry page). The answer also says whether the daemon
                 // has the full backup job API.
-                if self.config.backup_api && !self.backup_denied {
+                if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
                     reads.push(Fetch::BackupJobs);
                 }
                 reads
@@ -916,7 +936,7 @@ impl Task {
                 reads.push(Fetch::ContactRequests);
                 // Jobs come back with every snapshot too; the answer also
                 // says whether the daemon has the full backup job API.
-                if self.config.backup_api && !self.backup_denied {
+                if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
                     reads.push(Fetch::BackupJobs);
                 }
                 // Reconcile unfinished prepare sends on reconnect/unlock.
@@ -1076,6 +1096,7 @@ impl Task {
         let stamp = self.stamp();
         self.batch_pending += 1;
         let client = self.client.clone();
+        let job_link = self.job_link.clone();
         let account = self.account();
         let internal = self.internal.clone();
         let sent = self.listings_sent.clone();
@@ -1083,9 +1104,13 @@ impl Task {
         let task = tokio::spawn(async move {
             let mut set = JoinSet::new();
             for (index, fetch) in reads.into_iter().enumerate() {
-                let (client, account, sent) = (client.clone(), account.clone(), sent.clone());
+                let (client, job_link, account, sent) =
+                    (client.clone(), job_link.clone(), account.clone(), sent.clone());
                 set.spawn(async move {
-                    (index, read(&client, fetch, account.as_deref(), &sent, revision).await)
+                    (
+                        index,
+                        read(&client, &job_link, fetch, account.as_deref(), &sent, revision).await,
+                    )
                 });
             }
             let mut results = Vec::new();
@@ -1240,13 +1265,15 @@ impl Task {
             if gate::is_message_read(&fetch) && !self.gate.pipeline_clear() {
                 self.guard_violations += 1;
             }
-            let (client, account) = (self.client.clone(), self.account());
+            let (client, job_link, account) =
+                (self.client.clone(), self.job_link.clone(), self.account());
             let (internal, sent) = (self.internal.clone(), self.listings_sent.clone());
             let key = fetch.clone();
             let revision = self.networking_revision;
             let stamp = self.stamp();
             let task = tokio::spawn(async move {
-                let read = read(&client, fetch, account.as_deref(), &sent, revision).await;
+                let read =
+                    read(&client, &job_link, fetch, account.as_deref(), &sent, revision).await;
                 let _ = internal.send(Internal::FetchedAt { stamp, read });
             });
             self.read_recovery.running.insert(key, task.abort_handle());
@@ -1568,8 +1595,7 @@ impl Task {
             && !error.is_connection_lost()
             && !error.is_unknown_method()
             && !(matches!(fetch, Fetch::BackupJobs)
-                && (!error.is_retryable()
-                    || matches!(error, BusError::Daemon { code, .. } if code == "CapabilityDenied")))
+                && (!error.is_retryable() || is_backup_unsupported(error)))
             && !(matches!(fetch, Fetch::AccountStatus(_))
                 && matches!(error, BusError::Daemon { message, .. } if message.contains("account not open")))
         {
@@ -1640,17 +1666,16 @@ impl Task {
         }
         if matches!(fetch, Fetch::BackupJobs) {
             // Only a method the daemon does not know says the API is
-            // missing (a daemon refusing backups to a non-human account
-            // too); any other refusal is a read failure.
+            // missing (a daemon refusing backups to a non-human or secondary
+            // account too); any other refusal is a read failure.
             match &result {
                 Ok(_) => {
                     self.backup_denied = false;
                     self.backup_answered(true);
                 }
-                Err(error @ BusError::Daemon { code, .. })
-                    if error.is_unknown_method() || code == "CapabilityDenied" =>
-                {
-                    if code == "CapabilityDenied" {
+                Err(error) if is_backup_unsupported(error) => {
+                    if matches!(error, BusError::Daemon { code, .. } if code == "CapabilityDenied")
+                    {
                         self.backup_denied = true;
                     }
                     self.backup_answered(false);

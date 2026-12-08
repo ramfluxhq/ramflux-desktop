@@ -323,12 +323,35 @@ fn known_code(text: &str) -> Option<SharedString> {
     let code = text.split_once(':').map_or(text, |(code, _)| code).trim();
     match code {
         "directory_unavailable" | "UsernameDirectoryRefused" => {
-            Some(tr("settings.account.username_unavailable"))
+            return Some(tr("settings.account.username_unavailable"));
         }
-        "unsupported" => Some(tr("backend.failure.unsupported")),
-        "transport" | "timeout" | "unreachable" => Some(tr("backend.failure.network")),
-        _ => None,
+        "unsupported" => return Some(tr("backend.failure.unsupported")),
+        "transport" | "transport error" | "timeout" | "unreachable" => {
+            return Some(tr("backend.failure.network"));
+        }
+        "send_cost_required" | "send_cost_rejected" => {
+            return Some(tr("backend.open.send_cost"));
+        }
+        "account_busy" => return Some(tr("backend.call.account_busy")),
+        _ => {}
     }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("transport error:") || lower.contains("transport error") {
+        return Some(tr("backend.failure.network"));
+    }
+    if lower.contains("voice call: account busy") || lower.contains("account busy") {
+        return Some(tr("backend.call.account_busy"));
+    }
+    if lower.contains("send_cost_required") || lower.contains("send_cost_rejected") {
+        return Some(tr("backend.open.send_cost"));
+    }
+    if lower.contains("reach_closed") {
+        return Some(tr("backend.open.reach_closed"));
+    }
+    if lower.contains("recipient_blocked") {
+        return Some(tr("backend.open.recipient_blocked"));
+    }
+    None
 }
 
 /// What a failed request was about, in words (never the method name): the
@@ -445,5 +468,30 @@ mod tests {
         assert_eq!(in_catalogue("de", "format.number.group", None), Some("."));
         assert_eq!(in_catalogue("hi", "format.number.group_sizes", None), Some("3,2"));
         assert_eq!(in_catalogue("tr", "format.percent", None), Some("%%{value}"));
+    }
+
+    #[test]
+    fn known_code_maps_common_runtime_errors() {
+        assert_eq!(
+            known_code("transport error: connection reset by peer"),
+            Some(tr("backend.failure.network"))
+        );
+        assert_eq!(
+            known_code("local bus error: voice call: account busy"),
+            Some(tr("backend.call.account_busy"))
+        );
+        assert_eq!(
+            known_code("gateway session rejected: send_cost_required"),
+            Some(tr("backend.open.send_cost"))
+        );
+        assert_eq!(
+            known_code("gateway session rejected: reach_closed"),
+            Some(tr("backend.open.reach_closed"))
+        );
+        assert_eq!(
+            known_code("gateway session rejected: recipient_blocked"),
+            Some(tr("backend.open.recipient_blocked"))
+        );
+        assert_eq!(known_code("some unknown internal error"), None);
     }
 }

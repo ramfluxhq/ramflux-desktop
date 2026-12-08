@@ -1691,3 +1691,241 @@ fn live_catalog_from_rfd_overrides_local_prx_lookup_failure_and_completes_wizard
     assert!(exists(cx, handle, "agent-review-name"));
     assert_eq!(offered(cx, handle, "agent-wizard-create"), Some(true));
 }
+
+#[gpui_kit::test]
+fn link_new_device_button_opens_and_closes_native_pairing_modal(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Devices);
+    assert_eq!(offered(cx, handle, "settings-link-device"), Some(true));
+    assert!(!exists(cx, handle, "device-pairing-dialog"));
+
+    click(cx, handle, "settings-link-device");
+    assert!(
+        exists(cx, handle, "device-pairing-dialog"),
+        "clicking Link a new device opens the native pairing modal"
+    );
+    assert!(exists(cx, handle, "pairing-preparing"));
+
+    click(cx, handle, "pairing-cancel");
+    assert!(
+        !exists(cx, handle, "device-pairing-dialog"),
+        "clicking Cancel closes the native pairing modal"
+    );
+}
+
+#[gpui_kit::test]
+fn agent_wizard_with_many_models_keeps_navigation_visible_and_filters_search(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{AgentCatalog, CatalogModel};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    let mut models: Vec<CatalogModel> = (0..60)
+        .map(|i| CatalogModel {
+            provider: "openrouter".to_owned(),
+            model: format!("vendor/model-{i:03}"),
+            credentials_ready: true,
+        })
+        .collect();
+    models.push(CatalogModel {
+        provider: "anthropic".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        credentials_ready: true,
+    });
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::AgentCatalogLoaded(AgentCatalog {
+            prx_version: "0.8.171".to_owned(),
+            revision: "rev-many".to_owned(),
+            models,
+            tools: Vec::new(),
+            default_autonomy: "full".to_owned(),
+            reserved_names: Vec::new(),
+        }),
+    );
+
+    click(cx, handle, "agent-create");
+    type_into(cx, handle, "agent-wizard-name", "Scout");
+    type_into(cx, handle, "agent-wizard-responsibility", "Research assistant");
+    click(cx, handle, "agent-wizard-glyph-spark");
+    click(cx, handle, "agent-wizard-tone-teal");
+    click(cx, handle, "agent-wizard-next");
+
+    assert!(exists(cx, handle, "agent-wizard-models"));
+    assert!(exists(cx, handle, "agent-wizard-model-search"));
+    in_window(cx, handle, |w, _| {
+        let list_bounds = w.find("agent-wizard-models").bounds();
+        let next_bounds = w.find("agent-wizard-next").bounds();
+        assert!(
+            f32::from(list_bounds.size.height) <= 340.0,
+            "model list must be height-bounded, got {:?}",
+            list_bounds.size.height
+        );
+        assert!(
+            f32::from(next_bounds.origin.y + next_bounds.size.height) < 1200.0,
+            "Next button must not be pushed thousands of pixels off-screen, got {:?}",
+            next_bounds
+        );
+    });
+
+    type_into(cx, handle, "agent-wizard-model-search", "claude-sonnet-4");
+    click(cx, handle, "agent-wizard-model-0");
+    click(cx, handle, "agent-wizard-next");
+    assert!(
+        exists(cx, handle, "agent-wizard-tools-all"),
+        "filtered selection + Next advances to Capabilities step"
+    );
+}
+
+#[gpui_kit::test]
+fn agent_wizard_step_five_waits_for_confirmation_and_isolates_creation_errors(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{AgentCatalog, CatalogModel, EffectFailure, FailureCode, methods};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::AgentCatalogLoaded(AgentCatalog {
+            prx_version: "0.8.171".to_owned(),
+            revision: "rev-step5".to_owned(),
+            models: vec![CatalogModel {
+                provider: "openai".to_owned(),
+                model: "gpt-4o".to_owned(),
+                credentials_ready: true,
+            }],
+            tools: Vec::new(),
+            default_autonomy: "full".to_owned(),
+            reserved_names: Vec::new(),
+        }),
+    );
+
+    click(cx, handle, "agent-create");
+    type_into(cx, handle, "agent-wizard-name", "Helper");
+    type_into(cx, handle, "agent-wizard-responsibility", "Daily summary");
+    click(cx, handle, "agent-wizard-glyph-spark");
+    click(cx, handle, "agent-wizard-tone-teal");
+    click(cx, handle, "agent-wizard-next");
+    click(cx, handle, "agent-wizard-model-0");
+    click(cx, handle, "agent-wizard-next");
+    click(cx, handle, "agent-wizard-tools-all");
+    type_into(cx, handle, "agent-wizard-turns", "4");
+    type_into(cx, handle, "agent-wizard-cost", "500");
+    click(cx, handle, "agent-wizard-next");
+    click(cx, handle, "agent-wizard-next");
+    assert!(exists(cx, handle, "agent-wizard-review"));
+
+    // Clicking Create opens the confirmation strip with clear agent context
+    // and does NOT prematurely switch to "Sending the request...".
+    click(cx, handle, "agent-wizard-create");
+    assert!(strip_open(cx, &shell), "confirmation strip opens on Create");
+    assert!(
+        !exists(cx, handle, "agent-wizard-result"),
+        "spinner must not appear before confirmation is accepted"
+    );
+    assert!(exists(cx, handle, "agent-wizard-review"));
+    in_window(cx, handle, |w, _| {
+        let label = w.find("confirm-strip").label().unwrap_or_default().to_owned();
+        assert!(
+            label.contains("Create agent Helper?"),
+            "confirmation strip must describe the agent being created, got: {label}"
+        );
+    });
+
+    // Cancelling confirmation leaves the wizard cleanly on Review.
+    click(cx, handle, "confirm-cancel");
+    advance(cx, 100);
+    assert!(!strip_open(cx, &shell));
+    assert!(!exists(cx, handle, "agent-wizard-result"));
+    assert_eq!(offered(cx, handle, "agent-wizard-create"), Some(true));
+
+    // Confirming switches to the sending state; a creation failure renders ONLY
+    // inside the wizard and does not duplicate or leak to Settings/StatusStrip.
+    click(cx, handle, "agent-wizard-create");
+    click(cx, handle, "confirm-accept");
+    advance(cx, 100);
+    assert!(exists(cx, handle, "agent-wizard-result"));
+
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: methods::AGENT_CREATE.to_owned(),
+            code: FailureCode::Daemon("AgentRefused".to_owned()),
+            message: "backend.agent.custody_unknown".to_owned(),
+        }),
+    );
+    assert!(exists(cx, handle, "agent-wizard-result"));
+    assert!(
+        !exists(cx, handle, "settings-last-error"),
+        "wizard creation error must not duplicate in Settings top banner"
+    );
+    assert!(
+        !exists(cx, handle, "agent-last-failure"),
+        "wizard creation error must not duplicate in Agents roster panel"
+    );
+    // Closing Settings must not leak the agent.create error onto StatusStrip.
+    click(cx, handle, "settings-close");
+    advance(cx, 100);
+    assert!(
+        !exists(cx, handle, "status-failure"),
+        "wizard creation error must not leak onto workspace StatusStrip"
+    );
+}
+
+#[gpui_kit::test]
+fn account_hides_username_claim_form_when_directory_unavailable(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Account);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::UsernameStatusUpdated(ramflux_desktop_core::UsernameStatus::Unavailable(
+            "directory_unavailable".to_owned(),
+        )),
+    );
+    assert!(exists(cx, handle, "account-username-claim"));
+    assert!(
+        !exists(cx, handle, "username-name"),
+        "username input must be hidden when directory is unavailable"
+    );
+    assert!(
+        !exists(cx, handle, "settings-username-claim"),
+        "claim submit button must be hidden when directory is unavailable"
+    );
+}
+
+#[gpui_kit::test]
+fn settings_error_banner_has_working_dismiss_button(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{EffectFailure, FailureCode};
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Devices);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: "device.revoke".to_owned(),
+            code: FailureCode::Transport,
+            message: "transport error: connection reset".to_owned(),
+        }),
+    );
+    assert!(exists(cx, handle, "settings-last-error"));
+    assert!(exists(cx, handle, "settings-last-error-dismiss"));
+    click(cx, handle, "settings-last-error-dismiss");
+    assert!(
+        !exists(cx, handle, "settings-last-error"),
+        "dismiss button closes the Settings top error banner"
+    );
+}

@@ -53,6 +53,7 @@ pub struct Inputs {
     pub responsibility: Entity<InputState>,
     pub provider: Entity<InputState>,
     pub model: Entity<InputState>,
+    pub model_search: Entity<InputState>,
     pub turns: Entity<InputState>,
     pub cost: Entity<InputState>,
 }
@@ -68,6 +69,7 @@ impl Inputs {
             responsibility: field("agent_wizard.responsibility_placeholder", window, cx),
             provider: field("agent_wizard.provider_placeholder", window, cx),
             model: field("agent_wizard.model_placeholder", window, cx),
+            model_search: field("agents.catalog.search_placeholder", window, cx),
             turns: field("agent_wizard.turns_placeholder", window, cx),
             cost: field("agent_wizard.cost_placeholder", window, cx),
         }
@@ -128,8 +130,10 @@ pub struct Wizard {
     pub tone: Option<&'static str>,
     /// Why the last step or Create did not proceed.
     pub refusal: Option<DraftError>,
-    /// The creation sent, while it is watched.
+    /// The creation sent, while it is watched (only after confirmation is accepted).
     pub sent: Option<Sent>,
+    /// A creation held in the confirmation strip, waiting for Confirm or Cancel.
+    pub awaiting_confirmation: Option<Sent>,
 }
 
 impl Wizard {
@@ -142,6 +146,7 @@ impl Wizard {
             tone: None,
             refusal: None,
             sent: None,
+            awaiting_confirmation: None,
         }
     }
 
@@ -293,7 +298,11 @@ impl AgentsPanel {
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        for input in [&self.wizard_inputs.provider, &self.wizard_inputs.model] {
+        for input in [
+            &self.wizard_inputs.provider,
+            &self.wizard_inputs.model,
+            &self.wizard_inputs.model_search,
+        ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         // The models, tools and reserved names come from PRX's own catalog.
@@ -407,13 +416,19 @@ impl AgentsPanel {
         let sent = Sent::new(self.store.read(cx).store());
         let kind = IntentKind::AgentCreate { owner_id: owner, request };
         let result = self.root.update(cx, |root, cx| root.submit(Intent::human(kind), window, cx));
-        let sending = result.starts_with("submitted") || result == "confirmation required";
         if let Some(wizard) = self.wizard.as_mut() {
             wizard.draft = draft;
             wizard.refusal = None;
-            if sending {
+            if result.starts_with(crate::root::SUBMITTED) {
+                wizard.awaiting_confirmation = None;
                 wizard.sent = Some(sent);
+            } else if result == crate::root::CONFIRMATION_REQUIRED {
+                // Keep the Review screen visible until the user actually clicks
+                // Confirm in the confirmation strip (no premature spinner).
+                wizard.sent = None;
+                wizard.awaiting_confirmation = Some(sent);
             } else {
+                wizard.awaiting_confirmation = None;
                 wizard.refusal = Some(DraftError::Custody(AgentCustodyProblem::Unknown));
             }
         }
@@ -437,11 +452,13 @@ impl AgentsPanel {
         };
         let step = wizard.step;
         let sent = wizard.sent.is_some();
+        let awaiting_confirmation = wizard.awaiting_confirmation.is_some();
         let refusal = wizard.refusal.map(refusal_text);
-        let ready = wizard
-            .current(&self.wizard_inputs, cx)
-            .request(self.store.read(cx).entry_store())
-            .is_ok();
+        let ready = !awaiting_confirmation
+            && wizard
+                .current(&self.wizard_inputs, cx)
+                .request(self.store.read(cx).entry_store())
+                .is_ok();
         let theme = palette(cx);
         let steps = h_flex()
             .id("agent-wizard-steps")
@@ -697,21 +714,50 @@ impl AgentsPanel {
                 .child(muted(tr("agents.catalog.empty"), cx))
                 .child(h_flex().child(retry_button("agent-wizard-catalog-retry", cx)))
                 .into_any_element(),
-            Some(models) => v_flex()
-                .id("agent-wizard-models")
-                .test_support()
-                .role(Role::List)
-                .gap(space(2.))
-                .children(models.into_iter().enumerate().map(|(ix, model)| {
-                    self.model_button(
-                        format!("agent-wizard-model-{ix}"),
-                        &model,
-                        &chosen,
-                        Self::choose_model,
-                        cx,
+            Some(models) => {
+                let query = self.wizard_inputs.model_search.read(cx).value().trim().to_lowercase();
+                let filtered: Vec<_> = models
+                    .into_iter()
+                    .filter(|model| {
+                        query.is_empty()
+                            || model.provider.to_lowercase().contains(&query)
+                            || model.model.to_lowercase().contains(&query)
+                            || format!("{} / {}", model.provider, model.model)
+                                .to_lowercase()
+                                .contains(&query)
+                    })
+                    .collect();
+                let list_content: AnyElement = if filtered.is_empty() {
+                    muted(tr("agents.catalog.no_matches"), cx)
+                } else {
+                    v_flex()
+                        .id("agent-wizard-models")
+                        .test_support()
+                        .role(Role::List)
+                        .max_h(gpui_kit::px(320.))
+                        .overflow_y_scroll()
+                        .gap(space(2.))
+                        .children(filtered.into_iter().enumerate().map(|(ix, model)| {
+                            self.model_button(
+                                format!("agent-wizard-model-{ix}"),
+                                &model,
+                                &chosen,
+                                Self::choose_model,
+                                cx,
+                            )
+                        }))
+                        .into_any_element()
+                };
+                v_flex()
+                    .gap(space(2.))
+                    .child(
+                        Input::new(&self.wizard_inputs.model_search)
+                            .id("agent-wizard-model-search")
+                            .aria_label(tr("agents.catalog.search_placeholder")),
                     )
-                }))
-                .into_any_element(),
+                    .child(list_content)
+                    .into_any_element()
+            }
         };
         v_flex()
             .gap(space(2.))
@@ -975,21 +1021,25 @@ impl AgentsPanel {
         let ended = creation.as_ref().is_some_and(|c| c.state.is_terminal());
         let created =
             matches!(creation.as_ref().map(|c| &c.state), Some(AgentCreationState::Created));
-        let retry = failure.is_none() && ended && !created;
+        let retry = failure.is_some() || (ended && !created);
+        let status_body: AnyElement = if failure.is_some() {
+            Alert::error("agent-wizard-failure-alert", text.clone()).small().into_any_element()
+        } else {
+            h_flex()
+                .gap(space(2.))
+                .items_center()
+                .text_size(text_secondary())
+                .children(spinning.then(|| Spinner::new().small()))
+                .child(text.clone())
+                .into_any_element()
+        };
         v_flex()
             .id("agent-wizard-result")
             .test_support()
-            .role(Role::Status)
-            .aria_label(text.clone())
+            .role(if failure.is_some() { Role::Alert } else { Role::Status })
+            .aria_label(text)
             .gap(space(2.))
-            .child(
-                h_flex()
-                    .gap(space(2.))
-                    .items_center()
-                    .text_size(text_secondary())
-                    .children(spinning.then(|| Spinner::new().small()))
-                    .child(text),
-            )
+            .child(status_body)
             .children(retry.then(|| {
                 Button::new("agent-wizard-review-again")
                     .small()

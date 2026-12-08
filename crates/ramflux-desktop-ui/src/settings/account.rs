@@ -536,6 +536,20 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 .child(design::help(tr("settings.account.username_not_set_up"), cx))
                 .into_any_element();
             }
+            // Hide the claim form when the active node reports usernames are
+            // unavailable so the page does not show contradictory copy and inputs.
+            if matches!(
+                store.read(cx).store().username(),
+                Some(ramflux_desktop_core::UsernameStatus::Unavailable(_))
+            ) {
+                return design::section(
+                    "account-username-claim",
+                    tr("settings.account.username_claim_title"),
+                    cx,
+                )
+                .child(design::help(tr("settings.account.username_unavailable"), cx))
+                .into_any_element();
+            }
             let (name, phrase, root, store, sink) =
                 (name.clone(), phrase.clone(), root.clone(), store.clone(), sink.clone());
             let status = claim_status(store.read(cx).store(), &account_id);

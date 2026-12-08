@@ -98,6 +98,13 @@ pub struct AgentsPanel {
     /// A change of the settings form was sent (its refusal is then the
     /// form's to show).
     settings_sent: bool,
+    /// `failures_total()` when an initial `agent.catalog` probe was kicked off
+    /// while `agent_catalog()` was `None`. While `Some`, suppress flashing
+    /// "PRX is not installed" until the catalog probe settles.
+    catalog_probe: Option<u64>,
+    /// Safety timer that settles `catalog_probe` if `agent.catalog` is dropped
+    /// silently (for example after backpressure retries).
+    catalog_probe_timeout: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,6 +153,7 @@ impl AgentsPanel {
             &wizard_inputs.responsibility,
             &wizard_inputs.provider,
             &wizard_inputs.model,
+            &wizard_inputs.model_search,
             &wizard_inputs.turns,
             &wizard_inputs.cost,
         ] {
@@ -191,6 +199,8 @@ impl AgentsPanel {
                 |input| input,
             ),
             settings_sent: false,
+            catalog_probe: None,
+            catalog_probe_timeout: None,
             _subscriptions: subscriptions,
         }
     }
@@ -208,6 +218,17 @@ impl AgentsPanel {
             || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading;
         let need_host = store.agent_host().is_none() && store.agent_catalog().is_none();
         if need_catalog {
+            if store.agent_catalog().is_none() {
+                self.catalog_probe = Some(store.failures_total());
+                self.catalog_probe_timeout = Some(cx.spawn(async move |panel, cx| {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let _ = panel.update(cx, |panel, cx| {
+                        if panel.catalog_probe.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
             self.store.update(cx, |store, cx| {
                 store.dispatch(Intent::human(IntentKind::AgentCatalogRefresh), cx);
             });
@@ -244,6 +265,18 @@ impl AgentsPanel {
     /// answer, and follows the runtime actions the panel submitted.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx).store();
+        if let Some(since) = self.catalog_probe {
+            let failed = store
+                .failures_since(since)
+                .iter()
+                .any(|f| f.method == ramflux_desktop_core::methods::AGENT_CATALOG);
+            let disconnected =
+                store.source_status() != ramflux_desktop_core::SourceStatus::Connected;
+            if store.agent_catalog().is_some() || failed || disconnected {
+                self.catalog_probe = None;
+                self.catalog_probe_timeout = None;
+            }
+        }
         if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
             sent.observe(store);
         }
@@ -312,6 +345,20 @@ impl AgentsPanel {
                 Some(Decline::Dropped) => self.runtime.confirmation_dropped(),
             }
         }
+        if let Some(wizard) = self.wizard.as_mut()
+            && let Some(pending) = wizard.awaiting_confirmation.take()
+        {
+            match decline {
+                None => {
+                    // Confirmed: now the request is actually being sent.
+                    wizard.sent = Some(pending);
+                }
+                Some(_) => {
+                    // Cancelled or dropped: remain cleanly on Step 5 Review.
+                    wizard.sent = None;
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -321,17 +368,20 @@ impl AgentsPanel {
     }
 
     /// The last failed agent mutation/runtime request, as its translated message.
-    /// Background `agent.catalog` reads are surfaced inline in the model picker
-    /// rather than as a red banner above the agent roster.
+    /// Background `agent.catalog` reads and wizard `agent.create` requests surface
+    /// their errors inline rather than duplicating them above the agent roster.
     fn last_failure(&self, cx: &App) -> Option<String> {
         self.state(cx)
             .failures()
             .iter()
             .rev()
             .find(|failure| {
-                failure.method != ramflux_desktop_core::methods::AGENT_CATALOG
-                    && (ramflux_desktop_sdk::plan::agents::is_agent_method(&failure.method)
-                        || failure.method == ramflux_desktop_sdk::plan::agents::RUNTIME_METHOD)
+                !matches!(
+                    failure.method.as_str(),
+                    ramflux_desktop_core::methods::AGENT_CATALOG
+                        | ramflux_desktop_core::methods::AGENT_CREATE
+                ) && (ramflux_desktop_sdk::plan::agents::is_agent_method(&failure.method)
+                    || failure.method == ramflux_desktop_sdk::plan::agents::RUNTIME_METHOD)
             })
             .map(|failure| failure.message.clone())
     }

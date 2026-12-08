@@ -783,6 +783,8 @@ fn a_daemon_without_the_job_api_declares_backup_unsupported() {
     let refused = handle_intent(&account.store, Intent::human(create("/b/x", false)), Timestamp(0));
     assert!(matches!(refused, Err(IntentError::UnsupportedByBackend { .. })));
     assert!(world.requests("account.backup.create").is_empty());
-    assert!(world.job_connections().is_empty(), "no job stream without the API");
+    account.until("the job stream closed when backup API is absent", |_, _| {
+        !world.fake.job_streaming()
+    });
     world.stop();
 }

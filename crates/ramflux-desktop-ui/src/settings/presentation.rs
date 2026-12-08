@@ -44,6 +44,50 @@ pub(super) fn notice(
     kind: catalog::StateKind,
     cx: &App,
 ) -> AnyElement {
+    notice_with_dismiss(id, title, description, kind, None, cx)
+}
+
+pub(super) fn dismissible_notice(
+    id: impl Into<ElementId>,
+    dismiss_id: &'static str,
+    title: SharedString,
+    description: SharedString,
+    kind: catalog::StateKind,
+    on_dismiss: impl Fn(&mut gpui_kit::Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::Sizable as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    let close = Button::new(dismiss_id)
+        .ghost()
+        .xsmall()
+        .icon(IconName::Close)
+        .accessibility_label(tr("common.close"))
+        .tooltip(tr("common.close"))
+        .on_click(move |_, window, cx| on_dismiss(window, cx))
+        .into_any_element();
+    notice_with_dismiss(id, title, description, kind, Some(close), cx)
+}
+
+fn notice_with_dismiss(
+    id: impl Into<ElementId>,
+    title: SharedString,
+    description: SharedString,
+    kind: catalog::StateKind,
+    dismiss: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let bar = crate::status::tip_bar(
+        if kind == catalog::StateKind::Error {
+            crate::status::Tone::Danger
+        } else {
+            crate::status::Tone::Neutral
+        },
+        (kind == catalog::StateKind::Loading).then_some(IconName::LoaderCircle),
+        crate::i18n::sentences(&title, &description),
+        cx,
+    )
+    .children(dismiss);
     div()
         .id(id)
         .test_support()
@@ -54,16 +98,7 @@ pub(super) fn notice(
         .whitespace_normal()
         // Design `RF / Tip bar`: the tone's icon and one line of text
         // (title, then description), danger for an error.
-        .child(crate::status::tip_bar(
-            if kind == catalog::StateKind::Error {
-                crate::status::Tone::Danger
-            } else {
-                crate::status::Tone::Neutral
-            },
-            (kind == catalog::StateKind::Loading).then_some(IconName::LoaderCircle),
-            crate::i18n::sentences(&title, &description),
-            cx,
-        ))
+        .child(bar)
         .into_any_element()
 }
 

@@ -226,6 +226,8 @@ impl AgentsPanel {
             Some(models) => v_flex()
                 .id("agent-settings-models")
                 .role(Role::List)
+                .max_h(gpui_kit::px(320.))
+                .overflow_y_scroll()
                 .gap(space(2.))
                 .children(models.into_iter().enumerate().map(|(ix, model)| {
                     self.model_button(

@@ -163,6 +163,14 @@ pub struct SettingsPage {
     link_request: Option<device_approval::LinkRequest>,
     /// Tracked by the approval dialog's focus trap.
     dialog_focus: FocusHandle,
+    /// Native inviter device-pairing ceremony modal state (`PAIR-01`).
+    pairing: device_pairing::InviterPhase,
+    /// Tracked by the native pairing modal's focus trap.
+    pairing_focus: FocusHandle,
+    /// Async poll/call task for the active inviter pairing ceremony.
+    pairing_task: Option<gpui_kit::Task<()>>,
+    /// Monotonic counter for pairing operation/mutation ids.
+    pairing_nonce: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,6 +198,7 @@ impl SettingsPage {
                     if this.secrets_scope.as_ref() != Some(&scope) {
                         this.secrets_scope = Some(scope);
                         this.clear_secrets(cx);
+                        this.teardown_device_pairing(cx);
                         cx.notify();
                     }
                     let handle = store.read(cx);
@@ -313,6 +322,10 @@ impl SettingsPage {
             focus_handle: cx.focus_handle(),
             link_request: None,
             dialog_focus: cx.focus_handle(),
+            pairing: device_pairing::InviterPhase::Idle,
+            pairing_focus: cx.focus_handle(),
+            pairing_task: None,
+            pairing_nonce: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -369,6 +382,226 @@ impl SettingsPage {
     /// The overlay closed: nothing typed in it stays in memory.
     pub fn closed(&mut self, cx: &mut Context<Self>) {
         self.clear_secrets(cx);
+        self.teardown_device_pairing(cx);
+    }
+
+    /// Dismisses the current section's top error banner until a newer failure arrives.
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        let handle = self.context.store.read(cx);
+        let account = handle.active_account().cloned();
+        self.errors.clear(account.as_ref(), self.section, handle.store());
+        cx.notify();
+    }
+
+    /// Starts the native inviter device-pairing ceremony (`PAIR-01` I1–I9).
+    pub fn start_device_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = account::active_account(&self.context, cx) else { return };
+        self.teardown_device_pairing(cx);
+        self.pairing = device_pairing::InviterPhase::Preparing;
+        window.focus(&self.pairing_focus, cx);
+        self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+        let op_id = format!("desk-pair-begin-{}-{}", now_unix_secs(), self.pairing_nonce);
+        let req = ramflux_desktop_sdk::plan::pairing::begin_request(account.id.as_str(), op_id);
+        let Some(begin_call) = self.context.store.read(cx).call_pairing(req) else {
+            cx.notify();
+            return;
+        };
+        let account_id = account.id.to_string();
+        let store = self.context.store.clone();
+        self.pairing_task = Some(cx.spawn_in(window, async move |page, cx| {
+            let answer = await_pairing_call(begin_call, cx).await;
+            let mut op_for_poll: Option<String> = None;
+            let keep_polling = page
+                .update(cx, |page, cx| match answer {
+                    Ok(val) => {
+                        let parsed =
+                            ramflux_desktop_sdk::plan::pairing::PairingLocalResult::parse(&val);
+                        let poll = !matches!(
+                            parsed.phase.as_str(),
+                            "completed" | "expired" | "cancelled" | "rejected"
+                        ) && parsed.error_code.is_none();
+                        op_for_poll = parsed.operation_id.clone();
+                        page.pairing.apply_result(parsed);
+                        cx.notify();
+                        poll
+                    }
+                    Err(err) => {
+                        let code = pairing_bus_error_code(&err);
+                        let key = device_pairing::refusal_message_key(code, true);
+                        page.pairing = device_pairing::InviterPhase::Refused {
+                            message_key: key,
+                            allow_new_code: code == "Expired",
+                        };
+                        cx.notify();
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !keep_polling {
+                return;
+            }
+            let mut ticks: u8 = 0;
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                ticks = ticks.wrapping_add(1);
+                let still_open = page
+                    .update(cx, |page, cx| {
+                        let open = page.pairing.is_open()
+                            && !matches!(
+                                page.pairing,
+                                device_pairing::InviterPhase::Completed { .. }
+                                    | device_pairing::InviterPhase::Refused { .. }
+                            );
+                        if open {
+                            cx.notify();
+                        }
+                        open
+                    })
+                    .unwrap_or(false);
+                if !still_open {
+                    break;
+                }
+                if ticks % 2 != 0 {
+                    continue;
+                }
+                let req = ramflux_desktop_sdk::plan::pairing::status_request(
+                    &account_id,
+                    op_for_poll.as_deref(),
+                );
+                let maybe_call = store.read_with(cx, |s, _| s.call_pairing(req));
+                let Some(call) = maybe_call else { break };
+                let polled = await_pairing_call(call, cx).await;
+                let cont = page
+                    .update(cx, |page, cx| {
+                        if !page.pairing.is_open() {
+                            return false;
+                        }
+                        match polled {
+                            Ok(val) => {
+                                let parsed =
+                                    ramflux_desktop_sdk::plan::pairing::PairingLocalResult::parse(
+                                        &val,
+                                    );
+                                if parsed.operation_id.is_some() {
+                                    op_for_poll = parsed.operation_id.clone();
+                                }
+                                let terminal = matches!(
+                                    parsed.phase.as_str(),
+                                    "completed" | "expired" | "cancelled" | "rejected"
+                                ) || parsed
+                                    .error_code
+                                    .as_deref()
+                                    .is_some_and(|c| c != "PublicationPending");
+                                page.pairing.apply_result(parsed);
+                                cx.notify();
+                                !terminal
+                            }
+                            Err(_) => true,
+                        }
+                    })
+                    .unwrap_or(false);
+                if !cont {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Tears down any open inviter pairing modal, dropping secrets and cancelling
+    /// an active daemon ceremony if one was in progress.
+    pub fn teardown_device_pairing(&mut self, cx: &mut Context<Self>) {
+        self.pairing_task = None;
+        let op = self.pairing.teardown();
+        if let Some(op_id) = op
+            && let Some(account) = account::active_account(&self.context, cx)
+        {
+            self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+            let mutation_id =
+                format!("desk-pair-cancel-{}-{}", now_unix_secs(), self.pairing_nonce);
+            let req = ramflux_desktop_sdk::plan::pairing::cancel_request(
+                account.id.as_str(),
+                mutation_id,
+                Some(&op_id),
+            );
+            let _ = self.context.store.read(cx).call_pairing(req);
+        }
+        cx.notify();
+    }
+
+    fn copy_pairing_code(&self, cx: &mut App) {
+        if let Some(code) = self.pairing.link_code() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.expose().to_owned()));
+        }
+    }
+
+    fn confirm_pairing_sas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let device_pairing::InviterPhase::VerifySymbols {
+            operation_id,
+            generation,
+            transcript_hash,
+            ..
+        } = &self.pairing
+        else {
+            return;
+        };
+        let Some(account) = account::active_account(&self.context, cx) else { return };
+        let (op_id, generation, th) = (operation_id.clone(), *generation, transcript_hash.clone());
+        self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+        let mutation_id = format!("desk-pair-confirm-{}-{}", now_unix_secs(), self.pairing_nonce);
+        let req = ramflux_desktop_sdk::plan::pairing::confirm_request(
+            account.id.as_str(),
+            mutation_id,
+            &op_id,
+            generation,
+            &th,
+            true,
+        );
+        if let Some(call) = self.context.store.read(cx).call_pairing(req) {
+            window
+                .spawn(cx, async move |cx| {
+                    let _ = await_pairing_call_window(call, cx).await;
+                })
+                .detach();
+        }
+        self.pairing = device_pairing::InviterPhase::WaitingPeer { operation_id: op_id };
+        cx.notify();
+    }
+
+    fn approve_pairing_proposal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let device_pairing::InviterPhase::ReviewProposal {
+            operation_id,
+            generation,
+            proposal_hash,
+            ..
+        } = &self.pairing
+        else {
+            return;
+        };
+        let Some(account) = account::active_account(&self.context, cx) else { return };
+        let (op_id, generation, ph) = (operation_id.clone(), *generation, proposal_hash.clone());
+        self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+        let mutation_id = format!("desk-pair-approve-{}-{}", now_unix_secs(), self.pairing_nonce);
+        let req = ramflux_desktop_sdk::plan::pairing::approve_request(
+            account.id.as_str(),
+            mutation_id,
+            &op_id,
+            generation,
+            &ph,
+            true,
+        );
+        if let Some(call) = self.context.store.read(cx).call_pairing(req) {
+            window
+                .spawn(cx, async move |cx| {
+                    let _ = await_pairing_call_window(call, cx).await;
+                })
+                .detach();
+        }
+        self.pairing = device_pairing::InviterPhase::Finishing {
+            operation_id: op_id,
+            phase: "prepared".to_owned(),
+        };
+        cx.notify();
     }
 
     /// The section shown when the overlay opened.
@@ -431,11 +664,15 @@ impl SettingsPage {
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let context = &self.context;
+        let link_page = cx.weak_entity();
+        let on_link_device = move |window: &mut Window, cx: &mut App| {
+            link_page.update(cx, |page, cx| page.start_device_pairing(window, cx)).ok();
+        };
         let page = match self.section {
             SettingsSection::Account => account::page(context, &self.inputs, cx),
             SettingsSection::Backup => backup::page(&self.backup, cx),
             SettingsSection::Agents => agents::page(&self.agents),
-            SettingsSection::Devices => devices::page(context, &self.errors, cx),
+            SettingsSection::Devices => devices::page(context, &self.errors, on_link_device, cx),
             SettingsSection::Nodes => nodes::page(context, cx),
             SettingsSection::Integrations => integrations::page(context, cx),
             SettingsSection::Diagnostics => diagnostics::page(context, &self.launch_inputs, cx),
@@ -553,11 +790,16 @@ impl Render for SettingsPage {
             .bg(cx.theme().background)
             .when(offline, |page| page.child(presentation::offline(cx)))
             .when_some(failure, |page, reason| {
-                page.child(presentation::notice(
+                let this = cx.weak_entity();
+                page.child(presentation::dismissible_notice(
                     "settings-last-error",
+                    "settings-last-error-dismiss",
                     tr("settings_ui.last_error"),
                     reason,
                     ramflux_desktop_navigation::generated::catalog::StateKind::Error,
+                    move |_, cx| {
+                        this.update(cx, |page, cx| page.dismiss_error(cx)).ok();
+                    },
                     cx,
                 ))
             })
@@ -647,6 +889,41 @@ impl Render for SettingsPage {
                     cx,
                 )
             }))
+            .children({
+                let cancel_page = cx.weak_entity();
+                let copy_page = cx.weak_entity();
+                let confirm_page = cx.weak_entity();
+                let approve_page = cx.weak_entity();
+                device_pairing::render_inviter_modal(
+                    &self.pairing,
+                    device_pairing::PairingModalView {
+                        window_focused: window.is_window_active(),
+                        now_secs: now_unix_secs(),
+                    },
+                    self.pairing_focus.clone(),
+                    device_pairing::PairingModalActions {
+                        on_cancel: std::rc::Rc::new(move |_, cx| {
+                            cancel_page
+                                .update(cx, |page, cx| page.teardown_device_pairing(cx))
+                                .ok();
+                        }),
+                        on_copy_code: std::rc::Rc::new(move |_, cx| {
+                            copy_page.update(cx, |page, cx| page.copy_pairing_code(cx)).ok();
+                        }),
+                        on_confirm_sas: std::rc::Rc::new(move |window, cx| {
+                            confirm_page
+                                .update(cx, |page, cx| page.confirm_pairing_sas(window, cx))
+                                .ok();
+                        }),
+                        on_approve: std::rc::Rc::new(move |window, cx| {
+                            approve_page
+                                .update(cx, |page, cx| page.approve_pairing_proposal(window, cx))
+                                .ok();
+                        }),
+                    },
+                    cx,
+                )
+            })
             // An overlay over the whole window: Tab stays inside it. The trap
             // tracks the page's focus handle and keeps the "settings" id.
             .focus_trap("settings", &self.focus_handle)
@@ -674,4 +951,35 @@ pub(crate) fn note_text(text: SharedString, cx: &App) -> gpui_kit::AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .into_any_element()
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn pairing_bus_error_code(error: &ramflux_desktop_sdk::bus::BusError) -> &str {
+    match error {
+        ramflux_desktop_sdk::bus::BusError::Daemon { reason_code: Some(code), .. } => code.as_str(),
+        ramflux_desktop_sdk::bus::BusError::Daemon { code, .. } => code.as_str(),
+        _ => "Generic",
+    }
+}
+
+async fn await_pairing_call(
+    call: ramflux_desktop_sdk::PairingCall,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Result<serde_json::Value, ramflux_desktop_sdk::bus::BusError> {
+    loop {
+        if let Some(answer) = call.poll() {
+            return answer;
+        }
+        cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
+    }
+}
+
+async fn await_pairing_call_window(
+    call: ramflux_desktop_sdk::PairingCall,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Result<serde_json::Value, ramflux_desktop_sdk::bus::BusError> {
+    await_pairing_call(call, cx).await
 }

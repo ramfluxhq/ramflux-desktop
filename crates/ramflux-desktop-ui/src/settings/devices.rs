@@ -30,6 +30,7 @@ pub const SYNC_FILE_NAME: &str = "ramflux-device-sync.bundle";
 pub(crate) fn page(
     context: &SectionContext,
     errors: &super::errors::ErrorScope,
+    on_link_device: impl Fn(&mut gpui_kit::Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> SettingPage {
     let account = super::account::active_account(context, cx).map(|account| account.id);
@@ -250,12 +251,12 @@ pub(crate) fn page(
             .into_any_element()
     };
     // Design G08: "Linked devices" with the primary "Link a new device" at its
-    // head (no approval contract yet: disabled with the reason), the rows,
-    // then the sync section.
+    // head, the rows, then the sync section.
     let linked = SettingItem::render(move |_, window, cx: &mut App| {
         let rows = render_list(window, cx);
         let offline = store_offline;
         let offline_reason = offline.then(|| tr("settings.devices.link_offline"));
+        let start_link = on_link_device.clone();
         super::design::section("devices-linked", SharedString::default(), cx)
             .child(
                 h_flex()
@@ -269,7 +270,8 @@ pub(crate) fn page(
                     )
                     .child(crate::gate::gated(
                         crate::style::primary_button("settings-link-device", cx)
-                            .label(tr("settings_ui.link_device")),
+                            .label(tr("settings_ui.link_device"))
+                            .on_click(move |_, window, cx| start_link(window, cx)),
                         offline_reason.clone(),
                         cx,
                     )),
@@ -309,11 +311,6 @@ pub(crate) fn page(
         super::design::section("devices-sync", tr("settings.devices.sync"), cx)
             .child(super::design::help(tr("settings.devices.sync_help"), cx))
             .child(buttons)
-            .children(
-                export_reason
-                    .is_some()
-                    .then(|| super::design::help(tr("settings.devices.link_unavailable"), cx)),
-            )
             .into_any_element()
     });
     SettingPage::new(tr("settings.section.devices"))

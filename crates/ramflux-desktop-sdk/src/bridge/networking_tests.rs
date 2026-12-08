@@ -342,3 +342,34 @@ async fn authority_restored_event_clears_blocked_and_fences_delayed_status() {
     task.networking_event(&event("networking_pending"));
     assert!(!latest(&delivered).authority_blocked);
 }
+
+#[tokio::test]
+async fn networking_transition_to_live_fetches_agent_list() {
+    let path = socket_path("network-live-agents");
+    let fake = FakeBus::start(&path, |method, _, _| {
+        if method == "agent.list" {
+            Reply::Ok(json!({"page": {"records": [], "next": null}, "journal_cursor": "c1"}))
+        } else {
+            Reply::Ok(json!({}))
+        }
+    });
+    let (mut task, mut inbox, delivered) = task();
+    task.client = BusClient::new(path, Duration::from_secs(2), task.config.deadlines);
+    let status = Fetch::AccountStatus(AccountId::new("acct-main"));
+    task.on_read(&status, Ok(pending_status()));
+    assert_eq!(latest(&delivered).networking, Networking::Pending);
+    assert!(
+        fake.seen().iter().all(|s| s.method != "agent.list"),
+        "pending state does not fetch agent.list"
+    );
+
+    task.networking_event(&event("live"));
+    assert_eq!(latest(&delivered).networking, Networking::Live);
+    answer(&mut task, &mut inbox).await;
+    assert!(
+        fake.seen().iter().any(|s| s.method == "agent.list"),
+        "transition to Live fetches agent.list so roster leaves Loading"
+    );
+    let ready = delivered.try_iter().any(|d| matches!(d.event, DomainEvent::AgentsListed { .. }));
+    assert!(ready, "agent.list completion delivers AgentsListed");
+}

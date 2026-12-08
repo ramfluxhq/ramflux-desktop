@@ -277,13 +277,24 @@ pub struct PairingModalView {
     pub now_secs: u64,
 }
 
+/// Callbacks invoked by interactive controls inside [`render_inviter_modal`].
+pub struct PairingModalActions {
+    /// Cancel or close the pairing modal.
+    pub on_cancel: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Copy the one-line `ramflux-pair-v2:` link code on explicit tap (I2).
+    pub on_copy_code: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Confirm SAS symbol match (I4s).
+    pub on_confirm_sas: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Approve linking proposal (I6).
+    pub on_approve: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
 /// Renders the inviter pairing modal (`PAIR-01` §4 I1–I9).
 pub fn render_inviter_modal(
     phase: &InviterPhase,
     view: PairingModalView,
     focus: FocusHandle,
-    on_cancel: impl Fn(&mut Window, &mut App) + Clone + 'static,
-    on_copy_code: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    actions: PairingModalActions,
     cx: &App,
 ) -> Option<AnyElement> {
     if !phase.is_open() {
@@ -296,6 +307,10 @@ pub fn render_inviter_modal(
         }
         _ => tr("pairing.inviter.title"),
     };
+    let on_cancel = actions.on_cancel;
+    let on_copy_code = actions.on_copy_code;
+    let on_confirm_sas = actions.on_confirm_sas;
+    let on_approve = actions.on_approve;
     let body: AnyElement = match phase {
         InviterPhase::Idle => return None,
         InviterPhase::Preparing => div()
@@ -433,24 +448,46 @@ pub fn render_inviter_modal(
             .into_any_element(),
     };
     let close = on_cancel.clone();
-    let mut modal_view = Modal::new("device-pairing-dialog", title, &focus, close)
-        .width(modal::width::NARROW)
-        .closable(!phase.hides_cancel())
-        .child(body);
+    let mut modal_view =
+        Modal::new("device-pairing-dialog", title, &focus, move |window, cx| close(window, cx))
+            .width(modal::width::NARROW)
+            .closable(!phase.hides_cancel())
+            .child(body);
     if !phase.hides_cancel() {
+        let cancel_cb = on_cancel.clone();
         modal_view = modal_view.button(modal::cancel_button(
             "pairing-cancel",
             tr("common.cancel"),
             cx,
-            on_cancel,
+            move |window, cx| cancel_cb(window, cx),
         ));
-    } else if matches!(phase, InviterPhase::Completed { .. } | InviterPhase::Refused { .. }) {
-        modal_view = modal_view.button(
-            Button::new("pairing-done")
-                .design_primary(cx)
-                .design_label(tr("common.close"))
-                .on_click(move |_, window, cx| on_cancel(window, cx)),
-        );
+    }
+    match phase {
+        InviterPhase::VerifySymbols { .. } => {
+            modal_view = modal_view.button(
+                Button::new("pairing-confirm-sas")
+                    .design_primary(cx)
+                    .design_label(tr("confirm.accept"))
+                    .on_click(move |_, window, cx| on_confirm_sas(window, cx)),
+            );
+        }
+        InviterPhase::ReviewProposal { .. } => {
+            modal_view = modal_view.button(
+                Button::new("pairing-approve")
+                    .design_primary(cx)
+                    .design_label(tr("settings.devices.approve.approve"))
+                    .on_click(move |_, window, cx| on_approve(window, cx)),
+            );
+        }
+        InviterPhase::Completed { .. } | InviterPhase::Refused { .. } => {
+            modal_view = modal_view.button(
+                Button::new("pairing-done")
+                    .design_primary(cx)
+                    .design_label(tr("common.close"))
+                    .on_click(move |_, window, cx| on_cancel(window, cx)),
+            );
+        }
+        _ => {}
     }
     Some(modal_view.render(cx))
 }

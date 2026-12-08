@@ -64,6 +64,7 @@ impl ConfirmRequest {
                 | IntentKind::SurfaceAction { .. }
                 | IntentKind::ConfirmNode { .. }
                 | IntentKind::AgentApprovalDecide { approved: true, .. }
+                | IntentKind::AgentCreate { .. }
                 | IntentKind::AgentRuntime { action: AgentRuntimeAction::Install, .. }
         );
         // An affirmative grant is never red; taking away is, and so is
@@ -87,6 +88,7 @@ impl ConfirmRequest {
             IntentKind::AgentApprovalDecide { approved: true, .. } => {
                 Some(tr("dock.approvals.allow"))
             }
+            IntentKind::AgentCreate { .. } => Some(tr("agent_wizard.create")),
             IntentKind::AgentRuntime { action: AgentRuntimeAction::Stop, .. } => {
                 Some(tr("confirm.agent_runtime.stop_accept"))
             }
@@ -444,6 +446,24 @@ fn describe_other(
             let count = store.request_floors().map_or(0, |f| f.clearable).to_string();
             (tr_args("confirm.contact.clear_floors", &[("count", &count)]), None, Risk::High)
         }
+        IntentKind::AgentCreate { request, .. } => {
+            let name = request.persona.name.trim();
+            let summary = if name.is_empty() {
+                tr("confirm.agent_create_unnamed")
+            } else {
+                tr_args("confirm.agent_create", &[("name", name)])
+            };
+            let detail = (!request.config.provider.trim().is_empty()
+                && !request.config.model.trim().is_empty())
+            .then(|| {
+                SharedString::from(format!(
+                    "{} / {}",
+                    request.config.provider.trim(),
+                    request.config.model.trim()
+                ))
+            });
+            (summary, detail, Risk::High)
+        }
         // An install runs a program from this computer's search path: the
         // confirmation names the file that would run.
         IntentKind::AgentRuntime { action: AgentRuntimeAction::Install, .. } => {
@@ -599,5 +619,41 @@ mod tests {
             ("Remove", "Cancel")
         );
         assert!(remove.is_destructive() && remove.focuses_cancel());
+    }
+
+    #[test]
+    fn creating_an_agent_describes_the_agent_name_and_model() {
+        let store = Store::new();
+        let request = ConfirmRequest::describe(
+            &store,
+            &Intent::human(IntentKind::AgentCreate {
+                owner_id: AccountId::new("a-owner"),
+                request: ramflux_desktop_core::AgentCreateRequest {
+                    persona: AgentPersona {
+                        name: "Nova".into(),
+                        avatar: "preset:spark:teal".into(),
+                        responsibility: "Daily triage".into(),
+                    },
+                    config: ramflux_desktop_core::AgentConfig {
+                        provider: "anthropic".into(),
+                        model: "claude-sonnet-4".into(),
+                        autonomy: "full".into(),
+                        tools: ramflux_desktop_core::AgentTools::All,
+                        prompt: None,
+                        max_concurrent_turns: 2,
+                        max_cost_per_day_cents: 500,
+                    },
+                    access: AgentAccess::owner_only(),
+                },
+            }),
+        );
+        assert_eq!(request.summary().as_ref(), "Create agent Nova?");
+        assert_eq!(
+            request.detail().map(ToString::to_string).as_deref(),
+            Some("anthropic / claude-sonnet-4")
+        );
+        assert_eq!(request.accept_label().as_ref(), "Create agent");
+        assert!(!request.is_destructive(), "creating an agent is not red/destructive");
+        assert!(request.focuses_cancel(), "opens on Cancel as it grants authority");
     }
 }

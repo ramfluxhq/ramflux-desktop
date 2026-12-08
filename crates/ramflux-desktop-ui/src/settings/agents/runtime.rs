@@ -184,6 +184,18 @@ impl AgentsPanel {
         {
             return (Some(AgentHostState::Running), None);
         }
+        // While the initial `agent.catalog` probe is still in flight, suppress
+        // flashing "PRX is not installed" and the install form until the probe settles.
+        if self.catalog_probe.is_some()
+            && store.agent_catalog().is_none()
+            && matches!(state, None | Some(AgentHostState::Unknown | AgentHostState::Absent))
+            && matches!(
+                refusal,
+                None | Some(AgentRefusal::PrxPathUnsafe | AgentRefusal::PrxMissing)
+            )
+        {
+            return (Some(AgentHostState::Unknown), None);
+        }
         (state, refusal)
     }
 
@@ -222,6 +234,7 @@ impl AgentsPanel {
     pub(super) fn render_runtime(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (host_state, refusal) = self.host_view(cx);
         let line = match host_state {
+            Some(AgentHostState::Unknown) => tr("agents.runtime.checking"),
             Some(AgentHostState::Installing) => tr("agents.runtime.installing"),
             Some(AgentHostState::Starting) => tr("agents.runtime.starting"),
             Some(AgentHostState::Unreachable) => tr("agents.runtime.unreachable"),

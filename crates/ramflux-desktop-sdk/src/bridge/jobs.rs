@@ -60,13 +60,18 @@ impl Task {
         }
     }
 
-    /// The daemon has (or lacks) the job API: open the link if it is closed.
+    /// The daemon has (or lacks) the job API: open the link if it is closed,
+    /// or close it if the daemon lacks or denied the job API.
     pub(super) fn jobs_found(&mut self, live: bool) {
         if live && self.jobs == Jobs::Closed && self.jobs_open_at.is_none() && !self.jobs_yield() {
             self.jobs_open_at = Some(Instant::now());
         }
         if !live {
             self.jobs_open_at = None;
+            if self.jobs != Jobs::Closed {
+                self.jobs = Jobs::Closed;
+                self.job_link.close_soon();
+            }
         }
     }
 
@@ -101,12 +106,10 @@ impl Task {
                     }
                 }
             }
-            JobStreamed::Opened { .. } if self.jobs_yield() => {
-                // An account scope attached while this link was opening:
-                // that one follows the jobs now. The link that just opened
-                // is closed (the attach already asked for it before the
-                // open finished), and this scope is closed, not Open, so
-                // the last account detaching opens it again.
+            JobStreamed::Opened { .. } if self.jobs_yield() || self.backup_denied => {
+                // An account scope attached while this link was opening, or
+                // backup jobs were permanently denied for this scope: close
+                // the link so it does not linger.
                 self.jobs = Jobs::Closed;
                 self.jobs_open_at = None;
                 self.job_link.close_soon();
@@ -163,8 +166,10 @@ impl Task {
             // listing below settles those reported as running.
             self.translator.backup_stream_resynced();
         }
-        // Whatever changed while the stream was not open.
-        if !self.backup_denied {
+        // Whatever changed while the stream was not open. Skip during the
+        // initial `Fetch::BackupJobs` probe (before `found.backup` is set) so
+        // opening the attended link for that probe does not queue a duplicate read.
+        if self.found.backup && !self.backup_denied {
             self.request_reads(vec![Fetch::BackupJobs]);
         }
     }

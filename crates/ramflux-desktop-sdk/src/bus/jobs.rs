@@ -40,8 +40,10 @@ use super::{BusError, BusRequest};
 pub const TOPIC: &str = "account.backup.job.changed";
 
 /// The job requests: the daemon takes them only from an attended
-/// connection, so they travel on the job link.
-pub const REQUESTS: [&str; 4] = [
+/// connection, so they travel on the job link (including `account.backup.jobs`
+/// which core `authorize_backup` gates on an attended connection).
+pub const REQUESTS: [&str; 5] = [
+    "account.backup.jobs",
     "account.backup.create",
     "account.restore.verify",
     "account.restore.install",

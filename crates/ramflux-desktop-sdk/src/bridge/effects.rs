@@ -460,6 +460,11 @@ impl Task {
                 }
             }
             Err(error) => {
+                if method == methods::AGENT_CATALOG && !error.is_connection_lost() {
+                    // Still settle the agent roster even if PRX catalog lookup
+                    // failed or hit backpressure so the roster does not stay stuck loading.
+                    self.spawn_fetches(vec![Fetch::AgentList]);
+                }
                 // On `account.reach.set` revision conflict, adopt the server's
                 // reported mode & revision from `details` (or re-fetch).
                 if method == methods::ACCOUNT_REACH_SET

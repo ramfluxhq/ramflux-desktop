@@ -1748,8 +1748,8 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         // the cancels, the replay, the delete and the revoke, all through
         // the account's media gate.
         ("media_delete.rs", 5, 0, 0),
-        ("mod.rs", 1, 0, 0),
-        ("scope.rs", 2, 1, 2),
+        ("mod.rs", 2, 0, 0),
+        ("scope.rs", 3, 1, 2),
         ("sends.rs", 1, 0, 0),
         // The username claim job: prepare, submit and status polls, each an
         // effect-level request gated at the client like `effects.rs`.

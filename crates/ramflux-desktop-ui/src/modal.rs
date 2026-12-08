@@ -127,6 +127,7 @@ impl Modal {
         });
         div()
             .id(self.id)
+            .test_support()
             .key_context(MODAL_CONTEXT)
             .on_action(move |_: &CloseModal, window, cx| close_key(window, cx))
             .absolute()

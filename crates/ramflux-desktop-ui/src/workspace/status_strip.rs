@@ -151,15 +151,27 @@ fn fields(handle: &StoreHandle, dismissed_failure_total: Option<u64>, cx: &App) 
             &[("seq", &store.last_seq().to_string()), ("count", &rejected.to_string())],
         )
     };
-    let failure_dismissed =
-        dismissed_failure_total.is_some_and(|seen| store.failures_total() <= seen);
-    let failure = (!failure_dismissed).then(|| store.failures().last()).flatten().map(|f| Field {
-        id: "status-failure",
-        label: tr("backend.failure.label"),
-        value: i18n::failure(f),
-        color: Some(theme.danger),
-        attention: true,
-    });
+    let seen = dismissed_failure_total.unwrap_or(0);
+    // Agent wizard creation and background catalog failures are rendered inline
+    // inside Settings -> Agents and must not leak onto the main workspace strip.
+    let failure = store
+        .failures_since(seen)
+        .iter()
+        .rev()
+        .find(|f| {
+            !matches!(
+                f.method.as_str(),
+                ramflux_desktop_core::methods::AGENT_CREATE
+                    | ramflux_desktop_core::methods::AGENT_CATALOG
+            )
+        })
+        .map(|f| Field {
+            id: "status-failure",
+            label: tr("backend.failure.label"),
+            value: i18n::failure(f),
+            color: Some(theme.danger),
+            attention: true,
+        });
     let mut fields = vec![
         Field {
             id: "status-device",
