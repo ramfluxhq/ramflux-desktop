@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The actions the client directories unlock, as frames: each parses into
 //! the product SDK's request type at the pinned revision (every field sent

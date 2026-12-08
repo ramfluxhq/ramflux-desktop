@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A node lookup the daemon cannot complete is explained under the add-node
 //! form: an unreachable host on macOS names the Local Network permission

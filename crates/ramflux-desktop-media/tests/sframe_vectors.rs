@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! SFrame against the RFC 9605 test vectors (Appendix C.1 headers, C.3
 //! encryption for the two GCM suites), and its refusals.

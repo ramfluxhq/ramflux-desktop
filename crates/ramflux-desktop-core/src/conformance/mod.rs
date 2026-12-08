@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Renderer conformance: what a renderer declares it can show, and how a
 //! surface is checked against that declaration before anything renders.

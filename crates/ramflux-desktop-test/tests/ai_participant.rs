@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The AI participant scenarios replayed through the store: demo 3 end to
 //! end (ask, streamed reply, proposal, approval, result patch, done) and its

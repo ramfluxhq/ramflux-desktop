@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The node step: discovered nodes waiting for a decision as full NODE-01
 //! cards, the add-node form, then the nodes already confirmed as compact

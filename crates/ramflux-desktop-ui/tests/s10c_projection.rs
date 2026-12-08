@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Typed message schema v1 updates through the projection test seam (S10c c03):
 //! Message and Service share one stream ordered by the daemon's order key,

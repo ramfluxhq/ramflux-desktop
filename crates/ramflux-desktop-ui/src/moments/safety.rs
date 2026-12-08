@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Safety change moments: a sticky banner while a key change or fork is
 //! unresolved, with the safety number to compare and a Verify action; a

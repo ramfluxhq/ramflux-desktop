@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · Nodes: every node profile with its NODE-01 fields and last
 //! probe result (gateway and relay), and the local actions: probe, make

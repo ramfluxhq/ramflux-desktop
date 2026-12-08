@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Text sends: only a typed pre-acceptance refusal permits a fresh attempt.
 use super::scope::{Internal, Link, Task};

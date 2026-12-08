@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen light and dark screenshots of verified peer kinds on a fake
 //! daemon with public profiles (see `sdk_fake`, `fake_profiles`): the

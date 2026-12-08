@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The locale at run time: fallback to English, plural forms, argument
 //! isolation, layout direction, pseudo-locales and locale-aware formatting.

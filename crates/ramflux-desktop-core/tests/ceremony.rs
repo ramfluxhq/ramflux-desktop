@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The creation ceremony of a born-v3 account in the store (the phase
 //! machine, the fixed ceremony_id and expiry, no phrase anywhere) and in policy

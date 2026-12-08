@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Renders reference screenshots of the production window root with GPUI's
 //! offscreen renderer (Metal on macOS, WGPU on Linux), in light and dark.

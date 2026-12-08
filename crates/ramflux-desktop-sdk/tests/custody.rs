@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Account creation and recovery with a recovery phrase against a fake
 //! daemon that follows the product's bus contract (DESK-V3-02): the

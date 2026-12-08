@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The Agents section (design 04 / D01): the roster of the agents this
 //! account talks to in the list pane, the conversation with the chosen one

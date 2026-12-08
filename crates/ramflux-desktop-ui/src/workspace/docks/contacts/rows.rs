@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Rows of the contacts dock: a contact request (from a moment or from an
 //! incoming link), a contact with its safety state and actions, and a

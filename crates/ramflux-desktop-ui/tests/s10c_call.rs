@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Typed v1 call controls (S10c c08b): all 13 actions project to the call
 //! model, with who-may-send, replay and no-revival checks, and no key

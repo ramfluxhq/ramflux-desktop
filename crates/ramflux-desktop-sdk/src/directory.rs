@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! What the daemon's client directories list that requests need: this
 //! account's own ids, conversation routes, identities with their verified

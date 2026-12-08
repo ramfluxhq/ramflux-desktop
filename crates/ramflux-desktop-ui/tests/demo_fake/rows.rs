@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The daemon's JSON rows, in the shapes the client read model lists them
 //! (see the recorded frames in the SDK's test fixtures).

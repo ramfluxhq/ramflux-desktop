@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Lists the theme token sets the design compiler exported to
 //! `design/generated/` (every `*.json` there except the manifest) and embeds

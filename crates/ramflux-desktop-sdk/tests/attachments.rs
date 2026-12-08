@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Receiving messages never depends on attachments: the pull asks the
 //! daemon not to download them, a failing pull never stops the read of the

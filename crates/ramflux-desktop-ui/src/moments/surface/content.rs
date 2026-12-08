@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Read-only content blocks: text, markdown, heading, key/value, metric,
 //! list, table, file preview, and the fallback block.

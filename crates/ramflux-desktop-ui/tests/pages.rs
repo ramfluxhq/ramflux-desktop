@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests of the entry page (every path in, TOFU confirm) and
 //! the settings page (each section's controls map to intents).

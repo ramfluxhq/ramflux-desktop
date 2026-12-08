@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Privacy reveal moments: the content stays masked until the human reveals
 //! it with a confirmation; the reveal is recorded in an audit note line.

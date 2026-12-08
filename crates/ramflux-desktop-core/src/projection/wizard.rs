@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Agent configuration review against an explicit host-provided catalog.
 //! This validates a draft; it never creates credentials or grants authority.

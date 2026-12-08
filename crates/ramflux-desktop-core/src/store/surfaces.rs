@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Agent surface versions: what the store knows about every surface beside
 //! its content (version, content hash, state, open text streams), and the

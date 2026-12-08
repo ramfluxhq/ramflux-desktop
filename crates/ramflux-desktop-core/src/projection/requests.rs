@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Current-state validation for explicit batches of contact-request decisions.
 //! Reply/report await their own backend contracts and never imply acceptance.

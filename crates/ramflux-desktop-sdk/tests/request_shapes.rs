@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Every account, node, grant, conversation, device, group, message, object
 //! and pull frame the desktop builds parses into the product SDK's request

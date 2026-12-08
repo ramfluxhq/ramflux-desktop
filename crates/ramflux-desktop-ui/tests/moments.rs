@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests, one or more per moment renderer. Each drives the
 //! production window with real input and asserts the resulting intent and

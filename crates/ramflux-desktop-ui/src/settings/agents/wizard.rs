@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The new-Agent wizard (design D33–D38, MOB-D13 style), bound to the
 //! core's validated [`AgentDraft`]:

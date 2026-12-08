@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The SDK source against a real `rf daemon` from the pinned product
 //! revision, without a node: daemon status, the empty node list, the

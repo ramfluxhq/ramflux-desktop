@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! What a rehearsal runs against: the node URL, the node key the operator
 //! expects, the run id and where screenshots go. Read from the environment

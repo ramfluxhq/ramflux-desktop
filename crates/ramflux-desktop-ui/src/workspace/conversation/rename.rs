@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Renaming a group conversation in place: the header's title becomes a
 //! field (Rename… in the header menu), Enter or Save submits, Cancel puts

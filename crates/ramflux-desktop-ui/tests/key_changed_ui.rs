@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A contact whose key changed (or whose identity forked) is refused, not
 //! asked about, by the new conversation and the new group forms: the

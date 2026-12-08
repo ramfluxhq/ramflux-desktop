@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The "newer message type" placeholder of message schema v1 (S10c c06): it
 //! carries only kind, layer, reason and stored length; a supported reparse

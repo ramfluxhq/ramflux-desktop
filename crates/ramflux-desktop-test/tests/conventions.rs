@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The lint wiring that enforces the workspace conventions cannot be left
 //! out by a crate: every member opts in to the workspace lints, and every

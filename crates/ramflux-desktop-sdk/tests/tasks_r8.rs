@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The K3b r5–r8 task contract on the SDK source (`docs/conversation_tasks.md`
 //! of the product at 6fcf0e9): a pruned task (`task.changed` `kind:

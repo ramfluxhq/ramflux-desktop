@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice calls in the store (the call, its derived timeline record, the
 //! state machine) and in policy (who may place, answer, decline and hang

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Policy added for the app shell: grant expiry, high-risk surface actions,
 //! governance, safety verification, handoff, and human confirmation.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The schema gate (S10c D1): a connection-scoped state machine that decides
 //! whether an account scope may send message-class requests.

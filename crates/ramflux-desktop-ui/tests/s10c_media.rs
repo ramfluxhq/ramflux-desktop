@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Media rows of message schema v1 (S10c c04): the thumbnail policy (local
 //! opt-in, then codec, byte size, width, height, then decode), and the

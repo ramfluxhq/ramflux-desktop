@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice calls on a real node (DESK-F16 on CALL-01), after the demo's
 //! accounts, contacts and direct messages:

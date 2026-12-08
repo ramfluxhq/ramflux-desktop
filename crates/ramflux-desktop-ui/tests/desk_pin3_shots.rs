@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen light and dark screenshots of the states DESK-PIN-03 adds or
 //! changes, on a fake daemon: the title bar with the longest failure at the

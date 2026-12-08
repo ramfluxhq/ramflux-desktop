@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A v1 service event: membership, group rename and key change rows. They
 //! share the conversation stream with messages and order by the same key.

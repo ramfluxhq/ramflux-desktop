@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The translator's view of call rows and media sessions: each sequence
 //! number is reported once, a row for a conversation not listed yet waits

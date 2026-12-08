@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The AI participants section's parts: the introduction with its create
 //! button (or the creation ceremony in its place), and the list of AI

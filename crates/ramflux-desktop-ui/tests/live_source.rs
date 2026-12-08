@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The production window root on the SDK source over a fake daemon:
 //! the entry page with the real daemon status, account sessions that follow

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A job in the backup section: its progress while it runs (fetching
 //! missing files, what it is working on, bytes and items, cancel until a

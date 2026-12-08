@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A language switch at runtime leaves no Chinese on any main surface: every
 //! named element (labels and values) of the message list and conversation,

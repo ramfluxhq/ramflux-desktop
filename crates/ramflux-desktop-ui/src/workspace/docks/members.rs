@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The members dock: members of the current group or space with their roles,
 //! their kind as far as it is proven, a warning on a name that could pass

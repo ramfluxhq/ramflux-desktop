@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The screens only an AI participant's ceremony has (DESK-AGENT-01): the
 //! name step with its custodian, the wait while the daemon creates the

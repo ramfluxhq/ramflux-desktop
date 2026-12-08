@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! One fake daemon with one unlocked account, answering from the SDK's
 //! recorded frames plus a few contacts to start conversations with, and

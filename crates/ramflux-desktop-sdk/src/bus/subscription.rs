@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The push subscription of one unlocked account on a daemon without the
 //! event stream (`subscription.open`), used only while the source falls back

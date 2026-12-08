@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Demo ③ step by step on a real node: Alice on two desktops (two devices
 //! of one principal, each on its own daemon) and Orbit, an AI participant

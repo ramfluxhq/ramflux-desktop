@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Conflict moments: "this update does not match your local version",
 //! explained in plain words, a side-by-side compare of the two versions

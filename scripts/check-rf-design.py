@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (c) 2026 Span Brain
+# Copyright (c) 2026 Sylvode LLC
 """Verify imported RF artifacts against their reviewed design-pipeline manifest.
 
 Every theme is a token file in design/generated/ (the desktop embeds each one at

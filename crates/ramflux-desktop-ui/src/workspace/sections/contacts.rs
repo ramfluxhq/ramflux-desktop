@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The contact directory (design F02–F14, states F28–F30): this account's
 //! contacts, searchable, each with its kind and safety state; the way into

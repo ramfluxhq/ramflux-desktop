@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (c) 2026 Span Brain
+# Copyright (c) 2026 Sylvode LLC
 #
 # Fails when a tracked Rust, shell or Python source lacks the repository's
 # licence header (the SPDX line and the copyright line) in its first lines.
@@ -14,7 +14,7 @@ cd "$root"
 missing=$(git ls-files '*.rs' '*.sh' '*.py' | while IFS= read -r file; do
   header=$(head -n 4 "$file")
   if ! printf '%s\n' "$header" | grep -Fq "SPDX-License-Identifier: AGPL-3.0-or-later" \
-    || ! printf '%s\n' "$header" | grep -Fq "Copyright (c) 2026 Span Brain"; then
+    || ! printf '%s\n' "$header" | grep -Fq "Copyright (c) 2026 Sylvode LLC"; then
     echo "$file"
   fi
 done)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Mutations of message schema v1 (S10c c05): edit with a revision badge,
 //! sticky delete tombstones that purge every text cache, the reaction

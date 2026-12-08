@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The renderer conformance suite: the L0, L1 and L2 fixtures played
 //! through an account session (store, policy, source) with golden

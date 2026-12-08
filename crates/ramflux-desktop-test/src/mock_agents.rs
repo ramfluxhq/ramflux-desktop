@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The daemon side of exporting an AI participant's credentials, for a mock
 //! source: the export is one-shot (a second one is refused as gone), a test

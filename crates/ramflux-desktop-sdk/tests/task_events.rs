@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Task event messages on the SDK source (DESK-F17), against the fake
 //! daemon whose task messages carry the protocol's own text rendering of

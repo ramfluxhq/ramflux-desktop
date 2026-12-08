@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Policy for contacts: adding one by principal id or contact card,
 //! exporting this account's own card, and acting on a contact link (accept,

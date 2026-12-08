@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The production window with agent surfaces from a daemon (a fake one that
 //! holds them on the protocol's state machine, as the pinned daemon

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Policy for full backup and restore. Every decision is human only, and
 //! one job runs at a time: a new backup or restore waits until the running

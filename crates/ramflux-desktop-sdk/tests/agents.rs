@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! AI participants against a fake daemon that follows the product's bus
 //! contract (DESK-AGENT-01): the owner-attended creation ceremony

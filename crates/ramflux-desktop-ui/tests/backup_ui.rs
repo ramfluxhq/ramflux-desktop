@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · Backup in the production window, on a fake daemon with the
 //! BACKUP-01 job API as merged: a full backup needs a location and a

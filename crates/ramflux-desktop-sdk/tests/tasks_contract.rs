@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The K3b task contract (r4, as merged at 6fcf0e9) on the SDK source (`docs/conversation_tasks.md`
 //! of the product): refusals are read from the daemon's typed

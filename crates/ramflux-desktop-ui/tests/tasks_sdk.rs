@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Tasks in the production window on the SDK source, against a fake daemon
 //! that holds them on the protocol's state machine (see `sdk_fake`): asked

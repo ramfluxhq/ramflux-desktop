@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! How a daemon the desktop started is stopped: gracefully first, then by
 //! signal, then by force, each step bounded.

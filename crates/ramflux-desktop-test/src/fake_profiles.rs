@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Public identity profiles the fake daemon holds, as the verified peer
 //! kind contract has them: per principal, the name and kind a root-signed

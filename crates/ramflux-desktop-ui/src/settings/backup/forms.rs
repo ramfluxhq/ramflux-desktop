@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The backup form (where, and a passphrase typed twice with a strength
 //! hint) and the restore form (which file, and its passphrase). Each opens

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Explicit offscreen evidence of six bus-alignment states, in both themes.
 //! Set RAMFLUX_SHOTS_DIR and RAMFLUX_SHOTS_LOCALE (en or zh-CN).

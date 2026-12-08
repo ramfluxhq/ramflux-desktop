@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! An AI participant played through the fake daemon: scenario surface
 //! events written as the author's protocol events, applied by the daemon

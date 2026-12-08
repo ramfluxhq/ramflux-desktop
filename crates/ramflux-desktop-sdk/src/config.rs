@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! How the SDK source reaches the daemon, follows its event stream, and how
 //! it reconnects when the stream is unavailable.

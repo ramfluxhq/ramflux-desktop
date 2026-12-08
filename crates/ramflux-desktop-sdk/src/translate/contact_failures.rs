@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Why adding, verifying or registering an identity failed, from the
 //! daemon's typed `reason_code` (never from its message text).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Group rename lines: the group's signed name changed (GRP-SYNC-01). One
 //! compact line in the timeline with the old name, the new one and the time

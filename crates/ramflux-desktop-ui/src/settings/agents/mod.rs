@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · AI participants (DESK-AGENT-01): creating a headless AI
 //! account the open account custodies, the list of those accounts, and

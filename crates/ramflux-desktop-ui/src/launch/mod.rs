@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The local daemon launcher and the launch settings: the application-layer
 //! model behind "Start local daemon" and Settings › Diagnostics.

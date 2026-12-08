@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The compiled catalogues: `build.rs` turns each `locales/<tag>.json` into a
 //! static table of its translated entries, sorted by key. A key that is not

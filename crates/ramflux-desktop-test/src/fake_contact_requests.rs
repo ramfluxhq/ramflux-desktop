@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The fake daemon's contact requests (CONTACT-02 as merged on product
 //! main 6158459; the bus contract the desktop assumes is in

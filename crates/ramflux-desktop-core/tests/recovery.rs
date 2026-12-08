@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The recovery ceremony of a born-v3 account in the store (the phase
 //! machine, the fixed id and expiry, no words anywhere) and in policy

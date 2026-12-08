@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice calls (CALL-01): the daemon's call rows as `CallUpserted`, and the
 //! media session as the secret `CallMedia`.

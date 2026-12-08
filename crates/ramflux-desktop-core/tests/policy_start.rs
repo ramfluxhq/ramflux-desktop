@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Policy for starting a direct conversation: only the attended human, only
 //! with an accepted contact whose key is not in a changed state, never with

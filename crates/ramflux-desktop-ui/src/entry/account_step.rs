@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The account step: unlock an existing account, or create an account, join
 //! an identity as a new device, or restore a backup on a confirmed node.

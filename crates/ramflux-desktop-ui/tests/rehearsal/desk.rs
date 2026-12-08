@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! One desktop: the production window root on its own daemon, driven
 //! through its painted controls (click, type, confirm) and read back through

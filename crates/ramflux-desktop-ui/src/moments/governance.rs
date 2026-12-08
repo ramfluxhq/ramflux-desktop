@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Governance moments: membership, role and invitation records. The actions
 //! themselves (kick, ban, role changes through the confirm strip, invitations)

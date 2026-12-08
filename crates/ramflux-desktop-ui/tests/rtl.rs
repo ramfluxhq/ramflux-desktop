@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Right-to-left guards: views lay rows out with the direction-aware
 //! primitives of `ramflux_desktop_navigation::direction` and never name a

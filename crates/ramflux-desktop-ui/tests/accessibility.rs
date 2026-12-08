@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Accessibility state in painted frames: every interactive control on every
 //! page has an AccessKit role and a non-empty name, moments announce their

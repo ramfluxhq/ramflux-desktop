@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The whole product by keyboard only: the entry flow, switching contexts
 //! (secondary-1..6, the palette), "needs me" (secondary-j), the composer,

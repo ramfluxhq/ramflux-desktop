@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The composer's attach button in the production window on a fake daemon:
 //! the native file dialog picks a file, which is checked against what one

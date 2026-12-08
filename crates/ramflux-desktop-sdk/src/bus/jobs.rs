@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The daemon-level backup job stream, and the connection job requests
 //! travel on (BACKUP-01, product `docs/account_backup.md`).

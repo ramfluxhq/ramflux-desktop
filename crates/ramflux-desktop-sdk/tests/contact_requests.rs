@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Contact requests through the SDK source and a fake daemon with the
 //! CONTACT-02 request API (contract-first, docs/contract.md): an incoming

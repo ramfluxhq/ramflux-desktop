@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Every bundled scenario keeps the store's indexes equal to a full scan at
 //! every step, and the mock source delivers evicted message bodies again.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! S10c c09: the nine refusals of the key vault, as the daemon writes them,
 //! are read into the right desktop reason, retry facts and words on each

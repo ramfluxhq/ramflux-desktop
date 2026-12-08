@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A fake local-bus daemon on a Unix socket, speaking the daemon's framing
 //! (4-byte big-endian length, then a JSON frame), for adapter and UI tests.

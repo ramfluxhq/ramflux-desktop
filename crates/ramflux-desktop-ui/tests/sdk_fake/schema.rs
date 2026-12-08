@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The schema generation the fake daemon reports in `daemon.status`, and
 //! whether its accounts are from an older development build (S10c c10).

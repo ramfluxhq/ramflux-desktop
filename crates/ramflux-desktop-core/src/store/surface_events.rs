@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The versioned surface events: create, patch against a base hash, stream
 //! text, close; an authority's snapshot; the authority's answers to the

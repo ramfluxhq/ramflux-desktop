@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Locale-aware formatting: the one module for dates, times, relative
 //! times, numbers, percentages, byte sizes, plurals and composed labels.

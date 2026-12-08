@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! An attachment on its way: while its `message.submit` runs, the
 //! conversation shows the message at once (receipt "sending", in progress)

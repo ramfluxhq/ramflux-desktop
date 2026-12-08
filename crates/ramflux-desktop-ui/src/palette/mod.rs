@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The command palette (secondary-k): search contexts, contacts, objects and
 //! history, and run actions. It replaces the context switch menu; the full

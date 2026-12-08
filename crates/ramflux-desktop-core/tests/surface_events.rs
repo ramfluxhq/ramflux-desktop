@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The versioned surface events: every transition and every reject path,
 //! the renderer limits at the reducer edge, and how actions bind to the

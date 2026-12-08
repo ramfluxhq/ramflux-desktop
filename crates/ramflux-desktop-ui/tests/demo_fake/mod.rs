@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Two fake daemons on one fake node, for rehearsing the demo without a
 //! node: each daemon is a [`FakeBus`] on its own socket answering from the

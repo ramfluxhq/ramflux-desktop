@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Launch choices kept in the desktop settings file: the data source, the
 //! daemon socket, the daemon binary the desktop may start, and the data

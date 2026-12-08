@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Desktop surface events as an author's protocol events (fixtures and
 //! replays: a scenario's AI participant played through a daemon).

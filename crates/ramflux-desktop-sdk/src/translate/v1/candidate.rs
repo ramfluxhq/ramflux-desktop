@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The early test seam: typed updates through the v1 projection, without
 //! the bus decode path (`test-support` only; production never builds it).

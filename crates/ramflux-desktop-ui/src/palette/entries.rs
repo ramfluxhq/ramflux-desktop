@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! What the command palette offers, built from the store: every context (the
 //! palette complements the full conversation list), contacts, objects,

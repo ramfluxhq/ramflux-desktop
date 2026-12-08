@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Loading versus loaded-and-empty: every list shows a spinner only until
 //! the source listed its collection, then an explicit empty state (H1).

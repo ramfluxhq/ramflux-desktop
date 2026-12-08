@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The account source on the daemon's event stream (`bus.subscribe`), with
 //! a fake daemon that keeps a journal as the daemon does: each topic calls

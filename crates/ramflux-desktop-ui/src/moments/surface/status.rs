@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Surface notices: renderer verdicts and version states shown inline
 //! (over a limit, out of date, out of sync with its author, changed after

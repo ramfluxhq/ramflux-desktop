@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A long failure stays readable (DESK-PIN-03 L10): the status banner at the
 //! top of the content area cuts it with an ellipsis (its full text stays in

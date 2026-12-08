@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The window's asset source: GPUI Kit's default component icons plus the
 //! few catalog icons the application uses beyond them (calls), embedded

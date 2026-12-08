@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Exporting the credentials of an AI participant (DESK-AGENT-01; see
 //! `docs/contract.md`, "AI participants").

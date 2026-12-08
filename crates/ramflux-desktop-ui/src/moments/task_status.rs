@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! What a task card says beyond its steps: an assignee that stalled, a
 //! compacted history, and the source's answer to the user's last request

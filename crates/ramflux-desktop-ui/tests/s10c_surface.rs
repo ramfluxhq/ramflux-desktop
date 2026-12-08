@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Typed v1 surfaces (S10c c07): the catalog gate and the requester binding
 //! of actions and receipts. Only `basic/1` is drawn; every other catalog,
