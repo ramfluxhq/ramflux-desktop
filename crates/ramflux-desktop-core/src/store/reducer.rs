@@ -962,7 +962,21 @@ impl Store {
         };
         let next =
             if follows_task { moment.lifecycle } else { lifecycle.unwrap_or(moment.lifecycle) };
-        if next != moment.lifecycle {
+        // An outgoing message that failed may transition back to InProgress on
+        // manual retry, or Done if a late delivery receipt confirms it.
+        let message_retry = moment.lifecycle == Lifecycle::Failed
+            && matches!(&moment.kind, MomentKind::Message(_))
+            && match (next, kind) {
+                (Lifecycle::InProgress, Some(MomentKind::Message(p))) => {
+                    matches!(p.receipt, crate::Receipt::Sending)
+                }
+                (Lifecycle::Done, Some(MomentKind::Message(p))) => matches!(
+                    p.receipt,
+                    crate::Receipt::Sent | crate::Receipt::Delivered | crate::Receipt::Read
+                ),
+                _ => false,
+            };
+        if next != moment.lifecycle && !message_retry {
             check_transition(|| format!("moment {moment_id}"), moment.lifecycle, next)?;
         }
         if let Some(kind) = kind

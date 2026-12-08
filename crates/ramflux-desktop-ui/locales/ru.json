@@ -1542,6 +1542,7 @@
   "moment.message.reply": null,
   "moment.message.reply_missing": null,
   "moment.message.retry": null,
+  "moment.message.retry_hint": null,
   "moment.message.retry_in": null,
   "moment.message.sending": null,
   "moment.message.sent": null,

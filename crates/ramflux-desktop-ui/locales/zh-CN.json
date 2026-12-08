@@ -1464,6 +1464,7 @@
   "moment.message.reply": "回复：%{text}",
   "moment.message.reply_missing": "回复较早的一条消息",
   "moment.message.retry": "重试",
+  "moment.message.retry_hint": "发送失败 · 点击重发",
   "moment.message.retry_in": "%{seconds} 秒后重试",
   "moment.message.sending": "发送中",
   "moment.message.sent": "已发送",

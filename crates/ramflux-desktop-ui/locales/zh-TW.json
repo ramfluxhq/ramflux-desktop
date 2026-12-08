@@ -1464,6 +1464,7 @@
   "moment.message.reply": "回覆：%{text}",
   "moment.message.reply_missing": "回覆較早的一則訊息",
   "moment.message.retry": "重試",
+  "moment.message.retry_hint": "傳送失敗 · 點擊重發",
   "moment.message.retry_in": "%{seconds} 秒後重試",
   "moment.message.sending": "傳送中",
   "moment.message.sent": "已傳送",

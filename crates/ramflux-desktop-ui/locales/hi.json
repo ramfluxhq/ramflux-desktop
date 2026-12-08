@@ -1490,6 +1490,7 @@
   "moment.message.reply": "इसका जवाब: %{text}",
   "moment.message.reply_missing": "पहले के संदेश का जवाब",
   "moment.message.retry": "फिर कोशिश करें",
+  "moment.message.retry_hint": null,
   "moment.message.retry_in": "%{seconds} से. में फिर कोशिश",
   "moment.message.sending": "भेजा जा रहा है",
   "moment.message.sent": "भेजा गया",

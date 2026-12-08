@@ -1464,6 +1464,7 @@
   "moment.message.reply": "답장 대상: %{text}",
   "moment.message.reply_missing": "이전 메시지에 대한 답장",
   "moment.message.retry": "재시도",
+  "moment.message.retry_hint": "전송 실패 · 눌러서 재시도",
   "moment.message.retry_in": "%{seconds}초 후 재시도",
   "moment.message.sending": "보내는 중",
   "moment.message.sent": "보냄",

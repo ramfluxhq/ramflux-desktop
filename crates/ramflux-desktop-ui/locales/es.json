@@ -1516,6 +1516,7 @@
   "moment.message.reply": "Respuesta a: %{text}",
   "moment.message.reply_missing": "Respuesta a un mensaje anterior",
   "moment.message.retry": "Reintentar",
+  "moment.message.retry_hint": "Error al enviar · Pulsa para reintentar",
   "moment.message.retry_in": "Reintentar en %{seconds} s",
   "moment.message.sending": "Enviando",
   "moment.message.sent": "Enviado",

@@ -3,7 +3,6 @@
 
 //! Native row composition around the generated, presentation-only message shell.
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
@@ -12,7 +11,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, IntoElement, Role, TestSupportExt as _, Window, div, rems};
 use ramflux_desktop_core::projection::messages::Mutation;
-use ramflux_desktop_core::{MessagePayload, MomentKind, ParticipantKind, Receipt, UiEventKind};
+use ramflux_desktop_core::{
+    BlockId, MessagePayload, MomentKind, ObjectAction, ParticipantKind, Receipt, Scope,
+    TransferState, UiEventKind,
+};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex, h_flex_in};
 use ramflux_desktop_navigation::palette;
 use ramflux_desktop_navigation::scale::{
@@ -188,7 +190,6 @@ pub(crate) fn render(
             .as_str()
             .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
         && row.refs.people.get(&row.moment.origin).is_some_and(|p| p.ai_flag);
-    let (lifecycle, tone) = super::state_label(row);
     let show_author = !state.joined || row.author_warning.is_some();
     let content = v_flex()
         .min_w_0()
@@ -217,16 +218,6 @@ pub(crate) fn render(
                 *mixed_only,
                 cx,
             ))
-        })
-        .when_some(tone, |col, tone| {
-            col.child(
-                div()
-                    .id("row-state")
-                    .test_support()
-                    .text_size(text_caption())
-                    .text_color(crate::tone::text(tone.color(cx), cx))
-                    .child(lifecycle),
-            )
         });
     let mls = row.moment.id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX);
     let invite_link = (!mls && !payload.tombstone)
@@ -322,6 +313,9 @@ pub(crate) fn render(
         own,
         deleted,
         accepted,
+        retry_text: own
+            && matches!(payload.receipt, Receipt::Failed { .. })
+            && payload.media.is_empty(),
         editable,
         mls,
         mls_delete: posted_any && !row.refs.mls_deleting,
@@ -361,7 +355,7 @@ pub(crate) fn render(
     let menu_shown = focused
         || state.highlighted
         || state.menu_focus.as_ref().is_some_and(|f| f.is_focused(window));
-    let failed = row.outbound && matches!(payload.receipt, Receipt::Failed { .. });
+    let indicator = failed_indicator(payload, row, sink, cx);
     v_flex()
         .id(domain_id("moment", &row.moment.id))
         .group("moment-row")
@@ -411,27 +405,33 @@ pub(crate) fn render(
                 })
                 .child(
                     v_flex()
-                        .id("message-bubble")
-                        .test_support()
-                        .context_menu({
-                            let actions = actions.clone();
-                            move |menu, _, _| actions.build(menu)
-                        })
                         .min_w_0()
-                        .max_w(design_px(theme.bubble_max))
-                        .when_some(body_width, |bubble, width| bubble.w(width))
-                        .when(state.highlighted, |col| {
-                            col.border_2()
-                                .border_color(cx.theme().ring)
-                                .rounded(design_px(theme.radius_bubble))
-                        })
-                        .when(focused, |col| col.focus_ring_style(window, cx))
-                        .when(failed, |col| {
-                            col.rounded(rems(theme.radius_bubble / 15.0))
-                                .border_1()
-                                .border_color(theme.danger)
-                        })
-                        .child(shell)
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .items_center()
+                                .gap(space(2.))
+                                .children(indicator)
+                                .child(
+                                    v_flex()
+                                        .id("message-bubble")
+                                        .test_support()
+                                        .context_menu({
+                                            let actions = actions.clone();
+                                            move |menu, _, _| actions.build(menu)
+                                        })
+                                        .min_w_0()
+                                        .max_w(design_px(theme.bubble_max))
+                                        .when_some(body_width, |bubble, width| bubble.w(width))
+                                        .when(state.highlighted, |col| {
+                                            col.border_2()
+                                                .border_color(cx.theme().ring)
+                                                .rounded(design_px(theme.radius_bubble))
+                                        })
+                                        .when(focused, |col| col.focus_ring_style(window, cx))
+                                        .child(shell),
+                                ),
+                        )
                         .children(receipt_line(payload, row, sink, cx))
                         .children(mls_receipt_line(payload, row, sink, cx)),
                 )
@@ -458,6 +458,7 @@ struct MenuActions {
     own: bool,
     deleted: bool,
     accepted: bool,
+    retry_text: bool,
     editable: bool,
     /// The message is a post of an MLS group.
     mls: bool,
@@ -489,6 +490,9 @@ impl MenuActions {
         };
         let mut menu =
             item(menu, "message_ui.copy", self.copy_enabled, UiEventKind::CopyMessagePressed);
+        if self.retry_text {
+            menu = item(menu, "moment.message.retry", true, UiEventKind::RetryMessagePressed);
+        }
         menu = item(
             menu,
             "message_ui.reply",
@@ -574,58 +578,253 @@ fn receipt_meta(payload: &MessagePayload, outbound: bool) -> Option<impl IntoEle
     )
 }
 
-/// The line under a bubble whose send failed or waits for the node: the
-/// state in words, and Retry when the failure can be retried.
+/// Click handler invoked when the user taps a failed message's `!` badge.
+type RetryAction = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// Crisp circular red `!` indicator placed immediately to the leading edge
+/// (left in LTR) of a failed outgoing bubble, vertically centered. Clicking it
+/// immediately retries the failed send when retryable.
+fn failed_indicator(
+    payload: &MessagePayload,
+    row: &MomentRow,
+    sink: &EventSink,
+    cx: &App,
+) -> Option<gpui_kit::AnyElement> {
+    if !row.outbound {
+        return None;
+    }
+    match payload.receipt {
+        Receipt::Failed { .. } => {
+            if payload.media.is_empty() {
+                let retry = sink.clone();
+                Some(
+                    failed_badge_button(
+                        "message-retry",
+                        tr("moment.message.retry"),
+                        tr("moment.message.retry_hint"),
+                        false,
+                        cx,
+                        Some(Box::new(move |window, cx| {
+                            retry.emit(UiEventKind::RetryMessagePressed, window, cx)
+                        })),
+                    )
+                    .into_any_element(),
+                )
+            } else {
+                let retry_object = payload.media.iter().find_map(|item| {
+                    let object = row.refs.objects.get(&item.object_id)?;
+                    match &object.transfer {
+                        TransferState::Failed { reason }
+                            if !super::message::FINAL_REASONS.contains(&reason.as_str()) =>
+                        {
+                            Some(object.id.clone())
+                        }
+                        _ => None,
+                    }
+                });
+                let on_click: Option<RetryAction> = retry_object.map(|object_id| {
+                    let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
+                    Box::new(move |window: &mut Window, cx: &mut App| {
+                        sink.emit(
+                            UiEventKind::ObjectActionPressed {
+                                object_id: object_id.clone(),
+                                action: ObjectAction::Retry,
+                            },
+                            window,
+                            cx,
+                        );
+                    }) as RetryAction
+                });
+                let disabled = on_click.is_none();
+                Some(
+                    failed_badge_button(
+                        if disabled { "message-failed-indicator" } else { "message-retry" },
+                        if disabled {
+                            tr("moment.message.failed")
+                        } else {
+                            tr("moment.message.retry")
+                        },
+                        if disabled {
+                            tr("moment.message.failed")
+                        } else {
+                            tr("moment.message.retry_hint")
+                        },
+                        disabled,
+                        cx,
+                        on_click,
+                    )
+                    .into_any_element(),
+                )
+            }
+        }
+        Receipt::NotSent { .. } => {
+            let local = mls_local_id(row);
+            let locked = row.refs.mls_locked;
+            let context = row.moment.context_id.clone();
+            let sink = sink.clone();
+            let on_click: Option<RetryAction> =
+                (!locked).then_some(local).flatten().map(|local_id| {
+                    Box::new(move |window: &mut Window, cx: &mut App| {
+                        sink.emit(
+                            UiEventKind::MlsRetryPressed {
+                                context: context.clone(),
+                                local_id: local_id.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    }) as RetryAction
+                });
+            let disabled = on_click.is_none();
+            Some(
+                failed_badge_button(
+                    "mls-retry",
+                    tr("group.send.retry"),
+                    tr("moment.message.retry_hint"),
+                    disabled,
+                    cx,
+                    on_click,
+                )
+                .into_any_element(),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Renders a 20 px solid danger circle with a centered white `!` inside a 26 px
+/// circular hover/hit target.
+fn failed_badge_button(
+    id: &'static str,
+    label: gpui_kit::SharedString,
+    tooltip_text: gpui_kit::SharedString,
+    disabled: bool,
+    cx: &App,
+    on_click: Option<RetryAction>,
+) -> impl IntoElement {
+    let danger = palette(cx).danger;
+    div()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(design_px(26.0))
+        .rounded_full()
+        .aria_label(label)
+        .when_some(on_click.filter(|_| !disabled), |el, action| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(danger.opacity(0.14)))
+                .on_click(move |_, window, cx| action(window, cx))
+        })
+        .when(disabled, |el| el.opacity(0.45))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone()).build(window, cx)
+        })
+        .child(
+            v_flex()
+                .items_center()
+                .justify_center()
+                .size(design_px(20.0))
+                .rounded_full()
+                .bg(danger)
+                .gap(design_px(1.5))
+                .child(
+                    div().w(design_px(2.0)).h(design_px(6.5)).rounded_full().bg(gpui_kit::white()),
+                )
+                .child(div().size(design_px(2.0)).rounded_full().bg(gpui_kit::white())),
+        )
+}
+
+/// Extracts the local send identifier from an MLS own moment id (`mls:<g>:l:<id>` or `:p:<id>`).
+fn mls_local_id(row: &MomentRow) -> Option<String> {
+    row.moment
+        .id
+        .as_str()
+        .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(_, tail)| tail.strip_prefix("l:").or_else(|| tail.strip_prefix("p:")))
+        .map(str::to_owned)
+}
+
+/// The subtle line under a bubble whose send failed or waits for the node:
+/// right-aligned, unboxed, muted-danger clickable retry hint on failure, or
+/// secondary waiting countdown while offline.
 fn receipt_line(
     payload: &MessagePayload,
     row: &MomentRow,
     sink: &EventSink,
     cx: &App,
 ) -> Option<gpui_kit::AnyElement> {
-    let theme = palette(cx);
-    let failed = matches!(payload.receipt, Receipt::Failed { .. });
-    let waiting = matches!(payload.receipt, Receipt::WaitingForNode { .. });
-    if !(failed || waiting) {
+    if !row.outbound {
         return None;
     }
-    let retry = sink.clone();
-    let color = if failed { crate::tone::text(theme.danger, cx) } else { theme.secondary };
+    let theme = palette(cx);
+    if matches!(payload.receipt, Receipt::Failed { .. }) {
+        // Media messages render their failure detail & retry control inside the
+        // file row, paired with the red circular `!` button beside the bubble.
+        if !payload.media.is_empty() {
+            return None;
+        }
+        let retry = sink.clone();
+        let danger = crate::tone::text(theme.danger, cx);
+        let muted_danger = danger.opacity(0.85);
+        return Some(
+            h_flex()
+                .w_full()
+                .justify_row_end()
+                .pt(space(1.))
+                .px(space(1.))
+                .child(
+                    div()
+                        .id("message-receipt")
+                        .aria_label(i18n::receipt(payload.receipt))
+                        .test_support()
+                        .text_size(rems(theme.size_meta / 15.0))
+                        .text_color(muted_danger)
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(danger).underline())
+                        .on_click(move |_, window, cx| {
+                            retry.emit(UiEventKind::RetryMessagePressed, window, cx)
+                        })
+                        .child(tr("moment.message.retry_hint")),
+                )
+                .into_any_element(),
+        );
+    }
+    if !matches!(payload.receipt, Receipt::WaitingForNode { .. }) {
+        return None;
+    }
+    let waiting_text = match row.refs.send_retry_ms {
+        Some(ms) => i18n::join(
+            &i18n::receipt(payload.receipt),
+            &i18n::tr_args(
+                "moment.message.retry_in",
+                &[("seconds", &ms.div_ceil(1000).to_string())],
+            ),
+        ),
+        None => i18n::receipt(payload.receipt),
+    };
     Some(
         h_flex()
             .id("message-receipt")
             .aria_label(i18n::receipt(payload.receipt))
             .test_support()
+            .w_full()
+            .justify_row_end()
             .pt(space(1.))
-            .gap(space(1.))
+            .px(space(1.))
             .text_size(rems(theme.size_meta / 15.0))
-            .text_color(color)
-            .when(failed, |line| line.child(Icon::new(IconName::CircleAlert).xsmall()))
-            .child(i18n::receipt(payload.receipt))
-            .when_some(row.refs.send_retry_ms, |line, ms| {
-                line.child("·").child(i18n::tr_args(
-                    "moment.message.retry_in",
-                    &[("seconds", &ms.div_ceil(1000).to_string())],
-                ))
-            })
-            .when(payload.receipt == (Receipt::Failed { retryable: true }), |line| {
-                line.child(
-                    gpui_kit::component::button::Button::new("message-retry")
-                        .ghost()
-                        .xsmall()
-                        .label(tr("moment.message.retry"))
-                        .on_click(move |_, window, cx| {
-                            retry.emit(UiEventKind::RetryMessagePressed, window, cx)
-                        }),
-                )
-            })
+            .text_color(theme.secondary)
+            .child(waiting_text)
             .into_any_element(),
     )
 }
 
 /// The line under the bubble of an own MLS group post that is on its way, was
-/// not sent, or is being deleted: the state in words, with Retry for a post
-/// that was not sent. Retry is the user's tap and makes a new send; nothing
-/// here is sent again by itself.
+/// not sent, or is being deleted: right-aligned and unboxed, with one-click
+/// retry on not-sent posts paired with the red circular `!` beside the bubble.
 fn mls_receipt_line(
     payload: &MessagePayload,
     row: &MomentRow,
@@ -666,48 +865,44 @@ fn mls_receipt_line(
             _ => return None,
         }
     };
-    let local = row
-        .moment
-        .id
-        .as_str()
-        .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(_, tail)| tail.strip_prefix("l:").or_else(|| tail.strip_prefix("p:")))
-        .map(str::to_owned);
+    let local = mls_local_id(row);
     let context = row.moment.context_id.clone();
     let locked = row.refs.mls_locked;
-    let color = if failed { crate::tone::text(theme.danger, cx) } else { theme.secondary };
+    let danger = crate::tone::text(theme.danger, cx);
+    let color = if failed { danger.opacity(0.85) } else { theme.secondary };
     let sink = sink.clone();
+    let can_retry = retry && !locked && local.is_some();
+    let display_text =
+        if can_retry { i18n::join(&text, &tr("group.send.retry")) } else { text.clone() };
     Some(
         h_flex()
-            .id("mls-receipt")
-            .aria_label(text.clone())
-            .test_support()
+            .w_full()
+            .justify_row_end()
             .pt(space(1.))
-            .gap(space(1.))
-            .text_size(rems(theme.size_meta / 15.0))
-            .text_color(color)
-            .when(failed, |line| line.child(Icon::new(IconName::CircleAlert).xsmall()))
-            .child(text)
-            .when_some(local.filter(|_| retry), |line, local_id| {
-                line.child(
-                    gpui_kit::component::button::Button::new("mls-retry")
-                        .ghost()
-                        .xsmall()
-                        .label(tr("group.send.retry"))
-                        .disabled(locked)
-                        .on_click(move |_, window, cx| {
-                            sink.emit(
-                                UiEventKind::MlsRetryPressed {
-                                    context: context.clone(),
-                                    local_id: local_id.clone(),
-                                },
-                                window,
-                                cx,
-                            )
-                        }),
-                )
-            })
+            .px(space(1.))
+            .child(
+                div()
+                    .id("mls-receipt")
+                    .aria_label(text)
+                    .test_support()
+                    .text_size(rems(theme.size_meta / 15.0))
+                    .text_color(color)
+                    .when_some(local.filter(|_| retry && !locked), |el, local_id| {
+                        el.cursor_pointer()
+                            .hover(move |s| s.text_color(danger).underline())
+                            .on_click(move |_, window, cx| {
+                                sink.emit(
+                                    UiEventKind::MlsRetryPressed {
+                                        context: context.clone(),
+                                        local_id: local_id.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            })
+                    })
+                    .child(display_text),
+            )
             .into_any_element(),
     )
 }

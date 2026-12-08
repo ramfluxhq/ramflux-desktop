@@ -17,7 +17,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             let crate::MomentKind::Message(payload) = &moment.kind else {
                 return Err(IntentError::NotActionable(moment_id.clone()));
             };
-            if payload.receipt != (crate::Receipt::Failed { retryable: true }) {
+            if !matches!(payload.receipt, crate::Receipt::Failed { .. })
+                || !payload.media.is_empty()
+            {
                 return Err(IntentError::NotActionable(moment_id.clone()));
             }
             let text = p.store.body(moment_id).ok_or(IntentError::Empty("message text"))?;

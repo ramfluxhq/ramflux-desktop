@@ -288,7 +288,7 @@ pub fn render(
 }
 
 /// The reason keys after which a transfer cannot be tried again.
-const FINAL_REASONS: [&str; 2] = ["backend.media.expired", "backend.media.deleted"];
+pub(super) const FINAL_REASONS: [&str; 2] = ["backend.media.expired", "backend.media.deleted"];
 
 /// The reason key of a send the contact's missing home node refused.
 const NO_HOME_REASON: &str = "backend.media.no_home";

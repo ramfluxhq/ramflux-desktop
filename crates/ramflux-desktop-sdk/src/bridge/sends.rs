@@ -141,8 +141,16 @@ impl Task {
         {
             self.translator.sent_as(id, daemon);
         }
-        let receipt =
-            if result.is_ok() { Receipt::Sent } else { Receipt::Failed { retryable: false } };
+        let receipt = match &result {
+            Ok(_) => Receipt::Sent,
+            Err(BusError::Timeout | BusError::Transport(_)) => Receipt::Failed { retryable: false },
+            Err(BusError::Daemon { message, .. })
+                if crate::translate::send_failures::unreachable_members(message).is_some() =>
+            {
+                Receipt::Failed { retryable: false }
+            }
+            Err(_) => Receipt::Failed { retryable: true },
+        };
         let events = self.translator.outgoing_message(&send.body, id, receipt, send.at);
         self.emit(events);
         let named = self.scope.account().cloned();

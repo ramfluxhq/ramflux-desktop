@@ -206,9 +206,35 @@ async fn waiting_send_fails_after_ten_minutes_and_manual_retry_uses_new_key() {
     for effect in effects {
         task.effect(effect);
     }
-    // Retirement is its own event for the old row, independent of the new
-    // send's Sending event. Check the actual effect path before its reply.
-    let retired: Vec<_> = rx
+    // Manual retry transitions the existing failed bubble back to Sending in
+    // place (no duplicate MomentAdded), while dispatching a fresh message_id
+    // and operation_id on the wire.
+    let mut updated = Vec::new();
+    let mut added = 0usize;
+    for delivery in rx.try_iter() {
+        match delivery.event {
+            DomainEvent::MomentAdded(_) => added += 1,
+            DomainEvent::MomentUpdated { moment_id, lifecycle, kind } if moment_id == moment => {
+                updated.push((lifecycle, kind));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(added, 0, "manual retry must not spawn a duplicate bubble");
+    assert_eq!(updated.len(), 1, "the failed bubble transitions to Sending in place");
+    assert_eq!(updated[0].0, Some(ramflux_desktop_core::Lifecycle::InProgress));
+    assert!(matches!(&updated[0].1, Some(MomentKind::Message(payload))
+        if payload.receipt == Receipt::Sending));
+    let Internal::SendDone { id, result } =
+        tokio::time::timeout(Duration::from_secs(3), inbox.internal.recv())
+            .await
+            .expect("manual send deadline")
+            .expect("manual request")
+    else {
+        panic!("send")
+    };
+    task.send_done(&id, result);
+    let settled: Vec<_> = rx
         .try_iter()
         .filter_map(|delivery| match delivery.event {
             DomainEvent::MomentUpdated { moment_id, lifecycle, kind } if moment_id == moment => {
@@ -217,18 +243,10 @@ async fn waiting_send_fails_after_ten_minutes_and_manual_retry_uses_new_key() {
             _ => None,
         })
         .collect();
-    assert_eq!(retired.len(), 1, "the old failure is retired exactly once");
-    assert_eq!(retired[0].0, Some(ramflux_desktop_core::Lifecycle::Failed));
-    assert!(matches!(&retired[0].1, Some(MomentKind::Message(payload))
-        if payload.receipt == Receipt::Failed { retryable: false }));
-    let Internal::SendDone { .. } =
-        tokio::time::timeout(Duration::from_secs(3), inbox.internal.recv())
-            .await
-            .expect("manual send deadline")
-            .expect("manual request")
-    else {
-        panic!("send")
-    };
+    assert_eq!(settled.len(), 1, "the same bubble settles to Sent in place");
+    assert_eq!(settled[0].0, Some(ramflux_desktop_core::Lifecycle::Done));
+    assert!(matches!(&settled[0].1, Some(MomentKind::Message(payload))
+        if payload.receipt == Receipt::Sent));
     let seen = fake.seen();
     assert_eq!(seen.len(), 2);
     assert_ne!(seen[0].operation_id, seen[1].operation_id);
@@ -384,6 +402,163 @@ async fn identity_blocked_send_is_manually_retryable_and_never_resent() {
     let submits = fake.seen().iter().filter(|r| r.method == "message.submit").count();
     assert_eq!(submits, 1, "never sent again by itself");
     assert!(task.next_send_due().is_none());
+    fake.shutdown();
+}
+
+#[tokio::test]
+async fn manual_retry_after_daemon_failure_updates_in_place_and_supersedes_old_journal_row() {
+    use ramflux_desktop_core::{
+        ContextId, EventEnvelope, Intent, IntentKind, Lifecycle, MomentKind, Store, Timestamp,
+        handle_intent,
+    };
+    let (mut task, mut inbox, rx, fake) = fixture("manual-retry-in-place");
+    let frames: std::collections::BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/rfd_frames.json")).expect("frames");
+    for (fetch, key) in [
+        (Fetch::AccountStatus(AccountId::new("a")), "account.status"),
+        (Fetch::DeviceList, "device.list"),
+        (Fetch::first(crate::plan::fetch::Paged::Identities), "identity.directory"),
+        (Fetch::first(crate::plan::fetch::Paged::Conversations), "conversation.directory"),
+    ] {
+        let out = task.translator.fetched(&fetch, &frames[key], Timestamp(0));
+        task.emit(out.events);
+    }
+    task.start_send(
+        json!({"context_id":"dm-ana","text":"retry me"}),
+        BusRequest::new(
+            Some("a"),
+            "message",
+            "message.submit",
+            json!({"message_id":"local-1","conversation_id":"dm-ana"}),
+        )
+        .with_operation_id("op-1".to_owned()),
+        Vec::new(),
+    );
+    let _ = inbox.internal.recv().await.expect("first");
+    task.send_done("local-1", Err(BusError::daemon("DeliveryFailed", "relay unreachable")));
+    let mut store = Store::new();
+    let mut seq = 0u64;
+    for d in rx.try_iter() {
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, d.at, d.event)).expect("project");
+    }
+    // Reconcile a stale journal row persisted by the failed attempt.
+    let stale_journal = json!({
+        "messages": [{
+            "id": "daemon-old",
+            "is_own": true,
+            "state": "content",
+            "kind": "message",
+            "text": "retry me",
+            "hlc_ms": 100,
+            "journal_sequence": 1,
+            "delivery_state": "failed",
+            "receipts": [],
+            "author": { "device_id": "dev-self" }
+        }]
+    });
+    let out = task.translator.fetched(
+        &Fetch::Messages(ContextId::new("dm-ana")),
+        &stale_journal,
+        Timestamp(101),
+    );
+    for event in out.events {
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, Timestamp(101), event)).expect("project");
+    }
+    let failed_moment = store
+        .moments()
+        .find(|m| matches!(&m.kind, MomentKind::Message(p) if p.receipt == Receipt::Failed { retryable: true }))
+        .expect("daemon failure is retryable")
+        .id
+        .clone();
+    let effects = handle_intent(
+        &store,
+        Intent::human(IntentKind::RetryMessage { moment_id: failed_moment.clone() }),
+        Timestamp(102),
+    )
+    .expect("retry allowed");
+    for effect in effects {
+        task.effect(effect);
+    }
+    let mut sending_updates = 0usize;
+    for d in rx.try_iter() {
+        assert!(!matches!(d.event, DomainEvent::MomentAdded(_)), "no duplicate bubble on retry");
+        if matches!(
+            &d.event,
+            DomainEvent::MomentUpdated {
+                moment_id,
+                lifecycle: Some(Lifecycle::InProgress),
+                kind: Some(MomentKind::Message(p)),
+            } if *moment_id == failed_moment && p.receipt == Receipt::Sending
+        ) {
+            sending_updates += 1;
+        }
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, d.at, d.event)).expect("project");
+    }
+    assert_eq!(sending_updates, 1);
+    let Internal::SendDone { id, result } =
+        tokio::time::timeout(Duration::from_secs(3), inbox.internal.recv())
+            .await
+            .expect("retry deadline")
+            .expect("retry result")
+    else {
+        panic!("send")
+    };
+    task.send_done(&id, result);
+    for d in rx.try_iter() {
+        assert!(!matches!(d.event, DomainEvent::MomentAdded(_)), "no duplicate bubble on success");
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, d.at, d.event)).expect("project");
+    }
+    // Subsequent journal fetch containing both the superseded old failed row
+    // and the new succeeded row must keep a single Sent bubble.
+    let refresh_journal = json!({
+        "messages": [
+            {
+                "id": "daemon-old",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "retry me",
+                "hlc_ms": 100,
+                "journal_sequence": 1,
+                "delivery_state": "failed",
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            },
+            {
+                "id": "m",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "retry me",
+                "hlc_ms": 105,
+                "journal_sequence": 2,
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            }
+        ]
+    });
+    let out = task.translator.fetched(
+        &Fetch::Messages(ContextId::new("dm-ana")),
+        &refresh_journal,
+        Timestamp(106),
+    );
+    for event in out.events {
+        assert!(!matches!(event, DomainEvent::MomentAdded(_)), "no duplicate bubble on refresh");
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, Timestamp(106), event)).expect("project");
+    }
+    let msg = store.moment(&failed_moment).expect("retried moment stays in store");
+    assert_eq!(msg.lifecycle, Lifecycle::Done);
+    assert!(matches!(&msg.kind, MomentKind::Message(p) if p.receipt == Receipt::Sent));
+    assert_eq!(
+        store.moments().filter(|m| store.body(&m.id) == Some("retry me")).count(),
+        1,
+        "exactly one bubble for the retried message"
+    );
     fake.shutdown();
 }
 /// A daemon for media sends: prepares accept their bytes (a prepare begun

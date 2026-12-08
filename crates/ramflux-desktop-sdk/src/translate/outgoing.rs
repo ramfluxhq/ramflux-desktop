@@ -31,31 +31,32 @@ impl Translator {
         at: Timestamp,
     ) -> Vec<DomainEvent> {
         let context = ContextId::new(text(body, "context_id"));
-        self.remember_sent(message, text(body, "text"));
+        let target = self.local_id(message).to_owned();
+        self.remember_sent(&target, text(body, "text"));
         if matches!(receipt, Receipt::Sending | Receipt::WaitingForNode { .. }) {
             self.sending.insert(message.to_owned());
         } else {
             self.sending.remove(message);
         }
         if matches!(receipt, Receipt::Failed { .. }) {
-            self.failed_ids.insert(message.to_owned());
+            self.failed_ids.insert(target.clone());
             let body_text = text(body, "text").to_owned();
             if !body_text.is_empty()
-                && !self.failed_sends.iter().any(|(ctx, id, _)| ctx == &context && id == message)
+                && !self.failed_sends.iter().any(|(ctx, id, _)| ctx == &context && id == &target)
             {
                 if self.failed_sends.len() >= 64 {
                     self.failed_sends.remove(0);
                 }
-                self.failed_sends.push((context.clone(), message.to_owned(), body_text));
+                self.failed_sends.push((context.clone(), target.clone(), body_text));
             }
         } else if matches!(receipt, Receipt::Sent | Receipt::Delivered | Receipt::Read) {
-            self.failed_ids.remove(message);
-            self.failed_sends.retain(|(_, id, _)| id != message);
+            self.failed_ids.remove(&target);
+            self.failed_sends.retain(|(_, id, _)| id != &target);
         }
         let moment = Moment {
             journal: None,
             order: None,
-            id: message_moment_id(&context, message),
+            id: message_moment_id(&context, &target),
             context_id: context,
             origin: self.own_origin(),
             at,
@@ -113,11 +114,45 @@ impl Translator {
         self.put_context(context)
     }
 
+    /// Binds a manual retry's fresh wire `new_message` id onto the existing
+    /// failed moment (`retry_moment`) so it transitions back to `Sending` in
+    /// place without spawning a duplicate bubble, and supersedes any prior
+    /// failed daemon rows that mapped to that moment.
+    pub(crate) fn begin_retry(
+        &mut self,
+        context: &ContextId,
+        retry_moment: &str,
+        new_message: &str,
+    ) {
+        let prefix = format!("msg:{context}:");
+        let Some(old_local) = retry_moment.strip_prefix(&prefix) else { return };
+        if old_local.is_empty() || new_message.is_empty() {
+            return;
+        }
+        let prior_daemons: Vec<String> = self
+            .local_ids
+            .iter()
+            .filter(|(k, v)| v.as_str() == old_local && k.as_str() != new_message)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for daemon in prior_daemons {
+            self.superseded_ids.insert(daemon);
+        }
+        self.superseded_ids.insert(old_local.to_owned());
+        self.failed_ids.remove(old_local);
+        self.failed_sends.retain(|(ctx, id, _)| !(ctx == context && id == old_local));
+        self.local_ids.insert(new_message.to_owned(), old_local.to_owned());
+    }
+
     /// The daemon answered a message this device sent (`local`) with its
     /// own id (`daemon`): the read model's row of `daemon` is that moment.
     pub(crate) fn sent_as(&mut self, local: &str, daemon: &str) {
         if !local.is_empty() && !daemon.is_empty() && local != daemon {
-            self.local_ids.insert(daemon.to_owned(), local.to_owned());
+            let canonical = self.local_id(local).to_owned();
+            if canonical != daemon {
+                self.local_ids.insert(daemon.to_owned(), canonical);
+            }
+            self.superseded_ids.remove(daemon);
         }
     }
 

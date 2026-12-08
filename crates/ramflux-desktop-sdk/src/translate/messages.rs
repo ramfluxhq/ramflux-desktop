@@ -158,7 +158,7 @@ impl Translator {
         for row in rows {
             let state = text(row, "state");
             let id = text(row, "id");
-            if id.is_empty() {
+            if id.is_empty() || self.superseded_ids.contains(id) {
                 continue;
             }
             // Erased on this device only (a delete for me): the row leaves
@@ -325,7 +325,7 @@ impl Translator {
                 MomentKind::Message(MessagePayload {
                     text: body,
                     receipt: if own {
-                        if row_failed { Receipt::Failed { retryable: false } } else { receipt(row) }
+                        if row_failed { Receipt::Failed { retryable: true } } else { receipt(row) }
                     } else {
                         Receipt::default()
                     },

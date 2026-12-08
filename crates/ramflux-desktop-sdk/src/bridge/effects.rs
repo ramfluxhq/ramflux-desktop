@@ -187,21 +187,11 @@ impl Task {
             Plan::Call { request, refresh }
                 if method == methods::SEND_MESSAGE && request.body["message_id"].is_string() =>
             {
-                if let Some(id) = body["retry_moment"].as_str() {
-                    self.emit(vec![DomainEvent::MomentUpdated {
-                        moment_id: ramflux_desktop_core::MomentId::new(id),
-                        lifecycle: Some(ramflux_desktop_core::Lifecycle::Failed),
-                        kind: Some(ramflux_desktop_core::MomentKind::Message(
-                            ramflux_desktop_core::MessagePayload {
-                                text: body["text"].as_str().unwrap_or_default().to_owned(),
-                                receipt: ramflux_desktop_core::Receipt::Failed { retryable: false },
-                                tombstone: false,
-                                attachment: None,
-                                franking: None,
-                                ..Default::default()
-                            },
-                        )),
-                    }]);
+                if let (Some(retry_moment), Some(new_id)) =
+                    (body["retry_moment"].as_str(), request.body["message_id"].as_str())
+                {
+                    let context = ramflux_desktop_core::ContextId::new(text(&body, "context_id"));
+                    self.translator.begin_retry(&context, retry_moment, new_id);
                 }
                 self.start_send(body, request, refresh);
                 return;

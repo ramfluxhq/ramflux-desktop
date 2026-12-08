@@ -1594,6 +1594,7 @@
   "moment.message.reply": "رد على: %{text}",
   "moment.message.reply_missing": "رد على رسالة سابقة",
   "moment.message.retry": "إعادة المحاولة",
+  "moment.message.retry_hint": null,
   "moment.message.retry_in": "إعادة المحاولة بعد %{seconds} ث",
   "moment.message.sending": "جارٍ الإرسال",
   "moment.message.sent": "أُرسلت",

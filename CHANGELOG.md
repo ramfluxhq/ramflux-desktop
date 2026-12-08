@@ -7,6 +7,12 @@ Versioning.
 
 ## [Unreleased]
 
+- Redesign failed outgoing message bubble UI and wire one-click in-place retry:
+  - Kept the outgoing message bubble clean on send failure by removing the red outer wrapper border and redundant inner `#row-state` header inside `message_bubble`.
+  - Placed a crisp clickable red circular `!` button (`#message-retry` / `#mls-retry`) immediately to the leading edge (left in LTR) of failed outgoing DM, media, and MLS group bubbles, paired with a subtle right-aligned, unboxed clickable retry hint (`moment.message.retry_hint`, e.g. `"Failed to send · Tap to retry"` / `"发送失败 · 点击重发"`) directly beneath the bubble, and added `"Retry"` to failed DM message context menus.
+  - Enabled manual in-place retry across failed outgoing DM sends (marking non-terminal daemon send errors and failed journal rows as retryable while preserving zero automatic retry on `Timeout`/`Transport` and unresolved group routes), binding each manual retry's fresh `message_id` and `operation_id` onto the existing moment (`Translator::begin_retry` + `superseded_ids`) and permitting `Failed -> InProgress` / `Failed -> Done` message transitions in `Store::update_moment` so retried messages transition cleanly in place without duplicate bubbles.
+  - Localized `moment.message.retry_hint` across all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), synced all 15 catalogues and `docs/i18n-coverage.md`, and added SDK and GPUI regression tests.
+
 - Core pinned to `4aafc295a5e2a4259a8c99ef05b7c5d27e20f170` (from `2eb8946c3efa9359648033c0a3cb746db8f6417d`; `cas-pin/4aafc295a5e2`, includes relay TCP-TLS fallback with QUIC race, stored group-host discovery origin routing, hosted-agent custodian open-account admission, verified DM send manifest reuse, and `serde_json` 1.0.157).
 
 - Fix stuck DM unread badge after incoming call summaries (missed/declined/completed calls):

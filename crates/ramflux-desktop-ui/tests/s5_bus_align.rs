@@ -944,3 +944,120 @@ fn sent_text_has_done_lifecycle_and_no_in_progress_label(cx: &mut TestAppContext
     });
     fake.shutdown();
 }
+
+#[gpui_kit::test]
+fn failed_outgoing_message_shows_left_badge_and_retries_in_place(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{Intent, IntentKind, Lifecycle, MomentKind, Receipt};
+    use ramflux_desktop_sdk::SdkHub;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _locale = locale_guard();
+    let path = socket_path("s5-failed-retry-ui");
+    let frames: std::collections::BTreeMap<String, Value> = serde_json::from_str(include_str!(
+        "../../ramflux-desktop-sdk/tests/fixtures/rfd_frames.json"
+    ))
+    .expect("frames");
+    let submits = Arc::new(AtomicUsize::new(0));
+    let submits_bus = submits.clone();
+    let fake = FakeBus::start(&path, move |method, _, _| {
+        if method == "message.submit" {
+            let attempt = submits_bus.fetch_add(1, Ordering::SeqCst);
+            // Fail on the first two attempts (testing both the left `!` badge
+            // and the subtle footer retry hint), then succeed on the third.
+            if attempt < 2 {
+                return Reply::Error("DeliveryFailed", "relay unreachable".to_owned());
+            }
+            return Reply::Ok(json!({ "message_id": "m-retried-ok" }));
+        }
+        Reply::Ok(frames.get(method).cloned().unwrap_or(json!({})))
+    });
+    fake.enable_stream();
+    let mut config = SdkConfig::new(path);
+    config.call_api = false;
+    config.backup_api = false;
+    let hub = SdkHub::start(config.clone()).expect("hub");
+    let mut options = ShellOptions::for_scenario("", true);
+    options.source = SourceChoice::Rfd(config);
+    let (window, shell) = open_with(cx, options);
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| store.update(cx, |store, cx| store.attach_live(hub.clone(), cx)));
+    wait_for_workspace(cx, &shell);
+    show_context(cx, window, &shell, "dm-ana");
+    cx.update(|cx| {
+        store.update(cx, |store, cx| {
+            store.dispatch(
+                Intent::human(IntentKind::SendMessage {
+                    context_id: ramflux_desktop_core::ContextId::new("dm-ana"),
+                    text: "Retry cleanly".into(),
+                }),
+                cx,
+            );
+        })
+    });
+    without_time(cx, |cx| {
+        with_store(cx, &shell, |s| {
+            s.moments().any(|m| {
+                s.body(&m.id) == Some("Retry cleanly")
+                    && matches!(&m.kind, MomentKind::Message(p) if matches!(p.receipt, Receipt::Failed { .. }))
+            })
+        })
+    });
+    cx.run_until_parked();
+    let failed_id = with_store(cx, &shell, |s| {
+        s.moments()
+            .find(|m| s.body(&m.id) == Some("Retry cleanly"))
+            .expect("failed moment")
+            .id
+            .clone()
+    });
+    let row_id = format!("moment-{failed_id}");
+    assert!(!exists_in(cx, window, &row_id, "row-state"), "no inner failure header in bubble");
+    assert!(exists_in(cx, window, &row_id, "message-retry"), "red circular ! retry badge");
+    assert!(exists_in(cx, window, &row_id, "message-receipt"), "subtle retry hint below bubble");
+    in_window(cx, window, |window, _| {
+        let row = window.within(row_id.clone());
+        let badge = row.find("message-retry").bounds();
+        let bubble = row.find("message-bubble").bounds();
+        let hint = row.find("message-receipt").bounds();
+        assert!(badge.right() <= bubble.origin.x, "badge sits to the left of the outgoing bubble");
+        assert!(hint.origin.y >= bubble.bottom(), "hint sits below the outgoing bubble");
+    });
+    // First click: red circular `!` button on the left (fails again in place).
+    click_in(cx, window, &row_id, "message-retry");
+    without_time(cx, |cx| {
+        submits.load(Ordering::SeqCst) >= 2
+            && with_store(cx, &shell, |s| {
+                s.moment(&failed_id).is_some_and(|m| {
+                    m.lifecycle == Lifecycle::Failed
+                        && matches!(&m.kind, MomentKind::Message(p) if matches!(p.receipt, Receipt::Failed { .. }))
+                })
+            })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        with_store(cx, &shell, |s| {
+            s.moments().filter(|m| s.body(&m.id) == Some("Retry cleanly")).count()
+        }),
+        1,
+        "no duplicate bubble after clicking the left badge"
+    );
+    // Second click: subtle retry hint below the bubble (succeeds in place!).
+    click_in(cx, window, &row_id, "message-receipt");
+    without_time(cx, |cx| {
+        with_store(cx, &shell, |s| {
+            s.moment(&failed_id).is_some_and(|m| {
+                m.lifecycle == Lifecycle::Done
+                    && matches!(&m.kind, MomentKind::Message(p) if p.receipt == Receipt::Sent)
+            })
+        })
+    });
+    cx.run_until_parked();
+    assert!(!exists_in(cx, window, &row_id, "message-retry"), "badge clears on success");
+    assert_eq!(
+        with_store(cx, &shell, |s| {
+            s.moments().filter(|m| s.body(&m.id) == Some("Retry cleanly")).count()
+        }),
+        1,
+        "still a single bubble after succeeding"
+    );
+    fake.shutdown();
+}

@@ -1464,6 +1464,7 @@
   "moment.message.reply": "返信先:%{text}",
   "moment.message.reply_missing": "以前のメッセージへの返信",
   "moment.message.retry": "再試行",
+  "moment.message.retry_hint": "送信失敗 · タップして再試行",
   "moment.message.retry_in": "%{seconds}秒後に再試行",
   "moment.message.sending": "送信中",
   "moment.message.sent": "送信済み",

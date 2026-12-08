@@ -1490,6 +1490,7 @@
   "moment.message.reply": "Reply to: %{text}",
   "moment.message.reply_missing": "Reply to an earlier message",
   "moment.message.retry": "Retry",
+  "moment.message.retry_hint": "Failed to send · Tap to retry",
   "moment.message.retry_in": "Retry in %{seconds}s",
   "moment.message.sending": "Sending",
   "moment.message.sent": "Sent",

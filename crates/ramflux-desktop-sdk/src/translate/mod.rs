@@ -65,7 +65,7 @@ pub(crate) mod objects;
 mod outgoing;
 pub mod pages;
 pub mod reason;
-mod send_failures;
+pub(crate) mod send_failures;
 pub mod stream;
 mod surface_answers;
 mod surfaces;
@@ -220,6 +220,9 @@ pub struct Translator {
     /// Local message ids whose send failed (never upgraded to `Receipt::Sent`
     /// unless the journal carries an actual `delivered` or `read` receipt).
     failed_ids: BTreeSet<String>,
+    /// Old daemon or local message ids superseded by an in-place manual retry
+    /// so stale failed journal rows never overwrite the retried moment.
+    superseded_ids: BTreeSet<String>,
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
@@ -352,6 +355,7 @@ impl Translator {
             sending: BTreeSet::new(),
             failed_sends: Vec::new(),
             failed_ids: BTreeSet::new(),
+            superseded_ids: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
             own_messages: BTreeMap::new(),

@@ -1490,6 +1490,7 @@
   "moment.message.reply": "Yanıt: %{text}",
   "moment.message.reply_missing": "Önceki bir mesaja yanıt",
   "moment.message.retry": "Yeniden dene",
+  "moment.message.retry_hint": null,
   "moment.message.retry_in": "%{seconds} sn sonra yeniden dene",
   "moment.message.sending": "Gönderiliyor",
   "moment.message.sent": "Gönderildi",
