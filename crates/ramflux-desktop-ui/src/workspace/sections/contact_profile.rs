@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A contact's profile (design F family): who it is and how far that is
 //! proven, an Encryption section (derived design D-M1-2), Message and Call,

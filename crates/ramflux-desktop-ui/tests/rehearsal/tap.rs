@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A pass-through socket between one desktop and its daemon that writes a
 //! line per local-bus frame: which way it went, its kind, method, sequence

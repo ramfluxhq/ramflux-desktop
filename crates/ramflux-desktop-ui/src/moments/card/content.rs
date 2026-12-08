@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Content nodes: Text (plain), Icon, Image (never loaded), Chart with its
 //! table alternative, Table and Task. Values are untrusted and drawn as text.

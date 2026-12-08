@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The design checkbox keeps the behaviour of a checkbox: its role and
 //! state, pointer and keyboard toggling, no focus on a pointer press, an

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Starting a direct conversation in the production window on a fake
 //! daemon: Message on a contact (or the context stack's "+", or the

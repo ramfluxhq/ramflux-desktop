@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Object transfer moments: name, direction and size, live progress, and the
 //! actions the transfer state allows (pull, preview, save, retry).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Contact cards, contacts a resolving daemon reports as reachable, and the
 //! group creation and rename that wait for the MLS group interface: the

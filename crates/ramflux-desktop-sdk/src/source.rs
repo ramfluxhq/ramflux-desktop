@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! [`SdkSource`]: the core `Source` over the bridge, and [`SdkHub`] that
 //! hands one out per scope.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice calls in the production window, on a fake daemon with the CALL-01
 //! call API and stand-in audio (no devices): the call button of a direct

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Device pairing (`device.pair.*`) request builders, link-code parser,
 //! confirmation QR encoder, SAS symbol table (1-based 1–64), and result parser.

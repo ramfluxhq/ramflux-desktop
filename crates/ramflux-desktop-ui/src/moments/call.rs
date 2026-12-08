@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice call records in the timeline: one line per call that says which
 //! way it went and how (its duration, or missed, declined, no answer...).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Policy for named agents (AGENT-IDENTITY-01): creating one from the
 //! desktop (the account's phone approves it), editing its persona and

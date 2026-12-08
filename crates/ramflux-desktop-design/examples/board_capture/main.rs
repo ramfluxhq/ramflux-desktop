@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Board captures: renders each mapped screen over the mock source,
 //! offscreen, at the board's frame size and the window's scale (2x on the

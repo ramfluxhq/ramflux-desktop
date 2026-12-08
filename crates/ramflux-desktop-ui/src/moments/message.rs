@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Message moments: text, delivery receipt (outbound), tombstones and an
 //! attachment row. The text comes from the store's body cache; while it is

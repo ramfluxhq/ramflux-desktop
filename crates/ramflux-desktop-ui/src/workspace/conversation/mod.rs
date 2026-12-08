@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The conversation field: the current context's timeline, the confirmation
 //! strip and the composer. It is the center panel of the workspace dock.

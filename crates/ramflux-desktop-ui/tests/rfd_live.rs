@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The production window root, headless, on a real `rf daemon` from the
 //! pinned product revision (source = rfd), without a node: the entry page

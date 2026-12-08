@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen screenshots of tasks that come from a daemon through the SDK
 //! source (a fake daemon holding them on the protocol's state machine, see

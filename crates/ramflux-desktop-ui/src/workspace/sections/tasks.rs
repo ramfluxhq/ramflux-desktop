@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The Tasks section (design 06): categories in the list pane (needs me,
 //! all, running, done) and the chosen category's task cards in the detail

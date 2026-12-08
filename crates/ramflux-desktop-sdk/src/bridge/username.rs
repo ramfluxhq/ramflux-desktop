@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Running a username claim (see `plan::username`): the daemon prepares the
 //! draft, this process authorizes it with the recovery phrase (in a blocking

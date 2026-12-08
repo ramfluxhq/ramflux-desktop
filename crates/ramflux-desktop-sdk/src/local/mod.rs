@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The desktop's footprint on this machine, outside the daemon: where its
 //! files live, the settings file, the launch settings, a local daemon the

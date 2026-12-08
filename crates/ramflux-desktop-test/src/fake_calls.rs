@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The fake daemon's voice calls: the CALL-01 bus API as the daemon
 //! implements it (product `docs/voice-calls.md`).

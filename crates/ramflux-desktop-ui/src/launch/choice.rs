@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The data source of a window: command-line flags, then the environment
 //! (`RAMFLUX_DESKTOP_SOURCE`, `RAMFLUX_DESKTOP_SOCKET`), then the saved

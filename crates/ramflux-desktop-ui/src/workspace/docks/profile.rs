@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The Profile panel (the former contacts dock, as the conversation header
 //! offers it): about the peer of the open conversation only. It shows that

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Reviewed expected deviations, one TOML file per board:
 //! `design/deviations/<board-key>.toml`.

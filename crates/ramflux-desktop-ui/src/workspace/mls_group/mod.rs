@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The MLS groups on the desktop (MLS GUI batch M2): the list, creating a
 //! group, invites, joining with a link, members, group info and the

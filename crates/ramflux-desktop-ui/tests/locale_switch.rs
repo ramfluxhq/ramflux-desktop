@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration test of a language switch from Settings › Appearance: the
 //! text the window keeps from the moment it was built (input placeholders,

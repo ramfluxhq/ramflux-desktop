@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The daemon side of named agents (AGENT-IDENTITY-01) for a mock source:
 //! a creation waits for the phone until a test scripts its custody state, an

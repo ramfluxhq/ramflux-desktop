@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The design's page header (`RF / Page header` on board 00D): 88 px high,
 //! 32 px inset either side, a 1 px rule below. The title is 17 px semibold

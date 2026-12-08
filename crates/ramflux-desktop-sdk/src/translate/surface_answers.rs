@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The daemon's answers to surface effects, read by their typed refusal
 //! codes (the daemon's `reason_code`, or the code of its error frame; the

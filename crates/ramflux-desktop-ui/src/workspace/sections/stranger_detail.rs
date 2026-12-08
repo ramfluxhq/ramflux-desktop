@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! One stranger's request (design F17): who asks and how little is proven
 //! (first contact, identity not verified), their note, the messages held

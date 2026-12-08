@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Whether the window draws its own title bar (Linux and Windows; macOS has
 //! its own drag region, see `shell.rs`).

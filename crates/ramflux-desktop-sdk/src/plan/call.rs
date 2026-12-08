@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice call effects (CALL-01 §6): `call.invite {conversation_id}` and
 //! `call.answer` / `call.reject` / `call.hangup {call_id}`. Each answers

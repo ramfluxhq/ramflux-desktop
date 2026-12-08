@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The M3 answers of the demo MLS groups, run through the policy, the mock
 //! and the store the way the app does: a call is decided, the store is told

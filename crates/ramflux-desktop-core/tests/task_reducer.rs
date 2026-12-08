@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Tasks: every state transition and reject path, steps that need the
 //! requester in exactly one place, moments that follow their task, and the

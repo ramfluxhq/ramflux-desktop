@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Agent cards, drawn natively from the card runtime's tree
 //! (`ramflux.card.tree.v1`, held by the store per surface).

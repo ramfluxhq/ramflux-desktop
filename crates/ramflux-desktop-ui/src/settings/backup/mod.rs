@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · Backup: a full backup of the open account (everything it
 //! holds, every file, no count limits) and a full restore from a backup

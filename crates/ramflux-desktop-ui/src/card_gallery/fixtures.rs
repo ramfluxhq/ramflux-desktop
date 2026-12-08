@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The card fixtures the gallery opens, and the bundled trust package they
 //! are opened with. Both come from the copies `scripts/sync-card-fixtures.sh`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Verified peer kinds, name warnings, authenticated
 //! renames and task actors, as the translator reads them from the daemon's

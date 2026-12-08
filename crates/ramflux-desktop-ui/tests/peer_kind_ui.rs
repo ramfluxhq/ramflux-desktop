@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests of verified peer kinds in the production window on
 //! the fake daemon (see `sdk_fake`, `fake_profiles`): the kind mark on

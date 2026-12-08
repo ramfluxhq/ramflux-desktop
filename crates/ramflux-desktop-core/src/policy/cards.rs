@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Policy for the card runtime (`card.session.*`): what a card intent becomes
 //! on the bus, and the pool steps that come before it.

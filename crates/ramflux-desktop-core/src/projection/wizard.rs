@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The new-agent draft (the five steps of the wizard). It validates what
 //! the owner chose and builds the `agent.create` request; it never invents

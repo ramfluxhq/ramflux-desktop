@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The animated-picture cleaners: GIF, APNG and animated WebP are copied
 //! file to file through an allow-list, frames byte for byte, so nothing but

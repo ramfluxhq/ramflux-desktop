@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The card store's safety rules: which host events may follow the held
 //! tree after this desktop's own replies, the pool's resume state, the link

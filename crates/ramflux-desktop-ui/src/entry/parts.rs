@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Pieces the ceremony screens (creation and recovery) share: a message
 //! node a screen reader and the tests can read, the warning block, muted

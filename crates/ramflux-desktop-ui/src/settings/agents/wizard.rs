@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The new-agent wizard (design D33–D38, derived #28, #30–#32), bound to the
 //! core's [`AgentDraft`]. Nothing is defaulted: a provider, a model, the

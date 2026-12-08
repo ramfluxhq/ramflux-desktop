@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests of the core flows: the production window root in a
 //! headless window, driven by real pointer and keyboard input and the

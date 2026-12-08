@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The MLS groups list (boards C05, C32 to C35, I15, I16), shown in the
 //! Groups route while the app runs on the mock source.

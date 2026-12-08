@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The daemon's message read model (`message.read` with `read_model: true`,
 //! schema `ramflux.message.read_model.v1`) for the fake daemons: stored

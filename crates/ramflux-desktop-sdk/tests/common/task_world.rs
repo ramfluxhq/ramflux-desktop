@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A fake daemon holding conversation tasks on the protocol's state
 //! machine (see `ramflux_desktop_test::fake_tasks`), with the fixture's

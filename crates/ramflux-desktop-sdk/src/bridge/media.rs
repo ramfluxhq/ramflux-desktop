@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The media transfer manager: running attachment jobs (see `plan::media`).
 //! Each job runs as its own task on the scope's request connection and

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice calls through the SDK source and a fake daemon with the CALL-01
 //! call API (as the daemon implements it): placing, answering, declining and hanging up

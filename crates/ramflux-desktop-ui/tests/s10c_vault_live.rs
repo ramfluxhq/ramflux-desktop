@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! S10c c09 r2: the nine key-vault refusals through the production views.
 //! Each literal error frame (`vault_rows`, bytes as the daemon writes them)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The agents section's parts below the runtime panel: the introduction
 //! with its create button (or the wizard in its place), the agents this

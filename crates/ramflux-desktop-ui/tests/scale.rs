@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The conversation field with 20 000 messages in one context: the message
 //! scroller stays virtualized (only a bounded number of rows render), the

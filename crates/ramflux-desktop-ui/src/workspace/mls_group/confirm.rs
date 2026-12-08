@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The confirmation of the actions of an MLS group that cannot be taken
 //! back or that admit or remove people: revoking an invite, deleting an own

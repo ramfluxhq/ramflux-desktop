@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! PRX history erase notices. A delete for everyone in a conversation makes
 //! the daemon ask PRX to erase its copy of that conversation; the daemon

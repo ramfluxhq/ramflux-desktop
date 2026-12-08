@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Card runtime facts the store applies (`card.session.*` replies, as the
 //! SDK reads them) and the status the desktop overlays on a card.

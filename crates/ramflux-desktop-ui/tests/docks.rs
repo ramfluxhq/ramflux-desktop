@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests, one per dock, plus summoned versus pinned docks.
 //! Each asserts the intents and effects its actions produce.

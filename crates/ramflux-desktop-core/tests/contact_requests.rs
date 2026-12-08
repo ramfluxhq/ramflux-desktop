@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Contact requests in the store (listing and updates, one per peer and
 //! direction) and in policy (who may answer what, Block's confirmation, the

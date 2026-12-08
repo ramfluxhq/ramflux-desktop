@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The app lock's countdown starts only from the client's lifecycle report
 //! (`account.app_lock.lifecycle`): a hidden window reports `background`, a

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The banners above the timeline of an MLS group (derived designs D-M3-2 and
 //! D-M3-3): the catch-up banner and the warning banners.

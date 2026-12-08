@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests of the contacts dock: the add-contact form (checks,
 //! the daemon's answer, its failure), incoming requests, the contact menu

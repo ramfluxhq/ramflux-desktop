@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration test of Settings › Appearance at runtime: picking a theme
 //! or a language in the open window changes the colour tokens and the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! UI integration tests of what DESK-PIN-03 adds, in the production window on
 //! the fake daemon. Every assertion reads the text from the accessibility

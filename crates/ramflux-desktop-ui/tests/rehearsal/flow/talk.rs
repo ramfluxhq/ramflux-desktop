@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Steps 4 to 6: contacts both ways, a conversation started from the
 //! contacts dock with messages both ways, and an attachment sent with the

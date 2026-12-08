@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Records the product commit the SDK crates are built from (as the
 //! workspace lockfile resolves `ramflux-sdk`) in `RAMFLUX_PRODUCT_REV`, so

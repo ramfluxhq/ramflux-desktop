@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Every supported contract method maps to its daemon request, and every
 //! unsupported one is refused with its reason. Routes and group links come

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The workspace sections beside the conversation list: the group
 //! directory with its member panel, the contact profile, and the strangers

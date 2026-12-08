@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The join requests of an MLS group (derived design D-M3-1, from the
 //! strangers list): a virtualized list, oldest request first, for an owner or

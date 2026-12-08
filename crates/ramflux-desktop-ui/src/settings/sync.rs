@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Diagnostics for the event stream and the daemon's background sync.
 //! All displayed state comes from the store, without message content.

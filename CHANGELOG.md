@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Updated copyright headers, legal notices, security/conduct contacts, license header checks, and packaging metadata to Sylvode LLC (`sylvode.org`).
+
 - Core pinned to `7c316713af447908a2d0353d4fb2392bc0620777` (from `4aafc295a5e2a4259a8c99ef05b7c5d27e20f170`; `cas-pin/7c316713af44`, includes hybrid post-quantum TLS `X25519MLKEM768`, hybrid ML-KEM-768 + X25519 device pairing, hybrid post-quantum MLS ciphersuite `0x0011`, call-summary HLC ordering by shared call start time, and macOS PRX host UTC process start time).
 
 - Redesign failed outgoing message bubble UI and wire one-click in-place retry:

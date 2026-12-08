@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Handoff moments: another device offers to continue the context here.
 //! Accept or Decline while open; afterwards the target device is named.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The locales: which ones ship, how a system language tag selects one, the
 //! fallback chain of a lookup, and the current locale.

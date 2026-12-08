@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The six-digit account code a person types to unlock an account on this
 //! device, and the rule a new code must meet (the daemon's own rule: exactly

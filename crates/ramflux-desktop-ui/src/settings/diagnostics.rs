@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · Diagnostics: a preview of the redacted export (daemon state,
 //! node endpoints and health, counts) and the export itself. The preview is

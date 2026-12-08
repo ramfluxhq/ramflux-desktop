@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The recovery screens in zh-CN. The interface language is process-wide, so
 //! this test has a binary of its own: next to the others (which run on

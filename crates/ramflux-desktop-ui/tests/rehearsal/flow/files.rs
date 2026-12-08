@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Files through the desktop: sending one with the composer's attach button
 //! and downloading a received one with its Download button, as a person

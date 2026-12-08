@@ -1,7 +1,7 @@
 Ramflux Desktop
-Copyright (c) 2026 Span Brain
+Copyright (c) 2026 Sylvode LLC
 
-Ramflux is a product brand of Span Brain.
+Ramflux is a product brand of Sylvode LLC.
 
 This repository contains the AGPL-3.0-or-later desktop client for Ramflux. It
 depends on the BSD-3-Clause Ramflux core workspace maintained in the

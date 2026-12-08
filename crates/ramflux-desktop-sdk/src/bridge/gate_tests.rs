@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The schema gate on the wire (S10c D1): deterministic held, failed and
 //! timed-out status answers against a recording fake daemon. Every row

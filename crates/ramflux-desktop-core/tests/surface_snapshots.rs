@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! An authority's surface snapshots: creating a surface at any version,
 //! skipping versions, out-of-sync state and what it refuses, the

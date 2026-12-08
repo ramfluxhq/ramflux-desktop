@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The info panel of an MLS group (boards C02, C23, C24) and the one-time
 //! notice about the group's server.

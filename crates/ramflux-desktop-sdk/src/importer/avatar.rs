@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Reusable static square PNG avatar encoder (`64..=512 px`, `<= 40,960 B`,
 //! EXIF/metadata stripped). Shared by group avatars and profile/contact avatars.

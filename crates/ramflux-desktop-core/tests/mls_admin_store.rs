@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The MLS admin owner (MLS GUI batch M3): the admin slot, pending commits
 //! and the event that came before its reply, the epoch, the warning merge

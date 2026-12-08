@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The macOS sender: `UNUserNotificationCenter` through `mac-usernotifications`
 //! (the backend of `notify-rust`'s `preview-macos-un` feature, used directly

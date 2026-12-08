@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Username lookups and claims as domain events: what a lookup found (or
 //! why it could not be answered), and where a claim stands. Codes are the

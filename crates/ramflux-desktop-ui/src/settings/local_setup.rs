@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · Diagnostics, local setup: where the desktop gets its data
 //! (source, daemon socket), the daemon program and data folder it may start

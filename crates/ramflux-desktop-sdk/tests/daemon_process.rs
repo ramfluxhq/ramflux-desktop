@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A daemon the desktop starts gets the socket and data root, writes to its
 //! log, and is stopped and reaped.

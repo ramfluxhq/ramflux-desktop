@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The computer's microphone and speaker, through cpal (Core Audio on
 //! macOS, ALSA on Linux).

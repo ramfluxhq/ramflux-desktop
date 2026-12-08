@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (c) 2026 Span Brain
+# Copyright (c) 2026 Sylvode LLC
 #
 # Checks the Developer Certificate of Origin sign-off of new commits: every
 # non-merge commit in BASE..HEAD must carry a `Signed-off-by:` trailer that

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The MLS groups store: the join owner, the timeline merge, gaps, the AI
 //! marker merge, the send owner (eviction, dedupe, the rate lock) and the

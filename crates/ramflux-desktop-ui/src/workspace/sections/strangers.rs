@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The strangers area (design F17, F21, F22): people who are not contacts
 //! and asked to talk. The list shows who asked, their note or first held

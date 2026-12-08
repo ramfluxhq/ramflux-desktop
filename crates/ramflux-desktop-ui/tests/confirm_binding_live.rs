@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! A confirmation on a live daemon is bound to the account session it was
 //! raised on: the daemon moving the window to another account declines it,

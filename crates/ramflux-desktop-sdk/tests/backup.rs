@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Full backup and restore through the SDK source and a fake daemon with
 //! the BACKUP-01 job API as merged (product `docs/account_backup.md`): the

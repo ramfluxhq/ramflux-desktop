@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The approvals dock: agents' approvals (D40), pending requests (decided in place, through the same
 //! policy as the inline intervention), decided grants (an approved, unused

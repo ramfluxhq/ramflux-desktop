@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (c) 2026 Span Brain
+# Copyright (c) 2026 Sylvode LLC
 #
 # Copy the card host fixtures and the bundled card trust package from a core
 # checkout at a pinned revision into `card-fixtures/`, and write

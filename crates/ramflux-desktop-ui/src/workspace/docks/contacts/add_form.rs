@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The add-contact form: one field for what the contact shared (their
 //! contact card, a link to it, or their principal id), an Add button, an

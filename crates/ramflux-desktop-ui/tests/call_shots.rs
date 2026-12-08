@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen light and dark screenshots of voice calls on a fake daemon
 //! with the CALL-01 call API and stand-in audio: the call button, calling,

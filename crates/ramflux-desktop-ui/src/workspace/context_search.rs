@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Normalized local search documents, invalidated by source context IDs.
 use ramflux_desktop_core::{ContextId, MomentId, MomentKind, Store, selectors};

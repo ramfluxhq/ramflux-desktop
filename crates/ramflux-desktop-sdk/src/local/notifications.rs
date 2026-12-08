@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Notification choices kept in the desktop settings file: how much of a
 //! message an operating-system notification may show. A per-device

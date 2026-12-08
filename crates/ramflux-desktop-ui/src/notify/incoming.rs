@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! What offers a notification: a message the daemon announced as received
 //! from the network, in a direct or group conversation; and the store wake

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The client read model against a fake daemon: paged directories (short
 //! pages under the response budget, an oversized row), the group send that

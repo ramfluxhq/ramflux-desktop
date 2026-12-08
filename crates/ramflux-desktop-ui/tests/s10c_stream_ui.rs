@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The conversation view follows the store's stream order, and the span
 //! boundaries render (S10c c03 r2): a row inserted by order key lands in

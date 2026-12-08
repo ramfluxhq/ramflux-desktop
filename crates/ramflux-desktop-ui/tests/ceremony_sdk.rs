@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The born-v3 ceremonies through the production window on the real SDK
 //! source (DESK-V3-02): the screens drive the bridge, the bridge speaks the

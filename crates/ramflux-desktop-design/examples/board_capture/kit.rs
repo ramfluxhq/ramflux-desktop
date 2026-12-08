@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Kit components in isolation, for comparison with the component boards
 //! (00B, 00D, B19b). Each component renders alone in a window of its design

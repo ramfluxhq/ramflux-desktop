@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The agent roster as the screens show it: one group per named agent, and
 //! the typed reasons for what this build does not offer. Pure: it reads the

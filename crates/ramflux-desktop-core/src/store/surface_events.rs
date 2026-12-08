@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The surface facts the authority reports: a snapshot of a surface's state
 //! (it creates the surface's moment the first time), the authority's answers

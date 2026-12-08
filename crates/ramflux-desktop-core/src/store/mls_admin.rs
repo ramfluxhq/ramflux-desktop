@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The admin owner of the MLS groups (MLS GUI batch M3): the admin slot,
 //! pending commits, join requests, the push mode, the catch-up record and

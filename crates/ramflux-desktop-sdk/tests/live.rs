@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Effects, error mapping, pushed events, polling and reconnects against a
 //! fake daemon. The daemon reports no pins, so a conversation is followed

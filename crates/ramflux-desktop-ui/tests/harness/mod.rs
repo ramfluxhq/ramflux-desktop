@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Runs UI integration tests in a test binary that has its own `main`
 //! (`harness = false`), reporting in libtest's format.

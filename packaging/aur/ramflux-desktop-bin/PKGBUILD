@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Copyright (c) 2026 Span Brain
+# Copyright (c) 2026 Sylvode LLC
 #
-# Maintainer: Span Brain <placeholder: set before the first AUR submission>
+# Maintainer: Sylvode LLC <placeholder: set before the first AUR submission>
 #
 # Prebuilt Ramflux Desktop from the GitHub release archives built by
 # .github/workflows/release-linux.yml (scripts/package-linux.sh). Before a

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Username effects: the lookup of a typed `@name` (`username.resolve`, one
 //! read), and the claim or change of this account's name, which the bridge

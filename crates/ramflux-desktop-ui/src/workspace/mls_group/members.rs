@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The members of an MLS group (boards C02, C04, H03): a virtualized list
 //! under role headers (Owner, Admins, Members), the AI marker from the SDK's

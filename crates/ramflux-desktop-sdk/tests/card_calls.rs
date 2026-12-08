@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Card runtime calls against a fake daemon: the releases an account sends
 //! just before its source goes away all reach the daemon, although card calls

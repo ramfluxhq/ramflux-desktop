@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Named agents (AGENT-IDENTITY-01): the daemon's answers as events, the
 //! typed refusal of each failed request, and the PRX runtime status.

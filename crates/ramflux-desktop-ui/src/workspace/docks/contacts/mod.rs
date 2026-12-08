@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The contacts dock: the add-contact form (a contact card, a link to one,
 //! or a user id), this account's own contact card to share, group

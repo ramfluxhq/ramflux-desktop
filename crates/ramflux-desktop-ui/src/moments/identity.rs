@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Identity and security service lines (design C19): a centred, quiet line
 //! in the timeline when a contact's identity changed, when the user

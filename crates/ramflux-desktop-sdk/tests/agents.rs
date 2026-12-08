@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Named agents (AGENT-IDENTITY-01) at the SDK boundary: the body the daemon
 //! receives for a creation and for an access change, the refusal a failed

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The fake daemon's full backup and restore: the BACKUP-01 job API as the
 //! product implements it (product `docs/account_backup.md`; desktop

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Card answers of the demo (mock) source. The demo surfaces that carry a
 //! card answer `card.session.open` with the card runtime's tree for the

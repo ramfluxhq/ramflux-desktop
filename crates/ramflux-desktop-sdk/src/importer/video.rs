@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The video cleaner: an MP4 or QuickTime file (ISO base media) loses its
 //! metadata in a copy, in place, without changing its length, so every

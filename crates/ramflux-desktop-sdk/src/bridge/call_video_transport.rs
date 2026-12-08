@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Live 1:1 video call H.264 AVCC transport over `rf daemon` local bus
 //! (`call.transport.video_submit`, `call.transport.video_take`,

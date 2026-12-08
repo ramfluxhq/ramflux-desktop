@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen screenshots of the production shell at the design reference
 //! size (1440×900), one per reviewed design board, in Simplified Chinese

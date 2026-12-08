@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-<!-- Copyright (c) 2026 Span Brain -->
+<!-- Copyright (c) 2026 Sylvode LLC -->
 <!-- Single-colour Ramflux mark for the freedesktop symbolic icon convention:
      no background; the curve, the filled dot and the ring share one fill
      (#bebebe, the colour toolkits such as GTK recolour). The geometry is the

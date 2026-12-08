@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The settings column's building blocks as the design draws them (G01–G13):
 //! a section under a semibold heading closed by a rule, a two-line row with

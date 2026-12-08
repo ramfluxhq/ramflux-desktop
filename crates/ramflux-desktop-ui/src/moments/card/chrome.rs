@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The card's lifecycle (spec 3.4): the status line, the notices (a draft
 //! the runtime discarded, a refused change, a superseded version), the

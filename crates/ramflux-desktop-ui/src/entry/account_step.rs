@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The account step: unlock an existing account (six-digit account code),
 //! or create an account with its recovery phrase, or restore a backup on a

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen light and dark screenshots of the MLS group admin and edge
 //! states (batch M3, walk list W3-1 to W3-18) on the mock source, scenario

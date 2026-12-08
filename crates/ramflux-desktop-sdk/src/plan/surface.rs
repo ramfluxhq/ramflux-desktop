@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Surface effects: a recipient's request for the author's current state of
 //! an out-of-sync surface (`surface.request_resync`; the daemon rate-limits

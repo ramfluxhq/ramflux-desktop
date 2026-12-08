@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Task event lines: what a member did to a task (accepted, declined,
 //! cancelled it, or decided a step), one compact line in the timeline by

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The design's selection controls (components `RF / Checkbox` on, off and
 //! disabled, `RF / Radio` on and off on board 00D).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The lock family's error elements, shared by the real-daemon test and the
 //! shot programs: a page that is not in an error state shows none of them

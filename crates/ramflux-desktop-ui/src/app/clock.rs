@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Rendering follows visibility; logical expiry has its own monotonic alarm.
 use super::{ChangeSet, StoreEvent, StoreHandle, TICK};

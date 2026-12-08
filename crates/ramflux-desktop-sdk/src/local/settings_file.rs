@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The desktop settings file: a small versioned JSON file holding desktop
 //! preferences and local bookkeeping only (pinned contexts, launch and

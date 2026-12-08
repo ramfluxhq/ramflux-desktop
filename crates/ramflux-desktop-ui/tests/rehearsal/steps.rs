@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The step table: each step runs once, timed, with the notes it made; a
 //! step whose prerequisite did not pass is skipped, never run on a broken

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Where the desktop keeps its files on this machine, laid out on the
 //! platform directories of [`super::platform_dirs`].

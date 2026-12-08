@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Control nodes: Button, TextField, CheckBox, ChoicePicker, Slider and
 //! DateTimeInput. Each change is sent to the runtime as a host event on the

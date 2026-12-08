@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The app lock of an account: the daemon's state reads and answers, the
 //! unlock that clears it, and the refusal that means the lock holds the

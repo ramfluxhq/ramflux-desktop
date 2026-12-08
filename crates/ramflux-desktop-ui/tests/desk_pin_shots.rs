@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Offscreen light and dark screenshots of the states DESK-PIN-01 adds, on
 //! a fake daemon: a group's roster and signed name changed by sync, an

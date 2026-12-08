@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The dialog that asks the owner to approve linking a web device (design
 //! board G24): the device and its kind, the origin being linked with the

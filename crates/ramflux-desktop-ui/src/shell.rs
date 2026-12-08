@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The window root: title bar status strip, the page the store calls for
 //! (entry or workspace), the settings overlay, the command palette and the

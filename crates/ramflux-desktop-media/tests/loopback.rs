@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Synthetic audio through the whole media path: PCM → Opus → RTP + SFrame
 //! → UDP through a stand-in relay → SFrame → jitter buffer → Opus → PCM,

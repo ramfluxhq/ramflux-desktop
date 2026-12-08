@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The content of an account stays covered after the window came back to the
 //! front until the daemon has answered the latest foreground report (or has

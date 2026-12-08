@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The design's status chips (`Status / Neutral` on board 00B, the tone
 //! chips of G08 and F17) and tip bars (`RF / Tip bar` default, success,

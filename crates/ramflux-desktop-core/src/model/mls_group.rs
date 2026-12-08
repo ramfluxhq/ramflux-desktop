@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! MLS groups (method table r4): summaries, members, invites, joins, posts
 //! and the per-group timeline the store keeps in memory.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The design's buttons on top of Kit's buttons (design components
 //! `Button / Primary`, `Secondary`, `Disabled`, `Danger`, `Danger / Quiet`

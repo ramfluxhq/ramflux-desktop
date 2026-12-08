@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Voice calls rehearsed against a real node with the CALL-01 voice relay:
 //! two offscreen desktops, each on its own `rf daemon` from the pinned

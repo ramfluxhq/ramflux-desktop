@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The recovery ceremony of a born-v3 account (DESK-V3-02): the user types
 //! the 24 words of an account that already lives on this device to get its

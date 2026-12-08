@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! One fake daemon with one unlocked account (`principal-me`) that resolves
 //! contacts when they are added, as the contact-resolution contract has it,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The identity change sheet (derived design D-M1-1, from B10 and F10): the
 //! one place a changed contact identity is accepted.

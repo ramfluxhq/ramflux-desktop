@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Service lines of an MLS group timeline (design C19 style): membership,
 //! settings, an undone change, a deleted message and the floor of what this

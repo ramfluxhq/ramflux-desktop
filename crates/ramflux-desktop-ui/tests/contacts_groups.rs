@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Adding contacts, sharing this account's card, and making groups in the
 //! production window, on a fake daemon that resolves contacts when they are

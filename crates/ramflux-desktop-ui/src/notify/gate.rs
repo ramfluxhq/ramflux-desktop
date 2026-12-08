@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The one place that decides, at the moment of showing, whether a
 //! notification may appear, and the only caller of [`Notifier::show`].

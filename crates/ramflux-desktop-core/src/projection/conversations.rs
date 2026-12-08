@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Complete conversation directory, search and receipt presentations.
 //! Previews borrow the body cache, so lock/reset cannot leave a retained copy.

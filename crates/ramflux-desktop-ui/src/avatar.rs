@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The design's identity avatars (`Avatar / Identity`, `Agent`, `Group` on
 //! boards 00B and 00D): the catalog avatar frame with the initial in

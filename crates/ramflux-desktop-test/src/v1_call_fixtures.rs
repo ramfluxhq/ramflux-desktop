@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Call controls of message schema v1, built only with the generated types.
 //! Every control carries a recognisable signature so tests can prove it never

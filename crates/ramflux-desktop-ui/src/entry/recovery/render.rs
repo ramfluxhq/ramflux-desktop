@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The recovery screens. Each screen is one function of the recovery the
 //! store reports; every message a person must not miss is a node with a

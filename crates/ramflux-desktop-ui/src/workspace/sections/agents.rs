@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The Agents section (design 04 / D01, D06): the agents this account owns,
 //! grouped as a main agent with its sub-agents (derived #29), with the

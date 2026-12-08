@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! The MLS group answers of the demo (mock) source, active only while the
 //! scenario `s12_mls_groups` is loaded (MLS GUI batch M2, fixtures F2-1 to

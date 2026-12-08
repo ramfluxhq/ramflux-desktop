@@ -9,5 +9,5 @@ uses those crates as dependencies; the client source in this repository remains
 AGPL-3.0-or-later.
 
 Contributions to this client require the project CLA in `CLA.md`. The CLA keeps
-Span Brain able to relicense or dual-license client code when needed for
+Sylvode LLC able to relicense or dual-license client code when needed for
 distribution, compliance, or commercial client offerings.

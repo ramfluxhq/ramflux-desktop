@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · Account: the active account, the app lock (with "Lock now"),
 //! passphrase rotation (two masked inputs handed to the root as

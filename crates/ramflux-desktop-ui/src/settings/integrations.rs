@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (c) 2026 Span Brain
+// Copyright (c) 2026 Sylvode LLC
 
 //! Settings · MCP and A2I (view-only): registered MCP servers with their
 //! tools and health, and pending A2I control events. Registration, tool
