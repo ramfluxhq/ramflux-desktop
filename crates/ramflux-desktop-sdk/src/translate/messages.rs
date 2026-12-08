@@ -30,6 +30,15 @@ use crate::plan::fetch::Fetch;
 /// The contract every read-model page carries.
 pub(crate) const READ_MODEL_SCHEMA: &str = "ramflux.message.read_model.v1";
 
+/// The newest peer content row (message or call summary) seen in a
+/// conversation, used to advance the read cursor via `message.receipt.read`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PeerReadMark {
+    pub(super) at: u64,
+    pub(super) id: String,
+    pub(super) is_call: bool,
+}
+
 impl Translator {
     /// Remembers the text of a message this device sent, shown until the
     /// read model lists it.
@@ -148,27 +157,45 @@ impl Translator {
         let mut events = Vec::new();
         for row in rows {
             let state = text(row, "state");
-            if text(row, "id").is_empty() {
+            let id = text(row, "id");
+            if id.is_empty() {
                 continue;
             }
             // Erased on this device only (a delete for me): the row leaves
             // the conversation here, and no other device is changed.
-            if state == "tombstone" && row["erasure"]["scope"].as_str() == Some("local") {
-                let moment_id = message_moment_id(context, self.local_id(text(row, "id")));
-                self.message_targets.remove(&moment_id);
-                if self.moments.remove(&moment_id).is_some() {
-                    events.push(DomainEvent::MomentRemoved { moment_id });
+            if state == "tombstone" {
+                if let Some(own) = self.own_messages.get_mut(context) {
+                    own.remove(id);
                 }
-                continue;
+                if row["erasure"]["scope"].as_str() == Some("local") {
+                    let moment_id = message_moment_id(context, self.local_id(id));
+                    self.message_targets.remove(&moment_id);
+                    if self.moments.remove(&moment_id).is_some() {
+                        events.push(DomainEvent::MomentRemoved { moment_id });
+                    }
+                    continue;
+                }
             }
-            if state == "content" && text(row, "kind") != "message" {
-                continue;
+            let is_own = row["is_own"].as_bool().unwrap_or(false);
+            if state == "content" {
+                let kind = text(row, "kind");
+                if kind == "call" {
+                    // Incoming call summaries (missed/declined/completed) are
+                    // rendered via `call.list`, not as message moments, but
+                    // they still increment Core's unread count and must advance
+                    // the read mark when the conversation is opened.
+                    if !is_own {
+                        self.record_peer_read_mark(context, id, row_read_order_ms(row), true);
+                    }
+                    continue;
+                }
+                if kind != "message" {
+                    continue;
+                }
             }
             // An own row the daemon lists before it answered the send is
             // that send: it is shown once its id is known (the send's
             // refresh reads it again), never as a second message.
-            let id = text(row, "id");
-            let is_own = row["is_own"].as_bool().unwrap_or(false);
             if is_own
                 && !self.sending.is_empty()
                 && !self.local_ids.contains_key(id)
@@ -194,13 +221,14 @@ impl Translator {
             }
             // The newest content row a peer wrote is the conversation's read
             // mark (by its clock: a page of older history never moves it
-            // back). This account's own rows never are: a read receipt for
-            // them reaches no peer.
-            let peer = !row["is_own"].as_bool().unwrap_or(false);
-            if state == "content" && peer {
-                let at = row["hlc_ms"].as_u64().unwrap_or(0);
-                if self.newest_peer.get(context).is_none_or(|(seen, _)| at >= *seen) {
-                    self.newest_peer.insert(context.clone(), (at, id.to_owned()));
+            // back). Own messages are tracked separately as fallback anchors
+            // in case an `hlc = 0` incoming call summary read is refused.
+            if state == "content" {
+                let at = row_read_order_ms(row);
+                if is_own {
+                    self.record_own_message(context, id, at);
+                } else {
+                    self.record_peer_read_mark(context, id, at, false);
                 }
             }
             let (mut moment, objects) = self.message_moment(context, row, now);
@@ -367,48 +395,209 @@ fn receipt(row: &Value) -> Receipt {
 }
 
 impl Translator {
-    /// The read receipts due: the conversation shown (focused) is marked
-    /// read through its newest message a peer wrote, once per new mark
-    /// (`message.receipt.read` `{conversation_id, message_id, reader_id}`).
-    /// The SDK routes the receipt to the author's device, so the peer sees
-    /// the message read. Own messages are never the mark: a receipt for
-    /// one would only move the local read mark.
-    pub fn take_reads(&mut self) -> Vec<crate::bus::BusRequest> {
-        let (Some(context), Some(reader)) = (self.focus.clone(), self.self_device.clone()) else {
-            return Vec::new();
-        };
-        let Some((_, newest)) = self.newest_peer.get(&context).cloned() else {
-            return Vec::new();
-        };
-        if self.read_sent.get(&context) == Some(&newest) {
-            return Vec::new();
+    fn record_peer_read_mark(&mut self, context: &ContextId, id: &str, at: u64, is_call: bool) {
+        match self.newest_peer.get_mut(context) {
+            Some(seen) if seen.id == id => {
+                if at > seen.at {
+                    seen.at = at;
+                }
+                return;
+            }
+            Some(seen) if at < seen.at || (at == seen.at && id <= seen.id.as_str()) => return,
+            _ => {}
         }
-        let Some(account) = self.scope.account().map(|a| a.to_string()) else {
+        self.newest_peer.insert(context.clone(), PeerReadMark { at, id: id.to_owned(), is_call });
+        self.refused_call_reads.remove(context);
+        self.read_fallback.remove(context);
+    }
+
+    fn record_own_message(&mut self, context: &ContextId, id: &str, at: u64) {
+        self.own_messages.entry(context.clone()).or_default().insert(id.to_owned(), at);
+        if let Some((call_at, call_id)) = self.refused_call_reads.get(context).cloned()
+            && self.newest_peer.get(context).is_some_and(|mark| mark.id == call_id && mark.is_call)
+            && at > call_at
+        {
+            self.refused_call_reads.remove(context);
+            self.read_fallback.insert(context.clone(), id.to_owned());
+        }
+    }
+
+    fn earliest_own_message_after(&self, context: &ContextId, after_ms: u64) -> Option<String> {
+        self.own_messages
+            .get(context)?
+            .iter()
+            .filter(|(_, at)| **at > after_ms)
+            .min_by(|(id_a, at_a), (id_b, at_b)| at_a.cmp(at_b).then_with(|| id_a.cmp(id_b)))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Handles a failed `message.receipt.read` request.
+    ///
+    /// Shared call-summary rows carry `hlc = 0` in Core's storage identity, so
+    /// `message.receipt.read` on an incoming call summary can be refused with
+    /// `authorization_rejected` when an earlier read cursor has a higher order
+    /// key. Falling back to the earliest subsequent own non-deleted message row
+    /// advances the local read cursor and clears the unread badge without
+    /// marking unseen incoming messages.
+    pub fn read_failed(
+        &mut self,
+        context: &ContextId,
+        message_id: &str,
+        error: &crate::bus::BusError,
+    ) {
+        if !is_call_read_refused(error) {
+            return;
+        }
+        let Some(mark) = self.newest_peer.get(context).cloned() else {
+            return;
+        };
+        if !mark.is_call || mark.id != message_id {
+            return;
+        }
+        if let Some(fallback) = self.earliest_own_message_after(context, mark.at) {
+            self.refused_call_reads.remove(context);
+            self.read_fallback.insert(context.clone(), fallback);
+        } else {
+            self.refused_call_reads.insert(context.clone(), (mark.at, mark.id));
+        }
+    }
+
+    /// The read receipts due: the conversation shown (focused) is marked
+    /// read through its newest message or call summary a peer wrote, once per
+    /// new mark (`message.receipt.read` `{conversation_id, message_id, reader_id}`).
+    /// The SDK routes the receipt to the author's device, so the peer sees
+    /// the message read. Own messages are never the mark unless an `hlc = 0`
+    /// call-summary read was refused and fell back to the earliest subsequent
+    /// own message row to clear the local unread cursor.
+    pub fn take_reads(&mut self) -> Vec<crate::bus::BusRequest> {
+        let (Some(reader), Some(account)) =
+            (self.self_device.clone(), self.scope.account().map(ToString::to_string))
+        else {
             return Vec::new();
         };
-        self.read_sent.insert(context.clone(), newest.clone());
-        let body = serde_json::json!({
-            "conversation_id": context,
-            "message_id": newest,
-            "reader_id": reader,
-        });
-        let key = format!(
-            "desk-read-{}",
-            ramflux_protocol::hash_hex(
-                "ramflux.desktop.read",
-                format!("{context}\n{newest}").as_bytes()
-            )
-        );
-        vec![
-            crate::bus::BusRequest::new(
-                Some(account.as_str()),
-                "message",
-                "message.receipt.read",
-                body,
-            )
-            .with_operation_id(key.chars().take(64).collect()),
-        ]
+        let mut requests = Vec::new();
+        for (context, fallback_id) in std::mem::take(&mut self.read_fallback) {
+            requests.push(read_receipt_request(&account, &context, &fallback_id, &reader));
+        }
+        if let Some(context) = self.focus.clone()
+            && let Some(mark) = self.newest_peer.get(&context).cloned()
+            && self.read_sent.get(&context) != Some(&mark.id)
+        {
+            self.read_sent.insert(context.clone(), mark.id.clone());
+            requests.push(read_receipt_request(&account, &context, &mark.id, &reader));
+        }
+        requests
     }
+}
+
+fn read_receipt_request(
+    account: &str,
+    context: &ContextId,
+    message_id: &str,
+    reader: &str,
+) -> crate::bus::BusRequest {
+    let body = serde_json::json!({
+        "conversation_id": context,
+        "message_id": message_id,
+        "reader_id": reader,
+    });
+    let key = format!(
+        "desk-read-{}",
+        ramflux_protocol::hash_hex(
+            "ramflux.desktop.read",
+            format!("{context}\n{message_id}").as_bytes()
+        )
+    );
+    crate::bus::BusRequest::new(Some(account), "message", "message.receipt.read", body)
+        .with_operation_id(key.chars().take(64).collect())
+}
+
+fn is_call_read_refused(error: &crate::bus::BusError) -> bool {
+    let crate::bus::BusError::Daemon { code, reason_code, .. } = error else {
+        return false;
+    };
+    let matches = |value: &str| {
+        matches!(
+            value,
+            "authorization_rejected"
+                | "AuthorizationRejected"
+                | "permission_denied"
+                | "PermissionDenied"
+        )
+    };
+    matches(code.as_str()) || reason_code.as_deref().is_some_and(matches)
+}
+
+fn row_read_order_ms(row: &Value) -> u64 {
+    let hlc_ms = row["hlc_ms"].as_u64().unwrap_or(0);
+    if hlc_ms > 0 {
+        return hlc_ms;
+    }
+    if text(row, "kind") != "call" {
+        return 0;
+    }
+    call_summary_timestamp_ms(row).unwrap_or(0)
+}
+
+fn call_summary_timestamp_ms(row: &Value) -> Option<u64> {
+    if !row["content"].is_null()
+        && let Ok(content) =
+            serde_json::from_value::<ramflux_protocol::message::Content>(row["content"].clone())
+        && let Some(ramflux_protocol::message::content::Value::Call(call)) = content.value
+        && let Some(ramflux_protocol::message::call::Payload::Summary(summary)) = call.payload
+    {
+        for raw in [Some(summary.created_at), Some(summary.ended_at), summary.answered_at]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(ts) = u64::try_from(raw)
+                && ts > 0
+            {
+                return Some(normalize_epoch_ms(ts));
+            }
+        }
+    }
+    let call = &row["content"]["call"];
+    let summary = if call["summary"].is_object() { &call["summary"] } else { call };
+    const KEYS: [&str; 12] = [
+        "started_at_ms",
+        "startedAtMs",
+        "created_at_ms",
+        "createdAtMs",
+        "createdAt",
+        "created_at",
+        "ended_at_ms",
+        "endedAtMs",
+        "endedAt",
+        "ended_at",
+        "answeredAt",
+        "answered_at",
+    ];
+    for container in [summary, call, row] {
+        for key in KEYS {
+            if let Some(ts) = json_positive_u64(&container[key]) {
+                let ms = if key.ends_with("_ms") || key.ends_with("Ms") {
+                    ts
+                } else {
+                    normalize_epoch_ms(ts)
+                };
+                return Some(ms);
+            }
+        }
+    }
+    None
+}
+
+fn json_positive_u64(value: &Value) -> Option<u64> {
+    let parsed = value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|v| u64::try_from(v).ok()))
+        .or_else(|| value.as_str().and_then(|s| s.parse::<u64>().ok()))?;
+    (parsed > 0).then_some(parsed)
+}
+
+fn normalize_epoch_ms(raw: u64) -> u64 {
+    if raw > 10_000_000_000 { raw } else { raw.saturating_mul(1_000) }
 }
 
 #[cfg(test)]
@@ -418,8 +607,30 @@ mod tests {
     };
     use serde_json::json;
 
-    use crate::plan::fetch::Fetch;
+    use crate::bus::BusError;
+    use crate::plan::fetch::{Fetch, Paged};
+    use crate::translate::messages::READ_MODEL_SCHEMA;
     use crate::translate::{Scope, Translator};
+
+    fn translator_with_dm(context: &str) -> Translator {
+        let mut translator = Translator::new(Scope::Account(AccountId::new("acct-1")), "test.sock");
+        translator.self_device = Some("dev-self".to_owned());
+        let _ = translator.fetched(
+            &Fetch::first(Paged::Conversations),
+            &json!({
+                "conversations": [{
+                    "id": context,
+                    "kind": "direct",
+                    "title": "Peer",
+                    "last_activity": 200,
+                    "unread_count": 1
+                }],
+                "next_cursor": null
+            }),
+            Timestamp(0),
+        );
+        translator
+    }
 
     #[test]
     fn failed_send_reconciles_journal_row_without_duplicate_sent_bubble() {
@@ -460,5 +671,269 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn incoming_call_summary_advances_read_mark_without_spawning_message_moment() {
+        let context = ContextId::new("dm:peer-1");
+        let mut translator = translator_with_dm("dm:peer-1");
+        // Core lists newest-first by `order_key`, placing `hlc_ms = 0` shared call
+        // summary rows after timed messages.
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 12,
+            "next_before": null,
+            "messages": [
+                {
+                    "id": "msg-earlier",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "hello",
+                    "hlc_ms": 100_000,
+                    "journal_sequence": 10,
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                },
+                {
+                    "id": "call-missed",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "call",
+                    "text": "incoming",
+                    "hlc_ms": 0,
+                    "journal_sequence": 12,
+                    "content": {
+                        "call": {
+                            "summary": {
+                                "createdAt": "200",
+                                "endedAt": "200"
+                            }
+                        }
+                    },
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                }
+            ]
+        });
+        let translated =
+            translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(250));
+        let added_ids: Vec<String> = translated
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                DomainEvent::MomentAdded(moment) => Some(moment.id.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(added_ids.len(), 1);
+        assert!(added_ids[0].contains("msg-earlier"));
+
+        translator.set_focus(Some(context));
+        let reads = translator.take_reads();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].method, "message.receipt.read");
+        assert_eq!(reads[0].body["message_id"], "call-missed");
+        assert_eq!(reads[0].body["reader_id"], "dev-self");
+        assert!(translator.take_reads().is_empty());
+    }
+
+    #[test]
+    fn refused_call_summary_read_falls_back_to_earliest_subsequent_own_message() {
+        let context = ContextId::new("dm:peer-1");
+        let mut translator = translator_with_dm("dm:peer-1");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 20,
+            "next_before": null,
+            "messages": [
+                {
+                    "id": "own-2",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "second reply",
+                    "hlc_ms": 400_000,
+                    "journal_sequence": 20,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "own-1",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "first reply",
+                    "hlc_ms": 300_000,
+                    "journal_sequence": 19,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "own-deleted",
+                    "is_own": true,
+                    "state": "tombstone",
+                    "kind": "tombstone",
+                    "hlc_ms": 250_000,
+                    "journal_sequence": 18,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "msg-1",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "earlier",
+                    "hlc_ms": 100_000,
+                    "journal_sequence": 15,
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                },
+                {
+                    "id": "own-0",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "before call",
+                    "hlc_ms": 50_000,
+                    "journal_sequence": 14,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "own-call",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "call",
+                    "hlc_ms": 0,
+                    "journal_sequence": 17,
+                    "content": { "call": { "summary": { "created_at": 260, "ended_at": 260 } } },
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "call-missed",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "call",
+                    "hlc_ms": 0,
+                    "journal_sequence": 16,
+                    "content": { "call": { "summary": { "created_at": 200, "ended_at": 200 } } },
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                }
+            ]
+        });
+        let _ = translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(450));
+        translator.set_focus(Some(context.clone()));
+
+        let first = translator.take_reads();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].body["message_id"], "call-missed");
+
+        // Core refuses `hlc = 0` call summary read with `authorization_rejected`.
+        translator.read_failed(
+            &context,
+            "call-missed",
+            &BusError::daemon("authorization_rejected", "read cursor cannot rewind"),
+        );
+
+        let fallback = translator.take_reads();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].method, "message.receipt.read");
+        assert_eq!(fallback[0].body["message_id"], "own-1");
+
+        // Subsequent calls must not loop on either the call summary or the fallback.
+        translator.read_failed(
+            &context,
+            "own-1",
+            &BusError::daemon("authorization_rejected", "refused"),
+        );
+        assert!(translator.take_reads().is_empty());
+    }
+
+    #[test]
+    fn refused_call_summary_read_triggers_when_subsequent_own_message_arrives() {
+        let context = ContextId::new("dm:peer-1");
+        let mut translator = translator_with_dm("dm:peer-1");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 10,
+            "next_before": null,
+            "messages": [{
+                "id": "call-1",
+                "is_own": false,
+                "state": "content",
+                "kind": "call",
+                "hlc_ms": 0,
+                "journal_sequence": 10,
+                "content": { "call": { "summary": { "created_at": 200, "ended_at": 200 } } },
+                "receipts": [],
+                "author": { "device_id": "dev-peer" }
+            }]
+        });
+        let _ = translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(210));
+        translator.set_focus(Some(context.clone()));
+        assert_eq!(translator.take_reads()[0].body["message_id"], "call-1");
+
+        // Refused before any subsequent own message exists: no fallback emitted yet.
+        translator.read_failed(
+            &context,
+            "call-1",
+            &BusError::daemon("authorization_rejected", "read cursor cannot rewind"),
+        );
+        assert!(translator.take_reads().is_empty());
+
+        // Later own message arrives via changes feed and immediately unlocks fallback.
+        let changes = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 11,
+            "next_after": 11,
+            "more": false,
+            "changes": [{
+                "id": "own-after",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "calling back",
+                "hlc_ms": 300_000,
+                "journal_sequence": 11,
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            }]
+        });
+        let _ = translator.fetched(
+            &Fetch::MessageChanges(context.clone(), 10),
+            &changes,
+            Timestamp(310),
+        );
+        let fallback = translator.take_reads();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].body["message_id"], "own-after");
+
+        // A later peer message supersedes the call mark normally.
+        let peer_changes = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 12,
+            "next_after": 12,
+            "more": false,
+            "changes": [{
+                "id": "peer-later",
+                "is_own": false,
+                "state": "content",
+                "kind": "message",
+                "text": "got it",
+                "hlc_ms": 500_000,
+                "journal_sequence": 12,
+                "receipts": [],
+                "author": { "device_id": "dev-peer" }
+            }]
+        });
+        let _ =
+            translator.fetched(&Fetch::MessageChanges(context, 11), &peer_changes, Timestamp(510));
+        let next = translator.take_reads();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].body["message_id"], "peer-later");
     }
 }

@@ -169,8 +169,12 @@ pub(super) enum Internal {
         /// The attended gate a configure held; released once the answer is handled.
         code_arm: Option<crate::bus::attended::ArmGuard>,
     },
-    /// A read mark was moved: the unread counts are read again.
-    ReadDone,
+    /// A read mark completed (or was refused by the daemon).
+    ReadDone {
+        context: ContextId,
+        message_id: String,
+        result: Result<(), BusError>,
+    },
     /// What a creation or recovery step came to.
     Custody(super::custody::Outcome),
     /// What a running attachment job reported.
@@ -193,7 +197,7 @@ impl Internal {
             | Self::EpochStart
             | Self::SendDone { .. }
             | Self::EffectDone { .. }
-            | Self::ReadDone
+            | Self::ReadDone { .. }
             | Self::Custody(_)
             | Self::Media(_) => None,
         }
@@ -1372,9 +1376,14 @@ impl Task {
                 // The configure's record is reset: the gate is free for the next one.
                 drop(code_arm);
             }
-            Internal::ReadDone => {
-                self.spawn_fetches(vec![Fetch::first(Paged::Conversations)]);
-            }
+            Internal::ReadDone { context, message_id, result } => match result {
+                Ok(()) => {
+                    self.spawn_fetches(vec![Fetch::first(Paged::Conversations)]);
+                }
+                Err(error) => {
+                    self.translator.read_failed(&context, &message_id, &error);
+                }
+            },
             Internal::Custody(outcome) => self.on_custody(outcome),
             Internal::Media(note) => self.on_media(note),
         }
@@ -1393,13 +1402,15 @@ impl Task {
     fn send_reads(&mut self) {
         if self.link == Link::Live && self.gate.is_open() {
             for request in self.translator.take_reads() {
+                let context = request.body["conversation_id"]
+                    .as_str()
+                    .map(ContextId::new)
+                    .unwrap_or_else(|| ContextId::new(""));
+                let message_id = request.body["message_id"].as_str().unwrap_or_default().to_owned();
                 let (client, internal) = (self.client.clone(), self.internal.clone());
                 tokio::spawn(async move {
-                    // A read mark that fails is moved again by the next
-                    // message listed; nothing waits for it.
-                    if client.call(&request).await.is_ok() {
-                        let _ = internal.send(Internal::ReadDone);
-                    }
+                    let result = client.call(&request).await.map(|_| ());
+                    let _ = internal.send(Internal::ReadDone { context, message_id, result });
                 });
             }
         }
@@ -1827,6 +1838,7 @@ impl Task {
                     self.request_reads(reads);
                 }
                 self.translator.set_focus(context);
+                self.send_reads();
             }
             ScopeCommand::Effect(effect) => self.effect(*effect),
             ScopeCommand::Bodies(moments) => {

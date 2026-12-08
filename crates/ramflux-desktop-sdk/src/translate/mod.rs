@@ -223,11 +223,22 @@ pub struct Translator {
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
-    /// The newest message a peer wrote that is listed in each conversation
-    /// (the read mark a read receipt moves to; never this account's own).
-    newest_peer: BTreeMap<ContextId, (u64, String)>,
+    /// The newest peer content row (message or call summary) listed in each
+    /// conversation (the read mark a read receipt moves to; never this
+    /// account's own).
+    newest_peer: BTreeMap<ContextId, messages::PeerReadMark>,
+    /// Non-deleted own `kind == "message"` rows per conversation
+    /// (`message_id -> order_ms`), used as fallback anchors if Core refuses
+    /// `message.receipt.read` on an `hlc = 0` incoming call summary.
+    own_messages: BTreeMap<ContextId, BTreeMap<String, u64>>,
     /// The read mark last sent for each conversation.
     read_sent: BTreeMap<ContextId, String>,
+    /// Pending fallback own-message read marks queued after an incoming call
+    /// summary read was refused with `authorization_rejected`.
+    read_fallback: BTreeMap<ContextId, String>,
+    /// Refused incoming call summary reads waiting for a subsequent own
+    /// message row to arrive (`(call_order_ms, call_message_id)`).
+    refused_call_reads: BTreeMap<ContextId, (u64, String)>,
     /// Group conversations this account left: the daemon keeps their
     /// record, the desktop no longer lists them.
     left: BTreeSet<ContextId>,
@@ -343,7 +354,10 @@ impl Translator {
             failed_ids: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
+            own_messages: BTreeMap::new(),
             read_sent: BTreeMap::new(),
+            read_fallback: BTreeMap::new(),
+            refused_call_reads: BTreeMap::new(),
             left: BTreeSet::new(),
             started: BTreeSet::new(),
             renames: BTreeMap::new(),

@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Fix stuck DM unread badge after incoming call summaries (missed/declined/completed calls):
+  - Updated `ramflux-desktop-sdk` (`translate::messages`) to advance the per-conversation peer read mark (`newest_peer`) on incoming `kind == "call"` content rows (deriving millisecond display order from `content.call.summary` when Core's shared call-summary identity carries `hlc_ms = 0`) without spawning duplicate message moments.
+  - Added a refused-read fallback in `Translator::read_failed` and `bridge::scope` when Core refuses `message.receipt.read` on an `hlc = 0` incoming call summary (`authorization_rejected` / `permission_denied`), advancing the local read cursor to the earliest subsequent non-deleted own `kind == "message"` row and refreshing the conversation list unread counts without looping.
+  - Added unit tests in `ramflux-desktop-sdk` (`translate::messages`) covering incoming call-summary read-mark advancement and refused call-summary own-message fallback.
+
 - Desktop live E2E P0/P1 fixes across Backup, Device Pairing, Agent Wizard, Roster Loading, Account Username, Runtime Error Mapping, and Settings Error Banner:
   - Routed `Fetch::BackupJobs` (`account.backup.jobs`) over the attended `JobLink` connection (`attended_frontend: true`) instead of the non-attended request client, resolving the `CapabilityDenied` bootstrap deadlock that permanently disabled Backup & Restore on primary human accounts while still stopping re-polls and closing `job_link` when a secondary/non-human scope receives `CapabilityDenied`.
   - Wired `Settings › Devices` `"Link a new device"` (`settings-link-device`) to open and drive the native `device_pairing` inviter modal (`device.pair.begin` / `status` / `confirm` / `approve` / `cancel` via `SdkHub::pairing_call`), and removed the contradictory `"Linking a new device is not available yet."` (`settings.devices.link_unavailable`) copy across all 15 locale catalogues.
