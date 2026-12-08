@@ -737,6 +737,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "fs_extra",
+ "pkg-config",
+]
+
+[[package]]
 name = "backtrace"
 version = "0.3.76"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2871,6 +2894,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs_extra"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
+
+[[package]]
 name = "fsevent-sys"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4524,6 +4553,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hpke-rs-crypto",
  "k256",
+ "ml-kem",
  "p256",
  "p384",
  "rand 0.10.3",
@@ -4531,6 +4561,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha2 0.11.1",
  "subtle",
+ "x-wing",
  "x25519-dalek",
 ]
 
@@ -4593,6 +4624,7 @@ version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
+ "ctutils",
  "subtle",
  "typenum",
  "zeroize",
@@ -5278,6 +5310,16 @@ checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
+]
+
+[[package]]
+name = "kem"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
+dependencies = [
+ "crypto-common 0.2.2",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -6014,6 +6056,50 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ml-dsa"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
+dependencies = [
+ "const-oid",
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8",
+ "shake",
+ "signature",
+]
+
+[[package]]
+name = "ml-kem"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16c845dc1e952bf98a67f27a046bdeff42b5d99bd6594ea21dbe5b6d927bc305"
+dependencies = [
+ "hybrid-array",
+ "kem",
+ "module-lattice",
+ "pkcs8",
+ "rand_core 0.10.1",
+ "sha3",
+ "shake",
+ "zeroize",
+]
+
+[[package]]
+name = "module-lattice"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155"
+dependencies = [
+ "ctutils",
+ "hybrid-array",
+ "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -6921,8 +7007,7 @@ dependencies = [
 [[package]]
 name = "openmls"
 version = "0.10.0-rc.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dea5fe78df3a1fcfaa733896dffa9e16d2f3efb9d9d58ce4fff2e179b010d6fe"
+source = "git+https://github.com/ramfluxhq/openmls?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
 dependencies = [
  "log",
  "openmls_serialization_helpers",
@@ -6938,8 +7023,7 @@ dependencies = [
 [[package]]
 name = "openmls_memory_storage"
 version = "0.7.0-rc.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4f7c9cfef73cee1f758092cff4eff63d6774c8a8c7d5afe6ba1f674b572c0"
+source = "git+https://github.com/ramfluxhq/openmls?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
 dependencies = [
  "log",
  "openmls_traits",
@@ -6951,8 +7035,7 @@ dependencies = [
 [[package]]
 name = "openmls_rust_crypto"
 version = "0.7.0-rc.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb5445cc61d2a2b78b883e127b74afe700c21d07c4dde3e92920a796088f6986"
+source = "git+https://github.com/ramfluxhq/openmls?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
 dependencies = [
  "aes-gcm 0.11.1",
  "chacha20poly1305 0.11.0",
@@ -6963,6 +7046,7 @@ dependencies = [
  "hpke-rs",
  "hpke-rs-crypto",
  "hpke-rs-rust-crypto",
+ "ml-dsa",
  "openmls_memory_storage",
  "openmls_traits",
  "p256",
@@ -6977,8 +7061,7 @@ dependencies = [
 [[package]]
 name = "openmls_serialization_helpers"
 version = "0.1.1-rc.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06f2a153f5fd50259ba1d823ba04ea9ea42c037c071d35f165a583edc9c08b99"
+source = "git+https://github.com/ramfluxhq/openmls?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6989,8 +7072,7 @@ dependencies = [
 [[package]]
 name = "openmls_traits"
 version = "0.7.0-rc.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f67d070ed0a639a557cbd5545c2525336dec7fbaf77bfcf60d21d725b7d770f"
+source = "git+https://github.com/ramfluxhq/openmls?rev=d8f4c85cd43e8ee62723e4ba1d28ec618dd90562#d8f4c85cd43e8ee62723e4ba1d28ec618dd90562"
 dependencies = [
  "maybe-async",
  "serde",
@@ -7867,6 +7949,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "fastbloom",
  "getrandom 0.4.3",
@@ -7877,7 +7960,6 @@ dependencies = [
  "rustc-hash 2.1.3",
  "rustls",
  "rustls-pki-types",
- "rustls-platform-verifier",
  "slab",
  "thiserror 2.0.21",
  "tinyvec",
@@ -7936,7 +8018,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "ramflux-card"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -7955,7 +8037,7 @@ dependencies = [
 [[package]]
 name = "ramflux-core"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -7965,7 +8047,7 @@ dependencies = [
 [[package]]
 name = "ramflux-crypto"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "aes-gcm 0.10.3",
  "aes-gcm 0.11.1",
@@ -7982,6 +8064,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "hpke",
+ "ml-kem",
  "poly1305 0.8.0",
  "prost",
  "ramflux-core",
@@ -8138,7 +8221,7 @@ dependencies = [
 [[package]]
 name = "ramflux-media"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -8146,7 +8229,7 @@ dependencies = [
 [[package]]
 name = "ramflux-mls"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -8168,7 +8251,7 @@ dependencies = [
 [[package]]
 name = "ramflux-protocol"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -8203,7 +8286,7 @@ dependencies = [
 [[package]]
 name = "ramflux-prx-client"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "ramflux-protocol",
  "reqwest",
@@ -8216,7 +8299,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sdk"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -8273,7 +8356,7 @@ dependencies = [
 [[package]]
 name = "ramflux-storage"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "blake3",
  "caseless",
@@ -8300,7 +8383,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sync"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "ramflux-core",
@@ -8315,7 +8398,7 @@ dependencies = [
 [[package]]
 name = "ramflux-transport"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -8344,7 +8427,7 @@ dependencies = [
 [[package]]
 name = "ramflux-webrtc"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "async-trait",
  "bytes",
@@ -9108,7 +9191,7 @@ dependencies = [
 [[package]]
 name = "rtc-media"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "byteorder",
  "bytes",
@@ -9131,7 +9214,7 @@ dependencies = [
 [[package]]
 name = "rtc-rtp"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4aafc295a5e2a4259a8c99ef05b7c5d27e20f170#4aafc295a5e2a4259a8c99ef05b7c5d27e20f170"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7c316713af447908a2d0353d4fb2392bc0620777#7c316713af447908a2d0353d4fb2392bc0620777"
 dependencies = [
  "bytes",
  "memchr",
@@ -9384,6 +9467,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -9424,38 +9508,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustls-platform-verifier"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
-dependencies = [
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "jni",
- "log",
- "once_cell",
- "rustls",
- "rustls-native-certs",
- "rustls-platform-verifier-android",
- "rustls-webpki",
- "security-framework",
- "security-framework-sys",
- "webpki-root-certs",
- "windows-sys 0.60.2",
-]
-
-[[package]]
-name = "rustls-platform-verifier-android"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
-
-[[package]]
 name = "rustls-webpki"
 version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",
@@ -9881,6 +9939,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
+]
+
+[[package]]
+name = "shake"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
+ "sponge-cursor",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10099,6 +10179,12 @@ dependencies = [
  "base64ct",
  "der",
 ]
+
+[[package]]
+name = "sponge-cursor"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "sqlcipher-src"
@@ -11516,15 +11602,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "webpki-root-certs"
-version = "1.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e49d0e65abc00c142e8f9428da991da9f1a250c39be97459901eb12b9b49f62a"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
 name = "webpki-roots"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12620,6 +12697,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 dependencies = [
  "either",
+]
+
+[[package]]
+name = "x-wing"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
+dependencies = [
+ "kem",
+ "ml-kem",
+ "sha3",
+ "shake",
+ "x25519-dalek",
 ]
 
 [[package]]

@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Core pinned to `7c316713af447908a2d0353d4fb2392bc0620777` (from `4aafc295a5e2a4259a8c99ef05b7c5d27e20f170`; `cas-pin/7c316713af44`, includes hybrid post-quantum TLS `X25519MLKEM768`, hybrid ML-KEM-768 + X25519 device pairing, hybrid post-quantum MLS ciphersuite `0x0011`, call-summary HLC ordering by shared call start time, and macOS PRX host UTC process start time).
+
 - Redesign failed outgoing message bubble UI and wire one-click in-place retry:
   - Kept the outgoing message bubble clean on send failure by removing the red outer wrapper border and redundant inner `#row-state` header inside `message_bubble`.
   - Placed a crisp clickable red circular `!` button (`#message-retry` / `#mls-retry`) immediately to the leading edge (left in LTR) of failed outgoing DM, media, and MLS group bubbles, paired with a subtle right-aligned, unboxed clickable retry hint (`moment.message.retry_hint`, e.g. `"Failed to send · Tap to retry"` / `"发送失败 · 点击重发"`) directly beneath the bubble, and added `"Retry"` to failed DM message context menus.
