@@ -5,5 +5,5 @@ Ramflux Desktop follows the Contributor Covenant Code of Conduct, version 2.1.
 Be respectful, constructive, and professional. Harassment, threats, and abusive
 behavior are not accepted in project spaces.
 
-Report conduct concerns to soc@sylvode.org. Reports are reviewed by
+Report conduct concerns to info@sylvode.org. Reports are reviewed by
 Sylvode LLC project maintainers.
