@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Core pinned to `7a81b28f6f9c6c3ec485e047f140dc8b67bb3d80` (from `a1d86bc3acff730197756f3359d660e21a6b6c05`; `cas-pin/7a81b28f6f9c`, includes async `conversation.send` durable intent acceptance and post-seal sibling submission off the account actor, per-conversation send ordering and expiry, single-transaction outbox journaling, and restored one-second account writer slice).
+
 - Dual-compatible `SDK-LAT-SEND-02` async/sync `conversation.send` support:
   - Subscribed to `conversation.send.changed` on the account event stream (`translate::stream::SEND_CHANGED_TOPIC`) and routed incoming `conversation.send.changed` frames in `bridge::live` to update `Store::pending_sends` and settle matching in-flight media sends and delete-for-everyone flows.
   - Updated `bridge::media` and `Translator::media_sent` so `delivery_state: "pending"` (`reason: "submitting"`, `message_id: null`) and intermediate parked `pending` events (`reason: "awaiting_device_add"`) keep media sends cleanly in-flight instead of failing with `upload_rejected`, settling on `conversation.send.changed` (`submitted` or `failed` with top-level `error_code` / per-target `deliveries[].error_code`), handling out-of-order event-before-response races, and reconciling in-flight async sends via `conversation.send.status` (`phase: "completed"` / `"failed"`) on reconnect/unlock while preserving full backward compatibility with synchronous `delivery_state: "submitted"` responses.
