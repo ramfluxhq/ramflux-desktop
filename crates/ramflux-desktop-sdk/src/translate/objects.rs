@@ -556,16 +556,20 @@ impl Translator {
         self.set_transfer(object, TransferState::Transferring { transferred })
     }
 
-    /// The daemon answered a send (`conversation.send`): submitted, or
-    /// failed with the first delivery's refusal.
+    /// The daemon answered a send (`conversation.send` or
+    /// `conversation.send.changed`): submitted, still pending, or failed with
+    /// the refusal code.
     pub fn media_sent(
         &mut self,
         job: &SendJob,
         answer: &Value,
         now: Timestamp,
     ) -> Vec<DomainEvent> {
-        if let Some(daemon) = answer["message_id"].as_str() {
+        if let Some(daemon) = answer["message_id"].as_str().filter(|id| !id.is_empty()) {
             self.sent_as(&job.message, daemon);
+        }
+        if answer["delivery_state"].as_str() == Some("pending") {
+            return Vec::new();
         }
         self.sending.remove(&job.message);
         if answer["delivery_state"].as_str() == Some("submitted") {
@@ -577,9 +581,15 @@ impl Translator {
             events.extend(self.media_message(job, Receipt::Sent, now));
             return events;
         }
-        let code = answer["deliveries"]
-            .as_array()
-            .and_then(|rows| rows.iter().find_map(|row| row["error_code"].as_str()))
+        let code = answer["error_code"]
+            .as_str()
+            .filter(|code| !code.is_empty())
+            .or_else(|| {
+                answer["deliveries"].as_array().and_then(|rows| {
+                    rows.iter()
+                        .find_map(|row| row["error_code"].as_str().filter(|code| !code.is_empty()))
+                })
+            })
             .unwrap_or("upload_rejected");
         let reason = self.named_reason(job, &send_reason(code));
         self.media_send_failed(job, &reason, now)
@@ -1171,5 +1181,98 @@ mod tests {
         assert!(later.objects.get(&video).is_some_and(|o| o.playable));
         assert!(later.objects.get(&fake).is_some_and(|o| !o.playable));
         let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn media_sent_handles_send_02_pending_submitted_and_failed_shapes() {
+        let mut t = translator();
+        let job = job(1);
+        let object = &job.items[0].object;
+        t.media_sending(&job, Timestamp(1));
+        t.media_uploading(&job);
+
+        // Exact SEND-02 immediate `conversation.send` response: stays in-flight.
+        let pending = serde_json::json!({
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "dm:OXhDd7a",
+            "deliveries": [],
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "submitting",
+        });
+        assert!(t.media_sent(&job, &pending, Timestamp(2)).is_empty());
+        assert!(matches!(state(&t, object), TransferState::Transferring { .. }));
+        assert!(t.sending.contains(&job.message));
+
+        // Intermediate parked state: still in-flight, never fails.
+        let parked = serde_json::json!({
+            "operation_id": "desk-media-1:send",
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "dm:OXhDd7a",
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "awaiting_device_add",
+        });
+        assert!(t.media_sent(&job, &parked, Timestamp(3)).is_empty());
+        assert!(matches!(state(&t, object), TransferState::Transferring { .. }));
+
+        // Terminal `conversation.send.changed` submitted frame.
+        let submitted = serde_json::json!({
+            "operation_id": "desk-media-1:send",
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "dm:OXhDd7a",
+            "delivery_state": "submitted",
+            "message_id": "n7TX9YtG",
+            "deliveries": [
+                { "target": "device-_", "state": "submitted", "message_id": "n7TX9YtG" },
+                { "target": "tvNmi-8A", "state": "submitted", "message_id": "n7TX9YtG" },
+            ],
+        });
+        let events = t.media_sent(&job, &submitted, Timestamp(4));
+        assert!(!events.is_empty());
+        assert_eq!(state(&t, object), TransferState::Complete);
+        assert_eq!(t.local_id("n7TX9YtG"), job.message);
+        assert!(!t.sending.contains(&job.message));
+
+        // Terminal failures: top-level `error_code` (`expired`, `NetworkingPending`)
+        // and per-target `deliveries[].error_code` fallback.
+        for (payload, expected_reason) in [
+            (
+                serde_json::json!({
+                    "operation_id": "desk-media-1:send",
+                    "delivery_state": "failed",
+                    "error_code": "expired",
+                    "deliveries": [],
+                }),
+                key::MEDIA_EXPIRED,
+            ),
+            (
+                serde_json::json!({
+                    "operation_id": "desk-media-1:send",
+                    "delivery_state": "failed",
+                    "error_code": "NetworkingPending",
+                    "deliveries": [],
+                }),
+                key::MEDIA_SEND_FAILED,
+            ),
+            (
+                serde_json::json!({
+                    "operation_id": "desk-media-1:send",
+                    "delivery_state": "failed",
+                    "deliveries": [{ "target": "d-1", "error_code": "quota_exceeded" }],
+                }),
+                key::MEDIA_QUOTA,
+            ),
+        ] {
+            let mut t = translator();
+            t.media_sending(&job, Timestamp(1));
+            t.media_uploading(&job);
+            let events = t.media_sent(&job, &payload, Timestamp(5));
+            assert!(!events.is_empty());
+            assert_eq!(
+                state(&t, object),
+                TransferState::Failed { reason: expected_reason.to_owned() }
+            );
+        }
     }
 }

@@ -102,6 +102,8 @@ struct Core {
     cancel_answers: VecDeque<Reply>,
     /// The next answers to `conversation.delete`.
     delete_answers: VecDeque<Reply>,
+    /// The next answers to `conversation.send.status`.
+    send_status_answers: VecDeque<Reply>,
     /// The automatic resume is refused (core resumed it itself).
     refuse_resume: bool,
     /// Download bytes served by `attachment.import.read`.
@@ -252,6 +254,15 @@ fn answer(shared: &Shared, method: &str, body: &Value) -> Reply {
             Reply::Ok(json!({ "prepare_id": id, "generation": row.1, "state": next }))
         }
         "conversation.send" => send(&mut core, wake, body),
+        "conversation.send.status" => core.send_status_answers.pop_front().unwrap_or_else(|| {
+            Reply::Ok(json!({
+                "phase": "uncommitted",
+                "delivered": false,
+                "message_id": null,
+                "cancelled": false,
+                "attachments": []
+            }))
+        }),
         "conversation.delete" => {
             core.delete_answers.pop_front().unwrap_or_else(|| Reply::Ok(json!({ "deleted": true })))
         }
@@ -2649,4 +2660,413 @@ async fn an_identity_block_left_by_an_earlier_run_is_never_sent() {
     w.drain().await;
     assert_eq!(w.calls("conversation.send").len(), sends, "restore never resends");
     w.end();
+}
+
+// SDK-LAT-SEND-02 dual-compatible async/sync conversation.send tests.
+
+#[tokio::test]
+async fn send_02_async_pending_parked_then_submitted_settles_and_cleans_up() {
+    use crate::bus::stream::Streamed;
+
+    let mut w = World::new("send02-happy");
+    w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+        "client_message_id": "VT3bvEhz",
+        "conversation_id": "c-ana",
+        "deliveries": [],
+        "delivery_state": "pending",
+        "message_id": null,
+        "reason": "submitting"
+    }))));
+    w.task.media(Job::Send(Box::new(w.job(1, None))));
+    w.until("pending submit", |w| {
+        w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.pending_submit)
+    })
+    .await;
+    // Must stay cleanly in-flight, NOT fail with upload_rejected.
+    assert!(
+        matches!(w.state(0), Some(TransferState::Transferring { .. })),
+        "pending send stays transferring: {:?}",
+        w.state(0)
+    );
+    assert!(w.media().join("outbox").join("op").exists(), "outbox kept while pending");
+
+    // Intermediate parked event (`reason: "awaiting_device_add"`): keep waiting.
+    w.task.on_streamed(Streamed::Event {
+        seq: Some(54),
+        at: Some(1_796_825_095),
+        topic: "conversation.send.changed".to_owned(),
+        body: json!({
+            "operation_id": "op:send",
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "c-ana",
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "awaiting_device_add",
+            "deliveries": []
+        }),
+    });
+    assert!(
+        matches!(w.state(0), Some(TransferState::Transferring { .. })),
+        "intermediate parked pending must not fail: {:?}",
+        w.state(0)
+    );
+    assert!(w.task.media_jobs.sends.contains_key("desk-msg-1"));
+
+    // Terminal submitted event settles the media send and cleans up outbox.
+    w.task.on_streamed(Streamed::Event {
+        seq: Some(55),
+        at: Some(1_796_825_096),
+        topic: "conversation.send.changed".to_owned(),
+        body: json!({
+            "operation_id": "op:send",
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "c-ana",
+            "delivery_state": "submitted",
+            "message_id": "n7TX9YtG",
+            "deliveries": [
+                { "target": "device-_", "state": "submitted", "message_id": "n7TX9YtG" },
+                { "target": "tvNmi-8A", "state": "submitted", "message_id": "n7TX9YtG" }
+            ]
+        }),
+    });
+    assert_eq!(w.state(0), Some(TransferState::Complete));
+    assert!(!w.task.media_jobs.sends.contains_key("desk-msg-1"));
+    assert!(!w.media().join("outbox").join("op").exists(), "outbox erased after submit");
+    let events: Vec<_> = w.rx.try_iter().map(|d| d.event).collect();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id,
+            phase,
+            delivered: Some(true),
+            message_id,
+        } if operation_id == "op:send"
+            && phase == "completed"
+            && message_id.as_deref() == Some("n7TX9YtG")
+    )));
+    w.end();
+}
+
+#[tokio::test]
+async fn send_02_async_pending_then_failed_expired_and_networking_pending() {
+    use crate::bus::stream::Streamed;
+
+    for (tag, error_code, expected_reason) in [
+        ("send02-expired", "expired", key::MEDIA_EXPIRED),
+        ("send02-netpend", "NetworkingPending", key::MEDIA_SEND_FAILED),
+    ] {
+        let mut w = World::new(tag);
+        w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "c-ana",
+            "deliveries": [],
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "submitting"
+        }))));
+        w.task.media(Job::Send(Box::new(w.job(1, None))));
+        w.until("pending submit", |w| {
+            w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.pending_submit)
+        })
+        .await;
+
+        w.task.on_streamed(Streamed::Event {
+            seq: Some(60),
+            at: Some(1_796_825_100),
+            topic: "conversation.send.changed".to_owned(),
+            body: json!({
+                "operation_id": "op:send",
+                "client_message_id": "VT3bvEhz",
+                "conversation_id": "c-ana",
+                "delivery_state": "failed",
+                "error_code": error_code,
+                "deliveries": []
+            }),
+        });
+        assert_eq!(w.state(0), Some(TransferState::Failed { reason: expected_reason.to_owned() }));
+        assert!(
+            w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| !r.pending_submit),
+            "failed send stays retryable and no longer pending_submit"
+        );
+        // Retry with the same operation_id goes back to pending, then settles via stream event.
+        w.task.media(Job::Send(Box::new(w.job(1, None))));
+        w.until("retried pending", |w| {
+            w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.pending_submit)
+        })
+        .await;
+        w.task.on_streamed(Streamed::Event {
+            seq: Some(61),
+            at: Some(1_796_825_105),
+            topic: "conversation.send.changed".to_owned(),
+            body: json!({
+                "operation_id": "op:send",
+                "client_message_id": "VT3bvEhz",
+                "conversation_id": "c-ana",
+                "delivery_state": "submitted",
+                "message_id": "m-retried",
+                "deliveries": []
+            }),
+        });
+        assert_eq!(w.state(0), Some(TransferState::Complete));
+        let sends = w.calls("conversation.send");
+        assert_eq!(sends.len(), 2);
+        assert_eq!(sends[0].operation_id, sends[1].operation_id, "same operation_id on retry");
+        w.end();
+    }
+}
+
+#[tokio::test]
+async fn send_02_event_before_response_race_is_handled_for_submitted_and_failed() {
+    use crate::bus::stream::Streamed;
+
+    // 1. `submitted` event arrives before `conversation.send` `pending` response.
+    {
+        let mut w = World::new("send02-race-ok");
+        w.parked_send(w.job(1, None)).await;
+        w.task.on_streamed(Streamed::Event {
+            seq: Some(70),
+            at: Some(1_796_825_110),
+            topic: "conversation.send.changed".to_owned(),
+            body: json!({
+                "operation_id": "op:send",
+                "client_message_id": "VT3bvEhz",
+                "conversation_id": "c-ana",
+                "delivery_state": "submitted",
+                "message_id": "n7TX9YtG",
+                "deliveries": []
+            }),
+        });
+        assert_eq!(w.state(0), Some(TransferState::Complete));
+        assert!(!w.task.media_jobs.sends.contains_key("desk-msg-1"));
+        // Late `pending` response frame arriving afterwards is a clean no-op.
+        w.task.on_media(Note::Sent {
+            message: "desk-msg-1".to_owned(),
+            result: Ok(json!({
+                "client_message_id": "VT3bvEhz",
+                "conversation_id": "c-ana",
+                "deliveries": [],
+                "delivery_state": "pending",
+                "message_id": null,
+                "reason": "submitting"
+            })),
+        });
+        assert_eq!(w.state(0), Some(TransferState::Complete));
+        assert!(!w.task.media_jobs.sends.contains_key("desk-msg-1"));
+        w.end();
+    }
+
+    // 2. `failed` event arrives before `conversation.send` `pending` response.
+    {
+        let mut w = World::new("send02-race-fail");
+        w.parked_send(w.job(1, None)).await;
+        w.task.on_streamed(Streamed::Event {
+            seq: Some(71),
+            at: Some(1_796_825_111),
+            topic: "conversation.send.changed".to_owned(),
+            body: json!({
+                "operation_id": "op:send",
+                "client_message_id": "VT3bvEhz",
+                "conversation_id": "c-ana",
+                "delivery_state": "failed",
+                "error_code": "expired",
+                "deliveries": []
+            }),
+        });
+        assert_eq!(
+            w.state(0),
+            Some(TransferState::Failed { reason: key::MEDIA_EXPIRED.to_owned() })
+        );
+        // Late `pending` response must not revert the failed state back to pending.
+        w.task.on_media(Note::Sent {
+            message: "desk-msg-1".to_owned(),
+            result: Ok(json!({
+                "client_message_id": "VT3bvEhz",
+                "conversation_id": "c-ana",
+                "deliveries": [],
+                "delivery_state": "pending",
+                "message_id": null,
+                "reason": "submitting"
+            })),
+        });
+        assert_eq!(
+            w.state(0),
+            Some(TransferState::Failed { reason: key::MEDIA_EXPIRED.to_owned() })
+        );
+        assert!(
+            w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| !r.pending_submit),
+            "late pending must not re-arm pending_submit"
+        );
+        w.end();
+    }
+}
+
+#[tokio::test]
+async fn send_02_reconnect_reconciles_pending_send_via_send_status() {
+    for (tag, status_body, expect_complete) in [
+        (
+            "send02-reconcile-ok",
+            json!({
+                "phase": "completed",
+                "delivered": true,
+                "effects": "submitted",
+                "message_id": "n7TX9YtG",
+                "cancelled": false,
+                "attachments": []
+            }),
+            true,
+        ),
+        (
+            "send02-reconcile-fail",
+            json!({
+                "phase": "failed",
+                "delivered": false,
+                "error_code": "expired",
+                "message_id": null,
+                "cancelled": false,
+                "attachments": []
+            }),
+            false,
+        ),
+    ] {
+        let mut w = World::new(tag);
+        w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "c-ana",
+            "deliveries": [],
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "submitting"
+        }))));
+        w.task.media(Job::Send(Box::new(w.job(1, None))));
+        w.until("pending submit", |w| {
+            w.task.media_jobs.sends.get("desk-msg-1").is_some_and(|r| r.pending_submit)
+        })
+        .await;
+
+        // Account closes and reopens: open pass fetches `conversation.send.status`.
+        w.core().send_status_answers.push_back(Reply::Ok(status_body));
+        w.task.close_media();
+        w.task.resume_media();
+        // Drive the spawned `Fetch::SendStatus` completion through `Task`.
+        let mut settled = false;
+        for _ in 0..200 {
+            if let Ok(Some(internal)) =
+                tokio::time::timeout(Duration::from_millis(50), w.inbox.internal.recv()).await
+            {
+                match internal {
+                    Internal::Media(note) => w.task.on_media(note),
+                    Internal::FetchedAt { read: (fetch, _, result), .. } => {
+                        w.task.on_read(&fetch, result);
+                    }
+                    _ => {}
+                }
+            }
+            if expect_complete && matches!(w.state(0), Some(TransferState::Complete)) {
+                settled = true;
+                break;
+            }
+            if !expect_complete && matches!(w.state(0), Some(TransferState::Failed { .. })) {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "reconcile settled state: {:?}", w.state(0));
+        assert!(!w.calls("conversation.send.status").is_empty());
+        if expect_complete {
+            assert!(!w.task.media_jobs.sends.contains_key("desk-msg-1"));
+        } else {
+            assert_eq!(
+                w.state(0),
+                Some(TransferState::Failed { reason: key::MEDIA_EXPIRED.to_owned() })
+            );
+        }
+        w.end();
+    }
+}
+
+#[tokio::test]
+async fn send_02_sync_submitted_remains_backward_compatible() {
+    let mut w = World::new("send02-sync-compat");
+    w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+        "message_id": "m-sync-1",
+        "delivery_state": "submitted",
+        "deliveries": []
+    }))));
+    w.task.media(Job::Send(Box::new(w.job(1, None))));
+    w.until("sync complete", |w| matches!(w.state(0), Some(TransferState::Complete))).await;
+    assert!(!w.task.media_jobs.sends.contains_key("desk-msg-1"));
+    assert!(w.calls("conversation.send.status").is_empty());
+    w.end();
+}
+
+#[tokio::test]
+async fn send_02_media_delete_replay_polls_send_status_until_completed_or_failed() {
+    // 1. Replay returns `pending` (`message_id: null`), status moves `delivering` -> `completed` -> deletes by id.
+    {
+        let w = World::new("send02-del-ok");
+        let body = prepares(&w, 1).await;
+        let id = w.prepares()[0].clone();
+        w.core().set(&id, "cleaning");
+        w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "c-ana",
+            "deliveries": [],
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "submitting"
+        }))));
+        w.core().send_status_answers.push_back(Reply::Ok(json!({
+            "phase": "delivering",
+            "delivered": null,
+            "message_id": null,
+            "cancelled": false,
+            "attachments": []
+        })));
+        w.core().send_status_answers.push_back(Reply::Ok(json!({
+            "phase": "completed",
+            "delivered": true,
+            "effects": "submitted",
+            "message_id": "n7TX9YtG",
+            "cancelled": false,
+            "attachments": []
+        })));
+        let outcome = resolve(&w, Some(body), None).await;
+        assert_eq!(
+            outcome,
+            super::Outcome::Deleted { message_id: "n7TX9YtG".to_owned(), revoke_pending: false }
+        );
+        assert_eq!(w.calls("conversation.send.status").len(), 2);
+        let deletes = w.calls("conversation.delete");
+        assert_eq!(deletes.len(), 1);
+        assert_eq!(deletes[0].body["message_id"], "n7TX9YtG");
+        w.end();
+    }
+
+    // 2. Replay returns `pending` (`message_id: null`), status reports `failed` -> Undecided without spinning.
+    {
+        let w = World::new("send02-del-fail");
+        let body = prepares(&w, 1).await;
+        let id = w.prepares()[0].clone();
+        w.core().set(&id, "cleaning");
+        w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+            "client_message_id": "VT3bvEhz",
+            "conversation_id": "c-ana",
+            "deliveries": [],
+            "delivery_state": "pending",
+            "message_id": null,
+            "reason": "submitting"
+        }))));
+        w.core().send_status_answers.push_back(Reply::Ok(json!({
+            "phase": "failed",
+            "delivered": false,
+            "message_id": null,
+            "cancelled": false,
+            "attachments": []
+        })));
+        let outcome = resolve(&w, Some(body), None).await;
+        assert_eq!(outcome, super::Outcome::Undecided);
+        assert_eq!(w.calls("conversation.send.status").len(), 1);
+        assert!(w.calls("conversation.delete").is_empty());
+        w.end();
+    }
 }

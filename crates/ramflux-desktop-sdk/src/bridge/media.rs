@@ -231,6 +231,16 @@ struct SendRun {
     /// accepted: no automatic path sends it again (see `spawn_send`); only
     /// the person's own Retry (`Job::Send`) clears it.
     blocked: bool,
+    /// `conversation.send` answered `delivery_state: "pending"`: the daemon
+    /// accepted the send and will settle it via `conversation.send.changed`
+    /// (or `conversation.send.status` after reconnect/unlock).
+    pending_submit: bool,
+    /// The `client_message_id` allocated by `conversation.send` while pending.
+    client_message_id: Option<String>,
+    /// A terminal `"failed"` `conversation.send.changed` already settled the
+    /// in-flight attempt before `send_answered` ran, so a late `pending`
+    /// response must not move the send back to in-flight.
+    settled_failed: bool,
 }
 
 /// Why the engine stopped a send it had issued.
@@ -261,6 +271,9 @@ impl SendRun {
             stopped: false,
             stopping: None,
             blocked: false,
+            pending_submit: false,
+            client_message_id: None,
+            settled_failed: false,
         }
     }
 
@@ -374,6 +387,9 @@ pub(super) enum Note {
         message: String,
         result: Result<Value, BusError>,
     },
+    /// A terminal `conversation.send.changed` event arrived while the account
+    /// was closed; applied at the next open.
+    SendChanged(Value),
     /// A resume of a running upload answered.
     Resumed {
         message: String,
@@ -425,6 +441,7 @@ impl Note {
         matches!(
             self,
             Self::Sent { .. }
+                | Self::SendChanged(_)
                 | Self::Deleted { .. }
                 | Self::Prepared { .. }
                 | Self::Settled(_)
@@ -447,6 +464,7 @@ impl Task {
             Job::Send(job) => {
                 if self.media_jobs.sends.get(&job.message).is_some_and(|run| {
                     run.task.is_some()
+                        || run.pending_submit
                         || run.delete.is_some()
                         || run.stopped
                         || run.stopping.is_some()
@@ -476,10 +494,13 @@ impl Task {
                     *run.prepares.lock() = vec![None; job.items.len()];
                     *run.issue.lock() = Issue::default();
                     *run.body.lock() = None;
+                    run.client_message_id = None;
                 }
                 run.job = job;
                 // The person's own Retry: the only act that lifts a block.
                 run.blocked = false;
+                run.pending_submit = false;
+                run.settled_failed = false;
                 run.user_paused.store(false, Ordering::SeqCst);
                 run.retried = false;
                 run.authority = Authority::Untried;
@@ -565,6 +586,8 @@ impl Task {
             return;
         };
         run.waiting = false;
+        run.pending_submit = false;
+        run.settled_failed = false;
         run.cancel.store(false, Ordering::SeqCst);
         media_gate::watch_cancel(&folder, &run.cancel);
         let outbox = outbox::folder(&folder, &run.job.operation);
@@ -738,7 +761,7 @@ impl Task {
                 }
                 let _ = internal.send(Internal::Media(Note::Resumed { message: resumed, result }));
             });
-            if run.task.is_none() && !run.waiting {
+            if run.task.is_none() && !run.waiting && !run.pending_submit {
                 run.waiting = true;
             }
         } else if run.task.is_none() {
@@ -833,6 +856,18 @@ impl Task {
             .collect();
         for (message, kind) in stopping {
             self.spawn_stop(&account, &message, kind);
+        }
+        // Async `SDK-LAT-SEND-02` sends still awaiting terminal settlement are
+        // reconciled via `conversation.send.status` after reconnect or unlock.
+        let reconcile: Vec<Fetch> = self
+            .media_jobs
+            .sends
+            .values()
+            .filter(|run| run.pending_submit && run.task.is_none() && run.delete.is_none())
+            .map(|run| Fetch::SendStatus(format!("{}:send", run.job.operation)))
+            .collect();
+        if !reconcile.is_empty() {
+            self.spawn_fetches(reconcile);
         }
         // 6. Waiting sends go again (not those the user paused).
         let waiting: Vec<String> = self
@@ -1449,16 +1484,24 @@ impl Task {
                 self.translator.media_uploading(&run.job)
             }
             Note::Sent { message, result } => self.send_answered(&account, &message, result),
+            Note::SendChanged(body) => self.apply_send_changed(&account, &body),
             Note::Resumed { message, result } => {
-                // No running upload to resume (it ended meanwhile): send again.
+                // No running upload to resume (it ended meanwhile): reconcile
+                // an async pending send or send again.
                 if let Err(error) = result
                     && media_code(&error).as_deref() == Some("not_ready")
                     && let Some(mut run) = self.media_jobs.sends.remove(&message)
                 {
-                    if run.task.is_none() && run.delete.is_none() {
+                    let reconcile =
+                        run.pending_submit && run.task.is_none() && run.delete.is_none();
+                    let op_id = format!("{}:send", run.job.operation);
+                    if !reconcile && run.task.is_none() && run.delete.is_none() {
                         self.spawn_send(&account, &mut run);
                     }
                     self.media_jobs.sends.insert(message, run);
+                    if reconcile {
+                        self.spawn_fetches(vec![Fetch::SendStatus(op_id)]);
+                    }
                 }
                 return;
             }
@@ -1556,6 +1599,199 @@ impl Task {
         self.media_jobs.sends.get(message)?.job.items.get(index).map(|item| item.object.clone())
     }
 
+    /// Handles a `conversation.send.changed` event from the account stream,
+    /// updating pending-send store records and settling any matching media
+    /// send or delete-for-everyone in flight.
+    pub(super) fn send_changed(&mut self, body: &Value) {
+        if let Some(operation_id) = body["operation_id"].as_str().filter(|s| !s.is_empty()) {
+            let state = body["delivery_state"].as_str().unwrap_or_default();
+            let message_id =
+                body["message_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            match state {
+                "submitted" => {
+                    self.emit(vec![DomainEvent::PendingSendStatusUpdated {
+                        operation_id: operation_id.to_owned(),
+                        phase: "completed".to_owned(),
+                        delivered: Some(true),
+                        message_id,
+                    }]);
+                }
+                "failed" => {
+                    self.emit(vec![DomainEvent::PendingSendStatusUpdated {
+                        operation_id: operation_id.to_owned(),
+                        phase: "failed".to_owned(),
+                        delivered: Some(false),
+                        message_id,
+                    }]);
+                }
+                _ => {}
+            }
+        }
+        self.media_send_changed(body);
+    }
+
+    /// Routes a `conversation.send.changed` body to the media send engine,
+    /// deferring terminal outcomes while the account's media gate is closed.
+    pub(super) fn media_send_changed(&mut self, body: &Value) {
+        let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) else { return };
+        if self.media_jobs.gate.epoch(&account).is_none() {
+            if matches!(body["delivery_state"].as_str(), Some("submitted" | "failed")) {
+                self.media_jobs.deferred.push(Note::SendChanged(body.clone()));
+            }
+            return;
+        }
+        let events = self.apply_send_changed(&account, body);
+        self.emit(events);
+    }
+
+    /// Reconciles an in-flight async media send from a `conversation.send.status`
+    /// read after reconnect or unlock.
+    pub(super) fn media_send_status(&mut self, operation_id: &str, value: &Value) {
+        let phase = value.get("phase").and_then(Value::as_str).unwrap_or_default();
+        let delivered = value.get("delivered").and_then(Value::as_bool);
+        let cancelled = value.get("cancelled").and_then(Value::as_bool) == Some(true);
+        let message_id = value.get("message_id").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let deliveries = value.get("deliveries").cloned().unwrap_or_else(|| json!([]));
+        let synthetic = if phase == "completed" || delivered == Some(true) {
+            json!({
+                "operation_id": operation_id,
+                "delivery_state": "submitted",
+                "message_id": message_id,
+                "deliveries": deliveries,
+            })
+        } else if phase == "failed" || cancelled {
+            let error_code = value
+                .get("error_code")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    deliveries.as_array().and_then(|rows| {
+                        rows.iter().find_map(|row| {
+                            row["error_code"].as_str().filter(|code| !code.is_empty())
+                        })
+                    })
+                })
+                .or(cancelled.then_some("cancelled"));
+            let mut body = json!({
+                "operation_id": operation_id,
+                "delivery_state": "failed",
+                "message_id": message_id,
+                "deliveries": deliveries,
+            });
+            if let Some(code) = error_code {
+                body["error_code"] = json!(code);
+            }
+            body
+        } else if let Some(id) = message_id {
+            let Some(account) = self.scope.account().map(|a| a.as_str().to_owned()) else {
+                return;
+            };
+            let Some(message) = self
+                .media_jobs
+                .sends
+                .iter()
+                .find(|(_, run)| {
+                    format!("{}:send", run.job.operation) == operation_id && run.delete.is_some()
+                })
+                .map(|(m, _)| m.clone())
+            else {
+                return;
+            };
+            if let Some(run) = self.media_jobs.sends.get_mut(&message)
+                && let Some(delete) = &mut run.delete
+                && delete.message_id.is_none()
+            {
+                delete.message_id = Some(id.to_owned());
+                delete.shown = Shown::Working;
+                let job = run.job.clone();
+                let events = self.translator.media_deleting(&job);
+                self.emit(events);
+                self.spawn_delete(&account, &message);
+            }
+            return;
+        } else {
+            return;
+        };
+        self.media_send_changed(&synthetic);
+    }
+
+    fn send_by_event(&self, body: &Value) -> Option<String> {
+        let op_id = body["operation_id"].as_str().filter(|s| !s.is_empty());
+        let cmi = body["client_message_id"].as_str().filter(|s| !s.is_empty());
+        if let Some(op_id) = op_id
+            && let Some((message, _)) = self.media_jobs.sends.iter().find(|(_, run)| {
+                format!("{}:send", run.job.operation) == op_id
+                    && run
+                        .client_message_id
+                        .as_deref()
+                        .zip(cmi)
+                        .is_none_or(|(expected, actual)| expected == actual)
+            })
+        {
+            return Some(message.clone());
+        }
+        if let Some(cmi) = cmi
+            && let Some((message, _)) = self
+                .media_jobs
+                .sends
+                .iter()
+                .find(|(_, run)| run.client_message_id.as_deref() == Some(cmi))
+        {
+            return Some(message.clone());
+        }
+        None
+    }
+
+    fn apply_send_changed(&mut self, account: &str, body: &Value) -> Vec<DomainEvent> {
+        let Some(message) = self.send_by_event(body) else { return Vec::new() };
+        let state = body["delivery_state"].as_str().unwrap_or_default();
+        if state == "pending" {
+            // Intermediate parked state (e.g. `reason: "awaiting_device_add"`):
+            // keep the send cleanly in-flight; never fail.
+            if let Some(run) = self.media_jobs.sends.get_mut(&message)
+                && let Some(cmi) = body["client_message_id"].as_str().filter(|s| !s.is_empty())
+                && run.client_message_id.is_none()
+            {
+                run.client_message_id = Some(cmi.to_owned());
+            }
+            return Vec::new();
+        }
+        if !matches!(state, "submitted" | "failed") {
+            return Vec::new();
+        }
+        let Some(mut run) = self.media_jobs.sends.remove(&message) else { return Vec::new() };
+        if let Some(delete) = &mut run.delete {
+            if let Some(id) = body["message_id"].as_str().filter(|id| !id.is_empty())
+                && delete.message_id.is_none()
+            {
+                delete.message_id = Some(id.to_owned());
+                delete.shown = Shown::Working;
+                let job = run.job.clone();
+                self.media_jobs.sends.insert(message.clone(), run);
+                let events = self.translator.media_deleting(&job);
+                self.spawn_delete(account, &message);
+                return events;
+            }
+            self.media_jobs.sends.insert(message, run);
+            return Vec::new();
+        }
+        let had_task = run.task.is_some();
+        if let Some(task) = run.task.take() {
+            task.abort();
+        }
+        run.pending_submit = false;
+        let job = run.job.clone();
+        let events = self.translator.media_sent(&job, body, now());
+        if state == "submitted" {
+            self.forget_send(account, &run);
+        } else {
+            run.settled_failed = had_task;
+            self.media_jobs.sends.insert(message, run);
+        }
+        self.refresh_send(&job);
+        events
+    }
+
     /// The message send answered (or failed).
     fn send_answered(
         &mut self,
@@ -1586,7 +1822,26 @@ impl Task {
         let job = run.job.clone();
         match result {
             Ok(answer) => {
-                let submitted = answer["delivery_state"].as_str() == Some("submitted");
+                let state = answer["delivery_state"].as_str();
+                if state == Some("pending") {
+                    if run.settled_failed {
+                        // A terminal `conversation.send.changed` (`failed`) already
+                        // settled this attempt before the `pending` frame landed.
+                        self.media_jobs.sends.insert(message.to_owned(), run);
+                        return Vec::new();
+                    }
+                    run.pending_submit = true;
+                    if let Some(cmi) =
+                        answer["client_message_id"].as_str().filter(|s| !s.is_empty())
+                    {
+                        run.client_message_id = Some(cmi.to_owned());
+                    }
+                    self.media_jobs.sends.insert(message.to_owned(), run);
+                    return Vec::new();
+                }
+                run.pending_submit = false;
+                run.settled_failed = false;
+                let submitted = state == Some("submitted");
                 let events = self.translator.media_sent(&job, &answer, now());
                 if submitted {
                     self.forget_send(account, &run);
@@ -1597,6 +1852,10 @@ impl Task {
                 events
             }
             Err(error) => {
+                if run.settled_failed {
+                    self.media_jobs.sends.insert(message.to_owned(), run);
+                    return Vec::new();
+                }
                 let code = media_code(&error);
                 tracing_code(&error);
                 let context = json!({ "context_id": job.context.as_str() });

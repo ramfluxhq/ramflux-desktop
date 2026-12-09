@@ -112,8 +112,9 @@ pub struct PendingSend {
     /// Group id, when the send targets a group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
-    /// Current send phase (`reserved`, `preparing`, `delivering`, `uncommitted`,
-    /// `committed`, `granted`, `admitted`, `cleaning`, `failed`, `completed`).
+    /// Current send phase (`reserved`, `preparing`, `submitting`, `delivering`,
+    /// `uncommitted`, `committed`, `granted`, `admitted`, `cleaning`, `failed`,
+    /// `completed`).
     pub phase: String,
     /// Whether the daemon paused draining this send.
     #[serde(default)]

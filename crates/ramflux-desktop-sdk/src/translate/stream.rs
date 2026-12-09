@@ -59,6 +59,11 @@ pub const STATE_TOPICS: [&str; 2] = ["account.state", "sync.status"];
 /// call API; its body is the call row, read directly.
 pub const CALL_TOPIC: &str = "call.changed";
 
+/// The conversation send state-change topic (`SDK-LAT-SEND-02`), carrying
+/// terminal (`submitted` / `failed`) and intermediate (`pending`) outcomes
+/// correlated by `operation_id` and `client_message_id`.
+pub const SEND_CHANGED_TOPIC: &str = "conversation.send.changed";
+
 /// Approval and tool topics the stream carries as pushed events (their
 /// bodies are translated directly, besides the reads they call for).
 pub const PUSHED_TOPICS: [&str; 6] = [
@@ -80,7 +85,7 @@ pub fn topics() -> Vec<&'static str> {
         .iter()
         .chain(STATE_TOPICS.iter())
         .copied()
-        .chain([super::objects::TRANSFER_TOPIC, super::history_erase::TOPIC])
+        .chain([super::objects::TRANSFER_TOPIC, super::history_erase::TOPIC, SEND_CHANGED_TOPIC])
         .collect()
 }
 
@@ -553,5 +558,14 @@ mod tests {
         assert!(locks(&locked, "a"));
         assert!(!locks(&locked, "b"));
         assert!(!locks(&json!({ "local_account_id": "a", "state": "unlocked" }), "a"));
+    }
+
+    #[test]
+    fn topics_include_conversation_send_changed() {
+        let subscribed = topics();
+        assert!(
+            subscribed.contains(&SEND_CHANGED_TOPIC),
+            "bus.subscribe topics must include conversation.send.changed: {subscribed:?}"
+        );
     }
 }

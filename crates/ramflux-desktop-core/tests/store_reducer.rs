@@ -393,3 +393,50 @@ fn the_first_journal_snapshot_is_kept_and_announcements_stay_in_the_batch() {
     merged.merge(again);
     assert_eq!(merged.announced.get(&id), Some(&12));
 }
+
+#[test]
+fn pending_sends_handle_submitting_failed_and_completed_phases() {
+    let mut feed = Feed::new();
+    let ctx = ContextId::new("dm:OXhDd7a");
+    let row = ramflux_desktop_core::PendingSend {
+        operation_id: "lat-a48e".to_owned(),
+        client_message_id: "VT3bvEhz".to_owned(),
+        context_id: ctx.clone(),
+        group_id: None,
+        phase: "submitting".to_owned(),
+        drain_paused: false,
+        live: true,
+        expires_at: 1_796_825_999,
+        delivered: None,
+        message_id: None,
+    };
+    let replaced = feed.ok(1, DomainEvent::PendingSendsReplaced(vec![row]));
+    assert!(replaced.contexts.contains(&ctx));
+    assert_eq!(feed.store.pending_send("lat-a48e").map(|p| p.phase.as_str()), Some("submitting"));
+
+    let failed = feed.ok(
+        2,
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id: "lat-a48e".to_owned(),
+            phase: "failed".to_owned(),
+            delivered: Some(false),
+            message_id: None,
+        },
+    );
+    assert!(failed.contexts.contains(&ctx));
+    let entry = feed.store.pending_send("lat-a48e").expect("failed row retained");
+    assert_eq!(entry.phase, "failed");
+    assert_eq!(entry.delivered, Some(false));
+
+    let completed = feed.ok(
+        3,
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id: "lat-a48e".to_owned(),
+            phase: "completed".to_owned(),
+            delivered: Some(true),
+            message_id: Some("n7TX9YtG".to_owned()),
+        },
+    );
+    assert!(completed.contexts.contains(&ctx));
+    assert!(feed.store.pending_send("lat-a48e").is_none());
+}

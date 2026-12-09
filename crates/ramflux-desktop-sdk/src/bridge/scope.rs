@@ -1515,7 +1515,7 @@ impl Task {
     }
 
     /// Translates one read; returns whether it produced events.
-    fn on_read(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {
+    pub(super) fn on_read(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {
         // A change cursor the daemon refuses (pruned, or ahead of its
         // journal) is dropped and the newest page read again; an older page
         // that failed may be asked for again.
@@ -1706,6 +1706,9 @@ impl Task {
                 let translated = self.translator.fetched(fetch, &value, now());
                 self.spawn_fetches(translated.follow);
                 let emitted = self.emit(translated.events);
+                if let Fetch::SendStatus(operation_id) = fetch {
+                    self.media_send_status(operation_id, &value);
+                }
                 // A surface answer to a task step, now with its receipt.
                 for body in self.translator.take_task_resolutions() {
                     self.effect(ramflux_desktop_core::Effect::Call {

@@ -1745,9 +1745,9 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         // client.
         ("media.rs", 23, 0, 0),
         // The delete for everyone of an unfinished send: the state reads,
-        // the cancels, the replay, the delete and the revoke, all through
-        // the account's media gate.
-        ("media_delete.rs", 5, 0, 0),
+        // the cancels, the replay, the pending-replay status poll, the delete
+        // and the revoke, all through the account's media gate.
+        ("media_delete.rs", 6, 0, 0),
         ("mod.rs", 2, 0, 0),
         ("scope.rs", 3, 1, 2),
         ("sends.rs", 1, 0, 0),

@@ -310,6 +310,10 @@ impl Translator {
             || (own
                 && self.failed_ids.contains(message)
                 && !matches!(receipt(row), Receipt::Delivered | Receipt::Read));
+        let row_pending = own
+            && !row_failed
+            && matches!(text(row, "delivery_state"), "pending" | "submitting")
+            && !matches!(receipt(row), Receipt::Delivered | Receipt::Read);
         let kind = match text(row, "state") {
             "tombstone" => {
                 MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })
@@ -325,7 +329,13 @@ impl Translator {
                 MomentKind::Message(MessagePayload {
                     text: body,
                     receipt: if own {
-                        if row_failed { Receipt::Failed { retryable: true } } else { receipt(row) }
+                        if row_failed {
+                            Receipt::Failed { retryable: true }
+                        } else if row_pending {
+                            Receipt::Sending
+                        } else {
+                            receipt(row)
+                        }
                     } else {
                         Receipt::default()
                     },
@@ -354,7 +364,13 @@ impl Translator {
             origin,
             at: row["hlc_ms"].as_u64().map_or(now, |ms| Timestamp(ms.try_into().unwrap_or(0))),
             kind,
-            lifecycle: if row_failed { Lifecycle::Failed } else { Lifecycle::Done },
+            lifecycle: if row_failed {
+                Lifecycle::Failed
+            } else if row_pending {
+                Lifecycle::InProgress
+            } else {
+                Lifecycle::Done
+            },
         };
         (moment, objects)
     }
@@ -935,5 +951,76 @@ mod tests {
         let next = translator.take_reads();
         assert_eq!(next.len(), 1);
         assert_eq!(next[0].body["message_id"], "peer-later");
+    }
+
+    #[test]
+    fn own_message_rows_with_pending_or_submitting_delivery_state_stay_in_progress() {
+        let mut translator = translator_with_dm("dm-ana");
+        let context = ContextId::new("dm-ana");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 3,
+            "messages": [
+                {
+                    "id": "m-pending",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "on the way",
+                    "hlc_ms": 1_000,
+                    "journal_sequence": 1,
+                    "delivery_state": "pending",
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "m-submitting",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "still submitting",
+                    "hlc_ms": 2_000,
+                    "journal_sequence": 2,
+                    "delivery_state": "submitting",
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "m-submitted",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "sent",
+                    "hlc_ms": 3_000,
+                    "journal_sequence": 3,
+                    "delivery_state": "submitted",
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                }
+            ]
+        });
+        let translated = translator.fetched(&Fetch::Messages(context), &page, Timestamp(4_000));
+        let added: Vec<_> = translated
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                DomainEvent::MomentAdded(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(added.len(), 3);
+        for (id, expected_lifecycle, expected_receipt) in [
+            ("msg:dm-ana:m-pending", Lifecycle::InProgress, Receipt::Sending),
+            ("msg:dm-ana:m-submitting", Lifecycle::InProgress, Receipt::Sending),
+            ("msg:dm-ana:m-submitted", Lifecycle::Done, Receipt::Sent),
+        ] {
+            let moment = added.iter().find(|m| m.id.as_str() == id).expect(id);
+            assert_eq!(moment.lifecycle, expected_lifecycle, "{id}");
+            assert!(
+                matches!(&moment.kind, MomentKind::Message(p) if p.receipt == expected_receipt),
+                "{id}: {:?}",
+                moment.kind
+            );
+        }
     }
 }

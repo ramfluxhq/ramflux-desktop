@@ -266,6 +266,7 @@ impl Task {
         match topic {
             "account.networking.changed" => self.networking_event(body),
             crate::translate::objects::TRANSFER_TOPIC => self.transfer_changed(body),
+            crate::translate::stream::SEND_CHANGED_TOPIC => self.send_changed(body),
             crate::bus::client::APP_LOCK_CHANGED => self.app_lock_changed(None, body),
             "sync.status" => {
                 self.sync.daemon = Some(DaemonSync::from_body(body));

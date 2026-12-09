@@ -625,7 +625,11 @@ impl Translator {
                 let phase =
                     value.get("phase").and_then(Value::as_str).unwrap_or("uncommitted").to_owned();
                 let delivered = value.get("delivered").and_then(Value::as_bool);
-                let message_id = value.get("message_id").and_then(Value::as_str).map(str::to_owned);
+                let message_id = value
+                    .get("message_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
                 Translated::events(vec![DomainEvent::PendingSendStatusUpdated {
                     operation_id: operation_id.clone(),
                     phase,
@@ -856,4 +860,83 @@ pub(crate) fn text<'a>(value: &'a Value, field: &str) -> &'a str {
 /// The array under `field`, or empty.
 pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value.get(field).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+#[cfg(test)]
+mod send_status_tests {
+    use ramflux_desktop_core::{AccountId, DomainEvent, Timestamp};
+    use serde_json::json;
+
+    use super::{Scope, Translator};
+    use crate::plan::fetch::Fetch;
+
+    #[test]
+    fn send_status_translates_completed_and_failed_phases() {
+        let mut translator = Translator::new(Scope::Account(AccountId::new("a")), "s");
+
+        let pending = translator.fetched(
+            &Fetch::PendingSends,
+            &json!({
+                "sends": [{
+                    "operation_id": "lat-a48e",
+                    "client_message_id": "VT3bvEhz",
+                    "intent": { "conversation_id": "dm:OXhDd7a" },
+                    "phase": "submitting",
+                    "drain_paused": false,
+                    "live": false,
+                    "expires_at": 1_796_825_999
+                }]
+            }),
+            Timestamp(0),
+        );
+        assert_eq!(pending.follow, vec![Fetch::SendStatus("lat-a48e".to_owned())]);
+        assert!(matches!(
+            pending.events.as_slice(),
+            [DomainEvent::PendingSendsReplaced(rows)]
+                if rows.len() == 1 && rows[0].phase == "submitting"
+        ));
+
+        let completed = translator.fetched(
+            &Fetch::SendStatus("lat-a48e".to_owned()),
+            &json!({
+                "phase": "completed",
+                "delivered": true,
+                "effects": "submitted",
+                "message_id": "n7TX9YtG",
+                "cancelled": false,
+                "attachments": []
+            }),
+            Timestamp(1),
+        );
+        assert_eq!(
+            completed.events,
+            vec![DomainEvent::PendingSendStatusUpdated {
+                operation_id: "lat-a48e".to_owned(),
+                phase: "completed".to_owned(),
+                delivered: Some(true),
+                message_id: Some("n7TX9YtG".to_owned()),
+            }]
+        );
+
+        let failed = translator.fetched(
+            &Fetch::SendStatus("lat-fail".to_owned()),
+            &json!({
+                "phase": "failed",
+                "delivered": false,
+                "message_id": null,
+                "cancelled": false,
+                "attachments": []
+            }),
+            Timestamp(2),
+        );
+        assert_eq!(
+            failed.events,
+            vec![DomainEvent::PendingSendStatusUpdated {
+                operation_id: "lat-fail".to_owned(),
+                phase: "failed".to_owned(),
+                delivered: Some(false),
+                message_id: None,
+            }]
+        );
+    }
 }

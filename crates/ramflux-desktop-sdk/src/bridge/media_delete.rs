@@ -276,6 +276,7 @@ enum Replayed {
 
 /// The replay that only reads the daemon's stored answer.
 async fn replay(gated: &Gated, input: &DeleteInput, body: &Value) -> Replayed {
+    let operation_id = format!("{}:send", input.operation);
     let mut waits = input.waits.iter();
     loop {
         let request = BusRequest::new(
@@ -284,15 +285,18 @@ async fn replay(gated: &Gated, input: &DeleteInput, body: &Value) -> Replayed {
             "conversation.send",
             body.clone(),
         )
-        .with_operation_id(format!("{}:send", input.operation));
+        .with_operation_id(operation_id.clone());
         let answer = gated.call_keeping(&request).await;
         crate::bus::wipe(request.body);
         match answer {
             Ok(answer) => {
-                return match answer["message_id"].as_str().filter(|id| !id.is_empty()) {
-                    Some(id) => Replayed::Id(id.to_owned()),
-                    None => Replayed::Undecided,
-                };
+                if let Some(id) = answer["message_id"].as_str().filter(|id| !id.is_empty()) {
+                    return Replayed::Id(id.to_owned());
+                }
+                if answer["delivery_state"].as_str() == Some("pending") {
+                    return poll_send_status(gated, &operation_id, &input.waits).await;
+                }
+                return Replayed::Undecided;
             }
             Err(error) if reconciling(&error) => match waits.next() {
                 Some(wait) if gated.sleep(*wait).await => {}
@@ -303,6 +307,44 @@ async fn replay(gated: &Gated, input: &DeleteInput, body: &Value) -> Replayed {
             Err(error) => {
                 // A refusal (`cancelled` above all) proves nothing about an
                 // earlier execution.
+                log_code(&error);
+                return Replayed::Undecided;
+            }
+        }
+    }
+}
+
+/// Resolves an async `SDK-LAT-SEND-02` `delivery_state: "pending"` replay by
+/// polling `conversation.send.status` until a message id or terminal phase is
+/// reported, honoring gate cancellation on every call and wait.
+async fn poll_send_status(gated: &Gated, operation_id: &str, waits: &[Duration]) -> Replayed {
+    let mut waits = waits.iter();
+    loop {
+        let request = BusRequest::new(
+            Some(&gated.account),
+            "message",
+            "conversation.send.status",
+            json!({ "operation_id": operation_id }),
+        );
+        match gated.call(&request).await {
+            Ok(status) => {
+                if let Some(id) = status["message_id"].as_str().filter(|id| !id.is_empty()) {
+                    return Replayed::Id(id.to_owned());
+                }
+                let phase = status["phase"].as_str().unwrap_or_default();
+                if matches!(phase, "completed" | "failed")
+                    || status["cancelled"].as_bool() == Some(true)
+                {
+                    return Replayed::Undecided;
+                }
+                match waits.next() {
+                    Some(wait) if gated.sleep(*wait).await => {}
+                    Some(_) => return Replayed::Unknown,
+                    None => return Replayed::Undecided,
+                }
+            }
+            Err(error) if transient(&error) => return Replayed::Unknown,
+            Err(error) => {
                 log_code(&error);
                 return Replayed::Undecided;
             }
