@@ -18,7 +18,7 @@ use serde_json::Value;
 /// The fixture copies in this checkout.
 pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../card-fixtures");
 /// The core revision the copies were taken at; the workspace pins the same.
-pub const CORE_REV: &str = "7c316713af447908a2d0353d4fb2392bc0620777";
+pub const CORE_REV: &str = "4728d3b38a1b1494e2d49b13825954c0047f0402";
 /// The scenario batches that ship next to the host fixtures.
 pub const SCENARIOS: [&str; 5] = ["approval", "chart", "complete_form", "form", "task"];
 const MANIFEST: &str = "MANIFEST.json";

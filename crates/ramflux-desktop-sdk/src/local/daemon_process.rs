@@ -5,8 +5,8 @@
 //!
 //! The desktop never starts a daemon by itself: [`DaemonProcess::spawn`]
 //! is called only after the user pressed "Start local daemon". It runs
-//! `rf --socket <socket> daemon start --data-root <data dir>` as a child
-//! process, with its output appended to a log file.
+//! `rf --socket <socket> daemon start --data-root <data dir> --in-process-media`
+//! as a child process, with its output appended to a log file.
 //!
 //! A daemon the desktop owns is stopped gracefully over the local bus
 //! (`daemon.stop`, through the bridge); this handle is the bounded fallback
@@ -49,6 +49,7 @@ impl DaemonCommand {
             "start".into(),
             "--data-root".into(),
             self.data_dir.clone().into_os_string(),
+            "--in-process-media".into(),
         ];
         if let Some(dir) = &self.prx_state_dir {
             args.push("--prx-state-dir".into());
@@ -331,5 +332,31 @@ mod prx_state_dir_tests {
         let at = args.iter().position(|arg| arg == "--prx-state-dir").expect("the flag");
         assert_eq!(args[at + 1], "/state/prx");
         assert_eq!(args[4], "--data-root", "the flag follows the data root");
+    }
+
+    #[test]
+    fn the_daemon_enables_in_process_media_for_local_bus_video() {
+        let command = DaemonCommand {
+            binary: "rf".into(),
+            socket: "/run/rfd.sock".into(),
+            data_dir: "/var/rf".into(),
+            log_file: None,
+            prx_state_dir: None,
+        };
+        let args = command.args();
+        let rendered: Vec<String> =
+            args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "--socket",
+                "/run/rfd.sock",
+                "daemon",
+                "start",
+                "--data-root",
+                "/var/rf",
+                "--in-process-media",
+            ]
+        );
     }
 }

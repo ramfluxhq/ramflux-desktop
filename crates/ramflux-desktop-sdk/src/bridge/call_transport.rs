@@ -227,4 +227,42 @@ mod tests {
         let short = encode_base64url([0_u8; 100]);
         assert!(decode_pcm_b64(&short).is_none());
     }
+
+    #[test]
+    fn update_stats_accepts_additive_candidate_type_fields() {
+        let stats = Mutex::new(CallTransportStats::default());
+        update_stats(
+            &stats,
+            &json!({
+                "connection": "connected",
+                "epoch": 2,
+                "sent": 40,
+                "decoded": 38,
+                "ice_rtt_ms": 24,
+                "packets_lost": 1,
+                "concealed": 0,
+                "overflow": 0,
+                "local_candidate_type": "srflx",
+                "remote_candidate_type": "relay",
+            }),
+        );
+        {
+            let guard = stats.lock();
+            assert_eq!(guard.connection, "connected");
+            assert_eq!(guard.epoch, 2);
+            assert_eq!(guard.sent, 40);
+            assert_eq!(guard.decoded, 38);
+            assert_eq!(guard.ice_rtt_ms, Some(24));
+            assert_eq!(guard.packets_lost, 1);
+        }
+        update_stats(
+            &stats,
+            &json!({
+                "connection": "connecting",
+                "local_candidate_type": null,
+                "remote_candidate_type": null,
+            }),
+        );
+        assert_eq!(stats.lock().connection, "connecting");
+    }
 }

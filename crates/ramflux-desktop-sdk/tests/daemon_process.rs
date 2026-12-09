@@ -79,7 +79,7 @@ fn a_started_daemon_gets_the_socket_and_data_root_and_stops() {
     assert_eq!(
         sent.join(" "),
         format!(
-            "--socket {} daemon start --data-root {}",
+            "--socket {} daemon start --data-root {} --in-process-media",
             dir.join("rfd.sock").display(),
             dir.join("data").display()
         )
