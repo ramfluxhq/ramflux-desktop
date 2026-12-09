@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Core pinned to `a1d86bc3acff730197756f3359d660e21a6b6c05` (from `4728d3b38a1b1494e2d49b13825954c0047f0402`; `cas-pin/a1d86bc3acff`, includes TURN over TLS (`turns:`) with shared TLS provider and bounded connect retry, per-account in-process video handle keying, and persistent TCP-TLS gateway request connections with Nagle disabled).
+
 - Core pinned to `4728d3b38a1b1494e2d49b13825954c0047f0402` (from `7c316713af447908a2d0353d4fb2392bc0620777`; `cas-pin/4728d3b38a1b`, includes opt-in `rf daemon start --in-process-media` for 1:1 local-bus video, selected candidate pair types in `call.transport.status`, newly paired device DM/contact delivery, graceful-stop MLS Welcome flush, and kept peer manifest/connection pool latency fixes), and updated Desktop's managed local daemon launch (`DaemonCommand::args`) to pass `--in-process-media`.
 
 - Updated security contact email to `soc@sylvode.org`.

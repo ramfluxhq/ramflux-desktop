@@ -15,9 +15,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const PINNED_REV: &str = "4728d3b38a1b1494e2d49b13825954c0047f0402";
+const PINNED_REV: &str = "a1d86bc3acff730197756f3359d660e21a6b6c05";
 const PRODUCT_SOURCE: &str = "git+https://github.com/ramfluxhq/ramflux.git";
-const PRODUCT_CRATES: [&str; 14] = [
+const PRODUCT_CRATES: [&str; 15] = [
     "ramflux-card",
     "ramflux-core",
     "ramflux-crypto",
@@ -32,6 +32,7 @@ const PRODUCT_CRATES: [&str; 14] = [
     "ramflux-webrtc",
     "rtc-media",
     "rtc-rtp",
+    "webrtc",
 ];
 const BASELINE: &str = include_str!("fixtures/product_pin_lock_baseline.txt");
 
@@ -74,8 +75,8 @@ fn product_pin_single_rev_and_lock_scope() {
     let revs = manifest_revs(&root_file("Cargo.toml"));
     assert_eq!(
         revs.len(),
-        7,
-        "sdk, protocol, crypto, the PRX client, the card runtime and the two vendored rtc patches are pinned"
+        8,
+        "sdk, protocol, crypto, the PRX client, the card runtime and the three vendored WebRTC patches are pinned"
     );
     assert!(revs.iter().all(|r| r == PINNED_REV), "all product revs equal the pin: {revs:?}");
 

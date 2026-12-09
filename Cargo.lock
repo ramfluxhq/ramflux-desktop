@@ -8018,7 +8018,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "ramflux-card"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -8037,7 +8037,7 @@ dependencies = [
 [[package]]
 name = "ramflux-core"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -8047,7 +8047,7 @@ dependencies = [
 [[package]]
 name = "ramflux-crypto"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "aes-gcm 0.10.3",
  "aes-gcm 0.11.1",
@@ -8221,7 +8221,7 @@ dependencies = [
 [[package]]
 name = "ramflux-media"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -8229,7 +8229,7 @@ dependencies = [
 [[package]]
 name = "ramflux-mls"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -8251,7 +8251,7 @@ dependencies = [
 [[package]]
 name = "ramflux-protocol"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -8286,7 +8286,7 @@ dependencies = [
 [[package]]
 name = "ramflux-prx-client"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "ramflux-protocol",
  "reqwest",
@@ -8299,7 +8299,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sdk"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -8356,7 +8356,7 @@ dependencies = [
 [[package]]
 name = "ramflux-storage"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "blake3",
  "caseless",
@@ -8383,7 +8383,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sync"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "ramflux-core",
@@ -8398,7 +8398,7 @@ dependencies = [
 [[package]]
 name = "ramflux-transport"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -8427,17 +8427,19 @@ dependencies = [
 [[package]]
 name = "ramflux-webrtc"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "async-trait",
  "bytes",
  "getrandom 0.3.4",
  "opus",
  "rtc",
+ "rustls",
  "sframe",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "webpki-roots",
  "webrtc",
  "zeroize",
 ]
@@ -9191,7 +9193,7 @@ dependencies = [
 [[package]]
 name = "rtc-media"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "byteorder",
  "bytes",
@@ -9214,7 +9216,7 @@ dependencies = [
 [[package]]
 name = "rtc-rtp"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=4728d3b38a1b1494e2d49b13825954c0047f0402#4728d3b38a1b1494e2d49b13825954c0047f0402"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "bytes",
  "memchr",
@@ -11613,8 +11615,7 @@ dependencies = [
 [[package]]
 name = "webrtc"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b621e736302bef784948cc8d8099fd0a8fdb5757693c80a344ffbe38c49387d2"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=a1d86bc3acff730197756f3359d660e21a6b6c05#a1d86bc3acff730197756f3359d660e21a6b6c05"
 dependencies = [
  "async-broadcast",
  "async-channel",
@@ -11625,6 +11626,7 @@ dependencies = [
  "log",
  "quinn-udp 0.6.3",
  "rtc",
+ "rustls",
  "tokio",
 ]
 

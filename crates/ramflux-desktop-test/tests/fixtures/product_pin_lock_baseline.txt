@@ -1003,7 +1003,6 @@ wayland-sys|0.31.11|registry+https://github.com/rust-lang/crates.io-index|d8eab2
 web-sys|0.3.106|registry+https://github.com/rust-lang/crates.io-index|88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4
 web-time|1.1.0|registry+https://github.com/rust-lang/crates.io-index|5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb
 webpki-roots|1.0.11|registry+https://github.com/rust-lang/crates.io-index|f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171
-webrtc|0.21.1|registry+https://github.com/rust-lang/crates.io-index|b621e736302bef784948cc8d8099fd0a8fdb5757693c80a344ffbe38c49387d2
 weezl|0.1.12|registry+https://github.com/rust-lang/crates.io-index|a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88
 wgpu-core-deps-apple|29.0.4|registry+https://github.com/rust-lang/crates.io-index|f5e39e26c4c0e07589e67d18546cf79ff45383659fc72fca4dd293358a0347f3
 wgpu-core-deps-apple|30.0.1|registry+https://github.com/rust-lang/crates.io-index|061f3d319a40d39d00b1ecc2c33b89fe21d4e6fe01859df3500a3a8ecccd6b68
