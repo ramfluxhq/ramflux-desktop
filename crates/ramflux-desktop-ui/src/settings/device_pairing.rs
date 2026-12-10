@@ -277,16 +277,19 @@ pub struct PairingModalView {
     pub now_secs: u64,
 }
 
+/// Callback invoked by an interactive control inside [`render_inviter_modal`].
+pub type PairingModalAction = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Callbacks invoked by interactive controls inside [`render_inviter_modal`].
 pub struct PairingModalActions {
     /// Cancel or close the pairing modal.
-    pub on_cancel: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_cancel: PairingModalAction,
     /// Copy the one-line `ramflux-pair-v2:` link code on explicit tap (I2).
-    pub on_copy_code: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_copy_code: PairingModalAction,
     /// Confirm SAS symbol match (I4s).
-    pub on_confirm_sas: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_confirm_sas: PairingModalAction,
     /// Approve linking proposal (I6).
-    pub on_approve: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_approve: PairingModalAction,
 }
 
 /// Renders the inviter pairing modal (`PAIR-01` §4 I1–I9).

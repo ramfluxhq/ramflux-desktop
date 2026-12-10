@@ -568,13 +568,21 @@ impl World {
     }
 
     async fn until(&mut self, what: &str, done: impl Fn(&World) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !done(self) {
-            let note = tokio::time::timeout(Duration::from_secs(10), self.inbox.internal.recv())
-                .await
-                .unwrap_or_else(|_| panic!("timed out waiting for: {what} ({:?})", self.state(0)))
-                .expect("open");
-            if let Internal::Media(note) = note {
-                self.task.on_media(note);
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                panic!("timed out waiting for: {what} ({:?})", self.state(0));
+            };
+            match tokio::time::timeout(
+                remaining.min(Duration::from_millis(10)),
+                self.inbox.internal.recv(),
+            )
+            .await
+            {
+                Ok(Some(Internal::Media(note))) => self.task.on_media(note),
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("open"),
+                Err(_) => {}
             }
         }
     }

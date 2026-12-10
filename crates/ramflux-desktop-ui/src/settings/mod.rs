@@ -461,7 +461,7 @@ impl SettingsPage {
                 if !still_open {
                     break;
                 }
-                if ticks % 2 != 0 {
+                if !ticks.is_multiple_of(2) {
                     continue;
                 }
                 let req = ramflux_desktop_sdk::plan::pairing::status_request(
@@ -792,11 +792,13 @@ impl Render for SettingsPage {
             .when_some(failure, |page, reason| {
                 let this = cx.weak_entity();
                 page.child(presentation::dismissible_notice(
-                    "settings-last-error",
+                    presentation::NoticeSpec {
+                        id: "settings-last-error".into(),
+                        title: tr("settings_ui.last_error"),
+                        description: reason,
+                        kind: ramflux_desktop_navigation::generated::catalog::StateKind::Error,
+                    },
                     "settings-last-error-dismiss",
-                    tr("settings_ui.last_error"),
-                    reason,
-                    ramflux_desktop_navigation::generated::catalog::StateKind::Error,
                     move |_, cx| {
                         this.update(cx, |page, cx| page.dismiss_error(cx)).ok();
                     },

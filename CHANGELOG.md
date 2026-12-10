@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Resolved desktop CI lint and SDK test failures:
+  - Factored `PairingModalAction` type alias in `ramflux-desktop-ui` (`settings::device_pairing`), grouped notice fields into `NoticeSpec` for `settings::presentation::dismissible_notice`, and replaced `ticks % 2 != 0` with `!ticks.is_multiple_of(2)` in `settings::mod` so workspace and no-default-features `clippy -D warnings` pass cleanly.
+  - Updated `ramflux-desktop-sdk` `tests/requests.rs` (`the_reads_of_a_scope_run_concurrently_on_one_connection`) to account for `account.backup.jobs` routing over the dedicated attended `JobLink` connection.
+  - Fixed a polling race in `ramflux-desktop-sdk` `bridge::media_tests::World::until` so predicates observing external fake-daemon or filesystem state wake within bounded intervals instead of blocking on `inbox.internal.recv()` after the last media note (eliminating intermittent timeouts in `restart_without_body_never_replays`).
+
 - Refreshed yanked registry crates in `Cargo.lock` (`ecdsa` `0.17.0` -> `0.17.1`, `pin-project-lite` `0.2.17` -> `0.2.19`, `serde` / `serde_core` / `serde_derive` `1.0.229` -> `1.0.230`), updated the `product_pin` lock baseline, and allowed Core's pinned `ramfluxhq/openmls` git source in `deny.toml` so `cargo deny check` passes cleanly.
 
 - Core pinned to `eec09917e04eefa5825396d885565e29b3667229` (from `7a81b28f6f9c6c3ec485e047f140dc8b67bb3d80`; `cas-pin/eec09917e04e`, includes single-commit local SQLite write batching for `conversation.send` with `landing_failed` terminal error code, 64-entry write-connection prepared statement caching, and Core's `ecdsa 0.17.1` security update).

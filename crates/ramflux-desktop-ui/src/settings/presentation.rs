@@ -37,6 +37,13 @@ pub(crate) fn field(label: SharedString, editor: impl IntoElement, cx: &App) -> 
         .into_any_element()
 }
 
+pub(super) struct NoticeSpec {
+    pub(super) id: ElementId,
+    pub(super) title: SharedString,
+    pub(super) description: SharedString,
+    pub(super) kind: catalog::StateKind,
+}
+
 pub(super) fn notice(
     id: impl Into<ElementId>,
     title: SharedString,
@@ -44,15 +51,12 @@ pub(super) fn notice(
     kind: catalog::StateKind,
     cx: &App,
 ) -> AnyElement {
-    notice_with_dismiss(id, title, description, kind, None, cx)
+    notice_with_dismiss(NoticeSpec { id: id.into(), title, description, kind }, None, cx)
 }
 
 pub(super) fn dismissible_notice(
-    id: impl Into<ElementId>,
+    spec: NoticeSpec,
     dismiss_id: &'static str,
-    title: SharedString,
-    description: SharedString,
-    kind: catalog::StateKind,
     on_dismiss: impl Fn(&mut gpui_kit::Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -66,17 +70,11 @@ pub(super) fn dismissible_notice(
         .tooltip(tr("common.close"))
         .on_click(move |_, window, cx| on_dismiss(window, cx))
         .into_any_element();
-    notice_with_dismiss(id, title, description, kind, Some(close), cx)
+    notice_with_dismiss(spec, Some(close), cx)
 }
 
-fn notice_with_dismiss(
-    id: impl Into<ElementId>,
-    title: SharedString,
-    description: SharedString,
-    kind: catalog::StateKind,
-    dismiss: Option<AnyElement>,
-    cx: &App,
-) -> AnyElement {
+fn notice_with_dismiss(spec: NoticeSpec, dismiss: Option<AnyElement>, cx: &App) -> AnyElement {
+    let NoticeSpec { id, title, description, kind } = spec;
     let bar = crate::status::tip_bar(
         if kind == catalog::StateKind::Error {
             crate::status::Tone::Danger
