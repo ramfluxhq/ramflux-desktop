@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Brand & app icons: replaced the desktop brand mark (`packaging/brand/ramflux-mark.svg`, `ramflux-mark-symbolic.svg`) with the new vermilion-dot, flux-wave, and open-ring vector logo and regenerated macOS `AppIcon.icns`, Windows `ramflux.ico`, and all Linux `hicolor` PNG/SVG/symbolic icons.
+
 - Resolved desktop CI lint and SDK test failures:
   - Factored `PairingModalAction` type alias in `ramflux-desktop-ui` (`settings::device_pairing`), grouped notice fields into `NoticeSpec` for `settings::presentation::dismissible_notice`, and replaced `ticks % 2 != 0` with `!ticks.is_multiple_of(2)` in `settings::mod` so workspace and no-default-features `clippy -D warnings` pass cleanly.
   - Updated `ramflux-desktop-sdk` `tests/requests.rs` (`the_reads_of_a_scope_run_concurrently_on_one_connection`) to account for `account.backup.jobs` routing over the dedicated attended `JobLink` connection.
