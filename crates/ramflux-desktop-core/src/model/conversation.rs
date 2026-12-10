@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{ContextId, ParticipantId, Timestamp};
 
+pub use super::identity::{IdentityChange, IdentityState};
+
 /// What kind of party a participant is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParticipantKind {
@@ -112,11 +114,11 @@ impl NameWarnings {
 #[serde(rename_all = "snake_case")]
 pub enum RootSource {
     /// A name lookup on the home node: provisional (trusted on first use)
-    /// until a card pins the root or safety numbers are compared.
+    /// until a card pins the root.
     Lookup,
     /// The contact card they shared: the root it names is pinned.
     Card,
-    /// Safety numbers were compared and confirmed.
+    /// The root was confirmed.
     Verified,
 }
 
@@ -124,46 +126,6 @@ impl RootSource {
     /// Whether the root is only what a name lookup returned.
     pub const fn is_provisional(self) -> bool {
         matches!(self, Self::Lookup)
-    }
-}
-
-/// Key verification state for a participant.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SafetyState {
-    /// Keys not verified out of band.
-    #[default]
-    Unverified,
-    /// Safety number verified.
-    Verified,
-    /// Identity key changed since last seen.
-    KeyChanged,
-    /// Identity fork detected.
-    Forked,
-    /// The safety number was verified, but this contact's identity
-    /// authority changed since (the daemon's `verification_stale`: a new
-    /// device set, a signed authority change such as a revoked device, or
-    /// a representation upgrade). It does not say the keys or the safety
-    /// number changed. Sticky until verified again, but it refuses nothing:
-    /// a new conversation, group or call asks the user to acknowledge it.
-    VerificationStale,
-}
-
-impl SafetyState {
-    /// Whether the state is a sticky warning that asks to verify (a key
-    /// change, a fork, or a stale verification).
-    pub const fn needs_attention(self) -> bool {
-        matches!(self, Self::KeyChanged | Self::Forked | Self::VerificationStale)
-    }
-
-    /// Whether the state refuses a new conversation, group or call until
-    /// verified again: a key change or a fork, never a stale verification.
-    pub const fn refuses_contact(self) -> bool {
-        matches!(self, Self::KeyChanged | Self::Forked)
-    }
-
-    /// Whether an earlier verification no longer holds (verify again).
-    pub const fn is_stale(self) -> bool {
-        matches!(self, Self::VerificationStale)
     }
 }
 
@@ -201,15 +163,20 @@ pub struct Participant {
     /// Display name: the name a local source gave, else the short form of
     /// the id ([`ParticipantId::short`]).
     pub display: String,
-    /// Key verification state.
+    /// The state of the participant's identity as the SDK reports it.
     #[serde(default)]
-    pub safety: SafetyState,
+    pub identity: IdentityState,
+    /// The identity change waiting for the user's decision, when the
+    /// change event was seen (a `Changed` identity with none is waiting for
+    /// the new identity to be reported).
+    #[serde(default)]
+    pub pending_change: Option<IdentityChange>,
+    /// Whether the SDK flags the participant as an AI.
+    #[serde(default)]
+    pub ai_flag: bool,
     /// Whether the participant is in the user's contact list.
     #[serde(default)]
     pub contact: bool,
-    /// Safety number for out-of-band comparison.
-    #[serde(default)]
-    pub safety_number: Option<String>,
     /// The contact link, when the source reports one.
     #[serde(default)]
     pub link: ContactLink,
@@ -257,6 +224,120 @@ pub struct ContactCard {
     pub link: Option<String>,
 }
 
+/// This account's username, as the username directory reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UsernameStatus {
+    /// The directory answered: the claimed name, if any.
+    Known(Option<String>),
+    /// The directory refused: why, as the daemon said (no username can be
+    /// claimed or looked up through this daemon now).
+    Unavailable(String),
+}
+
+/// Who may start a direct message to this account (`account.reach.get` / `set`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountReachMode {
+    /// Only accepted contacts may message this account (default).
+    ContactsOnly,
+    /// Anyone with this account's `@username` may send an unsolicited message.
+    Open,
+}
+
+impl AccountReachMode {
+    /// Wire value used by `account.reach.get` and `account.reach.set`.
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::ContactsOnly => "contacts_only",
+            Self::Open => "open",
+        }
+    }
+
+    /// Parses a wire mode string.
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "contacts_only" => Some(Self::ContactsOnly),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
+}
+
+/// This account's open-account messaging reach state (`account.reach.get` / `set`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountReachState {
+    /// Current reach mode.
+    pub mode: AccountReachMode,
+    /// Monotonic revision used as `expected_revision` in `account.reach.set`.
+    pub revision: u64,
+}
+
+/// What a `@name` lookup found, for the add-contact form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UsernameLookup {
+    /// The directory names an account: its display name and bio, when set.
+    Found {
+        /// The name looked up, without `@`.
+        name: String,
+        /// The display name the account published, if any.
+        display_name: Option<String>,
+        /// The bio the account published, if any.
+        bio: Option<String>,
+        /// Whether this account accepts unsolicited messages from anyone (`reach.policy.body.mode == "open"`).
+        #[serde(default)]
+        reach_open: bool,
+    },
+    /// No account claims the name.
+    NotFound {
+        /// The name looked up, without `@`.
+        name: String,
+    },
+    /// The lookup could not be answered now (the directory code, and the
+    /// delay the directory asked for, if any).
+    Refused {
+        /// The name looked up, without `@`.
+        name: String,
+        /// The typed directory code (`directory_unavailable`, `rate_limited`, ...).
+        code: String,
+        /// Suggested wait before a retry, in milliseconds.
+        retry_after_ms: Option<u64>,
+    },
+}
+
+/// The progress of this account's username claim or change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UsernameClaim {
+    /// Signed and submitted; the directory has not committed it yet.
+    Publishing {
+        /// The name being claimed, without `@`.
+        name: String,
+    },
+    /// The wait for the directory ran out with the claim still pending. It
+    /// settles when a status read reports its operation committed or
+    /// aborted; until then the account can read the status again.
+    StillPublishing {
+        /// The name being claimed, without `@`.
+        name: String,
+        /// The directory's operation id for the change, once it gave one.
+        operation_id: Option<String>,
+    },
+    /// The directory committed the name to this account.
+    Committed {
+        /// The name, without `@`.
+        name: String,
+    },
+    /// Refused or aborted; nothing was published.
+    Failed {
+        /// The name tried, without `@`.
+        name: String,
+        /// The typed code (`username_taken`, `authentication_required`,
+        /// `invalid_username`, `aborted`, ...).
+        code: String,
+        /// Suggested wait before a retry, in milliseconds.
+        retry_after_ms: Option<u64>,
+    },
+}
+
 /// Context shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContextKind {
@@ -266,6 +347,9 @@ pub enum ContextKind {
     Group,
     /// Long-lived shared space.
     Space,
+    /// An MLS group (`mls:<group_id>`); its timeline lives in the store's
+    /// MLS state and is projected into moments.
+    MlsGroup,
 }
 
 /// Member role in a group or space: exactly the daemon's roles.
@@ -323,6 +407,24 @@ pub struct Context {
     /// Current sender-key epoch of a group or space.
     #[serde(default)]
     pub epoch: Option<u64>,
+    /// The latest message as the source's directory summarises it, shown
+    /// while the conversation's history is not loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ContextPreview>,
+}
+
+/// The latest message of a conversation as the source's directory
+/// summarises it (bounded plain text, or only what kind it is).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextPreview {
+    /// Plain text.
+    Text(String),
+    /// A message carrying files.
+    Attachment,
+    /// A service, call, task or other non-message event.
+    Activity,
+    /// Something this build cannot show.
+    Unsupported,
 }
 
 impl Context {
@@ -354,18 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_verification_needs_attention_but_refuses_nothing() {
-        assert!(SafetyState::VerificationStale.is_stale());
-        assert!(SafetyState::VerificationStale.needs_attention());
-        assert!(!SafetyState::VerificationStale.refuses_contact());
-        assert!(SafetyState::KeyChanged.refuses_contact());
-        assert!(SafetyState::Forked.refuses_contact());
-        assert!(!SafetyState::Unverified.refuses_contact());
-        assert!(SafetyState::KeyChanged.needs_attention());
-        assert!(!SafetyState::Verified.is_stale());
-    }
-
-    #[test]
     fn name_warnings_say_whether_any_applies() {
         assert!(!NameWarnings::default().any());
         assert!(NameWarnings { mixed_script: true, confusable_with: None }.any());
@@ -382,7 +472,7 @@ mod tests {
             serde_json::json!({ "id": "p-legacy", "kind": "Unknown", "display": "p-legacy" });
         let legacy: Participant = serde_json::from_value(json).expect("a legacy participant");
         assert_eq!(legacy.kind_claim, KindClaim::None);
-        assert_eq!(legacy.safety, SafetyState::Unverified);
+        assert_eq!(legacy.identity, IdentityState::Tofu);
         assert!(!legacy.name_warnings.any());
     }
 }

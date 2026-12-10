@@ -78,10 +78,14 @@ fn the_reads_of_a_scope_run_concurrently_on_one_connection() {
     let seen = fake.seen();
     let requests: Vec<_> = seen
         .iter()
-        // The event stream (or push subscription) has its own connection.
+        // The event stream (or push subscription) and attended backup job
+        // reads each have their own dedicated connection.
         .filter(|s| {
             s.account.as_deref() == Some("acct-main")
-                && !matches!(s.method.as_str(), "subscription.open" | "bus.subscribe")
+                && !matches!(
+                    s.method.as_str(),
+                    "subscription.open" | "bus.subscribe" | "account.backup.jobs"
+                )
         })
         .collect();
     assert!(requests.len() >= 10, "the whole snapshot: {}", requests.len());

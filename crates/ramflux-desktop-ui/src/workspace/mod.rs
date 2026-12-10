@@ -20,12 +20,14 @@ mod context_search;
 mod context_stack;
 mod conversation;
 pub mod docks;
+pub mod identity_change;
+pub mod mls_group;
 mod navigation;
 pub mod new_conversation;
-pub mod new_group;
 pub mod sections;
 mod status_strip;
 
+use ramflux_desktop_navigation::scale::space;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt as _;
@@ -41,7 +43,7 @@ use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Subscription, Window, px,
 };
 use ramflux_desktop_core::{
-    ContextId, ContextKind, IntentKind, ParticipantId, Scope, methods, selectors,
+    ContextId, ContextKind, IntentKind, ParticipantId, Scope, UiEventKind, methods, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 
@@ -50,32 +52,115 @@ use crate::bubble::EventSink;
 use crate::confirm::ConfirmStrip;
 use crate::root::{ConfirmHost, IntentRoot, RootEvent};
 
-pub use call::{CallBar, IncomingCall, call_blocked, call_status};
+pub use call::{
+    CAMERA_SETTINGS, CallBar, IncomingCall, MICROPHONE_SETTINGS, call_blocked, call_status,
+    is_call_failure_outcome,
+};
 pub use composer::attachment::Staged;
 pub use composer::{Composer, ComposerMode, DraftTarget};
 pub use context_stack::{ContextStack, ContextStackEvent};
 pub use conversation::{Conversation, TIMERS, timer_label};
 pub use docks::prefs::{DockPrefs, LAYOUT_SCHEMA, PrefsStore};
 pub use docks::{DockRail, DockTool, DockToolEvent, DockToolPanel};
-pub use navigation::WorkspaceRoute;
+pub use navigation::{WorkspaceRoute, rail_item};
 pub use new_conversation::{NewConversation, NewConversationEvent};
-pub use new_group::{NewGroup, NewGroupEvent};
 pub use status_strip::StatusStrip;
 
 use sections::contact_profile::{ContactProfile, ContactProfileEvent};
-use sections::{
-    ContactsDirectory, ContactsDirectoryEvent, GroupDirectory, GroupDirectoryEvent, StrangersArea,
-    StrangersEvent,
-};
+use sections::{ContactsDirectory, ContactsDirectoryEvent, StrangersArea, StrangersEvent};
 
 use docks::approvals::ApprovalsDock;
 use docks::contacts::{ContactsDock, ContactsDockEvent};
 use docks::evidence::EvidenceDock;
-use docks::members::{MembersDock, MembersDockEvent};
 use docks::objects::ObjectsDock;
+use docks::profile::ProfileDock;
 
 /// Dock engine panel name of the conversation field.
 const CONVERSATION_PANEL: &str = "Conversation";
+
+/// A sheet or panel of the MLS groups that stacks over the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MlsLayer {
+    Create,
+    Join,
+    Invites,
+    Members,
+    Info,
+    Requests,
+    Settings,
+    Notice,
+    AdminAux,
+}
+
+/// The views of the MLS groups (MLS GUI batch M2): the list, which stands
+/// in for the group directory while the app runs on the mock source, and the
+/// sheets and dialogs it opens.
+struct MlsViews {
+    section: Entity<mls_group::section::MlsGroupsSection>,
+    create: Entity<mls_group::create::MlsCreate>,
+    join: Entity<mls_group::join::MlsJoin>,
+    invites: Entity<mls_group::invite::MlsInvites>,
+    members: Entity<mls_group::members::MlsMembers>,
+    info: Entity<mls_group::info::MlsInfo>,
+    confirm: Entity<mls_group::confirm::MlsConfirm>,
+    requests: Entity<mls_group::requests::MlsRequests>,
+    settings: Entity<mls_group::settings::MlsSettings>,
+    notice: Entity<mls_group::info::MlsHostNotice>,
+    admin_aux: Entity<mls_group::bans::MlsAdminAuxPanel>,
+    /// Groups whose server notice was shown while the app runs (the notice
+    /// is not kept on disk).
+    noticed: std::collections::BTreeSet<(Option<ramflux_desktop_core::AccountId>, String)>,
+    /// The newest position a mark-read call was sent for, per account and
+    /// group: the same position is not sent again while the call runs or
+    /// until the group moves on or is opened again.
+    marked: std::collections::BTreeMap<(Option<ramflux_desktop_core::AccountId>, String), u64>,
+    /// The stacking order of the panels, back to front: the one opened last
+    /// is in front (a confirmation is always in front of them all).
+    order: Vec<MlsLayer>,
+    /// The rendered account and its MLS epoch the open panels belong to. A
+    /// lock, a removal or an account switch changes it, and every panel,
+    /// dialog and confirmation closes with its state.
+    scope: (Option<ramflux_desktop_core::AccountId>, u64),
+    /// The oldest loaded position the last older page of a seek was asked
+    /// before: the same page is not asked for twice.
+    seek_asked: Option<u64>,
+}
+
+impl MlsViews {
+    /// Brings `layer` to the front.
+    fn raise(&mut self, layer: MlsLayer) {
+        self.order.retain(|l| *l != layer);
+        self.order.push(layer);
+    }
+
+    fn view(&self, layer: MlsLayer) -> gpui_kit::AnyElement {
+        match layer {
+            MlsLayer::Create => self.create.clone().into_any_element(),
+            MlsLayer::Join => self.join.clone().into_any_element(),
+            MlsLayer::Invites => self.invites.clone().into_any_element(),
+            MlsLayer::Members => self.members.clone().into_any_element(),
+            MlsLayer::Info => self.info.clone().into_any_element(),
+            MlsLayer::Requests => self.requests.clone().into_any_element(),
+            MlsLayer::Settings => self.settings.clone().into_any_element(),
+            MlsLayer::Notice => self.notice.clone().into_any_element(),
+            MlsLayer::AdminAux => self.admin_aux.clone().into_any_element(),
+        }
+    }
+
+    /// Closes every panel, dialog and confirmation; each drops its state.
+    fn close_all(&self, window: &mut Window, cx: &mut App) {
+        self.create.update(cx, |d, cx| d.close(cx));
+        self.join.update(cx, |d, cx| d.close(window, cx));
+        self.invites.update(cx, |d, cx| d.close(cx));
+        self.members.update(cx, |d, cx| d.close(cx));
+        self.info.update(cx, |d, cx| d.close(cx));
+        self.requests.update(cx, |d, cx| d.close(cx));
+        self.settings.update(cx, |d, cx| d.close(window, cx));
+        self.notice.update(cx, |d, cx| d.close(cx));
+        self.admin_aux.update(cx, |d, cx| d.close(cx));
+        self.confirm.update(cx, |d, cx| d.close(cx));
+    }
+}
 
 /// One dock tool: its frame entity and the handle the dock engine holds.
 struct ToolSlot {
@@ -92,16 +177,16 @@ pub struct Workspace {
     conversation: Entity<Conversation>,
     composer: Entity<Composer>,
     new_conversation: Entity<NewConversation>,
-    new_group: Entity<NewGroup>,
+    identity_sheet: Entity<identity_change::IdentitySheet>,
+    mls: MlsViews,
     dock_area: Entity<DockArea>,
     tools: Vec<ToolSlot>,
     objects: Entity<ObjectsDock>,
     contacts: Entity<ContactsDock>,
-    members: Entity<MembersDock>,
     evidence: Entity<EvidenceDock>,
+    profile: Entity<ProfileDock>,
     call_bar: Entity<CallBar>,
     incoming_call: Entity<IncomingCall>,
-    groups: Entity<GroupDirectory>,
     contact_directory: Entity<ContactsDirectory>,
     contact_profile: Entity<ContactProfile>,
     strangers: Entity<StrangersArea>,
@@ -140,7 +225,55 @@ impl Workspace {
         let sink = IntentRoot::sink(&root);
         let composer = cx.new(|cx| Composer::new(store.clone(), window, cx));
         let new_conversation = cx.new(|cx| NewConversation::new(store.clone(), cx));
-        let new_group = cx.new(|cx| NewGroup::new(store.clone(), window, cx));
+        let identity_sheet = cx
+            .new(|cx| identity_change::IdentitySheet::new(store.clone(), sink.clone(), window, cx));
+        let mls = MlsViews {
+            section: cx.new(|cx| {
+                mls_group::section::MlsGroupsSection::new(store.clone(), sink.clone(), window, cx)
+            }),
+            create: cx.new(|cx| {
+                mls_group::create::MlsCreate::new(store.clone(), sink.clone(), window, cx)
+            }),
+            join: cx
+                .new(|cx| mls_group::join::MlsJoin::new(store.clone(), sink.clone(), window, cx)),
+            invites: cx.new(|cx| {
+                mls_group::invite::MlsInvites::new(store.clone(), sink.clone(), window, cx)
+            }),
+            members: cx.new(|cx| {
+                mls_group::members::MlsMembers::new(store.clone(), sink.clone(), window, cx)
+            }),
+            info: cx
+                .new(|cx| mls_group::info::MlsInfo::new(store.clone(), sink.clone(), window, cx)),
+            confirm: cx.new(|cx| {
+                mls_group::confirm::MlsConfirm::new(store.clone(), sink.clone(), window, cx)
+            }),
+            requests: cx.new(|cx| {
+                mls_group::requests::MlsRequests::new(store.clone(), sink.clone(), window, cx)
+            }),
+            settings: cx.new(|cx| {
+                mls_group::settings::MlsSettings::new(store.clone(), sink.clone(), window, cx)
+            }),
+            notice: cx.new(|cx| mls_group::info::MlsHostNotice::new(store.clone(), cx)),
+            admin_aux: cx
+                .new(|cx| mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), cx)),
+            noticed: std::collections::BTreeSet::new(),
+            marked: std::collections::BTreeMap::new(),
+            order: vec![
+                MlsLayer::Create,
+                MlsLayer::Join,
+                MlsLayer::Invites,
+                MlsLayer::Members,
+                MlsLayer::Info,
+                MlsLayer::Requests,
+                MlsLayer::Settings,
+                MlsLayer::Notice,
+            ],
+            scope: {
+                let handle = store.read(cx);
+                (handle.active_account().cloned(), handle.store().mls_epoch())
+            },
+            seek_asked: None,
+        };
         let stack = cx.new(|cx| ContextStack::new(store.clone(), window, cx));
         let conversation =
             cx.new(|cx| Conversation::new(store.clone(), root.clone(), composer.clone(), cx));
@@ -150,12 +283,12 @@ impl Workspace {
         let contacts = cx.new(|cx| {
             ContactsDock::new(store.clone(), dock_sink(&sink, DockTool::Contacts), window, cx)
         });
-        let members = cx.new(|cx| MembersDock::new(store.clone(), sink.clone(), cx));
         let approvals = cx.new(|cx| ApprovalsDock::new(store.clone(), sink.clone(), cx));
         let evidence = cx.new(|cx| EvidenceDock::new(store.clone(), cx));
+        let profile =
+            cx.new(|cx| ProfileDock::new(store.clone(), contacts.clone(), evidence.clone(), cx));
         let call_bar = cx.new(|cx| CallBar::new(store.clone(), sink.clone(), window, cx));
         let incoming_call = cx.new(|cx| IncomingCall::new(store.clone(), sink.clone(), cx));
-        let groups = cx.new(|cx| GroupDirectory::new(store.clone(), window, cx));
         let contact_directory =
             cx.new(|cx| ContactsDirectory::new(store.clone(), sink.clone(), window, cx));
         let contact_profile = cx.new(|cx| ContactProfile::new(store.clone(), sink.clone(), cx));
@@ -164,10 +297,9 @@ impl Workspace {
             cx.new(|cx| sections::tasks::TasksArea::new(store.clone(), sink.clone(), window, cx));
         let agent_roster =
             cx.new(|cx| sections::agents::AgentRoster::new(store.clone(), window, cx));
-        let contents: [(DockTool, gpui_kit::AnyView); 5] = [
+        let contents: [(DockTool, gpui_kit::AnyView); 4] = [
             (DockTool::Objects, objects.clone().into()),
-            (DockTool::Contacts, contacts.clone().into()),
-            (DockTool::Members, members.clone().into()),
+            (DockTool::Contacts, profile.clone().into()),
             (DockTool::Approvals, approvals.into()),
             (DockTool::Evidence, evidence.clone().into()),
         ];
@@ -224,12 +356,37 @@ impl Workspace {
             }),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if let StoreEvent::Changed(changes) = event {
+                    // A lock, a removal or an account switch: nothing of the
+                    // MLS panels survives, so nothing reopens stale.
+                    let scope = {
+                        let handle = this.store.read(cx);
+                        (handle.active_account().cloned(), handle.store().mls_epoch())
+                    };
+                    if scope != this.mls.scope {
+                        this.mls.scope = scope;
+                        this.mls.close_all(window, cx);
+                        this.conversation.update(cx, |field, cx| field.cancel_seek(cx));
+                    }
                     if changes.touches_context_stack() {
                         this.ensure_current(window, cx);
                     }
                     if changes.touches_status() {
                         this.sync_composer(cx);
                         cx.notify();
+                    }
+                    if !changes.domain().accounts.is_empty() {
+                        // What was kept for a removed account goes with it.
+                        let known: std::collections::BTreeSet<_> =
+                            this.store.read(cx).accounts().cloned().collect();
+                        let kept = |who: &Option<ramflux_desktop_core::AccountId>| {
+                            who.as_ref().is_none_or(|id| known.contains(id))
+                        };
+                        this.mls.noticed.retain(|(who, _)| kept(who));
+                        this.mls.marked.retain(|(who, _), _| kept(who));
+                    }
+                    if !changes.domain().mls.is_empty() {
+                        this.mls_mark_read(window, cx);
+                        this.seek_step(window, cx);
                     }
                 }
             }),
@@ -249,19 +406,6 @@ impl Workspace {
                     ContextStackEvent::Strangers => {
                         this.navigate(WorkspaceRoute::Strangers, window, cx)
                     }
-                }
-            }),
-            cx.subscribe_in(&members, window, |this, _, event: &MembersDockEvent, window, cx| {
-                let MembersDockEvent::RenameRequested(id) = event;
-                if this.current.as_ref() != Some(id) {
-                    this.select_context(Some(id.clone()), window, cx);
-                }
-                this.conversation.update(cx, |field, cx| field.start_rename(window, cx));
-            }),
-            cx.subscribe_in(&groups, window, |this, _, event: &GroupDirectoryEvent, window, cx| {
-                match event {
-                    GroupDirectoryEvent::Selected(id) => this.show_group(id.clone(), window, cx),
-                    GroupDirectoryEvent::Create => this.open_new_group(window, cx),
                 }
             }),
             cx.subscribe_in(
@@ -333,6 +477,14 @@ impl Workspace {
                     ContactsDirectoryEvent::Groups => {
                         this.navigate(WorkspaceRoute::Groups, window, cx)
                     }
+                    ContactsDirectoryEvent::Message(participant) => {
+                        // From the Contacts section the chat takes the window.
+                        this.route = WorkspaceRoute::Messages;
+                        this.stack.update(cx, |stack, cx| {
+                            stack.set_filter(context_stack::ListFilter::Messages, cx)
+                        });
+                        this.open_conversation_with(participant.clone(), window, cx);
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -357,9 +509,52 @@ impl Workspace {
                     StrangersEvent::Back => this.navigate(WorkspaceRoute::Contacts, window, cx),
                 }
             }),
+            cx.subscribe_in(
+                &mls.section,
+                window,
+                |this, _, event: &mls_group::section::MlsSectionEvent, window, cx| {
+                    let mls_group::section::MlsSectionEvent::Selected(id) = event;
+                    this.show_mls_group(id.clone(), window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.create,
+                window,
+                |this, _, event: &mls_group::create::MlsCreateEvent, window, cx| {
+                    let mls_group::create::MlsCreateEvent::Created(group_id) = event;
+                    this.mls_created(group_id.clone(), window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.join,
+                window,
+                |this, _, event: &mls_group::join::MlsJoinEvent, window, cx| {
+                    let mls_group::join::MlsJoinEvent::Open(group_id) = event;
+                    let id = ramflux_desktop_core::mls_group::context_id(group_id);
+                    if this.store.read(cx).store().context(&id).is_some() {
+                        this.show_mls_group(id, window, cx);
+                    }
+                },
+            ),
+            cx.observe(&mls.create, |_, _, cx| cx.notify()),
+            cx.observe(&mls.join, |_, _, cx| cx.notify()),
+            cx.observe(&mls.invites, |_, _, cx| cx.notify()),
+            cx.observe(&mls.members, |_, _, cx| cx.notify()),
+            cx.observe(&mls.info, |_, _, cx| cx.notify()),
+            cx.observe(&mls.confirm, |_, _, cx| cx.notify()),
+            cx.observe(&mls.requests, |_, _, cx| cx.notify()),
+            cx.observe(&mls.settings, |_, _, cx| cx.notify()),
+            cx.observe(&mls.notice, |_, _, cx| cx.notify()),
             cx.observe(&strangers, |_, _, cx| cx.notify()),
+            cx.observe(&contacts, |_, _, cx| cx.notify()),
+            cx.observe(&tasks_area, |_, _, cx| cx.notify()),
             cx.subscribe_in(&contacts, window, |this, _, event: &ContactsDockEvent, window, cx| {
                 let ContactsDockEvent::MessageRequested(participant) = event;
+                // From the Contacts section the chat takes the window.
+                this.route = WorkspaceRoute::Messages;
+                this.stack.update(cx, |stack, cx| {
+                    stack.set_filter(context_stack::ListFilter::Messages, cx)
+                });
                 this.open_conversation_with(participant.clone(), window, cx);
             }),
             cx.subscribe_in(
@@ -375,18 +570,8 @@ impl Workspace {
                 },
             ),
             cx.observe(&new_conversation, |this, _, cx| this.sync_composer(cx)),
-            cx.subscribe_in(&new_group, window, |this, _, event: &NewGroupEvent, window, cx| {
-                match event {
-                    NewGroupEvent::Created(id) => {
-                        this.select_context(Some(id.clone()), window, cx);
-                        this.composer.update(cx, |composer, cx| composer.focus(window, cx));
-                    }
-                    NewGroupEvent::Cancelled => {
-                        this.conversation.update(cx, |field, cx| field.set_group_form(None, cx));
-                        this.ensure_current(window, cx);
-                    }
-                }
-            }),
+            // The sheet opens and closes by itself: the workspace draws it.
+            cx.observe(&identity_sheet, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &root,
                 window,
@@ -396,9 +581,15 @@ impl Workspace {
                             this.composer.update(cx, |composer, cx| composer.focus(window, cx));
                         }
                     }
-                    RootEvent::SurfaceChanged(moment) => {
-                        this.conversation.update(cx, |field, cx| field.review_again(moment, cx));
+                    RootEvent::SurfaceChanged(_) => {}
+                    RootEvent::ConfirmDeclined(_) => {}
+                    RootEvent::ReviewIdentity(participant) => {
+                        let participant = participant.clone();
+                        this.identity_sheet.update(cx, |sheet, cx| {
+                            sheet.open(participant, window, cx);
+                        });
                     }
+                    RootEvent::MlsPanel(panel) => this.open_mls_panel(panel.clone(), window, cx),
                 },
             ),
             cx.subscribe(&dock_area, |this, _, event: &DockToggleEvent, cx| {
@@ -444,16 +635,16 @@ impl Workspace {
             conversation,
             composer,
             new_conversation,
-            new_group,
+            identity_sheet,
+            mls,
             dock_area,
             tools,
             objects,
             contacts,
-            members,
             evidence,
+            profile,
             call_bar,
             incoming_call,
-            groups,
             contact_directory,
             contact_profile,
             strangers,
@@ -509,11 +700,6 @@ impl Workspace {
         &self.new_conversation
     }
 
-    /// The group directory (groups route list pane).
-    pub fn group_directory(&self) -> &Entity<GroupDirectory> {
-        &self.groups
-    }
-
     /// The contact directory (contacts route list pane).
     pub fn contact_directory(&self) -> &Entity<ContactsDirectory> {
         &self.contact_directory
@@ -545,35 +731,270 @@ impl Workspace {
         &self.strangers
     }
 
-    /// The new-group form.
-    pub fn new_group(&self) -> &Entity<NewGroup> {
-        &self.new_group
+    /// The identity change sheet.
+    pub fn identity_sheet(&self) -> &Entity<identity_change::IdentitySheet> {
+        &self.identity_sheet
     }
 
-    /// Opens the new-group form in the conversation field (no context is
-    /// shown meanwhile) and focuses its name.
+    /// The MLS groups list.
+    pub fn mls_section(&self) -> &Entity<mls_group::section::MlsGroupsSection> {
+        &self.mls.section
+    }
+
+    /// Shows an MLS group: its conversation in the shared view.
+    pub fn show_mls_group(&mut self, id: ContextId, window: &mut Window, cx: &mut Context<Self>) {
+        self.group_shown = true;
+        self.select_context(Some(id.clone()), window, cx);
+        self.mls.section.update(cx, |section, cx| section.set_selected(Some(id), cx));
+        cx.notify();
+    }
+
+    /// A group was created: it opens, then the invite panel, then the
+    /// one-time notice about the group's server (once per account and group
+    /// while the app runs; it is not kept on disk).
+    /// While a confirmation is in front, the group opens behind it and no
+    /// panel opens or takes the keyboard focus from it.
+    fn mls_created(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_mls_group(ramflux_desktop_core::mls_group::context_id(&group_id), window, cx);
+        if self.mls.confirm.read(cx).is_open() {
+            return;
+        }
+        self.mls.invites.update(cx, |panel, cx| panel.open(group_id.clone(), window, cx));
+        self.mls.raise(MlsLayer::Invites);
+        let account = self.store.read(cx).active_account().cloned();
+        // What was kept for a removed account goes with it.
+        {
+            let handle = self.store.read(cx);
+            let known: std::collections::BTreeSet<_> = handle.accounts().cloned().collect();
+            self.mls.noticed.retain(|(who, _)| who.as_ref().is_none_or(|id| known.contains(id)));
+        }
+        if self.mls.noticed.insert((account, group_id.clone())) {
+            self.mls.notice.update(cx, |notice, cx| notice.open(group_id, window, cx));
+            self.mls.raise(MlsLayer::Notice);
+        }
+    }
+
+    /// An MLS group was opened: its newest page and its info are read once,
+    /// and the host is asked for news (the policy coalesces that to once
+    /// every five seconds per group).
+    fn mls_opened(&mut self, id: &ContextId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = ramflux_desktop_core::mls_group::group_of(id).map(str::to_owned) else {
+            return;
+        };
+        let sink = IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone()));
+        // Opening again lets a mark-read that failed be sent once more.
+        let account = self.store.read(cx).active_account().cloned();
+        self.mls.marked.remove(&(account, group.clone()));
+        let store = self.store.read(cx).store();
+        let kept = store.mls_timeline(&group).is_some_and(|tl| tl.loaded);
+        let read_only = store.mls_read_only(&group).is_some();
+        if !kept {
+            sink.emit(
+                UiEventKind::MlsHistoryRequested {
+                    group_id: group.clone(),
+                    direction: ramflux_desktop_core::mls_group::HistoryDirection::Newest,
+                },
+                window,
+                cx,
+            );
+        }
+        if !read_only {
+            sink.emit(UiEventKind::MlsInfoRequested { group_id: group.clone() }, window, cx);
+            sink.emit(UiEventKind::MlsRefreshPressed { group_id: group }, window, cx);
+        }
+    }
+
+    /// The shown MLS group is read up to its newest post (the position only
+    /// moves forward; the policy refuses a call that would not move it).
+    fn mls_mark_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.current.clone() else { return };
+        let Some(group) = ramflux_desktop_core::mls_group::group_of(&id).map(str::to_owned) else {
+            return;
+        };
+        if !window.is_window_active() {
+            return;
+        }
+        let account = self.store.read(cx).active_account().cloned();
+        let store = self.store.read(cx).store();
+        let Some(tl) = store.mls_timeline(&group).filter(|tl| tl.loaded) else { return };
+        let read = store.mls_group(&group).map_or(u64::MAX, |g| g.read_log_seq);
+        if tl.last_log_seq > read && store.mls_read_only(&group).is_none() {
+            let log_seq = tl.last_log_seq;
+            // One call per position: the policy would let the same one pass
+            // until the reply moves `read_log_seq`.
+            let key = (account, group.clone());
+            if self.mls.marked.get(&key).is_some_and(|sent| *sent >= log_seq) {
+                return;
+            }
+            self.mls.marked.insert(key, log_seq);
+            IntentRoot::sink(&self.root).scoped(Scope::Context(id)).emit(
+                UiEventKind::MlsMarkReadRequested { group_id: group, log_seq },
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Opens a panel or dialog of the MLS groups. Nothing is sent by opening.
+    fn open_mls_panel(
+        &mut self,
+        panel: ramflux_desktop_core::mls_group::MlsPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ramflux_desktop_core::mls_group::MlsPanel;
+        match panel {
+            MlsPanel::Create => {
+                self.mls.create.update(cx, |d, cx| d.open(window, cx));
+                self.mls.raise(MlsLayer::Create);
+            }
+            MlsPanel::Join => {
+                self.mls.join.update(cx, |d, cx| d.open(window, cx));
+                self.mls.raise(MlsLayer::Join);
+            }
+            MlsPanel::Info { group_id } => {
+                self.mls.info.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Info);
+            }
+            MlsPanel::Members { group_id } => {
+                self.mls.members.update(cx, |d, cx| d.open(group_id, false, window, cx));
+                self.mls.raise(MlsLayer::Members);
+            }
+            MlsPanel::Mentions { group_id } => {
+                self.mls.members.update(cx, |d, cx| d.open(group_id, true, window, cx));
+                self.mls.raise(MlsLayer::Members);
+            }
+            MlsPanel::Invites { group_id } => {
+                self.mls.invites.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Invites);
+            }
+            confirm @ (MlsPanel::ConfirmDelete { .. }
+            | MlsPanel::ConfirmLeave { .. }
+            | MlsPanel::ConfirmRevoke { .. }
+            | MlsPanel::ConfirmApprove { .. }
+            | MlsPanel::ConfirmDecline { .. }
+            | MlsPanel::ConfirmRole { .. }
+            | MlsPanel::ConfirmRemove { .. }
+            | MlsPanel::ConfirmBan { .. }
+            | MlsPanel::ConfirmVoid { .. }
+            | MlsPanel::ConfirmSkip { .. }
+            | MlsPanel::ConfirmApprovalOff { .. }
+            | MlsPanel::ConfirmUnban { .. }
+            | MlsPanel::ConfirmTransferOwner { .. }
+            | MlsPanel::ConfirmDissolve { .. }
+            | MlsPanel::OwnerLeaveChoice { .. }
+            | MlsPanel::ConfirmCancelJoin { .. }
+            | MlsPanel::ConfirmResetAgent { .. }) => {
+                self.mls.confirm.update(cx, |d, cx| d.open(confirm, window, cx));
+            }
+            MlsPanel::Bans { group_id } => {
+                self.mls.admin_aux.update(cx, |d, cx| d.open_bans(group_id, window, cx));
+                self.mls.raise(MlsLayer::AdminAux);
+            }
+            MlsPanel::AgentGroup { group_id } => {
+                self.mls.admin_aux.update(cx, |d, cx| d.open_agents(group_id, window, cx));
+                self.mls.raise(MlsLayer::AdminAux);
+            }
+            MlsPanel::Requests { group_id } => {
+                self.mls.requests.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Requests);
+            }
+            MlsPanel::Settings { group_id } => {
+                self.mls.settings.update(cx, |d, cx| d.open(group_id, window, cx));
+                self.mls.raise(MlsLayer::Settings);
+            }
+            // The admission hint's second action: the agents section. Nothing
+            // is created there by opening it.
+            MlsPanel::Agents => {
+                self.mls.info.update(cx, |d, cx| d.close(cx));
+                self.mls.confirm.update(cx, |d, cx| d.close(cx));
+                self.navigate(WorkspaceRoute::Agents, window, cx);
+            }
+            MlsPanel::Unreadable { group_id } => self.show_unreadable(&group_id, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Brings the placeholder row of the messages this device could not read
+    /// into view: the older pages it may sit on are asked for through the
+    /// existing paging path, one at a time, then the row is scrolled to. The
+    /// banner reads "Finding…" meanwhile, and says so when the row is not
+    /// there once the pages are in.
+    fn show_unreadable(&mut self, group_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let moment = ramflux_desktop_core::MomentId::new(format!("mls:{group_id}:undecryptable"));
+        self.mls.seek_asked = None;
+        self.conversation.update(cx, |field, cx| field.seek(moment, cx));
+        self.seek_step(window, cx);
+    }
+
+    /// One step of a seek: asks for the next older page while the
+    /// placeholder's first position is older than the oldest loaded post and
+    /// older posts exist, waits while a page is on its way, and otherwise
+    /// tells the conversation that the pages are in.
+    fn seek_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ramflux_desktop_core::mls_group::{HistoryDirection, WarningCode};
+        if self.conversation.read(cx).seeking().is_none() {
+            return;
+        }
+        let Some(context) = self.current.clone() else { return };
+        let Some(group) = ramflux_desktop_core::mls_group::group_of(&context).map(str::to_owned)
+        else {
+            self.conversation.update(cx, |field, cx| field.cancel_seek(cx));
+            return;
+        };
+        enum Step {
+            Wait,
+            Ask(u64),
+            Ready,
+        }
+        let step = {
+            let store = self.store.read(cx).store();
+            let from = store.mls_warnings(&group).into_iter().find_map(|w| match w {
+                WarningCode::Undecryptable { from_log_seq, .. } => *from_log_seq,
+                _ => None,
+            });
+            match (from, store.mls_timeline(&group)) {
+                (Some(_), Some(tl)) if tl.older_in_flight => Step::Wait,
+                (Some(from), Some(tl)) => match tl.posted.keys().next().copied() {
+                    // The same page is not asked for twice: a refused or failed
+                    // page ends the seek with what is loaded.
+                    Some(oldest)
+                        if tl.more_older
+                            && from < oldest
+                            && self.mls.seek_asked != Some(oldest) =>
+                    {
+                        Step::Ask(oldest)
+                    }
+                    _ => Step::Ready,
+                },
+                _ => Step::Ready,
+            }
+        };
+        match step {
+            Step::Wait => {}
+            Step::Ask(oldest) => {
+                self.mls.seek_asked = Some(oldest);
+                IntentRoot::sink(&self.root).scoped(Scope::Context(context)).emit(
+                    UiEventKind::MlsHistoryRequested {
+                        group_id: group,
+                        direction: HistoryDirection::Before(oldest),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            Step::Ready => {
+                self.mls.seek_asked = None;
+                self.conversation.update(cx, |field, cx| field.seek_ready(cx));
+            }
+        }
+    }
+
+    /// Opens the MLS new-group dialog over the shown screen.
     pub fn open_new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_conversation.update(cx, NewConversation::close);
-        if self.current.take().is_some() {
-            self.store.update(cx, |store, _| store.focus(None));
-        }
-        let sink = IntentRoot::sink(&self.root);
-        self.new_group.update(cx, |form, cx| form.open(&sink, window, cx));
-        let form = self.new_group.clone();
-        self.conversation.update(cx, |field, cx| {
-            field.set_context(None, cx);
-            field.set_draft(None, cx);
-            field.set_group_form(Some(form), cx);
-        });
-        self.composer.update(cx, |composer, cx| composer.set_sink(None, None, window, cx));
-        self.stack.update(cx, |stack, cx| stack.set_current(None, cx));
-        self.members.update(cx, |dock, cx| dock.set_context(None, cx));
-        self.evidence.update(cx, |dock, cx| dock.set_context(None, cx));
-        if let Some(open) = self.open_tool
-            && self.prefs.pinned != Some(open)
-        {
-            self.close_dock(window, cx);
-        }
+        self.mls.create.update(cx, |dialog, cx| dialog.open(window, cx));
+        self.mls.raise(MlsLayer::Create);
         cx.notify();
     }
 
@@ -597,10 +1018,9 @@ impl Workspace {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             return;
         }
-        let root = IntentRoot::sink(&self.root);
-        self.new_conversation.update(cx, |draft, cx| draft.open(participant, &root, cx));
+        self.new_conversation.update(cx, |draft, cx| draft.open(participant, cx));
         if self.current.take().is_some() {
-            self.store.update(cx, |store, _| store.focus(None));
+            self.store.update(cx, |store, cx| store.focus(None, cx));
         }
         let target = self.new_conversation.read(cx).draft().map(|d| DraftTarget {
             context_id: d.context_id.clone(),
@@ -618,8 +1038,8 @@ impl Workspace {
         });
         self.sync_composer(cx);
         self.stack.update(cx, |stack, cx| stack.set_current(None, cx));
-        self.members.update(cx, |dock, cx| dock.set_context(None, cx));
         self.evidence.update(cx, |dock, cx| dock.set_context(None, cx));
+        self.profile.update(cx, |dock, cx| dock.set_context(None, cx));
         if let Some(open) = self.open_tool
             && self.prefs.pinned != Some(open)
         {
@@ -635,10 +1055,10 @@ impl Workspace {
         self.composer.update(cx, |composer, cx| composer.ask(agent, window, cx));
     }
 
-    /// Opens the contacts dock and moves focus to its add-contact field.
+    /// Opens the add-contact dialog and moves focus to its field.
     pub fn open_add_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tool(DockTool::Contacts, window, cx);
-        self.contacts.update(cx, |dock, cx| dock.focus_add(window, cx));
+        self.contacts.update(cx, |dock, cx| dock.open_add_dialog(window, cx));
+        cx.notify();
     }
 
     /// The confirm strip.
@@ -677,22 +1097,24 @@ impl Workspace {
         let switching = changed && self.current.is_some();
         self.current = id.clone();
         self.new_conversation.update(cx, NewConversation::close);
-        self.new_group.update(cx, NewGroup::close);
-        self.conversation.update(cx, |field, cx| {
-            field.set_draft(None, cx);
-            field.set_group_form(None, cx);
-        });
+        self.conversation.update(cx, |field, cx| field.set_draft(None, cx));
         let sink =
             id.as_ref().map(|id| IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone())));
         if changed {
-            self.store.update(cx, |store, _| store.focus(id.as_ref()));
+            self.store.update(cx, |store, cx| store.focus(id.as_ref(), cx));
+            if let Some(id) = &id {
+                self.read_identity(id, cx);
+            }
         }
         self.conversation.update(cx, |field, cx| field.set_context(id.clone(), cx));
+        if changed && let Some(id) = &id {
+            self.mls_opened(id, window, cx);
+        }
         self.sync_composer(cx);
         self.composer.update(cx, |composer, cx| composer.set_sink(id.clone(), sink, window, cx));
         self.stack.update(cx, |stack, cx| stack.set_current(id.clone(), cx));
-        self.members.update(cx, |dock, cx| dock.set_context(id.clone(), cx));
-        self.evidence.update(cx, |dock, cx| dock.set_context(id, cx));
+        self.evidence.update(cx, |dock, cx| dock.set_context(id.clone(), cx));
+        self.profile.update(cx, |dock, cx| dock.set_context(id, cx));
         if switching
             && let Some(open) = self.open_tool
             && self.prefs.pinned != Some(open)
@@ -700,6 +1122,34 @@ impl Workspace {
             self.close_dock(window, cx);
         }
         cx.notify();
+    }
+
+    /// Opening a direct conversation reads its security and its peer's
+    /// identity state (read only: nothing is accepted or sent).
+    fn read_identity(&mut self, context: &ContextId, cx: &mut Context<Self>) {
+        let peer = {
+            let store = self.store.read(cx).store();
+            store
+                .context(context)
+                .filter(|c| c.kind == ContextKind::Direct)
+                .and_then(|_| ramflux_desktop_core::call_peer(store, context))
+        };
+        let Some(participant_id) = peer else { return };
+        let context_id = context.clone();
+        self.store.update(cx, |store, cx| {
+            store.dispatch(
+                ramflux_desktop_core::Intent::human(
+                    ramflux_desktop_core::IntentKind::ReadIdentityState { participant_id },
+                ),
+                cx,
+            );
+            store.dispatch(
+                ramflux_desktop_core::Intent::human(
+                    ramflux_desktop_core::IntentKind::ReadConversationSecurity { context_id },
+                ),
+                cx,
+            );
+        });
     }
 
     /// Tells the composer what the backend cannot do in the shown context
@@ -735,7 +1185,7 @@ impl Workspace {
     /// Keeps the current context valid: when it disappears (or none is
     /// chosen yet) the first stacked context, else the first context, is shown.
     fn ensure_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_conversation.read(cx).is_open() || self.new_group.read(cx).is_open() {
+        if self.new_conversation.read(cx).is_open() {
             return;
         }
         let store = self.store.read(cx).store();
@@ -934,8 +1384,8 @@ impl Workspace {
             gpui_kit::div()
                 .id("secure-sessions-banner")
                 .test_support()
-                .px_3()
-                .pt_3()
+                .px(space(3.))
+                .pt(space(3.))
                 .child(
                     Alert::warning(
                         "secure-sessions-alert",
@@ -954,9 +1404,16 @@ impl Render for Workspace {
         // is open, and in the open panel's header otherwise (design H01).
         let open_tool = self.open_tool;
         self.conversation.update(cx, |conversation, _| conversation.set_open_tool(open_tool));
+        let rail = {
+            let store = self.store.read(cx).store();
+            DockTool::rail(store, self.current.as_ref().and_then(|id| store.context(id)))
+        };
         for slot in &self.tools {
             let shown = open_tool == Some(slot.tool);
-            slot.panel.update(cx, |panel, _| panel.set_shown(shown));
+            slot.panel.update(cx, |panel, _| {
+                panel.set_shown(shown);
+                panel.set_rail(rail.clone());
+            });
         }
         let gate = schema_gate::active(self.store.read(cx));
         let blocking =
@@ -982,14 +1439,25 @@ impl Render for Workspace {
         // conversation is shown; on a section page at the foot of its pane,
         // never in the window's drag region.
         let banner_in_conversation = show_detail && section_detail.is_none() && blocking.is_none();
+        // A section page has no conversation to draw the confirm strip: it
+        // sits at the foot of the pane, above the banner.
+        let section_strip = {
+            let root = self.root.read(cx);
+            (section_detail.is_some() && root.host() == ConfirmHost::Workspace)
+                .then(|| root.confirm_strip().clone())
+        };
         let status_view = self.status.clone().map(gpui_kit::AnyView::from);
         self.conversation.update(cx, |conversation, _| {
             conversation.set_status(status_view.clone().filter(|_| banner_in_conversation));
         });
-        let list_pane = self.section_list();
+        let list_pane = self.section_list(cx);
         let rail = self.navigation_rail(cx);
+        let contacts_dialog = self.contacts.update(cx, |dock, cx| dock.dialog(cx));
+        let identity_dialog = identity_change::element(&self.identity_sheet);
+        let task_dialog = self.tasks_area.update(cx, |area, cx| area.dialog(cx));
         h_flex()
             .id("workspace")
+            .relative()
             .test_support()
             .key_context("Workspace")
             .on_action(cx.listener(
@@ -1052,6 +1520,7 @@ impl Render for Workspace {
                                 (None, None) => self.dock_area.clone().into_any_element(),
                             },
                         ))
+                        .children(section_strip)
                         // A section page: the banner at the foot of the pane.
                         .when(!banner_in_conversation, |col| col.children(self.status.clone()))
                         .child(
@@ -1063,6 +1532,13 @@ impl Render for Workspace {
                         ),
                 )
             })
+            // Modal dialogs cover the whole workspace.
+            .children(contacts_dialog)
+            .children(task_dialog)
+            .child(identity_dialog)
+            // The panel opened last is in front; a confirmation above all.
+            .children(self.mls.order.iter().map(|layer| self.mls.view(*layer)))
+            .child(self.mls.confirm.clone())
     }
 }
 

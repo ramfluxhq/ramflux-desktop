@@ -27,7 +27,7 @@ pub enum StartDir {
 impl StartDir {
     /// The folder, falling back to the home folder and then the current one.
     pub fn path(self) -> PathBuf {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = ramflux_desktop_sdk::local::paths::home_dir().unwrap_or_default();
         let dir = match self {
             Self::Home => home.clone(),
             Self::Documents => home.join("Documents"),
@@ -77,6 +77,33 @@ pub fn open_file(
                 && let Some(path) = paths.into_iter().next()
             {
                 cx.update(|window, cx| chosen(display(&path), window, cx)).ok();
+            }
+        })
+        .detach();
+}
+
+/// Shows the platform "open" dialog for one or more existing files, then
+/// calls `chosen` with their absolute paths, in the order returned. Nothing
+/// happens when the user cancels.
+pub fn open_files(
+    prompt: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+    chosen: impl FnOnce(Vec<String>, &mut Window, &mut App) + 'static,
+) {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(prompt),
+    });
+    window
+        .spawn(cx, async move |cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && !paths.is_empty()
+            {
+                let paths = paths.iter().map(|path| display(path)).collect();
+                cx.update(|window, cx| chosen(paths, window, cx)).ok();
             }
         })
         .detach();

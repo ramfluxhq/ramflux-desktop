@@ -5,7 +5,9 @@
 //!
 //! Attach subscribes before reloading at the head. Events coalesce local reads;
 //! replayed sequences are ignored. Lost or refused subscriptions reopen after
-//! reconnect backoff without data polling. Logical read retries remain bounded.
+//! reconnect backoff without data polling. A subscription the daemon dropped
+//! ([`StreamEnd::Dropped`]) reopens from the head with a bounded backoff and
+//! reloads; it never locks. Logical read retries remain bounded.
 //! SyncStatusChanged reports subscription health and the daemon's sync status.
 
 use std::collections::BTreeSet;
@@ -43,8 +45,16 @@ pub(super) struct SyncState {
     pub(super) reload_on_open: bool,
     /// Failed attempts since the stream was last open.
     failures: u32,
+    /// Refusals of the stream by the app lock in a row (the retry backs off).
+    pub(super) locked_streak: u32,
+    /// Subscriptions the daemon dropped in a row with no event delivered
+    /// between them (the reopen backs off).
+    pub(super) dropped_streak: u32,
+    /// The daemon closed the stream for good (terminal `stream.lagged`):
+    /// nothing reopens it until the account reads open again.
+    pub(super) terminated: bool,
     /// The running stream connection.
-    task: Option<tokio::task::AbortHandle>,
+    pub(super) task: Option<tokio::task::AbortHandle>,
     /// When to open the stream; `None` while it is open or not wanted.
     pub(super) open_at: Option<Instant>,
     /// The cursor when the stream last opened (to tell lag from no progress).
@@ -71,6 +81,9 @@ impl SyncState {
             saved_at: now,
             reload_on_open: false,
             failures: 0,
+            locked_streak: 0,
+            dropped_streak: 0,
+            terminated: false,
             task: None,
             open_at: None,
             opened_with: None,
@@ -124,7 +137,7 @@ impl Task {
         if self.scope.account().is_none() {
             return;
         }
-        if self.sync.task.is_none() {
+        if self.sync.task.is_none() && !self.sync.terminated {
             self.sync.open_at = Some(Instant::now());
         }
         let reads = self.translator.watched_reads();
@@ -135,6 +148,9 @@ impl Task {
     pub(super) fn open_stream(&mut self) {
         let Some(account) = self.account() else { return };
         self.sync.stop();
+        if self.sync.terminated {
+            return;
+        }
         let since_seq = if self.sync.reload_on_open { None } else { self.sync.cursor };
         if since_seq.is_none() {
             // Without a cursor the daemon starts at its head: reload once it
@@ -145,7 +161,7 @@ impl Task {
         topics.extend(crate::translate::contact_requests::TOPICS);
         topics.push(crate::translate::account::SECURE_SESSIONS_TOPIC);
         topics.push("account.networking.changed");
-        for topic in crate::bus::subscription::PUSHED_TOPICS {
+        for topic in crate::translate::stream::PUSHED_TOPICS {
             if !topics.contains(&topic) {
                 topics.push(topic);
             }
@@ -195,6 +211,7 @@ impl Task {
         self.sync.mode = SyncMode::Stream;
         self.sync.reason = None;
         self.sync.failures = 0;
+        self.sync.locked_streak = 0;
 
         if std::mem::take(&mut self.sync.reload_on_open) {
             self.sync.cursor = Some(head_seq);
@@ -202,6 +219,9 @@ impl Task {
             self.reload();
         }
         self.show_sync(true);
+        // The daemon is reachable again: sends that waited for it, and those
+        // an earlier run of the desktop left in the outbox, continue.
+        self.resume_media();
     }
 
     /// Reads everything again (after a gap in the stream), through the
@@ -220,15 +240,22 @@ impl Task {
             return;
         }
         self.networking_revision = self.networking_revision.saturating_add(1);
+        let was_pending = self.translator.own_networking_pending();
         let events = self.translator.networking_changed(body);
         let live = events.iter().any(|event| matches!(event, DomainEvent::AccountUpdated(a) if a.networking == ramflux_desktop_core::Networking::Live));
         self.emit(events);
+        self.media_networking(live);
         if live {
             self.retry_sends(true);
+            if was_pending {
+                self.request_reads(vec![Fetch::AgentList]);
+            }
         }
     }
 
     fn stream_event(&mut self, seq: Option<u64>, at: Option<i64>, topic: &str, body: &Value) {
+        // A delivered entry shows the reopened stream keeps up again.
+        self.sync.dropped_streak = 0;
         if let Some(seq) = seq {
             if self.sync.cursor.is_some_and(|cursor| seq <= cursor) {
                 self.sync.duplicates += 1;
@@ -238,6 +265,9 @@ impl Task {
         }
         match topic {
             "account.networking.changed" => self.networking_event(body),
+            crate::translate::objects::TRANSFER_TOPIC => self.transfer_changed(body),
+            crate::translate::stream::SEND_CHANGED_TOPIC => self.send_changed(body),
+            crate::bus::client::APP_LOCK_CHANGED => self.app_lock_changed(None, body),
             "sync.status" => {
                 self.sync.daemon = Some(DaemonSync::from_body(body));
                 self.show_sync(false);
@@ -268,7 +298,7 @@ impl Task {
                 let changed = self.translator.secure_sessions_changed(body);
                 self.emit(changed);
             }
-            topic if crate::bus::subscription::PUSHED_TOPICS.contains(&topic) => {
+            topic if crate::translate::stream::PUSHED_TOPICS.contains(&topic) => {
                 // Decisions must resolve an existing approval directly: a later
                 // pending-only listing cannot recover a granted/denied decision.
                 if topic != "mcp.approval.request" || body.get("server_id").is_some() {
@@ -309,6 +339,11 @@ impl Task {
         if self.link != Link::Live {
             return;
         }
+        // After a terminal close only the unlock reopens the stream: a late
+        // end (a drop, a lag, a lost connection) plans no resubscription.
+        if self.sync.terminated {
+            return;
+        }
         let now = Instant::now();
         match end {
             StreamEnd::ResyncRequired => {
@@ -322,7 +357,48 @@ impl Task {
                 self.sync.open_at =
                     Some(if moved { now } else { now + self.config.reconnect_backoff });
             }
-            StreamEnd::NotOpen => self.locked(),
+            StreamEnd::Dropped => {
+                // The daemon dropped the subscription (a backlog it would not
+                // keep, with or without a lag notice): what it held is gone,
+                // so the stream opens again from the head and everything is
+                // read again. Not a failure and not a lock. The first reopen
+                // is at once; drops in a row back off up to the cap.
+                self.sync.reload_on_open = true;
+                let wait = match self.sync.dropped_streak {
+                    0 => Duration::ZERO,
+                    streak => {
+                        super::app_lock::stream_backoff(self.config.reconnect_backoff, streak - 1)
+                    }
+                };
+                self.sync.dropped_streak = self.sync.dropped_streak.saturating_add(1);
+                self.sync.open_at = Some(now + wait);
+            }
+            StreamEnd::NotOpen => {
+                self.locked();
+                // The lock screen is routed from the daemon's store.
+                self.app_lock_refused(None);
+            }
+            StreamEnd::AppLocked => {
+                // The daemon closed the stream when its app lock closed the
+                // account, and refuses the next one: the lock screen takes
+                // over (nothing here is an error to show). The stream is
+                // tried again with growing backoff (up to a cap), so it
+                // resumes once the account code opens the account.
+                self.close_media();
+                self.sync.stop();
+                self.sync.failures = 0;
+                let wait = super::app_lock::stream_backoff(
+                    self.config.reconnect_backoff,
+                    self.sync.locked_streak,
+                );
+                self.sync.locked_streak = self.sync.locked_streak.saturating_add(1);
+                self.sync.open_at = Some(now + wait);
+                let account = self.account().map(ramflux_desktop_core::AccountId::new);
+                self.app_lock_refused(account);
+            }
+            StreamEnd::Terminated { locked_account_id } => {
+                self.stream_terminated(locked_account_id)
+            }
             StreamEnd::Unsupported(reason) => self.fall_back(reason),
             StreamEnd::Lost(error) => {
                 self.sync.failures += 1;
@@ -335,6 +411,55 @@ impl Task {
                 }
             }
         }
+    }
+
+    /// The daemon closed the stream for good: the account locked (it names
+    /// it, or it is this scope's own), or a permission check failed. The lock
+    /// screen takes over for that account only, and nothing reopens the
+    /// stream (no backoff retry) until the account reads open again
+    /// ([`Self::resubscribe_after_unlock`]). A close that names another
+    /// account leaves this one open: its stream reopens afresh at once.
+    fn stream_terminated(&mut self, locked_account_id: Option<String>) {
+        let own = self.account();
+        let named = locked_account_id.or_else(|| own.clone());
+        // The fresh subscription starts at the head and reloads; the
+        // daemon's `last_delivered_seq` is null and the cursor is not resumed.
+        self.sync.reload_on_open = true;
+        self.sync.failures = 0;
+        self.sync.locked_streak = 0;
+        self.sync.dropped_streak = 0;
+        if named.is_some() && named != own {
+            // An account session only follows its own account's lock; the
+            // daemon session lists the accounts again and routes the other
+            // account's lock screen.
+            self.sync.open_at = Some(Instant::now());
+            self.app_lock_refused(None);
+            return;
+        }
+        self.close_media();
+        self.sync.stop();
+        self.sync.terminated = true;
+        if let Some(account) = named.map(ramflux_desktop_core::AccountId::new) {
+            let dismissed = self.app_lock_code.dismiss(&account);
+            self.emit(dismissed.into_iter().collect());
+            self.app_lock_refused(Some(account));
+        }
+    }
+
+    /// The account of a stream the daemon closed for good reads open again
+    /// (after its account code): a fresh subscription opens now, from the
+    /// head, with a reload. Nothing happens unless such a close is held.
+    pub(super) fn resubscribe_after_unlock(&mut self, account: &ramflux_desktop_core::AccountId) {
+        if !self.sync.terminated || self.account().as_deref() != Some(account.as_str()) {
+            return;
+        }
+        if !self.translator.app_lock_open(account) {
+            return;
+        }
+        self.sync.terminated = false;
+        self.sync.dropped_streak = 0;
+        self.sync.reload_on_open = true;
+        self.sync.open_at = Some(Instant::now());
     }
 
     /// Retry subscription failures with bounded backoff, without data polls.

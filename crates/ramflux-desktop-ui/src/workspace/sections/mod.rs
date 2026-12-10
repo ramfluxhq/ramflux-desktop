@@ -8,7 +8,6 @@
 //! navigation to the workspace; they never change the store.
 //!
 //! - [`directory`]: the shared search field, rows and states.
-//! - [`groups`]: the group directory (C05, states C32–C35).
 //! - [`contacts`]: the contact directory and profile with the safety number
 //!   (F family, states F28–F30).
 //! - [`strangers`]: incoming requests from non-contacts (F17, F21): reply
@@ -18,12 +17,9 @@ pub mod agents;
 pub(crate) mod contact_profile;
 pub mod contacts;
 pub(crate) mod directory;
-pub mod groups;
 pub(crate) mod stranger_detail;
 pub mod strangers;
 pub mod tasks;
 
 pub use contacts::{ContactsDirectory, ContactsDirectoryEvent};
-pub use groups::{GroupDirectory, GroupDirectoryEvent};
-pub(crate) use stranger_detail::warning_chip;
 pub use strangers::{StrangersArea, StrangersEvent};

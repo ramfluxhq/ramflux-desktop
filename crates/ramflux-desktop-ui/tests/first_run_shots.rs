@@ -223,6 +223,22 @@ mod shots {
             })
         });
         s.both(&w, "21_first_run_daemon_exited");
+        // 21b, 21c. The local-service-failed page with "Technical details"
+        // collapsed and expanded, in English and Simplified Chinese.
+        for locale in ["en", "zh-CN"] {
+            s.cx.update(|cx| {
+                ramflux_desktop_ui::i18n::select_locale(locale, cx);
+                cx.refresh_windows();
+            });
+            s.both(&w, &format!("21b_local_service_failed_details_collapsed_{locale}"));
+            s.in_window(&w, |window, cx| window.click("entry-daemon-details-toggle", cx));
+            s.in_window(&w, |window, _| {
+                assert!(window.try_find("entry-daemon-reason").is_some(), "details expanded");
+            });
+            s.both(&w, &format!("21c_local_service_failed_details_expanded_{locale}"));
+            s.in_window(&w, |window, cx| window.click("entry-daemon-details-toggle", cx));
+        }
+        s.cx.update(|cx| ramflux_desktop_ui::i18n::select_locale("en", cx));
 
         // 22, 23. A real daemon started from the app's button, attached.
         if let Some(rf) = std::env::var_os("RAMFLUX_RF_BIN").map(PathBuf::from) {

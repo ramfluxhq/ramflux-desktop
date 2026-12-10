@@ -16,6 +16,8 @@ workspace = true
 # builds without it (`scripts/package-macos.sh`), so no mock data ships.
 default = ["demo"]
 demo = ["dep:ramflux-desktop-test"]
+# The card gallery and conformance (test builds only; never in default or release).
+card-gallery = ["dep:ramflux-card", "dep:blake3", "dep:base64"]
 bus-trace = ["ramflux-desktop-sdk/bus-trace"]
 
 [dependencies]
@@ -26,17 +28,40 @@ ramflux-desktop-core.workspace = true
 ramflux-desktop-sdk.workspace = true
 # The voice call media engine and the audio devices (its own threads).
 ramflux-desktop-media.workspace = true
+# The standalone card runtime for the card gallery (feature `card-gallery`).
+ramflux-card = { workspace = true, optional = true }
+# Hashes of the card fixture copies (manifest check) and the trust package encoding.
+blake3 = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
 # The scenario-playing mock source of the demo scenarios (feature `demo`).
 ramflux-desktop-test = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+parking_lot.workspace = true
 sys-locale.workspace = true
 unicode-segmentation.workspace = true
-unicode-width.workspace = true
 # Local wall-clock time for moment headers (already in the dependency graph).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # QR code of the user's own contact card (MIT, no dependencies).
 qrcodegen = "1.8"
+
+# Operating-system notifications. On Linux: the freedesktop notifications
+# interface over one session-bus connection, through the zbus version GPUI's
+# Linux platform already depends on (MIT), with the channel and future
+# helpers already in that graph (Apache-2.0 or MIT).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+async-channel = "2"
+futures-lite = "2"
+
+# On macOS: UNUserNotificationCenter through the backend of notify-rust's
+# `preview-macos-un` feature, used directly for its asynchronous handles
+# (MIT or Apache-2.0; the Objective-C bridge lives inside the dependency,
+# this crate keeps `unsafe_code` denied), and the main bundle's identifier
+# (objc2-foundation, MIT, already in the graph).
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString"] }
 
 [build-dependencies]
 # Reads the string catalogues (locales/*.json) into static tables.
@@ -50,6 +75,8 @@ ramflux-desktop-test = { workspace = true, features = ["fake-bus", "live-daemon"
 ramflux-protocol.workspace = true
 # The principal commitment of the demo ③ rehearsal's accounts (already in the graph).
 ramflux-sdk.workspace = true
+# Pictures for the media shots (already in the graph through GPUI).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Offscreen reference screenshots; run explicitly, not part of `cargo test`.
 [[test]]
@@ -75,14 +102,6 @@ harness = false
 [[test]]
 name = "live_screenshot"
 path = "tests/live_screenshot.rs"
-test = false
-harness = false
-
-# Offscreen screenshots of adding people to an existing group (stale and
-# refused contacts); run explicitly, not part of `cargo test`.
-[[test]]
-name = "group_safety_shots"
-path = "tests/group_safety_shots.rs"
 test = false
 harness = false
 
@@ -139,12 +158,6 @@ test = false
 harness = false
 
 
-# Offscreen screenshots of agent surfaces from a (fake) daemon; run explicitly.
-[[test]]
-name = "surface_shots"
-path = "tests/surface_shots.rs"
-test = false
-harness = false
 
 # Offscreen screenshots of the conversation view for a design review, at two
 # window sizes, both languages and both themes; run explicitly.
@@ -205,6 +218,14 @@ harness = false
 [[test]]
 name = "backup_shots"
 path = "tests/backup_shots.rs"
+test = false
+harness = false
+
+# Screenshots of the MLS group admin and edge states (walk list W3, mock
+# source, light and dark, en and zh-CN); run explicitly.
+[[test]]
+name = "mls_m3_shots"
+path = "tests/mls_m3_shots.rs"
 test = false
 harness = false
 

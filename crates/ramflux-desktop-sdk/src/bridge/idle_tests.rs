@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Sylvode LLC
 
-//! Actual framed sends during settled idle, failure backoff and action refreshes.
+//! Actual framed sends during settled idle, failure backoff and action
+//! refreshes, and the sends a scope still makes as it ends.
 use super::*;
 use crate::bus::stream::{StreamEnd, Streamed};
 use ramflux_desktop_core::{AccountId, SyncMode};
@@ -10,6 +11,8 @@ use serde_json::json;
 
 fn task(path: &std::path::Path, scope: Scope) -> (Task, Inbox, std_mpsc::Receiver<Delivery>) {
     let mut config = SdkConfig::new(path);
+    // These daemons report no schema generation (the gate is opened by hand).
+    config.schema_support = crate::config::SchemaSupport::Legacy;
     config.call_api = false;
     config.backup_api = true;
     let (out, delivered) = std_mpsc::channel();
@@ -138,7 +141,7 @@ async fn daemon_scope_refreshes_on_actions_not_timers() {
     daemon.tick();
     settle(&mut daemon, &mut inbox).await;
     assert_eq!(fake.seen().len(), mark);
-    daemon.on_effect_done("account.unlock", &json!({}), Ok(json!({})), vec![]);
+    daemon.on_effect_done("account.unlock", &json!({}), None, Ok(json!({})), vec![]);
     settle(&mut daemon, &mut inbox).await;
     let methods: Vec<_> = fake.seen()[mark..].iter().map(|r| r.method.clone()).collect();
     assert_eq!(methods.len(), 2);
@@ -287,13 +290,14 @@ async fn daemon_eof_with_only_locked_account_reconnects_and_refreshes_nodes_with
         |d| matches!(d.event, DomainEvent::NodeUpserted(node) if node.id.as_str() == "n-restarted")
     ));
     let methods: Vec<_> = restarted.seen().iter().map(|r| r.method.clone()).collect();
-    assert_eq!(methods.len(), 3, "exactly one full daemon snapshot");
-    for method in ["daemon.status", "node.list", "account.list"] {
+    // The snapshot also reads the app lock of each listed account (one here).
+    assert_eq!(methods.len(), 4, "exactly one full daemon snapshot");
+    for method in ["daemon.status", "node.list", "account.list", "account.app_lock.state"] {
         assert_eq!(methods.iter().filter(|m| *m == method).count(), 1);
     }
     tokio::time::advance(Duration::from_secs(600)).await;
     daemon.tick();
-    assert_eq!(restarted.seen().len(), 3, "settled reconnect does not poll");
+    assert_eq!(restarted.seen().len(), 4, "settled reconnect does not poll");
 }
 
 #[tokio::test(start_paused = true)]
@@ -315,4 +319,60 @@ async fn stream_timeout_keeps_healthy_ordinary_connection_connected() {
             DomainEvent::SourceStatusChanged(SourceStatus::Disconnected)
         ))
     );
+}
+
+/// The source went away before its scope read the card disposes it sent
+/// last (the first delivery already fails): they still reach the daemon,
+/// the queued ones past the one-at-a-time gate.
+#[tokio::test]
+async fn disposes_read_after_the_source_went_away_still_reach_the_daemon() {
+    let path = socket_path("disposes-after-drop");
+    let fake = FakeBus::start(&path, |method, _, _| match method {
+        "card.session.dispose" => {
+            Reply::Ok(json!({ "result": "disposed", "render_allowed": true, "fallback_text": "" }))
+        }
+        _ => Reply::Ok(json!({})),
+    });
+    let mut config = SdkConfig::new(&path);
+    config.schema_support = crate::config::SchemaSupport::Legacy;
+    config.call_api = false;
+    let (out, delivered) = std_mpsc::channel();
+    drop(delivered);
+    let (phrases, _) = std_mpsc::channel();
+    let (commands, inbox) = mpsc::unbounded_channel();
+    for session in 1..=3_u64 {
+        let effect = Effect::Call {
+            method: ramflux_desktop_core::methods::CARD_SESSION_DISPOSE.to_owned(),
+            body: json!({ "surface_id": format!("s-{session}"), "session": session }),
+        };
+        commands.send(ScopeCommand::Effect(Box::new(effect))).expect("queued");
+    }
+    // The detach: nothing more comes from the source.
+    drop(commands);
+    let (refresh, _refreshes) = mpsc::unbounded_channel();
+    run(
+        config,
+        Scope::Account(AccountId::new("acct-main")),
+        out.into(),
+        Ceremonies { phrases: phrases.into(), audit: Arc::default() },
+        inbox,
+        refresh,
+    )
+    .await;
+    // The disposes run on after their scope ended.
+    let disposed = || {
+        let mut sessions: Vec<u64> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "card.session.dispose")
+            .filter_map(|s| s.body["session"].as_u64())
+            .collect();
+        sessions.sort_unstable();
+        sessions
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while disposed() != [1, 2, 3] {
+        assert!(std::time::Instant::now() < deadline, "disposes seen: {:?}", disposed());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

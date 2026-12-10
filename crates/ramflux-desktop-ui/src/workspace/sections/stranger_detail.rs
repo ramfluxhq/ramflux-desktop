@@ -3,7 +3,7 @@
 
 //! One stranger's request (design F17): who asks and how little is proven
 //! (first contact, identity not verified), their note, the messages held
-//! until a decision, the safety number to compare, and what accepting does.
+//! until a decision, and what accepting does.
 //!
 //! The three fixed actions sit in the design's order in a bottom bar:
 //! Decline, Reply, Accept. Reply stays visible and disabled with the typed
@@ -22,6 +22,7 @@ use ramflux_desktop_core::{RequestAnswer, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::generated::catalog;
 use ramflux_desktop_navigation::palette;
+use ramflux_desktop_navigation::scale::space;
 use ramflux_desktop_sdk::business::ContractGap;
 
 use super::directory;
@@ -85,13 +86,14 @@ impl StrangersArea {
                     button.small().ghost().icon(IconName::Ban).tooltip(tr(label))
                 }
             };
-            crate::gate::gated(button, reason.clone())
+            crate::gate::gated(button, reason.clone(), cx)
         };
         let reply = crate::gate::gated(
             Button::new("stranger-reply")
                 .design_secondary(cx)
-                .label(tr("sections.strangers.reply")),
+                .design_label(tr("sections.strangers.reply")),
             Some(directory::unavailable(ContractGap::StrangerActions)),
+            cx,
         );
         let report = crate::gate::gated(
             Button::new("stranger-report")
@@ -101,10 +103,11 @@ impl StrangersArea {
                 .tooltip(tr("sections.strangers.report"))
                 .accessibility_label(tr("sections.strangers.report")),
             Some(directory::unavailable(ContractGap::StrangerActions)),
+            cx,
         );
         let unverified = participant
             .as_ref()
-            .is_none_or(|p| p.safety != ramflux_desktop_core::SafetyState::Verified);
+            .is_none_or(|p| p.identity != ramflux_desktop_core::IdentityState::Verified);
         let handle = handle(&request.peer);
         let host = node_host(&request.peer);
         let warning_text = crate::tone::text(theme.warning, cx);
@@ -117,10 +120,10 @@ impl StrangersArea {
             .flex_none()
             .h(rem(88.0))
             .px(rem(32.0))
-            .gap_3()
+            .gap(space(3.))
             .border_b_1()
             .border_color(theme.line)
-            .child(catalog::avatar(
+            .child(crate::avatar::avatar(
                 ramflux_desktop_navigation::row::initial(&name),
                 catalog::AvatarKind::Person,
                 theme,
@@ -129,10 +132,10 @@ impl StrangersArea {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
+                    .gap(space(1.))
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(space(2.))
                             .child(
                                 div()
                                     .text_size(rem(theme.size_subheading))
@@ -156,7 +159,7 @@ impl StrangersArea {
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(space(1.))
                     .child(answer(
                         "stranger-block",
                         RequestAnswer::Block,
@@ -166,7 +169,7 @@ impl StrangersArea {
             );
         let banner_fact = |label: SharedString, value: SharedString| {
             v_flex()
-                .gap_1()
+                .gap(space(1.))
                 .child(
                     div().text_size(rem(theme.size_meta)).text_color(theme.secondary).child(label),
                 )
@@ -177,57 +180,42 @@ impl StrangersArea {
                         .child(value),
                 )
         };
-        let safety: SharedString = request
-            .safety_number
-            .as_deref()
-            .map_or_else(|| tr("sections.contact.no_number"), |n| group_digits(n).into());
-        // The warning bar: first contact, unverified, and what to compare.
-        let banner =
-            h_flex()
-                .id("stranger-unverified")
-                .test_support()
-                .items_start()
-                .max_w(rem(560.0))
-                .gap_3()
-                .p(rem(12.0))
-                .rounded(rem(theme.radius_card))
-                .bg(theme.warning_bg)
-                .child(Icon::new(IconName::ShieldAlert).small().text_color(warning_text))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(div().text_size(rem(theme.size_secondary)).font_semibold().child(
-                            if unverified {
-                                tr("sections.strangers.unverified")
-                            } else {
-                                tr("sections.strangers.not_contact")
-                            },
-                        ))
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap(rem(24.0))
-                                .child(div().id("stranger-safety").test_support().child(
-                                    banner_fact(tr("sections.contact.safety_number"), safety),
-                                ))
-                                .children(host.map(|host| {
-                                    banner_fact(
-                                        tr_args("sections.strangers.node", &[("host", &host)]),
-                                        SharedString::default(),
-                                    )
-                                })),
-                        ),
-                );
+        // The warning bar: first contact, and whether the identity is verified.
+        let banner = h_flex()
+            .id("stranger-unverified")
+            .test_support()
+            .items_start()
+            .max_w(rem(560.0))
+            .gap(space(3.))
+            .p(rem(12.0))
+            .rounded(rem(theme.radius_card))
+            .bg(theme.warning_bg)
+            .child(Icon::new(IconName::ShieldAlert).small().text_color(warning_text))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space(2.))
+                    .child(div().text_size(rem(theme.size_secondary)).font_semibold().child(
+                        if unverified {
+                            tr("sections.strangers.unverified")
+                        } else {
+                            tr("sections.strangers.not_contact")
+                        },
+                    ))
+                    .child(h_flex().flex_wrap().gap(rem(24.0)).children(host.map(|host| {
+                        banner_fact(
+                            tr_args("sections.strangers.node", &[("host", &host)]),
+                            SharedString::default(),
+                        )
+                    }))),
+            );
         let bubble = |id: &'static str, text: SharedString| {
-            h_flex().child(catalog::message_bubble(
-                catalog::MessageContent::new(
-                    id.into(),
-                    catalog::BubbleKind::Peer,
-                    div().whitespace_normal().child(text),
-                ),
-                theme,
+            h_flex().child(crate::message_shell::message_shell(
+                gpui_kit::ElementId::Name(format!("{id}:bubble").into()),
+                crate::message_shell::BubbleKind::Peer,
+                div().whitespace_normal().child(text),
+                cx,
             ))
         };
         let body = v_flex()
@@ -239,7 +227,7 @@ impl StrangersArea {
             .px(rem(32.0))
             .child(
                 column(v_flex())
-                    .gap_3()
+                    .gap(space(3.))
                     .child(banner)
                     .children(participant.as_ref().and_then(|p| {
                         crate::identity::name_warning("stranger-name-warning", p, cx)
@@ -298,7 +286,7 @@ impl StrangersArea {
             .border_color(theme.line)
             .child(
                 column(h_flex())
-                    .gap_3()
+                    .gap(space(3.))
                     .child(
                         div()
                             .flex_1()
@@ -312,7 +300,7 @@ impl StrangersArea {
                         h_flex()
                             .id("stranger-actions")
                             .test_support()
-                            .gap_2()
+                            .gap(space(2.))
                             .child(answer(
                                 "stranger-decline",
                                 RequestAnswer::Decline,
@@ -360,25 +348,10 @@ fn node_host(peer: &ramflux_desktop_core::ParticipantId) -> Option<String> {
     peer.as_str().rsplit_once('@').map(|(_, host)| host.to_owned()).filter(|h| !h.is_empty())
 }
 
-/// A safety number in groups of four digits, as the board prints it.
-fn group_digits(number: &str) -> String {
-    let digits: Vec<char> = number.chars().filter(|c| !c.is_whitespace()).collect();
-    digits.chunks(4).map(|chunk| chunk.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
-}
-
 /// The warning chip ("Not a contact", "Identity not verified").
 pub(crate) fn warning_chip(id: &'static str, text: SharedString, cx: &gpui_kit::App) -> AnyElement {
-    let theme = palette(cx);
-    div()
+    crate::status::status_chip(crate::status::Tone::Warning, text, cx)
         .id(id)
         .test_support()
-        .flex_none()
-        .px_2()
-        .py(rem(2.0))
-        .rounded(rem(theme.radius_chip))
-        .bg(theme.warning_bg)
-        .text_color(crate::tone::text(theme.warning, cx))
-        .text_size(rem(theme.size_meta))
-        .child(text)
         .into_any_element()
 }

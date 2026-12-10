@@ -42,6 +42,8 @@ gpui_kit::actions!(
         OpenPalette,
         /// Close the command palette.
         ClosePalette,
+        /// Escape in a modal dialog: close it.
+        CloseModal,
         /// Show the first context of the stack and focus the composer.
         SelectStackEntry1,
         /// Show the second context of the stack.
@@ -58,8 +60,6 @@ gpui_kit::actions!(
         ToggleObjectsDock,
         /// Open or close the contacts dock.
         ToggleContactsDock,
-        /// Open or close the members dock.
-        ToggleMembersDock,
         /// Open or close the approvals dock.
         ToggleApprovalsDock,
         /// Open or close the evidence dock.
@@ -85,6 +85,8 @@ pub const CONFIRM_CONTEXT: &str = "ConfirmStrip";
 pub const SETTINGS_CONTEXT: &str = "Settings";
 /// Key context of the command palette overlay.
 pub const PALETTE_CONTEXT: &str = "Palette";
+/// Key context of a modal dialog.
+pub const MODAL_CONTEXT: &str = "Modal";
 /// Key context of the account creation ceremony.
 pub const CEREMONY_CONTEXT: &str = "Ceremony";
 /// Key context of the account recovery screens.
@@ -101,11 +103,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-,", OpenSettings, None),
         KeyBinding::new("secondary-shift-t", ToggleTheme, None),
         KeyBinding::new("secondary-k", OpenPalette, None),
+        KeyBinding::new("secondary-n", OpenPalette, None),
         KeyBinding::new("secondary-f", FocusConversationSearch, None),
         KeyBinding::new("down", NextConversation, Some("ConversationList")),
         KeyBinding::new("up", PreviousConversation, Some("ConversationList")),
         KeyBinding::new("secondary-[", ShowConversationList, Some("Workspace")),
         KeyBinding::new("escape", ClosePalette, Some(PALETTE_CONTEXT)),
+        KeyBinding::new("escape", CloseModal, Some(MODAL_CONTEXT)),
         KeyBinding::new("escape", CancelConfirmation, Some(CONFIRM_CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some(SETTINGS_CONTEXT)),
         KeyBinding::new("secondary-1", SelectStackEntry1, None),
@@ -116,7 +120,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-6", SelectStackEntry6, None),
         KeyBinding::new("secondary-alt-1", ToggleObjectsDock, None),
         KeyBinding::new("secondary-alt-2", ToggleContactsDock, None),
-        KeyBinding::new("secondary-alt-3", ToggleMembersDock, None),
         KeyBinding::new("secondary-alt-4", ToggleApprovalsDock, None),
         KeyBinding::new("secondary-alt-5", ToggleEvidenceDock, None),
         KeyBinding::new("escape", CloseDock, Some(DOCK_CONTEXT)),

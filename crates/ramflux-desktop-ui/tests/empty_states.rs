@@ -105,18 +105,27 @@ fn lists_show_loading_then_an_explicit_empty_state(cx: &mut TestAppContext) {
     let loading = Some(tr("list.loading").to_string());
     assert_eq!(label(cx, handle, "stack-list-state"), loading);
     assert_eq!(label(cx, handle, "conversation-list-state"), loading);
-    open_tool(cx, handle, &shell, DockTool::Contacts);
-    assert_eq!(label(cx, handle, "contacts-list-state"), loading);
+    // The contacts are listed once, on the Contacts page.
+    click(cx, handle, "nav-contacts");
+    let state = |key: &str, help: &str| {
+        Some(ramflux_desktop_ui::i18n::sentences(&tr(key), &tr(help)).to_string())
+    };
+    assert_eq!(
+        label(cx, handle, "contacts-state"),
+        state("sections.contacts.loading", "sections.loading_help")
+    );
 
     advance(cx, 500);
+    assert_eq!(
+        label(cx, handle, "contacts-state"),
+        state("sections.contacts.empty", "sections.contacts.empty_help")
+    );
+    // The chat lists are in the Messages section.
+    click(cx, handle, "nav-messages");
     assert_eq!(label(cx, handle, "stack-list-state"), Some(tr("stack.empty").to_string()));
     assert_eq!(
         label(cx, handle, "conversation-list-state"),
         Some(tr("conversation.no_contexts").to_string())
-    );
-    assert_eq!(
-        label(cx, handle, "contacts-list-state"),
-        Some(tr("dock.contacts.empty").to_string())
     );
     open_tool(cx, handle, &shell, DockTool::Objects);
     assert_eq!(label(cx, handle, "objects-list-state"), Some(tr("dock.objects.empty").to_string()));

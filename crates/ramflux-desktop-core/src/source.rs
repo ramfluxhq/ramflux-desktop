@@ -7,11 +7,10 @@
 //! mock and an SDK-backed implementation both satisfy this trait; neither the
 //! trait nor core depends on an async runtime.
 
-use crate::conformance::RendererProfile;
 use crate::event::EventEnvelope;
 use crate::ids::{CallId, ContextId, MomentId, Timestamp};
 use crate::intent::Effect;
-use crate::model::CallMedia;
+use crate::model::{CallTransport, CallVideoTransport};
 use crate::recovery::RecoveryPhrase;
 
 /// Executes effects and yields sequenced domain events.
@@ -32,21 +31,35 @@ pub trait Source {
     /// ignore it, and the view keeps its placeholder.
     fn request_bodies(&mut self, _moments: &[MomentId]) {}
 
-    /// What the renderer can show (capability negotiation). Given once when
-    /// the source is attached; a source that talks to surface producers
-    /// sends it on, others keep or ignore it.
-    fn renderer_profile(&mut self, _profile: &RendererProfile) {}
+    /// A view reached the oldest message shown of `context`. A source that
+    /// pages history delivers the older page (as `MomentAdded`); others
+    /// ignore it.
+    fn request_older(&mut self, _context: &ContextId) {}
 
-    /// The media engine needs the media session of `call` (relay
-    /// endpoint, allocation token, SFrame keys). It is secret, so it never
-    /// travels as an event: it arrives through [`Source::take_call_media`].
+    /// The audio driver needs a live PCM transport pipe for `call`
+    /// (`call.transport.*`). It arrives through [`Source::take_call_transport`].
     /// A source without calls ignores it.
-    fn request_call_media(&mut self, _call: &CallId) {}
+    fn request_call_transport(&mut self, _call: &CallId) {}
 
-    /// A media session asked for with [`Source::request_call_media`] that
-    /// has arrived, or why it could not be had (a locale key, as effect
-    /// failures carry). `None` while nothing arrived.
-    fn take_call_media(&mut self) -> Option<(CallId, Result<CallMedia, String>)> {
+    /// A call transport asked for with [`Source::request_call_transport`] that
+    /// has arrived, or why it could not be opened (a locale key).
+    /// `None` while nothing arrived.
+    fn take_call_transport(&mut self) -> Option<(CallId, Result<CallTransport, String>)> {
+        None
+    }
+
+    /// The video driver needs a live H.264 AVCC video transport pipe for `call`
+    /// (`call.transport.video_*`). It arrives through
+    /// [`Source::take_call_video_transport`]. A source without video transport
+    /// ignores it.
+    fn request_call_video_transport(&mut self, _call: &CallId) {}
+
+    /// A call video transport asked for with [`Source::request_call_video_transport`]
+    /// that has arrived, or why it could not be opened (a locale key).
+    /// `None` while nothing arrived.
+    fn take_call_video_transport(
+        &mut self,
+    ) -> Option<(CallId, Result<CallVideoTransport, String>)> {
         None
     }
 

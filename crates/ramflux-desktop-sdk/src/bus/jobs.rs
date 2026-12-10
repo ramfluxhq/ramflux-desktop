@@ -40,8 +40,10 @@ use super::{BusError, BusRequest};
 pub const TOPIC: &str = "account.backup.job.changed";
 
 /// The job requests: the daemon takes them only from an attended
-/// connection, so they travel on the job link.
-pub const REQUESTS: [&str; 4] = [
+/// connection, so they travel on the job link (including `account.backup.jobs`
+/// which core `authorize_backup` gates on an attended connection).
+pub const REQUESTS: [&str; 5] = [
+    "account.backup.jobs",
     "account.backup.create",
     "account.restore.verify",
     "account.restore.install",
@@ -198,6 +200,7 @@ impl JobLink {
             Ok(answer) => answer,
             Err(error) => {
                 let end = match &error {
+                    BusError::Daemon { code, .. } if code == "app_locked" => StreamEnd::AppLocked,
                     BusError::Daemon { message, .. } => StreamEnd::Unsupported(message.clone()),
                     lost => StreamEnd::Lost(lost.clone()),
                 };
@@ -219,8 +222,7 @@ impl JobLink {
                 match client.next_event().await {
                     Ok(frame) if frame.kind == LocalBusFrameKind::Event => {
                         if frame.method == LAGGED {
-                            let last = frame.body.get("last_delivered_seq").and_then(Value::as_u64);
-                            break StreamEnd::Lagged { last_delivered_seq: last };
+                            break super::stream::lag_end(&frame.body);
                         }
                         if frame.method != TOPIC {
                             continue;
@@ -352,6 +354,7 @@ mod tests {
             reason_code: reason.map(str::to_owned),
             details: None,
             cause: None,
+            code_attempts: None,
         };
         assert!(is_resync(&daemon("resync_required", "resync_required", None)));
         assert!(is_resync(&daemon("BackupRefused", "x", Some("resync_required"))));

@@ -36,6 +36,9 @@ pub enum ApplyError {
     /// Context not in the store.
     #[error("unknown context {0}")]
     UnknownContext(ContextId),
+    /// Participant not in the store.
+    #[error("unknown participant {0}")]
+    UnknownParticipant(ParticipantId),
     /// Moment not in the store.
     #[error("unknown moment {0}")]
     UnknownMoment(MomentId),
@@ -265,6 +268,16 @@ pub struct Rejection {
 pub struct Changes {
     /// Changed accounts.
     pub accounts: BTreeSet<AccountId>,
+    /// Accounts whose app lock answer arrived (state, policy or refusal).
+    pub app_locks: BTreeSet<AccountId>,
+    /// Accounts whose account code sheet or refusal changed.
+    pub app_lock_codes: BTreeSet<AccountId>,
+    /// Per account, how many foreground lifecycle reports the daemon
+    /// answered (a background answer is not counted).
+    pub foreground_answers: std::collections::BTreeMap<AccountId, u32>,
+    /// Per account, the phase of the last lifecycle report the daemon
+    /// answered (what the daemon has now).
+    pub lifecycle_phases: std::collections::BTreeMap<AccountId, crate::intent::AppLockPhase>,
     /// Changed or removed nodes.
     pub nodes: BTreeSet<NodeId>,
     /// Changed devices.
@@ -275,9 +288,15 @@ pub struct Changes {
     pub contexts: BTreeSet<ContextId>,
     /// Changed or removed moments.
     pub moments: BTreeSet<MomentId>,
+    /// Messages the daemon announced as received in this batch, with the
+    /// journal sequence of the announcement (see
+    /// [`crate::DomainEvent::MessageAnnounced`]).
+    pub announced: std::collections::BTreeMap<MomentId, u64>,
     /// Surface moments on which the authority refused an action because the
     /// surface had changed: the user reviews them again.
     pub surface_refusals: BTreeSet<MomentId>,
+    /// Surfaces whose card runtime state changed (tree, status, session).
+    pub cards: BTreeSet<SurfaceId>,
     /// Changed objects.
     pub objects: BTreeSet<ObjectId>,
     /// Changed grants.
@@ -292,8 +311,9 @@ pub struct Changes {
     pub backup_jobs: BTreeSet<BackupJobId>,
     /// The creation ceremony changed.
     pub ceremony: bool,
-    /// AI participants whose last credentials export changed.
-    pub agent_exports: BTreeSet<AccountId>,
+    /// Agents changed: the roster, a record, a creation, the runtime status,
+    /// jobs or approvals.
+    pub agents: bool,
     /// Standing approvals changed.
     pub standing_approvals: bool,
     /// The audit trail grew.
@@ -310,18 +330,33 @@ pub struct Changes {
     /// The source status, backend capabilities, daemon info or the failed
     /// effects changed.
     pub source_status: bool,
+    /// MLS group state changed: the groups touched (the empty string stands
+    /// for account-level state such as the group list and the join owner).
+    pub mls: BTreeSet<String>,
+    /// Own or contact avatar state changed.
+    pub avatars: bool,
+    /// Account call settings (`always_relay`) changed.
+    pub call_settings: bool,
+    /// Effect methods that succeeded in this batch.
+    pub succeeded_methods: BTreeSet<String>,
 }
 
 impl Changes {
     /// Returns true when nothing changed.
     pub fn is_empty(&self) -> bool {
         self.accounts.is_empty()
+            && self.app_locks.is_empty()
+            && self.app_lock_codes.is_empty()
+            && self.foreground_answers.is_empty()
+            && self.lifecycle_phases.is_empty()
             && self.nodes.is_empty()
             && self.devices.is_empty()
             && self.participants.is_empty()
             && self.contexts.is_empty()
             && self.moments.is_empty()
+            && self.announced.is_empty()
             && self.surface_refusals.is_empty()
+            && self.cards.is_empty()
             && self.objects.is_empty()
             && self.grants.is_empty()
             && self.tasks.is_empty()
@@ -329,7 +364,7 @@ impl Changes {
             && !self.contact_requests
             && self.backup_jobs.is_empty()
             && !self.ceremony
-            && self.agent_exports.is_empty()
+            && !self.agents
             && !self.standing_approvals
             && !self.audit
             && !self.integrations
@@ -337,18 +372,28 @@ impl Changes {
             && !self.listings
             && !self.bodies_cleared
             && !self.source_status
+            && self.mls.is_empty()
+            && !self.avatars
+            && !self.call_settings
+            && self.succeeded_methods.is_empty()
     }
 
     /// Adds every change of `other` to `self`.
     pub fn merge(&mut self, other: Changes) {
         let Changes {
             accounts,
+            app_locks,
+            app_lock_codes,
+            foreground_answers,
+            lifecycle_phases,
             nodes,
             devices,
             participants,
             contexts,
             moments,
+            announced,
             surface_refusals,
+            cards,
             objects,
             grants,
             tasks,
@@ -356,7 +401,7 @@ impl Changes {
             contact_requests,
             backup_jobs,
             ceremony,
-            agent_exports,
+            agents,
             standing_approvals,
             audit,
             integrations,
@@ -364,14 +409,28 @@ impl Changes {
             listings,
             bodies_cleared,
             source_status,
+            mls,
+            avatars,
+            call_settings,
+            succeeded_methods,
         } = other;
         self.accounts.extend(accounts);
+        self.app_locks.extend(app_locks);
+        self.app_lock_codes.extend(app_lock_codes);
+        for (account, count) in foreground_answers {
+            *self.foreground_answers.entry(account).or_default() += count;
+        }
+        self.lifecycle_phases.extend(lifecycle_phases);
         self.nodes.extend(nodes);
         self.devices.extend(devices);
         self.participants.extend(participants);
         self.contexts.extend(contexts);
         self.moments.extend(moments);
+        for (moment, sequence) in announced {
+            self.announced.entry(moment).or_insert(sequence);
+        }
         self.surface_refusals.extend(surface_refusals);
+        self.cards.extend(cards);
         self.objects.extend(objects);
         self.grants.extend(grants);
         self.tasks.extend(tasks);
@@ -379,7 +438,7 @@ impl Changes {
         self.contact_requests |= contact_requests;
         self.backup_jobs.extend(backup_jobs);
         self.ceremony |= ceremony;
-        self.agent_exports.extend(agent_exports);
+        self.agents |= agents;
         self.standing_approvals |= standing_approvals;
         self.audit |= audit;
         self.integrations |= integrations;
@@ -387,5 +446,9 @@ impl Changes {
         self.listings |= listings;
         self.bodies_cleared |= bodies_cleared;
         self.source_status |= source_status;
+        self.mls.extend(mls);
+        self.avatars |= avatars;
+        self.call_settings |= call_settings;
+        self.succeeded_methods.extend(succeeded_methods);
     }
 }

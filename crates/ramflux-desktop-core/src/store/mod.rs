@@ -8,14 +8,18 @@
 //!
 //! - [`changes`]: [`Changes`], [`ApplyError`] and [`Rejection`].
 //! - `reducer`: one validated arm per domain event.
-//! - `surface_ops`: unversioned agent surface patch operations.
-//! - `surfaces`: surface versions, content hashes, states and streams;
-//!   compare-and-swap patches and conflicts.
-//! - `surface_events`: the versioned surface events (create, patch,
-//!   stream, close) and the renderer limits at the reducer edge.
+//! - `surfaces`: surface versions, content hashes and states.
+//! - `surface_events`: the surface facts the authority reports (snapshot,
+//!   action and update answers, removal).
+//! - `cards`: the card runtime's facts per surface and the session pool
+//!   (two resumed, twenty-four open) with its queued bus steps.
 //! - `tasks`: task updates, step changes and where a step needs the
 //!   requester; task moments follow their task's state.
 //! - `calls`: voice calls and their timeline records.
+//! - `identity`: contact identity changes and the security of direct
+//!   conversations.
+//! - `mls_group`: the MLS groups of the account, their timelines and the
+//!   join and send owners.
 //! - `contact_requests`: contact requests both ways.
 //! - `backup`: full backup and restore jobs.
 //! - `ceremony`: the creation ceremony of a born-v3 account.
@@ -27,14 +31,19 @@
 mod backup;
 pub mod bodies;
 mod calls;
+mod cards;
 mod ceremony;
 mod changes;
 mod contact_requests;
+mod identity;
 mod index;
+mod install_marks;
+mod mls_admin;
+mod mls_group;
+pub mod private_file;
 mod recovery;
 mod reducer;
 mod surface_events;
-mod surface_ops;
 mod surfaces;
 mod tasks;
 
@@ -46,17 +55,22 @@ use crate::ids::{
     ParticipantId, StandingApprovalId, SurfaceId, TaskId, Timestamp,
 };
 use crate::model::{
-    Account, AgentExport, AuditEntry, BackupJob, Call, Capabilities, Ceremony, ContactCard,
-    ContactRequest, Context, DaemonInfo, Device, EffectFailure, Grant, Integrations, Listing,
-    Moment, Node, Object, Participant, RecoveryCeremony, RequestDirection, RequestFloors,
+    Account, AgentApproval, AgentCreation, AgentHostStatus, AgentJob, AgentRecord,
+    AgentRosterState, AppLock, AppLockState, AuditEntry, BackupJob, Call, Capabilities, Ceremony,
+    ContactCard, ContactRequest, Context, DaemonInfo, Device, EffectFailure, Grant, Integrations,
+    Listing, Moment, Node, Object, Participant, RecoveryCeremony, RequestDirection, RequestFloors,
     RequestPolicy, StandingApproval, SyncStatus, Task,
 };
 
 pub use bodies::{BodyCache, MAX_BODIES};
+pub use cards::{
+    CardDue, CardEntry, CardPool, CardRecord, MAX_OPEN, MAX_RESUMED, PoolPlan, ResumedBudget,
+};
 pub use changes::{ApplyError, Changes, Rejection};
-pub use surfaces::{StreamState, SurfaceRecord, SurfaceState, UpdateRequest};
+pub use surfaces::{SurfaceRecord, SurfaceState, UpdateRequest};
 
 use index::Indexes;
+pub use install_marks::{INSTALL_MARK_SECS, INSTALL_MARKS_FILE, InstallMarks, MAX_INSTALL_MARKS};
 
 /// Maximum number of rejections kept for inspection.
 pub const MAX_REJECTIONS: usize = 64;
@@ -75,9 +89,32 @@ pub const MAX_FAILURES: usize = 32;
 #[derive(Debug, Clone, Default)]
 pub struct Store {
     accounts: BTreeMap<AccountId, Account>,
+    /// The account this store belongs to (the one its session shows), when
+    /// it was named; agent decisions are refused for any other owner.
+    bound_account: Option<AccountId>,
+    /// The app lock of each account, once the daemon reported it.
+    app_locks: BTreeMap<AccountId, AppLock>,
+    /// Accounts whose app lock asks for the account code now (in memory only).
+    app_lock_sheets: BTreeSet<AccountId>,
+    /// The last refused account code per account (in memory only).
+    app_lock_refusals: BTreeMap<AccountId, crate::model::AppLockCodeRefusal>,
+    /// The latest daemon report of each account's app lock received on the
+    /// current connection (none while disconnected). Only the show gate
+    /// for notifications reads it; the lock screen reads `app_locks`.
+    app_lock_reports: BTreeMap<AccountId, crate::model::LockReport>,
     nodes: BTreeMap<NodeId, Node>,
     devices: BTreeMap<DeviceId, Device>,
     participants: BTreeMap<ParticipantId, Participant>,
+    /// The latest security read of each direct conversation (in memory only).
+    security: BTreeMap<ContextId, crate::model::ConversationSecurity>,
+    /// Why the last acceptance of a contact's identity change failed.
+    identity_failures: BTreeMap<ParticipantId, (crate::model::AcceptFailure, u64, Option<String>)>,
+    /// How many acceptance failures were recorded (numbers each one).
+    identity_failure_seq: u64,
+    /// Direct conversations whose last send an identity change refused.
+    send_blocked: BTreeMap<ContextId, (ParticipantId, Option<MomentId>)>,
+    /// Unfinished `conversation.send` operations reconciled on reconnect/unlock.
+    pending_sends: BTreeMap<String, crate::model::PendingSend>,
     contexts: BTreeMap<ContextId, Context>,
     moments: BTreeMap<MomentId, Moment>,
     objects: BTreeMap<ObjectId, Object>,
@@ -89,12 +126,41 @@ pub struct Store {
     /// The order in which each job was first seen (the daemon's times are
     /// whole seconds, so two jobs can start in the same one).
     backup_order: BTreeMap<BackupJobId, u64>,
+    /// Restores whose install outcome is unknown, shared by every store of
+    /// the process (see [`InstallMarks`]).
+    install_marks: InstallMarks,
+    /// The install requests this store's session sent that have no answer
+    /// yet, in sending order (see [`Store::before_send`]).
+    installs_in_flight: Vec<BackupJobId>,
     ceremony: Option<Ceremony>,
     ceremony_revision: u64,
     recovery: Option<RecoveryCeremony>,
     recovery_revision: u64,
-    custodians: BTreeMap<AccountId, AccountId>,
-    agent_exports: BTreeMap<AccountId, AgentExport>,
+    /// Named agents by anchor, as the daemon last reported them.
+    agents: BTreeMap<String, AgentRecord>,
+    /// The roster's read state; `None` until the first read.
+    agent_roster: Option<AgentRosterState>,
+    /// Creation requests this desktop started, by request id.
+    agent_creations: BTreeMap<String, AgentCreation>,
+    /// The PRX catalog of models, tools and reserved names; `None` until read.
+    agent_catalog: Option<crate::model::AgentCatalog>,
+    /// The PRX runtime status; `None` until it is read.
+    agent_host: Option<AgentHostStatus>,
+    /// The numbered runtime answer with the highest number, as it arrived
+    /// (before a refusal is merged into the shown status).
+    host_newest: Option<AgentHostStatus>,
+    /// The adoptable runtime answer with the highest number, and the state
+    /// directory it names.
+    host_adoptable: Option<(u64, std::path::PathBuf)>,
+    /// The highest number of an answered runtime change (install, restart,
+    /// stop, uninstall; answered or refused): an older answer is stale.
+    host_floor: u64,
+    /// PRX jobs by agent anchor.
+    agent_jobs: BTreeMap<String, Vec<AgentJob>>,
+    /// Approvals of agents waiting for an answer.
+    agent_approvals: Vec<AgentApproval>,
+    /// The journal cursor of the last agent read.
+    agent_cursor: Option<String>,
     audit: Vec<AuditEntry>,
     integrations: Integrations,
     capabilities: Capabilities,
@@ -108,6 +174,18 @@ pub struct Store {
     request_policy: Option<RequestPolicy>,
     request_floors: Option<RequestFloors>,
     request_read_error: Option<String>,
+    username: Option<crate::UsernameStatus>,
+    account_reach: Option<crate::AccountReachState>,
+    call_always_relay: Option<bool>,
+    /// The last `@name` lookup's answer of each account (`None`: a lookup
+    /// made with no account open).
+    username_lookups: BTreeMap<Option<AccountId>, crate::UsernameLookup>,
+    /// Progress of the last username claim or change of each account.
+    username_claims: BTreeMap<AccountId, crate::UsernameClaim>,
+    /// Own profile avatar state for this account.
+    own_avatar: crate::model::OwnAvatarState,
+    /// Contact avatars keyed by participant id.
+    contact_avatars: BTreeMap<ParticipantId, crate::model::ContactAvatarState>,
     failures: Vec<EffectFailure>,
     failures_total: u64,
     pin_order: Vec<ContextId>,
@@ -115,14 +193,31 @@ pub struct Store {
     needs_me_since: BTreeMap<MomentId, Timestamp>,
     surfaces: BTreeMap<MomentId, SurfaceRecord>,
     surface_ids: BTreeMap<SurfaceId, MomentId>,
+    cards: CardPool,
+    card_records: BTreeMap<SurfaceId, CardRecord>,
+    card_due: Vec<CardDue>,
     source_status: SourceStatus,
     last_seq: u64,
     rejections: Vec<Rejection>,
     index: Indexes,
     bodies: BodyCache,
+    /// MLS groups of the account (in memory only).
+    mls: mls_group::MlsState,
+    /// The journal position of the first read-model answer this store saw.
+    journal_snapshot: Option<u64>,
 }
 
 impl Store {
+    /// The restores whose install outcome is unknown.
+    pub fn install_marks(&self) -> &InstallMarks {
+        &self.install_marks
+    }
+
+    /// Uses `marks`, the handle every store of the process shares.
+    pub fn share_install_marks(&mut self, marks: InstallMarks) {
+        self.install_marks = marks;
+    }
+
     /// Creates an empty store.
     pub fn new() -> Self {
         Self::default()
@@ -183,6 +278,17 @@ impl Store {
         self.source_status
     }
 
+    /// Unfinished `conversation.send` operations reconciled via
+    /// `conversation.send.pending` / `conversation.send.status`.
+    pub fn pending_sends(&self) -> impl Iterator<Item = &crate::model::PendingSend> {
+        self.pending_sends.values()
+    }
+
+    /// One unfinished `conversation.send` operation by `operation_id`.
+    pub fn pending_send(&self, operation_id: &str) -> Option<&crate::model::PendingSend> {
+        self.pending_sends.get(operation_id)
+    }
+
     /// Most recent rejections, oldest first, at most [`MAX_REJECTIONS`].
     pub fn rejections(&self) -> &[Rejection] {
         &self.rejections
@@ -204,9 +310,86 @@ impl Store {
         self.needs_me_since.get(id).copied()
     }
 
+    /// Names the account this store belongs to (the session's account).
+    pub fn bind_account(&mut self, id: AccountId) {
+        self.bound_account = Some(id);
+    }
+
+    /// The account this store belongs to, when it was named.
+    pub fn bound_account(&self) -> Option<&AccountId> {
+        self.bound_account.as_ref()
+    }
+
     /// Account by id.
     pub fn account(&self, id: &AccountId) -> Option<&Account> {
         self.accounts.get(id)
+    }
+
+    /// The app lock of an account, once the daemon has reported it (`None`
+    /// while it is loading).
+    pub fn app_lock(&self, id: &AccountId) -> Option<&AppLock> {
+        self.app_locks.get(id)
+    }
+
+    /// The latest daemon report of an account's app lock received on the
+    /// current connection (`None` before the first one, and after the
+    /// connection went until the lock is read again). The lock screen does
+    /// not read it.
+    pub fn app_lock_report(&self, id: &AccountId) -> Option<&crate::model::LockReport> {
+        self.app_lock_reports.get(id)
+    }
+
+    /// Whether the daemon asked for the account code of this account's app lock change.
+    pub fn app_lock_sheet_open(&self, id: &AccountId) -> bool {
+        self.app_lock_sheets.contains(id)
+    }
+
+    /// The accounts whose app lock asks for the account code now.
+    pub fn app_lock_sheets(&self) -> impl Iterator<Item = &AccountId> {
+        self.app_lock_sheets.iter()
+    }
+
+    /// The last account code refusal of this account's app lock or unlock.
+    pub fn app_lock_refusal(&self, id: &AccountId) -> Option<crate::model::AppLockCodeRefusal> {
+        self.app_lock_refusals.get(id).copied()
+    }
+
+    /// Whether the app lock holds any account of this store closed now (an
+    /// account session's store holds its own account's lock only).
+    pub fn any_app_locked(&self) -> bool {
+        self.app_locks.keys().any(|id| self.app_locked(id))
+    }
+
+    /// Whether the app lock holds the account closed now: the lock screen
+    /// stands in for it until the account code opens it. This is the broad
+    /// reading used to cover content (it also counts a session-locked
+    /// account whose app lock is on); which account a lock page binds to,
+    /// and whether the picker is offered, follow [`Store::app_lock_holds`]
+    /// and the window's rule (lead decision 10.17).
+    pub fn app_locked(&self, id: &AccountId) -> bool {
+        self.app_lock(id).is_some_and(|lock| {
+            // A lock on an account the daemon reports locked holds it closed too.
+            lock.state == AppLockState::Locked
+                || (lock.enabled
+                    && self
+                        .account(id)
+                        .is_some_and(|a| a.lock_state == crate::model::LockState::Locked))
+        })
+    }
+
+    /// Whether the account is held by its app lock (lead decision 10.17,
+    /// "H"): the broad reading of [`Store::app_locked`], except for an
+    /// account the daemon merely never opened since it started (it reports
+    /// the lock not `engaged`). Every engagement and every unknown or
+    /// unreadable lock counts (fail closed).
+    pub fn app_lock_holds(&self, id: &AccountId) -> bool {
+        self.app_locked(id) && self.app_lock(id).is_none_or(|lock| lock.engaged != Some(false))
+    }
+
+    /// Whether the daemon reports the account locked (an account the store
+    /// does not know is not).
+    fn is_locked(&self, id: &AccountId) -> bool {
+        self.account(id).is_some_and(|a| a.lock_state == crate::model::LockState::Locked)
     }
 
     /// All accounts ordered by id.
@@ -359,6 +542,34 @@ impl Store {
         self.contact_requests.values().find(|r| r.id == id)
     }
 
+    /// This account's username as last reported.
+    pub fn username(&self) -> Option<&crate::UsernameStatus> {
+        self.username.as_ref()
+    }
+
+    /// This account's open-account messaging reach state, once reported.
+    pub fn account_reach(&self) -> Option<crate::AccountReachState> {
+        self.account_reach
+    }
+
+    /// This account's call relay-only ICE policy (`call.settings.get` / `set`).
+    pub fn call_always_relay(&self) -> Option<bool> {
+        self.call_always_relay
+    }
+
+    /// The answer to the last `@name` lookup, when it was made for
+    /// `account` (the account now active). Another account's answer is not
+    /// shown.
+    pub fn username_lookup(&self, account: Option<&AccountId>) -> Option<&crate::UsernameLookup> {
+        self.username_lookups.get(&account.cloned())
+    }
+
+    /// Progress of the last username claim or change of `account`. Another
+    /// account's claim is not shown.
+    pub fn username_claim(&self, account: &AccountId) -> Option<&crate::UsernameClaim> {
+        self.username_claims.get(account)
+    }
+
     /// Why the contact requests could not be read just now, until they are
     /// listed again (the daemon has them; the known ones may be stale).
     pub fn contact_requests_read_error(&self) -> Option<&str> {
@@ -397,6 +608,13 @@ impl Store {
     /// Task by id.
     pub fn task(&self, id: &TaskId) -> Option<&Task> {
         self.tasks.get(id)
+    }
+
+    /// The daemon journal position of the first read-model answer this
+    /// store saw (see [`crate::DomainEvent::JournalSnapshot`]), once one
+    /// arrived.
+    pub fn journal_snapshot(&self) -> Option<u64> {
+        self.journal_snapshot
     }
 
     /// The text of a message moment, while its body is in memory. `None`
@@ -523,16 +741,76 @@ impl Store {
         self.ceremony_revision
     }
 
-    /// The person's account that custodies the AI participant `agent`,
-    /// when it is known (the ceremony that made it named it, or the daemon
-    /// reported it).
-    pub fn custodian_of(&self, agent: &AccountId) -> Option<&AccountId> {
-        self.custodians.get(agent)
+    /// The agent with `anchor`, when the daemon reported it.
+    pub fn agent(&self, anchor: &str) -> Option<&AgentRecord> {
+        self.agents.get(anchor)
     }
 
-    /// The last credentials export attempt for the AI participant `agent`.
-    pub fn agent_export(&self, agent: &AccountId) -> Option<&AgentExport> {
-        self.agent_exports.get(agent)
+    /// The agents, in anchor order.
+    pub fn agents(&self) -> impl Iterator<Item = &AgentRecord> {
+        self.agents.values()
+    }
+
+    /// The roster agent an approval names: by anchor or by runtime name.
+    pub fn agent_of_approval(&self, approval: &AgentApproval) -> Option<&AgentRecord> {
+        self.agents.values().find(|record| record.is_named(&approval.agent))
+    }
+
+    /// The roster's read state (loading until the first read).
+    pub fn agent_roster(&self) -> AgentRosterState {
+        self.agent_roster.clone().unwrap_or(AgentRosterState::Loading)
+    }
+
+    /// The creation request with `request_id`, if this desktop started it.
+    pub fn agent_creation(&self, request_id: &str) -> Option<&AgentCreation> {
+        self.agent_creations.get(request_id)
+    }
+
+    /// The creation requests this desktop started, in request-id order.
+    pub fn agent_creations(&self) -> impl Iterator<Item = &AgentCreation> {
+        self.agent_creations.values()
+    }
+
+    /// The PRX runtime status, when it was read.
+    pub fn agent_host(&self) -> Option<&AgentHostStatus> {
+        self.agent_host.as_ref()
+    }
+
+    /// The numbered runtime answer with the highest number, whatever was
+    /// applied after it.
+    pub fn host_newest(&self) -> Option<&AgentHostStatus> {
+        self.host_newest.as_ref()
+    }
+
+    /// The number and state directory of the adoptable runtime answer with
+    /// the highest number (see [`AgentHostStatus::adoptable`]).
+    pub fn host_adoptable(&self) -> Option<&(u64, std::path::PathBuf)> {
+        self.host_adoptable.as_ref()
+    }
+
+    /// The highest number of an answered runtime change.
+    pub fn host_floor(&self) -> u64 {
+        self.host_floor
+    }
+
+    /// The PRX jobs of the agent `anchor`, as the runtime last listed them.
+    pub fn agent_jobs(&self, anchor: &str) -> &[AgentJob] {
+        self.agent_jobs.get(anchor).map_or(&[], Vec::as_slice)
+    }
+
+    /// The approvals of agents waiting for an answer.
+    pub fn agent_approvals(&self) -> &[AgentApproval] {
+        &self.agent_approvals
+    }
+
+    /// The PRX catalog, once it was read.
+    pub fn agent_catalog(&self) -> Option<&crate::model::AgentCatalog> {
+        self.agent_catalog.as_ref()
+    }
+
+    /// The journal cursor of the last agent read, for the next watch.
+    pub fn agent_cursor(&self) -> Option<&str> {
+        self.agent_cursor.as_deref()
     }
 
     /// The recovery ceremony of a born-v3 account: the running one, or
@@ -551,9 +829,35 @@ impl Store {
         self.capabilities.born_v3_creation
     }
 
+    /// Whether the daemon offers local-bus 1:1 video transport methods.
+    pub fn offers_call_video_transport(&self) -> bool {
+        self.capabilities.call_video_transport
+    }
+
     /// When a job was first seen, relative to the others (0 if unknown):
     /// orders jobs started within the same second.
     pub fn backup_job_order(&self, id: &BackupJobId) -> u64 {
         self.backup_order.get(id).copied().unwrap_or(0)
+    }
+
+    /// This account's own profile avatar state.
+    pub fn own_avatar(&self) -> &crate::model::OwnAvatarState {
+        &self.own_avatar
+    }
+
+    /// Cached avatar state for `contact`, if loaded.
+    pub fn contact_avatar(
+        &self,
+        contact: &ParticipantId,
+    ) -> Option<&crate::model::ContactAvatarState> {
+        self.contact_avatars.get(contact)
+    }
+
+    /// Cached local PNG path for `contact`, when `has_avatar` and `availability == "ready"`.
+    pub fn contact_avatar_path(&self, contact: &ParticipantId) -> Option<&str> {
+        self.contact_avatars
+            .get(contact)
+            .filter(|a| a.has_avatar && a.availability == "ready")
+            .and_then(|a| a.local_path.as_deref())
     }
 }

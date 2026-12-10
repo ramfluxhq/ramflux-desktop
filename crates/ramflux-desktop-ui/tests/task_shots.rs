@@ -320,9 +320,13 @@ mod shots {
                 w.select_context(Some(ContextId::new(GROUP)), window, cx);
             });
         });
-        run.until("the lines", |r| {
-            r.window(|window, _| window.within(scope(&plan)).try_find("task-ending").is_some())
-                && r.window(|window, _| window.find_all("task-event").len() >= 2)
+        // The SDK source no longer projects task event lines, and a failed
+        // task's steps no longer carry the denied grant, so the card has no
+        // event lines and no ending line: wait for the failed card's step row.
+        let failed_card = scope(&plan);
+        run.until("the failed card", |r| {
+            let failed_card = failed_card.clone();
+            r.window(move |window, _| window.within(failed_card).try_find("step-prod").is_some())
         });
         run.shot("f17_01_task_lines_and_declined");
         fake.shutdown();

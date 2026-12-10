@@ -15,6 +15,8 @@ fn fixture(name: &str) -> (Task, Inbox, mpsc::Receiver<super::super::Delivery>, 
     let path = socket_path(name);
     let fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({"message_id":"m"})));
     let mut config = SdkConfig::new(path);
+    // These daemons report no schema generation (the gate is opened by hand).
+    config.schema_support = crate::config::SchemaSupport::Legacy;
     config.settings_path = None;
     config.backup_api = false;
     let (tx, rx) = mpsc::channel();
@@ -204,9 +206,35 @@ async fn waiting_send_fails_after_ten_minutes_and_manual_retry_uses_new_key() {
     for effect in effects {
         task.effect(effect);
     }
-    // Retirement is its own event for the old row, independent of the new
-    // send's Sending event. Check the actual effect path before its reply.
-    let retired: Vec<_> = rx
+    // Manual retry transitions the existing failed bubble back to Sending in
+    // place (no duplicate MomentAdded), while dispatching a fresh message_id
+    // and operation_id on the wire.
+    let mut updated = Vec::new();
+    let mut added = 0usize;
+    for delivery in rx.try_iter() {
+        match delivery.event {
+            DomainEvent::MomentAdded(_) => added += 1,
+            DomainEvent::MomentUpdated { moment_id, lifecycle, kind } if moment_id == moment => {
+                updated.push((lifecycle, kind));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(added, 0, "manual retry must not spawn a duplicate bubble");
+    assert_eq!(updated.len(), 1, "the failed bubble transitions to Sending in place");
+    assert_eq!(updated[0].0, Some(ramflux_desktop_core::Lifecycle::InProgress));
+    assert!(matches!(&updated[0].1, Some(MomentKind::Message(payload))
+        if payload.receipt == Receipt::Sending));
+    let Internal::SendDone { id, result } =
+        tokio::time::timeout(Duration::from_secs(3), inbox.internal.recv())
+            .await
+            .expect("manual send deadline")
+            .expect("manual request")
+    else {
+        panic!("send")
+    };
+    task.send_done(&id, result);
+    let settled: Vec<_> = rx
         .try_iter()
         .filter_map(|delivery| match delivery.event {
             DomainEvent::MomentUpdated { moment_id, lifecycle, kind } if moment_id == moment => {
@@ -215,18 +243,10 @@ async fn waiting_send_fails_after_ten_minutes_and_manual_retry_uses_new_key() {
             _ => None,
         })
         .collect();
-    assert_eq!(retired.len(), 1, "the old failure is retired exactly once");
-    assert_eq!(retired[0].0, Some(ramflux_desktop_core::Lifecycle::Failed));
-    assert!(matches!(&retired[0].1, Some(MomentKind::Message(payload))
-        if payload.receipt == Receipt::Failed { retryable: false }));
-    let Internal::SendDone { .. } =
-        tokio::time::timeout(Duration::from_secs(3), inbox.internal.recv())
-            .await
-            .expect("manual send deadline")
-            .expect("manual request")
-    else {
-        panic!("send")
-    };
+    assert_eq!(settled.len(), 1, "the same bubble settles to Sent in place");
+    assert_eq!(settled[0].0, Some(ramflux_desktop_core::Lifecycle::Done));
+    assert!(matches!(&settled[0].1, Some(MomentKind::Message(payload))
+        if payload.receipt == Receipt::Sent));
     let seen = fake.seen();
     assert_eq!(seen.len(), 2);
     assert_ne!(seen[0].operation_id, seen[1].operation_id);
@@ -328,3 +348,454 @@ async fn unresolved_group_members_are_terminal_even_with_networking_details() {
     assert_eq!(fake.seen().len(), 1, "Live does not retry the refused request");
     fake.shutdown();
 }
+
+#[tokio::test]
+async fn identity_blocked_send_is_manually_retryable_and_never_resent() {
+    let (mut task, mut inbox, rx, fake) = fixture("identity-blocked");
+    let frames: std::collections::BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/rfd_frames.json")).expect("frames");
+    for (fetch, key) in [
+        (Fetch::AccountStatus(AccountId::new("a")), "account.status"),
+        (Fetch::DeviceList, "device.list"),
+        (Fetch::first(crate::plan::fetch::Paged::Identities), "identity.directory"),
+        (Fetch::first(crate::plan::fetch::Paged::Conversations), "conversation.directory"),
+    ] {
+        let out = task.translator.fetched(&fetch, &frames[key], ramflux_desktop_core::Timestamp(0));
+        task.emit(out.events);
+    }
+    let _ = rx.try_iter().count();
+    task.start_send(
+        json!({"context_id":"dm-ana","text":"hello"}),
+        BusRequest::new(
+            Some("a"),
+            "message",
+            "message.submit",
+            json!({"message_id":"m","conversation_id":"dm-ana"}),
+        )
+        .with_operation_id("original".to_owned()),
+        Vec::new(),
+    );
+    let _ = inbox.internal.recv().await.expect("first");
+    task.send_done("m", Err(BusError::daemon("identity_change_pending", "held back")));
+    let events: Vec<_> = rx.try_iter().map(|d| d.event).collect();
+    assert!(events.iter().any(|e| matches!(e, DomainEvent::SendBlockedByIdentity { .. })));
+    let last = events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            DomainEvent::MomentAdded(m) => Some(m.kind.clone()),
+            DomainEvent::MomentUpdated { kind: Some(k), .. } => Some(k.clone()),
+            _ => None,
+        })
+        .expect("message moment");
+    assert!(
+        matches!(last, ramflux_desktop_core::MomentKind::Message(p)
+        if p.receipt == Receipt::Failed { retryable: true }),
+        "the user may retry by hand"
+    );
+    assert!(task.sends.is_empty(), "nothing keeps the send for an automatic retry");
+    task.networking_event(&json!({"account_id":"a","state":"live","session":{"state":"live"}}));
+    task.retry_sends(true);
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let submits = fake.seen().iter().filter(|r| r.method == "message.submit").count();
+    assert_eq!(submits, 1, "never sent again by itself");
+    assert!(task.next_send_due().is_none());
+    fake.shutdown();
+}
+
+#[tokio::test]
+async fn manual_retry_after_daemon_failure_updates_in_place_and_supersedes_old_journal_row() {
+    use ramflux_desktop_core::{
+        ContextId, EventEnvelope, Intent, IntentKind, Lifecycle, MomentKind, Store, Timestamp,
+        handle_intent,
+    };
+    let (mut task, mut inbox, rx, fake) = fixture("manual-retry-in-place");
+    let frames: std::collections::BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/rfd_frames.json")).expect("frames");
+    for (fetch, key) in [
+        (Fetch::AccountStatus(AccountId::new("a")), "account.status"),
+        (Fetch::DeviceList, "device.list"),
+        (Fetch::first(crate::plan::fetch::Paged::Identities), "identity.directory"),
+        (Fetch::first(crate::plan::fetch::Paged::Conversations), "conversation.directory"),
+    ] {
+        let out = task.translator.fetched(&fetch, &frames[key], Timestamp(0));
+        task.emit(out.events);
+    }
+    task.start_send(
+        json!({"context_id":"dm-ana","text":"retry me"}),
+        BusRequest::new(
+            Some("a"),
+            "message",
+            "message.submit",
+            json!({"message_id":"local-1","conversation_id":"dm-ana"}),
+        )
+        .with_operation_id("op-1".to_owned()),
+        Vec::new(),
+    );
+    let _ = inbox.internal.recv().await.expect("first");
+    task.send_done("local-1", Err(BusError::daemon("DeliveryFailed", "relay unreachable")));
+    let mut store = Store::new();
+    let mut seq = 0u64;
+    for d in rx.try_iter() {
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, d.at, d.event)).expect("project");
+    }
+    // Reconcile a stale journal row persisted by the failed attempt.
+    let stale_journal = json!({
+        "messages": [{
+            "id": "daemon-old",
+            "is_own": true,
+            "state": "content",
+            "kind": "message",
+            "text": "retry me",
+            "hlc_ms": 100,
+            "journal_sequence": 1,
+            "delivery_state": "failed",
+            "receipts": [],
+            "author": { "device_id": "dev-self" }
+        }]
+    });
+    let out = task.translator.fetched(
+        &Fetch::Messages(ContextId::new("dm-ana")),
+        &stale_journal,
+        Timestamp(101),
+    );
+    for event in out.events {
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, Timestamp(101), event)).expect("project");
+    }
+    let failed_moment = store
+        .moments()
+        .find(|m| matches!(&m.kind, MomentKind::Message(p) if p.receipt == Receipt::Failed { retryable: true }))
+        .expect("daemon failure is retryable")
+        .id
+        .clone();
+    let effects = handle_intent(
+        &store,
+        Intent::human(IntentKind::RetryMessage { moment_id: failed_moment.clone() }),
+        Timestamp(102),
+    )
+    .expect("retry allowed");
+    for effect in effects {
+        task.effect(effect);
+    }
+    let mut sending_updates = 0usize;
+    for d in rx.try_iter() {
+        assert!(!matches!(d.event, DomainEvent::MomentAdded(_)), "no duplicate bubble on retry");
+        if matches!(
+            &d.event,
+            DomainEvent::MomentUpdated {
+                moment_id,
+                lifecycle: Some(Lifecycle::InProgress),
+                kind: Some(MomentKind::Message(p)),
+            } if *moment_id == failed_moment && p.receipt == Receipt::Sending
+        ) {
+            sending_updates += 1;
+        }
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, d.at, d.event)).expect("project");
+    }
+    assert_eq!(sending_updates, 1);
+    let Internal::SendDone { id, result } =
+        tokio::time::timeout(Duration::from_secs(3), inbox.internal.recv())
+            .await
+            .expect("retry deadline")
+            .expect("retry result")
+    else {
+        panic!("send")
+    };
+    task.send_done(&id, result);
+    for d in rx.try_iter() {
+        assert!(!matches!(d.event, DomainEvent::MomentAdded(_)), "no duplicate bubble on success");
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, d.at, d.event)).expect("project");
+    }
+    // Subsequent journal fetch containing both the superseded old failed row
+    // and the new succeeded row must keep a single Sent bubble.
+    let refresh_journal = json!({
+        "messages": [
+            {
+                "id": "daemon-old",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "retry me",
+                "hlc_ms": 100,
+                "journal_sequence": 1,
+                "delivery_state": "failed",
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            },
+            {
+                "id": "m",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "retry me",
+                "hlc_ms": 105,
+                "journal_sequence": 2,
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            }
+        ]
+    });
+    let out = task.translator.fetched(
+        &Fetch::Messages(ContextId::new("dm-ana")),
+        &refresh_journal,
+        Timestamp(106),
+    );
+    for event in out.events {
+        assert!(!matches!(event, DomainEvent::MomentAdded(_)), "no duplicate bubble on refresh");
+        seq += 1;
+        store.apply(&EventEnvelope::new(seq, Timestamp(106), event)).expect("project");
+    }
+    let msg = store.moment(&failed_moment).expect("retried moment stays in store");
+    assert_eq!(msg.lifecycle, Lifecycle::Done);
+    assert!(matches!(&msg.kind, MomentKind::Message(p) if p.receipt == Receipt::Sent));
+    assert_eq!(
+        store.moments().filter(|m| store.body(&m.id) == Some("retry me")).count(),
+        1,
+        "exactly one bubble for the retried message"
+    );
+    fake.shutdown();
+}
+/// A daemon for media sends: prepares accept their bytes (a prepare begun
+/// again under its operation is already sealed), the transfer controls
+/// answer, and `conversation.send` answers with `send` (counted).
+fn media_daemon(
+    name: &str,
+    send: impl Fn(usize) -> Reply + Send + Sync + 'static,
+) -> (FakeBus, std::path::PathBuf) {
+    let path = socket_path(name);
+    let begun = Arc::new(parking_lot::Mutex::new(std::collections::BTreeSet::new()));
+    let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = FakeBus::start(&path, move |method, _, body| match method {
+        "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
+        "attachment.prepare.begin" => {
+            let operation = body["operation_id"].as_str().unwrap_or_default().to_owned();
+            let index = operation.rsplit(':').next().unwrap_or("0").to_owned();
+            let again = !begun.lock().insert(operation);
+            Reply::Ok(json!({
+                "prepare_id": format!("prep-{index}"), "generation": 1,
+                "state": if again { "sealed" } else { "accepting" },
+                "accepted_through": 0, "max_chunk": 524_288,
+            }))
+        }
+        "attachment.prepare.chunk" | "attachment.prepare.finish" => {
+            Reply::Ok(json!({ "state": "accepting" }))
+        }
+        "attachment.transfer.pause" => Reply::Ok(json!({ "paused": true })),
+        "attachment.transfer.resume" => Reply::Ok(json!({ "paused": false })),
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [
+            { "prepare_id": "prep-0", "paused": false, "total_bytes": 1_000, "unique_bytes": 400 },
+        ] })),
+        "conversation.send" => send(sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst)),
+        _ => Reply::Ok(json!({})),
+    });
+    (fake, path)
+}
+
+/// An account task on `path` whose media folder is under `dir`.
+fn media_task(
+    path: std::path::PathBuf,
+    dir: &std::path::Path,
+) -> (Task, Inbox, mpsc::Receiver<super::super::Delivery>) {
+    let mut config = SdkConfig::new(path);
+    config.schema_support = crate::config::SchemaSupport::Legacy;
+    config.settings_path = Some(dir.join("settings.json"));
+    config.backup_api = false;
+    let (tx, rx) = mpsc::channel();
+    let (phrase, _) = mpsc::channel();
+    let (mut task, inbox) = build(
+        config,
+        Scope::Account(AccountId::new("a")),
+        tx,
+        Ceremonies { phrases: phrase.into(), audit: Arc::default() },
+    );
+    task.link = Link::Live;
+    task.open_gate_for_tests();
+    // The account's stream is open: the media engine may act for it.
+    task.resume_media();
+    (task, inbox, rx)
+}
+
+fn media_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rf-media-send-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir
+}
+
+/// A send of two PNGs (re-encoded, with facts and a thumbnail), as one
+/// album message under operation `op`. (A picture that cannot be cleaned is
+/// never sent in an album, so both are real pictures.)
+fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
+    use crate::plan::media::{SendItem, SendJob, object_id};
+    let picture = dir.join("photo.png");
+    std::fs::write(&picture, ramflux_desktop_test::v1_fixtures::REAL_PNG).expect("png");
+    let clip = dir.join("second.png");
+    std::fs::write(&clip, ramflux_desktop_test::v1_fixtures::REAL_PNG).expect("png");
+    let item = |index: u64, source: std::path::PathBuf, mime: &str| SendItem {
+        object: object_id("desk-msg-album", index),
+        name: source.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned(),
+        size: std::fs::metadata(&source).map_or(0, |m| m.len()),
+        source,
+        mime: mime.to_owned(),
+        kind: ramflux_desktop_core::MediaKind::Image,
+    };
+    SendJob {
+        message: "desk-msg-album".to_owned(),
+        context: ramflux_desktop_core::ContextId::new("c"),
+        group: None,
+        items: vec![item(0, picture, "image/png"), item(1, clip, "image/png")],
+        caption: "two".to_owned(),
+        as_media: true,
+        operation: "op".to_owned(),
+    }
+}
+
+/// Applies the media notes the running jobs send until `done` holds.
+async fn media_until(task: &mut Task, inbox: &mut Inbox, mut done: impl FnMut(&Task) -> bool) {
+    while !done(task) {
+        let note = match tokio::time::timeout(Duration::from_secs(10), inbox.internal.recv()).await
+        {
+            Ok(note) => note.expect("open"),
+            Err(_) => panic!(
+                "no media note in time: {:?} {:?}",
+                state_of(task, "desk-msg-album#0"),
+                state_of(task, "desk-msg-album#1")
+            ),
+        };
+        if let Internal::Media(note) = note {
+            task.on_media(note);
+        }
+    }
+}
+
+fn state_of(task: &Task, object: &str) -> Option<ramflux_desktop_core::TransferState> {
+    task.translator.transfer_of(&ramflux_desktop_core::ObjectId::new(object)).cloned()
+}
+
+#[tokio::test]
+async fn an_album_sends_once_with_facts_follows_transfer_events_and_pauses() {
+    use ramflux_desktop_core::{Fraction, TransferState};
+    let dir = media_dir("album");
+    let (fake, path) = media_daemon("media-album", |_| {
+        Reply::Ok(
+            json!({ "message_id": "m-album", "delivery_state": "submitted", "deliveries": [] }),
+        )
+    });
+    fake.hold_next_answer("conversation.send");
+    let (mut task, mut inbox, _rx) = media_task(path, &dir);
+    let job = album_job(&dir);
+    task.media(crate::plan::media::Job::Send(Box::new(job.clone())));
+    assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Preparing { .. })));
+    let size = job.items[0].size;
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#1"), Some(TransferState::Transferring { .. }))
+    })
+    .await;
+    let seen = fake.seen();
+    let begins: Vec<_> = seen.iter().filter(|s| s.method == "attachment.prepare.begin").collect();
+    assert_eq!(begins.len(), 2);
+    assert_eq!(begins[0].body["operation_id"], "op:0");
+    assert_eq!(begins[1].body["operation_id"], "op:1");
+    assert!(
+        begins[0].body["file_name"].as_str().is_some_and(|n| n.starts_with("IMG_")),
+        "a re-encoded picture goes under a generated name"
+    );
+    let finish = seen.iter().find(|s| s.method == "attachment.prepare.finish").expect("finish");
+    assert_eq!((finish.body["width"].as_u64(), finish.body["height"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(finish.body["animated"], false);
+    assert_eq!(finish.body["thumbnail"]["mime_type"], "image/jpeg");
+    // The message send: both prepares, the caption, the durable key.
+    let held =
+        (0..200).find_map(|_| fake.seen().into_iter().find(|s| s.method == "conversation.send"));
+    let send = held.expect("the message send");
+    assert_eq!(send.body["prepares"].as_array().map(Vec::len), Some(2));
+    assert_eq!(send.body["text"], "two");
+    assert_eq!(send.operation_id.as_deref(), Some("op:send"));
+    // Transfer snapshots drive the share; a lower count does not go back.
+    let snapshot = |done: u64| {
+        json!({ "direction": "upload", "prepare_id": "prep-0", "phase": "uploading",
+            "generation": 1, "uploaded_bytes": done, "total_bytes": 1_000 })
+    };
+    task.transfer_changed(&snapshot(600));
+    task.transfer_changed(&snapshot(500));
+    let object = ramflux_desktop_core::ObjectId::new("desk-msg-album#0");
+    assert_eq!(
+        state_of(&task, "desk-msg-album#0"),
+        Some(TransferState::Transferring { transferred: Fraction::of(6, 10).of_bytes(size) })
+    );
+    // Pause: every prepare of the message, held at its share, kept in the
+    // outbox for a restart.
+    task.media(crate::plan::media::Job::Pause { object: object.clone() });
+    assert!(matches!(state_of(&task, "desk-msg-album#0"), Some(TransferState::Paused { .. })));
+    let outbox = dir.join("media").join("a").join("outbox").join("op");
+    let entry = std::fs::read_to_string(outbox.join("entry.json")).expect("outbox entry");
+    assert!(entry.contains("\"user_paused\":true"));
+    assert!(!entry.contains("two"), "the caption stays in memory");
+    for _ in 0..200 {
+        if fake.seen().iter().filter(|s| s.method == "attachment.transfer.pause").count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let pauses: Vec<_> = fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.method == "attachment.transfer.pause")
+        .map(|s| s.body["prepare_id"].clone())
+        .collect();
+    assert_eq!(pauses, vec![json!("prep-0"), json!("prep-1")]);
+    task.media(crate::plan::media::Job::Resume { object: object.clone() });
+    assert!(matches!(
+        state_of(&task, "desk-msg-album#0"),
+        Some(TransferState::Transferring { transferred }) if transferred > 0
+    ));
+    fake.release_held_answer();
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#1"), Some(TransferState::Complete))
+    })
+    .await;
+    assert!(!outbox.exists(), "a sent message leaves no outbox entry");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_send_that_lost_the_daemon_continues_under_the_same_operation() {
+    use ramflux_desktop_core::TransferState;
+    let dir = media_dir("lost");
+    let (fake, path) = media_daemon("media-lost", |attempt| match attempt {
+        0 => Reply::Error("ValidationFailed", "stream_closed: the relay stream closed".to_owned()),
+        _ => Reply::Ok(json!({ "message_id": "m-lost", "delivery_state": "submitted" })),
+    });
+    let (mut task, mut inbox, _rx) = media_task(path, &dir);
+    let mut job = album_job(&dir);
+    job.items.truncate(1);
+    task.media(crate::plan::media::Job::Send(Box::new(job)));
+    // The first send stops on a closed stream: it waits, not "not sent".
+    media_until(&mut task, &mut inbox, |t| t.sends_waiting() == 1).await;
+    assert!(matches!(
+        state_of(&task, "desk-msg-album#0"),
+        Some(TransferState::Transferring { .. })
+    ));
+    // The relay is back: the same operation, the same prepares, no restage.
+    task.networking_event(&json!({"account_id":"a","state":"live","session":{"state":"live"}}));
+    media_until(&mut task, &mut inbox, |t| {
+        matches!(state_of(t, "desk-msg-album#0"), Some(TransferState::Complete))
+    })
+    .await;
+    let seen = fake.seen();
+    let sends: Vec<_> = seen.iter().filter(|s| s.method == "conversation.send").collect();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].operation_id, sends[1].operation_id, "the same durable operation");
+    assert_eq!(sends[0].body, sends[1].body, "the same prepares and caption");
+    assert_eq!(seen.iter().filter(|s| s.method == "attachment.prepare.chunk").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The restart of the desktop with a paused send is in `bridge::media`'s
+// tests, against a fake that follows core.

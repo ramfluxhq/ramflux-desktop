@@ -29,3 +29,17 @@ keeps the mode's generated value. To add one, export `<id>.json` (and optionally
 the `<id>` token set) from the design pipeline, record both in the manifest, and
 optionally name it in the locale files as `theme.name.<id>`. The Settings picker
 lists it next to Light, Dark and Follow system.
+
+## Recorded deviations from the design source
+
+- Input border. The field outline is lighter than the design source draws it
+  so that it reaches 3:1 contrast against the page and against the field's own
+  fill: `#858585` in the light theme and `#828282` in the dark theme (the kit paints the dark field fill as a
+  share of this colour over the page, so the outline has to clear 3:1 against
+  that derived fill, not only against the page) (the
+  source has `#E0E0E0` and `#2C2C2C`). The token snapshot, both themes, the
+  Pencil variables and the generated manifests carry the new values; the
+  generator's `input_sha256` and the reference boards still describe the old
+  source. A later sync from the design pipeline must carry these two values
+  over (or the source must be updated first), or it will undo the contrast
+  fix.

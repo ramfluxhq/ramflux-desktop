@@ -34,6 +34,14 @@ pub fn start<H: Host, D: DemoDaemon>(
         if page != Page::Entry(EntryStep::Node) {
             return Err(format!("desktop {} opened on {page:?}, not the node step", desk.tag));
         }
+        // The daemon line is a technical detail: open the disclosure of the
+        // card (a node waits) or of the page (none does).
+        let toggle = if desk.exists(demo.host, "entry-node-details-toggle") {
+            "entry-node-details-toggle"
+        } else {
+            "node-details-toggle"
+        };
+        desk.click(demo.host, None, toggle)?;
         if !desk.exists(demo.host, "entry-daemon-info") {
             return Err(format!("desktop {} does not show its daemon", desk.tag));
         }
@@ -94,11 +102,11 @@ pub fn node<H: Host, D: DemoDaemon>(
         let desk = demo.sides[ix].desk()?;
         desk.click(demo.host, Some(&card), "node-confirm")?;
         if node.pin_source.is_trust_on_first_use() {
-            if !desk.strip_open(demo.host) || !desk.exists(demo.host, "entry-confirm-footer") {
-                return Err(format!("desktop {tag}: no confirm strip for a first-use pin"));
+            // The press of "Trust this node" is the confirmation: no second
+            // strip follows it.
+            if desk.strip_open(demo.host) {
+                return Err(format!("desktop {tag}: a second confirm strip followed the trust"));
             }
-            demo.shots(ix, "02_node_confirm", notes)?;
-            demo.sides[ix].desk()?.tap_confirm(demo.host)?;
             notes.add(format!("{tag}: trusted on first use, confirmed with one tap"));
         }
         let id = node.id.clone();

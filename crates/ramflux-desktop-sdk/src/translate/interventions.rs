@@ -46,6 +46,7 @@ impl Translator {
             return Vec::new();
         };
         let moment = Moment {
+            journal: None,
             order: None,
             id: moment_id(&grant.id),
             context_id: context.clone(),

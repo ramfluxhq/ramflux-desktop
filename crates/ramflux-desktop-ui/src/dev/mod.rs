@@ -8,18 +8,18 @@
 //! inspector. Everything goes through [`StoreHandle`]; the panel never writes
 //! the store itself.
 
+use crate::style::DesignButton as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, IntoElement, Render, SharedString, Subscription, WeakEntity, Window, div,
 };
 use ramflux_desktop_core::{GrantFilter, GrantId, IntentKind, ParticipantKind, Store, selectors};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use ramflux_desktop_test::{SCENARIO_NAMES, load_fixture};
 
 use crate::app::{InspectorEntry, StoreEvent, StoreHandle, UiOutcome};
@@ -81,8 +81,12 @@ impl DevPanel {
     }
 
     fn section(title: SharedString, cx: &App) -> gpui_kit::Div {
-        v_flex().gap_2().child(
-            div().text_xs().font_semibold().text_color(cx.theme().muted_foreground).child(title),
+        v_flex().gap(space(2.)).child(
+            div()
+                .text_size(text_caption())
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
         )
     }
 
@@ -91,13 +95,14 @@ impl DevPanel {
             let short = name.split('_').next().unwrap_or(name).to_owned();
             Button::new(SharedString::from(format!("dev-scenario-{name}")))
                 .xsmall()
-                .outline()
+                .design_secondary(cx)
                 .selected(active == Some(name))
-                .label(short)
+                .design_label(short)
                 .tooltip(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.load(name, cx)))
         });
-        Self::section(tr("dev.scenario"), cx).child(h_flex().flex_wrap().gap_1().children(buttons))
+        Self::section(tr("dev.scenario"), cx)
+            .child(h_flex().flex_wrap().gap(space(1.)).children(buttons))
     }
 
     fn render_timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -113,8 +118,8 @@ impl DevPanel {
         Self::section(tr("dev.timeline"), cx)
             .child(
                 h_flex()
-                    .gap_3()
-                    .text_sm()
+                    .gap(space(3.))
+                    .text_size(text_secondary())
                     .font_family(cx.theme().mono_font_family.clone())
                     .child(div().id("dev-clock").child(clock_line))
                     .child(div().text_color(cx.theme().muted_foreground).child(next_line)),
@@ -122,13 +127,13 @@ impl DevPanel {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_1()
+                    .gap(space(1.))
                     .child(
                         Button::new("dev-pause")
                             .xsmall()
-                            .outline()
+                            .design_secondary(cx)
                             .icon(if paused { IconName::Play } else { IconName::Pause })
-                            .label(tr(if paused { "dev.resume" } else { "dev.pause" }))
+                            .design_label(tr(if paused { "dev.resume" } else { "dev.pause" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.store.update(cx, |store, cx| store.set_paused(!paused, cx));
                             })),
@@ -136,9 +141,9 @@ impl DevPanel {
                     .child(
                         Button::new("dev-step")
                             .xsmall()
-                            .outline()
-                            .label(tr("dev.step"))
-                            .disabled(next.is_none())
+                            .design_secondary(cx)
+                            .design_label(tr("dev.step"))
+                            .design_disabled(next.is_none(), cx)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |store, cx| store.step(cx));
                             })),
@@ -146,22 +151,24 @@ impl DevPanel {
                     .child(
                         Button::new("dev-restart")
                             .xsmall()
-                            .outline()
-                            .label(tr("dev.restart"))
+                            .design_secondary(cx)
+                            .design_label(tr("dev.restart"))
                             .on_click(cx.listener(|this, _, _, cx| this.seek(0, cx))),
                     )
                     .child(
-                        Button::new("dev-back").xsmall().outline().label(tr("dev.back")).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        Button::new("dev-back")
+                            .xsmall()
+                            .design_secondary(cx)
+                            .design_label(tr("dev.back"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.seek(clock.saturating_sub(SEEK_STEP_MS), cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         Button::new("dev-forward")
                             .xsmall()
-                            .outline()
-                            .label(tr("dev.forward"))
+                            .design_secondary(cx)
+                            .design_label(tr("dev.forward"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.seek(clock.saturating_add(SEEK_STEP_MS), cx);
                             })),
@@ -174,9 +181,9 @@ impl DevPanel {
         Self::section(tr("dev.agent"), cx).child(
             Button::new("dev-agent-approve")
                 .xsmall()
-                .outline()
-                .label(tr("dev.agent_approve"))
-                .disabled(!available)
+                .design_secondary(cx)
+                .design_label(tr("dev.agent_approve"))
+                .design_disabled(!available, cx)
                 .on_click(cx.listener(|this, _, window, cx| this.agent_approve(window, cx))),
         )
     }
@@ -199,6 +206,27 @@ impl DevPanel {
         )
     }
 
+    /// The calls of the MLS groups the mock answered, per method (empty
+    /// outside the scenario `s12_mls_groups`): a runner reads them to check
+    /// that nothing was called for a local check, nothing twice for a double
+    /// tap and nothing sent without a Retry tap.
+    fn render_mls_calls(&self, cx: &App) -> impl IntoElement {
+        let calls = self.store.read(cx).session().map(|s| s.mls_calls()).unwrap_or_default();
+        Self::section(tr("dev.mls_calls"), cx).child(
+            v_flex()
+                .id("dev-mls-calls")
+                .gap(space(0.5))
+                .text_size(text_caption())
+                .font_family(cx.theme().mono_font_family.clone())
+                .children(calls.into_iter().map(|(method, count)| {
+                    div().child(tr_args(
+                        "dev.mls_call",
+                        &[("method", &method), ("count", &count.to_string())],
+                    ))
+                })),
+        )
+    }
+
     fn render_inspector(&self, cx: &App) -> impl IntoElement {
         let handle = self.store.read(cx);
         let muted = cx.theme().muted_foreground;
@@ -210,8 +238,8 @@ impl DevPanel {
         Self::section(tr("dev.inspector"), cx).child(
             v_flex()
                 .id("dev-inspector")
-                .gap_0p5()
-                .text_xs()
+                .gap(space(0.5))
+                .text_size(text_caption())
                 .font_family(cx.theme().mono_font_family.clone())
                 .children(rows),
         )
@@ -264,16 +292,17 @@ impl Render for DevPanel {
             .w_96()
             .flex_shrink_0()
             .overflow_y_scroll()
-            .gap_4()
-            .p_3()
+            .gap(space(4.))
+            .p(space(3.))
             .border_start_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
-            .child(div().text_sm().font_semibold().child(tr("dev.title")))
+            .child(div().text_size(text_secondary()).font_semibold().child(tr("dev.title")))
             .child(self.render_scenarios(active, cx))
             .child(self.render_timeline(cx))
             .child(self.render_agent(cx))
             .child(self.render_counts(cx))
+            .child(self.render_mls_calls(cx))
             .child(self.render_inspector(cx))
     }
 }

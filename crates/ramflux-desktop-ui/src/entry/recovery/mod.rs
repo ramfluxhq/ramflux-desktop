@@ -5,15 +5,22 @@
 //! screens of the entry page.
 //!
 //! ```text
-//! intro -> check the fingerprint, type the 24 words and the passphrase -> done
+//! intro -> type the 24 words and the account code -> done
 //!          (cancel is always there; five minutes in all)
 //! ```
 //!
+//! Every screen names the account being recovered (its name, or "Account",
+//! and its short id). The user is never asked to compare or type the
+//! account fingerprint (lead decision 10.18): it is shown only under the
+//! collapsed technical details, and the confirm sends the fingerprint the
+//! daemon itself named for this recovery, which the request policy checks
+//! against the daemon's running record.
+//!
 //! A recovery opens only from the user's explicit action on an account of
 //! the entry page ("Recover with recovery phrase…"), and sends nothing
-//! secret until the user has typed the fingerprint the daemon named. Nothing
-//! the network says can open it: the panel starts no request by itself, and
-//! the store's recovery record is read only after the panel was opened.
+//! secret before the user presses "Recover account". Nothing the network
+//! says can open it: the panel starts no request by itself, and the store's
+//! recovery record is read only after the panel was opened.
 //!
 //! What the user types never stays:
 //!
@@ -38,8 +45,8 @@ use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Subscription, Window,
 };
 use ramflux_desktop_core::{
-    AccountId, IntentKind, RecoveryCeremony, RecoveryPhase, SecretInput, Timestamp, check_phrase,
-    methods, normalize_phrase,
+    AccountId, CeremonyFailure, IntentKind, RecoveryCeremony, RecoveryPhase, SecretInput,
+    Timestamp, check_phrase, methods, normalize_phrase,
 };
 
 use crate::actions::CeremonyEscape;
@@ -53,6 +60,11 @@ use crate::root::IntentRoot;
 pub enum RecoveryEvent {
     /// The user left the recovery (done, closed or backed out).
     Closed,
+    /// The daemon answered the account code check of a confirm: the phrase
+    /// was right and the code was wrong, the wait still runs, or the
+    /// attempts are used up. Sent once per answer; the lock page takes it
+    /// from here and renders the daemon's app lock state.
+    Code(CeremonyFailure),
 }
 
 /// A request sent to the daemon whose answer has not arrived. While one is
@@ -96,13 +108,16 @@ pub struct RecoveryPanel {
     root: Entity<IntentRoot>,
     /// The account being recovered; set when the user asked for it.
     account: Option<AccountId>,
-    fingerprint: Entity<InputState>,
+    /// The technical details (the account fingerprint) are showing.
+    details: bool,
     phrase: Entity<InputState>,
     passphrase: Entity<InputState>,
     /// The store's recovery revision when the panel was opened: older
     /// records are an earlier recovery's, not this one's.
     baseline: u64,
     seen_revision: u64,
+    /// The revision whose code answer was already reported to the page.
+    reported_revision: u64,
     pending: Option<RecoveryPending>,
     /// The failed-effect count when the request was sent.
     failures_mark: u64,
@@ -134,8 +149,6 @@ impl RecoveryPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let fingerprint =
-            i18n::localized_input("recovery.fingerprint.placeholder", window, cx, |input| input);
         let phrase = i18n::localized_input("recovery.phrase.placeholder", window, cx, |input| {
             input.masked(true)
         });
@@ -156,7 +169,7 @@ impl RecoveryPanel {
                 }
             }),
         ];
-        for input in [&fingerprint, &phrase, &passphrase] {
+        for input in [&phrase, &passphrase] {
             subscriptions.push(cx.subscribe(input, |_, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -168,11 +181,12 @@ impl RecoveryPanel {
             store,
             root,
             account: None,
-            fingerprint,
+            details: false,
             phrase,
             passphrase,
             baseline: revision,
             seen_revision: revision,
+            reported_revision: revision,
             pending: None,
             failures_mark: 0,
             expired: false,
@@ -208,9 +222,9 @@ impl RecoveryPanel {
         self.abandon.is_some()
     }
 
-    /// The fingerprint, phrase and passphrase inputs.
-    pub fn inputs(&self) -> [&Entity<InputState>; 3] {
-        [&self.fingerprint, &self.phrase, &self.passphrase]
+    /// The phrase and passphrase inputs.
+    pub fn inputs(&self) -> [&Entity<InputState>; 2] {
+        [&self.phrase, &self.passphrase]
     }
 
     /// Whether any input holds text (read from the inputs' own buffers).
@@ -223,7 +237,6 @@ impl RecoveryPanel {
     /// A target draws the theme's focus ring while it has focus.
     pub fn focus_target(&self, window: &Window, cx: &App) -> Option<&'static str> {
         let inputs = [
-            (&self.fingerprint, "recovery-fingerprint-input"),
             (&self.phrase, "recovery-phrase-input"),
             (&self.passphrase, "recovery-passphrase-input"),
         ];
@@ -251,6 +264,7 @@ impl RecoveryPanel {
     /// own action calls this; nothing is sent yet.
     pub fn open(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         self.account = Some(account);
+        self.details = false;
         self.expired = false;
         self.pending = None;
         self.seen_second = None;
@@ -266,6 +280,7 @@ impl RecoveryPanel {
         self.left_running = None;
         self.baseline = store.recovery_revision().saturating_sub(u64::from(running));
         self.seen_revision = store.recovery_revision();
+        self.reported_revision = store.recovery_revision();
         self.clear_inputs(window, cx);
         cx.notify();
     }
@@ -287,9 +302,14 @@ impl RecoveryPanel {
         self.store.read(cx).session().map(|session| session.now()).unwrap_or_default()
     }
 
+    /// Empties every input and hides what the masked ones will show next
+    /// (the mask toggle starts hidden whenever the panel opens or closes).
     fn clear_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
         for input in self.inputs() {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+            input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.set_masked(true, window, cx);
+            });
         }
     }
 
@@ -339,6 +359,20 @@ impl RecoveryPanel {
         if self.abandon.is_some() {
             self.settle_abandoned(answered, window, cx);
             cx.notify();
+            return;
+        }
+        // The account code's answer is the lock page's to show.
+        if answered
+            && self.reported_revision != revision
+            && let Some(RecoveryPhase::Failed(
+                failure @ (CeremonyFailure::WrongCode
+                | CeremonyFailure::CodeWait
+                | CeremonyFailure::CodeExhausted),
+            )) = self.record(cx).map(|record| record.phase)
+        {
+            self.reported_revision = revision;
+            self.clear_inputs(window, cx);
+            cx.emit(RecoveryEvent::Code(failure));
             return;
         }
         match self.record(cx) {
@@ -416,8 +450,8 @@ impl RecoveryPanel {
         self.submit(IntentKind::CancelRecovery, RecoveryPending::Cancel, window, cx);
     }
 
-    /// "Continue" on the first screen: asks the daemon for the account's
-    /// fingerprint. Sends no secret.
+    /// "Continue" on the first screen: asks the daemon to prepare the
+    /// recovery (it names the account's fingerprint). Sends no secret.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account_id) = self.account.clone() else { return };
         if self.pending.is_some() || self.abandon.is_some() {
@@ -428,26 +462,28 @@ impl RecoveryPanel {
         self.submit(IntentKind::BeginRecovery { account_id }, RecoveryPending::Begin, window, cx);
     }
 
-    /// Whether the typed text is the fingerprint the daemon named (white
-    /// space between its groups does not matter).
-    pub fn fingerprint_matches(&self, cx: &App) -> bool {
-        let Some(record) = self.record(cx) else { return false };
-        let typed = self.fingerprint.read(cx).value();
-        !record.anchor.is_empty()
-            && typed.split_whitespace().flat_map(str::chars).eq(record.anchor.chars())
+    /// Shows or hides the technical details (the account fingerprint).
+    pub fn toggle_details(&mut self, cx: &mut Context<Self>) {
+        self.details = !self.details;
+        cx.notify();
     }
 
-    /// Whether everything is typed: the fingerprint, 24 recovery words and a
-    /// passphrase (the one attempt is not spent on what cannot be right).
+    /// Whether everything is typed: 24 recovery words and a passphrase, for
+    /// a recovery the daemon prepared and named a fingerprint for (the one
+    /// attempt is not spent on what cannot be right).
     pub fn can_recover(&self, cx: &App) -> bool {
         self.pending.is_none()
-            && self.fingerprint_matches(cx)
+            && self.record(cx).is_some_and(|record| {
+                matches!(record.phase, RecoveryPhase::Prepared) && !record.anchor.is_empty()
+            })
             && check_phrase(self.phrase.read(cx).value().as_ref()).complete()
             && self.passphrase.read(cx).text().len() > 0
     }
 
-    /// Sends the fingerprint, the words and the passphrase (the one
-    /// attempt) and clears everything typed.
+    /// Sends the words and the passphrase (the one attempt) with the
+    /// fingerprint the daemon named for this recovery, and clears everything
+    /// typed. The fingerprint is never the user's input: it is the running
+    /// record's own, and the request policy refuses any other.
     pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_recover(cx) {
             return;

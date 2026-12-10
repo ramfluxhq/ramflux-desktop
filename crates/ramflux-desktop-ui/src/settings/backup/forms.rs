@@ -8,13 +8,14 @@
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Role, SharedString, Window, div};
 use ramflux_desktop_core::{BackupJobKind, BackupPhase, methods};
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_secondary};
 
 use super::text::{self, Strength, count};
 use super::{BackupPanel, Form};
@@ -27,8 +28,9 @@ fn field(label: SharedString, body: impl IntoElement, cx: &App) -> AnyElement {
     crate::settings::presentation::field(label, body, cx)
 }
 
-fn masked(input: &Entity<InputState>, id: &'static str, label: SharedString) -> Input {
-    Input::new(input).id(id).aria_label(label).mask_toggle()
+/// A secret field: masked with its Show toggle, and never copied out.
+fn masked(input: &Entity<InputState>, id: &'static str, label: SharedString) -> gpui_kit::Div {
+    crate::secret_field::no_copy(Input::new(input).id(id).aria_label(label).mask_toggle())
 }
 
 /// A chosen path, or a muted note that none is chosen yet.
@@ -41,7 +43,11 @@ fn chosen(path: Option<&String>, none: &str, cx: &App) -> AnyElement {
 }
 
 fn muted(key: &str, cx: &App) -> AnyElement {
-    div().text_sm().text_color(cx.theme().muted_foreground).child(tr(key)).into_any_element()
+    div()
+        .text_size(text_secondary())
+        .text_color(cx.theme().muted_foreground)
+        .child(tr(key))
+        .into_any_element()
 }
 
 impl BackupPanel {
@@ -49,7 +55,7 @@ impl BackupPanel {
         crate::gate::reason(self.store.read(cx).store(), method)
     }
 
-    fn refusal(&self, cx: &App) -> Option<AnyElement> {
+    pub(super) fn refusal(&self, cx: &App) -> Option<AnyElement> {
         self.refused(cx).map(|failure| {
             let why = text::refusal(&failure.message);
             div()
@@ -83,10 +89,13 @@ impl BackupPanel {
                     )
                 });
             return v_flex()
-                .gap_2()
+                .gap(space(2.))
                 .child(muted("settings.backup.create_help", cx))
                 .children(last.map(|last| {
-                    div().text_sm().text_color(cx.theme().muted_foreground).child(last)
+                    div()
+                        .text_size(text_secondary())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(last)
                 }))
                 .child(
                     h_flex().child(crate::gate::gated(
@@ -97,6 +106,7 @@ impl BackupPanel {
                                 this.open(Form::Backup, window, cx);
                             })),
                         reason,
+                        cx,
                     )),
                 )
                 .into_any_element();
@@ -113,18 +123,18 @@ impl BackupPanel {
             format!("ramflux-backup-{}.rfbackup", chrono::Local::now().format("%Y-%m-%d"));
         let ready = self.backup_ready(cx) && reason.is_none();
         v_flex()
-            .gap_3()
+            .gap(space(3.))
             .child(field(
                 tr("settings.backup.location"),
                 h_flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(chosen(self.location.as_ref(), "settings.backup.no_location", cx))
                     .child(
                         Button::new("backup-choose-location")
                             .small()
                             .design_secondary(cx)
-                            .label(tr("settings.backup.choose"))
+                            .design_label(tr("settings.backup.choose"))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 let panel = cx.entity();
                                 file_dialog::save_as(
@@ -146,7 +156,7 @@ impl BackupPanel {
                     .role(Role::Alert)
                     .aria_label(tr("settings.backup.location_exists"))
                     .test_support()
-                    .text_sm()
+                    .text_size(text_secondary())
                     .text_color(cx.theme().danger)
                     .child(tr("settings.backup.location_exists"))
             }))
@@ -162,8 +172,8 @@ impl BackupPanel {
             ))
             .child(
                 v_flex()
-                    .gap_1()
-                    .text_sm()
+                    .gap(space(1.))
+                    .text_size(text_secondary())
                     .children((!typed.is_empty()).then(|| {
                         div()
                             .id("backup-strength")
@@ -195,12 +205,12 @@ impl BackupPanel {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(
                         Button::new("backup-form-cancel")
                             .small()
                             .design_secondary(cx)
-                            .label(tr("common.cancel"))
+                            .design_label(tr("common.cancel"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_form(window, cx)),
                             ),
@@ -208,13 +218,14 @@ impl BackupPanel {
                     .child(crate::gate::gated(
                         Button::new("backup-start")
                             .small()
-                            .primary()
-                            .label(tr("settings.backup.start"))
-                            .disabled(!ready)
+                            .design_primary(cx)
+                            .design_label(tr("settings.backup.start"))
+                            .design_disabled(!ready, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_backup(window, cx);
                             })),
                         reason,
+                        cx,
                     )),
             )
             .into_any_element()
@@ -224,7 +235,7 @@ impl BackupPanel {
         let reason = self.reason(methods::RESTORE_VERIFY, cx);
         if self.form != Some(Form::Restore) {
             return v_flex()
-                .gap_2()
+                .gap(space(2.))
                 .child(muted("settings.backup.restore_help", cx))
                 .child(
                     h_flex().child(crate::gate::gated(
@@ -235,6 +246,7 @@ impl BackupPanel {
                                 this.open(Form::Restore, window, cx);
                             })),
                         reason,
+                        cx,
                     )),
                 )
                 .into_any_element();
@@ -243,18 +255,18 @@ impl BackupPanel {
             && !self.restore_secret.read(cx).value().is_empty()
             && reason.is_none();
         v_flex()
-            .gap_3()
+            .gap(space(3.))
             .child(field(
                 tr("settings.backup.file"),
                 h_flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(chosen(self.file.as_ref(), "settings.backup.no_file", cx))
                     .child(
                         Button::new("restore-choose-file")
                             .small()
                             .design_secondary(cx)
-                            .label(tr("settings.backup.choose"))
+                            .design_label(tr("settings.backup.choose"))
                             .on_click(cx.listener(|_, _, window, cx| {
                                 let panel = cx.entity();
                                 file_dialog::open_file(
@@ -283,12 +295,12 @@ impl BackupPanel {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(space(2.))
                     .children((!self.standalone).then(|| {
                         Button::new("restore-form-cancel")
                             .small()
                             .design_secondary(cx)
-                            .label(tr("common.cancel"))
+                            .design_label(tr("common.cancel"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_form(window, cx)),
                             )
@@ -296,13 +308,14 @@ impl BackupPanel {
                     .child(crate::gate::gated(
                         Button::new("restore-verify")
                             .small()
-                            .primary()
-                            .label(tr("settings.backup.verify"))
-                            .disabled(!ready)
+                            .design_primary(cx)
+                            .design_label(tr("settings.backup.verify"))
+                            .design_disabled(!ready, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_restore(window, cx);
                             })),
                         reason,
+                        cx,
                     )),
             )
             .into_any_element()

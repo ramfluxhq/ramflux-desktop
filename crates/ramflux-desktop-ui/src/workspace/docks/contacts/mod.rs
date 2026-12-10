@@ -2,20 +2,20 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! The contacts dock: the add-contact form (a contact card, a link to one,
-//! or a principal id), this account's own contact card to share, open
-//! contact requests (answer in place), every contact with its safety state,
-//! reachability and kind, safety number, a Verify action while unverified,
-//! Message (reported to the workspace as
-//! [`ContactsDockEvent::MessageRequested`]) and a Block / Remove menu, then
-//! blocked participants (Unblock, Remove). Key changes stay visible here
-//! until verified.
+//! or a user id), this account's own contact card to share, group
+//! invitations, then blocked participants (Unblock, Remove). Requests and
+//! contacts are listed once, on the Contacts page
+//! ([`crate::workspace::sections::contacts`]), which uses the request cards
+//! and rows built here. The conversation's Profile panel shows its peer's
+//! row ([`ContactsDock::peer_section`]), with Message (reported to the
+//! workspace as [`ContactsDockEvent::MessageRequested`]).
 //!
 //! - [`add_form`]: the add-contact form and its view-local state.
 //! - [`my_card`]: this account's contact card (QR code, text, copy).
-//! - [`rows`]: request, contact and blocked rows.
+//! - [`rows`]: request cards, contact and blocked rows.
 //! - [`requests`]: pending contact requests from the daemon (note, held
-//!   messages, safety number, Accept / Decline / Block), the
-//!   auto-accept setting, and this account's own requests on its contacts.
+//!   messages, Block / Decline / Reply / Accept), the auto-accept setting,
+//!   and this account's own requests on its contacts.
 
 pub mod add_form;
 pub mod my_card;
@@ -23,13 +23,12 @@ pub mod requests;
 pub mod rows;
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div};
+use gpui_kit::{Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window};
 use ramflux_desktop_core::{
-    Listing, LockState, Participant, ParticipantId, Store, UiEventKind, methods, selectors,
+    LockState, Participant, ParticipantId, Store, UiEventKind, methods, selectors,
 };
 
 use super::section;
@@ -57,9 +56,11 @@ pub struct ContactsDock {
     sink: EventSink,
     form: AddForm,
     card: MyCard,
-    /// The contact whose safety number is being compared before it is
-    /// marked verified.
-    verifying: Option<ParticipantId>,
+    /// Whether the add-contact dialog is open (the form moves from the
+    /// panel into the dialog while it is).
+    adding: bool,
+    /// Tracked by the dialogs' focus trap.
+    dialog_focus: gpui_kit::FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,14 +90,41 @@ impl ContactsDock {
                 }
                 _ => {}
             });
+        let open_enter =
+            cx.subscribe_in(form.open_input(), window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_open_message(window, cx),
+                InputEvent::Change => {
+                    this.observe(None, window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            });
         Self {
             store,
             sink,
             form,
             card: MyCard::default(),
-            verifying: None,
-            _subscriptions: vec![subscription, enter],
+            adding: false,
+            dialog_focus: cx.focus_handle(),
+            _subscriptions: vec![subscription, enter, open_enter],
         }
+    }
+
+    /// Opens the add-contact dialog and focuses its field.
+    pub fn open_add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding = true;
+        self.form.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the add-contact dialog is open.
+    pub fn add_dialog_open(&self) -> bool {
+        self.adding
+    }
+
+    /// Whether a dialog of this dock (add contact) is open.
+    pub fn dialog_open(&self) -> bool {
+        self.adding
     }
 
     /// Moves keyboard focus to the add-contact field.
@@ -122,8 +150,8 @@ impl ContactsDock {
     /// Submits the add-contact field.
     pub fn submit_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let submission = {
-            let store = self.store.read(cx).store();
-            self.form.take_submission(store, cx)
+            let handle = self.store.read(cx);
+            self.form.take_submission(handle.store(), handle.active_account(), cx)
         };
         self.emit_submission(submission, window, cx);
     }
@@ -137,6 +165,12 @@ impl ContactsDock {
         match submission {
             Some(Submission::Id(participant_id)) => {
                 self.sink.emit(UiEventKind::AddContactRequested { participant_id }, window, cx);
+            }
+            Some(Submission::Resolve(name)) => {
+                self.sink.emit(UiEventKind::ResolveUsernameRequested { name }, window, cx);
+            }
+            Some(Submission::Username(name)) => {
+                self.sink.emit(UiEventKind::AddContactByUsernameRequested { name }, window, cx);
             }
             Some(Submission::Card(card)) => {
                 self.sink.emit(
@@ -166,21 +200,14 @@ impl ContactsDock {
         self.emit_submission(submission, window, cx);
     }
 
-    /// Opens the safety number comparison of `participant` (Verify pressed).
-    pub fn start_verify(&mut self, participant: ParticipantId, cx: &mut Context<Self>) {
-        self.verifying = Some(participant);
-        cx.notify();
-    }
-
-    /// The contact whose safety number is being compared, for tests.
-    pub fn verifying(&self) -> Option<&ParticipantId> {
-        self.verifying.as_ref()
-    }
-
-    /// The numbers matched: marks the contact verified.
-    pub fn confirm_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(participant_id) = self.verifying.take() {
-            self.sink.emit(UiEventKind::VerifySafetyPressed { participant_id }, window, cx);
+    /// Sends an unsolicited open-account message to the looked-up `@username`.
+    pub fn submit_open_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = {
+            let handle = self.store.read(cx);
+            self.form.take_open_message(handle.store(), handle.active_account(), cx)
+        };
+        if let Some((name, text)) = open {
+            self.sink.emit(UiEventKind::StartOpenConversationSubmitted { name, text }, window, cx);
         }
         cx.notify();
     }
@@ -244,46 +271,122 @@ impl ContactsDock {
             self.form.observe(store, changes, cx)
         };
         if clear {
+            self.adding = false;
             self.form.input().update(cx, |input, cx| input.set_value("", window, cx));
+            self.form.open_input().update(cx, |input, cx| input.set_value("", window, cx));
         }
+    }
+}
+
+impl ContactsDock {
+    /// The add-contact form with its handlers.
+    fn add_form_element(
+        &mut self,
+        dialog: bool,
+        cx: &mut Context<Self>,
+    ) -> (gpui_kit::AnyElement, Option<gpui_kit::AnyElement>) {
+        let handle = self.store.read(cx);
+        let store: &Store = handle.store();
+        let account = handle.active_account().cloned();
+        let add_reason = crate::gate::reason(store, methods::CONTACT_ADD);
+        let card_reason = crate::gate::reason(store, methods::CONTACT_CARD_IMPORT);
+        let no_home = without_home_node(store);
+        let controls = add_form::Controls {
+            disabled: add_reason.or(card_reason),
+            card_disabled: no_home.then(|| crate::i18n::tr("backend.contact.no_home_node")),
+            on_add: cx.listener(|this, _, window, cx| this.submit_add(window, cx)),
+            on_import: cx.listener(|this, _, window, cx| this.pick_card_file(window, cx)),
+            on_root: add_form::RootHandlers {
+                replace: Box::new(cx.listener(|this, _, window, cx| this.confirm_root(window, cx))),
+                keep: Box::new(cx.listener(|this, _, _, cx| {
+                    this.form.keep_root();
+                    cx.notify();
+                })),
+            },
+            on_open_send: Box::new(cx.listener(|this, _, window, cx| {
+                this.submit_open_message(window, cx);
+            })),
+            lookup: self.form.shown_lookup(store, account.as_ref()).cloned(),
+        };
+        if dialog {
+            let (body, button) = add_form::render_dialog(&self.form, controls, cx);
+            (body, Some(button))
+        } else {
+            (add_form::render(&self.form, controls, cx), None)
+        }
+    }
+
+    /// The open dialog of this dock, drawn by the workspace over the whole
+    /// window: add contact.
+    pub fn dialog(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if !self.adding {
+            return None;
+        }
+        let (form, add_button) = self.add_form_element(true, cx);
+        let this = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut gpui_kit::App| {
+            this.update(cx, |dock, cx| dock.close_add_dialog(cx)).ok();
+        };
+        let cancel = {
+            let this = cx.weak_entity();
+            move |_: &mut Window, cx: &mut gpui_kit::App| {
+                this.update(cx, |dock, cx| dock.close_add_dialog(cx)).ok();
+            }
+        };
+        Some(
+            crate::modal::Modal::new(
+                "contact-add-dialog",
+                crate::i18n::tr("dock.contacts.add.title"),
+                &self.dialog_focus,
+                close,
+            )
+            .child(form)
+            .button(crate::modal::cancel_button(
+                "contact-add-cancel",
+                crate::i18n::tr("dock.contacts.add.cancel"),
+                cx,
+                cancel,
+            ))
+            .button(add_button.unwrap_or_else(|| gpui_kit::div().into_any_element()))
+            .render(cx),
+        )
+    }
+
+    fn close_add_dialog(&mut self, cx: &mut Context<Self>) {
+        self.adding = false;
+        cx.notify();
+    }
+}
+
+impl ContactsDock {
+    /// The one contact the Profile panel shows: its row with the identity
+    /// state, Review while a change waits, Message and the actions menu.
+    /// Opened from a conversation, the panel is about that peer only; the
+    /// global contact tools live in the Contacts section.
+    pub fn peer_section(
+        &mut self,
+        peer: &ParticipantId,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let handle = self.store.read(cx);
+        let store: &Store = handle.store();
+        let contact = store.participant(peer)?.clone();
+        let request = requests::outgoing(store, &contact);
+        let id = contact.id.clone();
+        let on_message = cx.listener(move |_, _, _, cx| {
+            cx.emit(ContactsDockEvent::MessageRequested(id.clone()));
+        });
+        Some(rows::contact_row(&contact, &self.sink, on_message, request, cx))
     }
 }
 
 impl Render for ContactsDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store: &Store = self.store.read(cx).store();
-        let verify_reason = crate::gate::reason(store, methods::SAFETY_VERIFY);
-        let add_reason = crate::gate::reason(store, methods::CONTACT_ADD);
-        // Answers to incoming links are local when requests cannot travel.
-        let local_answers = crate::gate::reason(store, methods::CONTACT_REQUEST).is_some();
-        let requests = rows::requests(store);
-        let pending = selectors::pending_contact_requests(store);
-        let request_reason = requests::reason(store);
-        let has_link_requests = requests.iter().any(|r| matches!(r, rows::Request::Link(_)));
-        let contacts: Vec<Participant> = selectors::contacts(store).into_iter().cloned().collect();
+        let form = (!self.adding).then(|| self.add_form_element(false, cx).0);
+        let handle = self.store.read(cx);
+        let store: &Store = handle.store();
         let blocked: Vec<Participant> =
             selectors::blocked_contacts(store).into_iter().cloned().collect();
-        let card_reason = crate::gate::reason(store, methods::CONTACT_CARD_IMPORT);
-        let no_home = without_home_node(store);
-        let form = add_form::render(
-            &self.form,
-            add_form::Controls {
-                disabled: add_reason.or(card_reason),
-                card_disabled: no_home.then(|| crate::i18n::tr("backend.contact.no_home_node")),
-                on_add: cx.listener(|this, _, window, cx| this.submit_add(window, cx)),
-                on_import: cx.listener(|this, _, window, cx| this.pick_card_file(window, cx)),
-                on_root: add_form::RootHandlers {
-                    replace: Box::new(
-                        cx.listener(|this, _, window, cx| this.confirm_root(window, cx)),
-                    ),
-                    keep: Box::new(cx.listener(|this, _, _, cx| {
-                        this.form.keep_root();
-                        cx.notify();
-                    })),
-                },
-            },
-            cx,
-        );
         let this = cx.weak_entity();
         let card = my_card::render(
             &self.card,
@@ -307,83 +410,19 @@ impl Render for ContactsDock {
             },
             cx,
         );
-        let muted = cx.theme().muted_foreground;
+        // Requests and contacts are listed once, on the Contacts page; this
+        // column adds contacts, shares this account's card, and keeps the
+        // group invitations and the blocked participants.
         v_flex()
             .id("dock-contacts")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
-            .child(section("dock.contacts.add.title", cx))
-            .child(form)
+            .when_some(form, |col, form| {
+                col.child(section("dock.contacts.add.title", cx)).child(form)
+            })
             .child(section("dock.contacts.card.title", cx))
             .child(card)
-            // The heading stays once the setting is known, so the switch
-            // reads as part of Requests, not of the card above.
-            .when(
-                !requests.is_empty()
-                    || !pending.is_empty()
-                    || store.request_policy().is_some()
-                    || store.contact_requests_read_error().is_some(),
-                |col| col.child(section("dock.contacts.requests", cx)),
-            )
-            .children(requests::read_error(store, cx))
-            .children(requests::floors_notice(store, &self.sink, cx))
-            .when(!requests.is_empty() || !pending.is_empty(), |col| {
-                col.children(pending.iter().map(|r| {
-                    requests::pending_row(
-                        r,
-                        store.participant(&r.peer),
-                        &self.sink,
-                        request_reason.as_ref(),
-                        cx,
-                    )
-                }))
-                .children(requests.iter().map(|r| rows::request_row(r, &self.sink, cx)))
-                .when(has_link_requests && local_answers, |col| {
-                    col.child(
-                        div()
-                            .id("contacts-requests-local")
-                            .test_support()
-                            .px_3()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(crate::i18n::tr("dock.contacts.requests_local")),
-                    )
-                })
-            })
-            .when(store.request_policy().is_some(), |col| {
-                col.child(requests::policy_switch(store, &self.sink, cx))
-            })
-            .child(section("dock.contacts.list", cx))
-            .children(crate::list_state::placeholder(
-                "contacts-list-state",
-                crate::list_state::of(store, Listing::Contacts, contacts.is_empty()),
-                "dock.contacts.empty",
-                cx,
-            ))
-            .children(contacts.iter().map(|c| {
-                let id = c.id.clone();
-                let on_message = cx.listener(move |_, _, _, cx| {
-                    cx.emit(ContactsDockEvent::MessageRequested(id.clone()));
-                });
-                let id = c.id.clone();
-                let verify = rows::VerifyHandlers {
-                    reason: verify_reason.clone(),
-                    open: self.verifying.as_ref() == Some(&c.id),
-                    start: Box::new(cx.listener(move |this, _, _, cx| {
-                        this.start_verify(id.clone(), cx);
-                    })),
-                    confirm: Box::new(
-                        cx.listener(|this, _, window, cx| this.confirm_verify(window, cx)),
-                    ),
-                    cancel: Box::new(cx.listener(|this, _, _, cx| {
-                        this.verifying = None;
-                        cx.notify();
-                    })),
-                };
-                let request = requests::outgoing(store, c);
-                rows::contact_row(c, &self.sink, verify, on_message, request, cx)
-            }))
             .when(!blocked.is_empty(), |col| {
                 col.child(section("dock.contacts.blocked", cx))
                     .children(blocked.iter().map(|c| rows::blocked_row(c, &self.sink, cx)))

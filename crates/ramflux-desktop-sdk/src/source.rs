@@ -13,11 +13,13 @@
 use std::sync::mpsc as std_mpsc;
 
 use ramflux_desktop_core::{
-    AccountId, CallId, CallMedia, CeremonyPhase, ContextId, DomainEvent, Effect, EventEnvelope,
-    MomentId, RecoveryPhrase, RendererProfile, Source, Timestamp,
+    AccountId, CallId, CallTransport, CallVideoTransport, CeremonyPhase, ContextId, DomainEvent,
+    Effect, EventEnvelope, MomentId, RecoveryPhrase, Source, Timestamp,
 };
 
-use crate::bridge::{Bridge, Command, Delivery, Handoff, MediaAnswer, PhraseAudit};
+use crate::bridge::{
+    Bridge, Command, Delivery, Handoff, PhraseAudit, TransportAnswer, VideoTransportAnswer,
+};
 use crate::bus::BusError;
 use crate::config::SdkConfig;
 use crate::translate::Scope;
@@ -81,6 +83,33 @@ impl SdkHub {
         self.bridge.send(Command::StopDaemon { reply });
         DaemonStop { answer, result: None }
     }
+
+    /// Sends one `device.pair.*` request through the bridge runtime.
+    /// Returns at once; the answer arrives on the handle.
+    pub fn pairing_call(&self, request: crate::bus::BusRequest) -> PairingCall {
+        let (reply, answer) = std_mpsc::channel();
+        self.bridge.send(Command::PairingCall { request, reply });
+        PairingCall { answer }
+    }
+}
+
+/// A pending `device.pair.*` request on the bridge runtime.
+#[derive(Debug)]
+pub struct PairingCall {
+    answer: std_mpsc::Receiver<Result<serde_json::Value, BusError>>,
+}
+
+impl PairingCall {
+    /// Non-blocking poll for the daemon's answer; `None` while in flight.
+    pub fn poll(&self) -> Option<Result<serde_json::Value, BusError>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(std_mpsc::TryRecvError::Empty) => None,
+            Err(std_mpsc::TryRecvError::Disconnected) => {
+                Some(Err(BusError::Transport("the bridge stopped".to_owned())))
+            }
+        }
+    }
 }
 
 /// A pending `daemon.stop`.
@@ -122,9 +151,13 @@ pub struct SdkSource {
     bridge: Bridge,
     scope: Scope,
     inbox: std_mpsc::Receiver<Delivery>,
-    media: (crate::completion::CompletionSender<MediaAnswer>, std_mpsc::Receiver<MediaAnswer>),
+    transport:
+        (crate::completion::CompletionSender<TransportAnswer>, std_mpsc::Receiver<TransportAnswer>),
+    video_transport: (
+        crate::completion::CompletionSender<VideoTransportAnswer>,
+        std_mpsc::Receiver<VideoTransportAnswer>,
+    ),
     last_seq: u64,
-    profile: Option<RendererProfile>,
     /// Phrases the bridge moved here, not yet taken.
     phrases: std_mpsc::Receiver<Handoff>,
     /// The phrase of the running creation ceremony, once handed over.
@@ -159,14 +192,21 @@ impl SdkSource {
             phrases: crate::completion::CompletionSender::new(handoff, wake.clone()),
         });
         let audit = bridge.audit().clone();
-        let (media_tx, media_rx) = std_mpsc::channel();
+        let (transport_tx, transport_rx) = std_mpsc::channel();
+        let (video_transport_tx, video_transport_rx) = std_mpsc::channel();
         Self {
             bridge,
             scope,
             inbox,
-            media: (crate::completion::CompletionSender::new(media_tx, wake), media_rx),
+            transport: (
+                crate::completion::CompletionSender::new(transport_tx, wake.clone()),
+                transport_rx,
+            ),
+            video_transport: (
+                crate::completion::CompletionSender::new(video_transport_tx, wake),
+                video_transport_rx,
+            ),
             last_seq: 0,
-            profile: None,
             phrases,
             parked: None,
             running: None,
@@ -208,11 +248,6 @@ impl SdkSource {
     pub fn last_seq(&self) -> u64 {
         self.last_seq
     }
-
-    /// The renderer profile the app declared.
-    pub fn negotiated_profile(&self) -> Option<&RendererProfile> {
-        self.profile.as_ref()
-    }
 }
 
 impl Source for SdkSource {
@@ -246,12 +281,6 @@ impl Source for SdkSource {
         self.bridge.send(Command::Focus { scope: self.scope.clone(), context: context.cloned() });
     }
 
-    /// Kept for the surface stream (K2), which will send it to producers;
-    /// the daemon has no counterpart yet.
-    fn renderer_profile(&mut self, profile: &RendererProfile) {
-        self.profile = Some(profile.clone());
-    }
-
     fn request_bodies(&mut self, moments: &[MomentId]) {
         if !moments.is_empty() {
             self.bridge
@@ -259,16 +288,34 @@ impl Source for SdkSource {
         }
     }
 
-    fn request_call_media(&mut self, call: &CallId) {
-        self.bridge.send(Command::CallMedia {
+    fn request_older(&mut self, context: &ContextId) {
+        self.bridge.send(Command::Older { scope: self.scope.clone(), context: context.clone() });
+    }
+
+    fn request_call_transport(&mut self, call: &CallId) {
+        self.bridge.send(Command::CallTransport {
             scope: self.scope.clone(),
             call_id: call.clone(),
-            reply: self.media.0.clone(),
+            reply: self.transport.0.clone(),
         });
     }
 
-    fn take_call_media(&mut self) -> Option<(CallId, Result<CallMedia, String>)> {
-        self.media.1.try_recv().ok()
+    fn take_call_transport(&mut self) -> Option<(CallId, Result<CallTransport, String>)> {
+        self.transport.1.try_recv().ok()
+    }
+
+    fn request_call_video_transport(&mut self, call: &CallId) {
+        self.bridge.send(Command::CallVideoTransport {
+            scope: self.scope.clone(),
+            call_id: call.clone(),
+            reply: self.video_transport.0.clone(),
+        });
+    }
+
+    fn take_call_video_transport(
+        &mut self,
+    ) -> Option<(CallId, Result<CallVideoTransport, String>)> {
+        self.video_transport.1.try_recv().ok()
     }
 
     /// The phrase the bridge moved here for the running creation ceremony,
@@ -323,13 +370,14 @@ mod tests {
         let (out, inbox) = std_mpsc::channel();
         let (phrase_tx, phrases) = std_mpsc::channel();
         let (media_tx, media_rx) = std_mpsc::channel();
+        let (video_tx, video_rx) = std_mpsc::channel();
         let mut source = SdkSource {
             bridge: Bridge::start(SdkConfig::new("/nonexistent/wake.sock")).expect("bridge"),
             scope: Scope::Daemon,
             inbox,
-            media: (CompletionSender::new(media_tx, wake.clone()), media_rx),
+            transport: (CompletionSender::new(media_tx, wake.clone()), media_rx),
+            video_transport: (CompletionSender::new(video_tx, wake.clone()), video_rx),
             last_seq: 0,
-            profile: None,
             phrases,
             parked: None,
             running: None,
@@ -373,9 +421,9 @@ mod tests {
         assert!(source.take_recovery_phrase().is_some());
         assert!(source.take_recovery_phrase().is_none());
         assert_eq!(source.audit.taken(), 1);
-        source.media.0.send((CallId::new("call"), Err("unavailable".into()))).expect("media");
+        source.transport.0.send((CallId::new("call"), Err("unavailable".into()))).expect("media");
         assert!(pin!(wake.notified()).as_mut().poll(&mut cx).is_ready());
         assert!(source.drain(Timestamp(0)).is_empty());
-        assert!(source.take_call_media().is_some());
+        assert!(source.take_call_transport().is_some());
     }
 }

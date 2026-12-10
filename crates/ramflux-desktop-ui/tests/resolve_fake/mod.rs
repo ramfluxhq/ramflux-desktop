@@ -18,14 +18,11 @@
 //!   starts with `other-root` names another root: for a contact looked up by
 //!   id it is refused with `root_replacement_confirmation_required` and both
 //!   roots, until `replace_provisional_root` names the looked-up root.
-//! - `contact.verify` marks the contact verified (`root_source: verified`).
 //! - `contact.card.export` answers this account's card and link.
 //! - `group.create` records the group with its creator, conversation and
-//!   name; `group.member.add` adds a member device; `group.list` and
-//!   `conversation.directory` list them. Like the daemon, every group call
-//!   that names a conversation records the name it carries and clears it
-//!   when it carries none. `group.send` stores the message; `group.receive`
-//!   answers the stored ones.
+//!   name; `group.list` and `conversation.directory` list them.
+//!   name. `group.send` stores the message; `message.read` answers the
+//!   stored ones as the read model.
 //! - `message.submit` starts a direct conversation with a resolved contact.
 
 #![allow(dead_code)]
@@ -186,8 +183,6 @@ fn identity(principal: &str, root: &str, source: &str) -> Option<Value> {
         "contact_identity_commitment": root,
         "display_name": who.name, "kind": if who.kind == "human" { Value::from("human") } else { Value::Null },
         "is_self": false, "devices": devices,
-        "safety_state": if source == "verified" { "verified" } else { "unverified" },
-        "safety_number": ["31415", "92653", format!("{:0>5}", principal.len())], "safety_number_available": true,
         "root_source": source,
     }))
 }
@@ -262,15 +257,6 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
             state.contacts.push((principal.clone(), root.clone(), "lookup"));
             json!({ "contact": entry(&principal, &root, "lookup") })
         }
-        "contact.verify" => {
-            let commitment = text(body, "contact_identity_commitment");
-            for contact in &mut state.contacts {
-                if contact.1 == commitment {
-                    contact.2 = "verified";
-                }
-            }
-            json!({ "verification_state": "verified" })
-        }
         "contact.card.export" => json!({ "card": MY_CARD, "link": MY_LINK }),
         "identity.directory" => {
             let mut frame = all["identity.directory"].clone();
@@ -291,33 +277,20 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
             );
             json!({ "group_id": id, "group_epoch": 1, "members": ["device-me"] })
         }
-        "group.member.add" => {
-            let Some(group) = state.groups.get_mut(&text(body, "group_id")) else {
-                return Reply::Error("ValidationFailed", "no such group".to_owned());
-            };
-            group.members.push(text(body, "member_id"));
-            json!({ "added": true })
-        }
         "group.list" => {
             let rows: Vec<Value> = state.groups.iter().map(|(id, g)| group_row(id, g)).collect();
             json!({ "groups": rows, "next_cursor": null })
         }
-        "group.send" | "group.receive" => {
+        "group.send" => {
             let Some(group) = state.groups.get_mut(&text(body, "group_id")) else {
                 return Reply::Error("ValidationFailed", "no such group".to_owned());
             };
-            // The daemon records the name every group call carries.
-            group.title = body.get("title").cloned().unwrap_or(Value::Null);
-            if method == "group.send" {
-                group.messages.push(json!({
-                    "conversation_id": group.conversation, "message_id": body["message_id"],
-                    "sender_id": "device-me", "encrypted_body": decoded(body).as_bytes(),
-                    "deleted": false, "created_at": 1_790_000_600, "receipts": [],
-                }));
-                json!({ "message_id": body["message_id"] })
-            } else {
-                json!({ "messages": group.messages, "decrypted_messages": [] })
-            }
+            group.messages.push(json!({
+                "conversation_id": group.conversation, "message_id": body["message_id"],
+                "sender_id": "device-me", "encrypted_body": decoded(body).as_bytes(),
+                "deleted": false, "created_at": 1_790_000_600, "receipts": [],
+            }));
+            json!({ "message_id": body["message_id"] })
         }
         "conversation.directory" => {
             let mut frame = fixture();
@@ -354,7 +327,16 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
             state.direct.entry(conversation).or_insert((peer, body["title"].clone()));
             json!({ "message_id": body["message_id"], "accepted": true })
         }
-        "message.list" => json!({ "messages": [] }),
+        "message.read" => {
+            let conversation = text(body, "conversation_id");
+            let records = state
+                .groups
+                .values()
+                .find(|g| g.conversation == conversation)
+                .map(|g| g.messages.clone())
+                .unwrap_or_default();
+            ramflux_desktop_test::fake_read_model::page(&conversation, &records, "device-me")
+        }
         "group.members" => json!({}),
         _ => fixture(),
     })

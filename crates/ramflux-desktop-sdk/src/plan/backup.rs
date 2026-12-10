@@ -10,7 +10,8 @@
 //!   `allow_missing_attachments` is `false` unless the user explicitly
 //!   allowed recording unavailable files;
 //! - `account.restore.verify {input_path}` with the secret `passphrase`;
-//! - `account.restore.install {job_id}`;
+//! - `account.restore.install {job_id}`, with the secret `passphrase` (the
+//!   new six-digit local code) when the restore is a fresh installation;
 //! - `account.backup.cancel {job_id}`.
 //!
 //! Verify, install and cancel are daemon-level (no account): a restore may
@@ -72,7 +73,14 @@ pub fn backup_effect(
             refuse_invalid("no backup job named")
         }
         methods::RESTORE_INSTALL => {
-            call(BusRequest::new(None, API, "account.restore.install", json!({ "job_id": job })))
+            let request =
+                BusRequest::new(None, API, "account.restore.install", json!({ "job_id": job }));
+            // A fresh installation names its own local code, sent as the
+            // secret `passphrase`; a merge sends none.
+            call(match secrets.pop() {
+                Some(code) => request.with_secret("passphrase", code),
+                None => request,
+            })
         }
         methods::BACKUP_CANCEL => {
             call(BusRequest::new(None, API, "account.backup.cancel", json!({ "job_id": job })))

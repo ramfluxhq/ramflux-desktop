@@ -1,0 +1,800 @@
+# Expected deviations of design board 02. Format and rules:
+# crates/ramflux-desktop-design/src/deviations.rs and docs/design-instrument.md.
+# decision: unreviewed | accepted | fix. Never widen a region to hide a new difference.
+
+board = "02"
+capture = "02__zh-CN__light__1440x900"
+reference_sha256 = "0e025c2d07f8de9043b55fd402ff01978d3129a6aa29873e702fc0e364915c1b"
+
+[[deviation]]
+id = "r01"
+class = "spacing"
+reason = "same element moved by +0.0,-3.0 px (ink box board 364.5,26.5 67.0x16.0, app 364.5,23.5 67.0x16.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 364
+y = 23
+w = 68
+h = 20
+
+[[deviation]]
+id = "r02"
+class = "spacing"
+reason = "same element moved by +0.0,-2.0 px (ink box board 88.5,29.5 38.5x19.5, app 88.5,27.5 38.5x19.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 88
+y = 27
+w = 39
+h = 22
+
+[[deviation]]
+id = "r03"
+class = "type"
+reason = "text height -5.0 px: type scale (ink box board 297.0,32.0 12.0x12.0, app 298.0,34.5 7.0x7.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 297
+y = 32
+w = 12
+h = 12
+
+[[deviation]]
+id = "r04"
+class = "layout"
+reason = "geometry differs (ink box board 1302.5,34.5 19.0x19.0, app 1313.5,38.5 8.5x11.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1302
+y = 34
+w = 20
+h = 20
+
+[[deviation]]
+id = "r05"
+class = "missing"
+reason = "drawn on the board, absent in the app at 1194,35 20x17"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1194
+y = 35
+w = 20
+h = 17
+
+[[deviation]]
+id = "r06"
+class = "layout"
+reason = "geometry differs (ink box board 1233.0,35.5 52.5x17.0, app 1251.0,37.5 36.0x12.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1233
+y = 35
+w = 54
+h = 18
+
+[[deviation]]
+id = "r07"
+class = "layout"
+reason = "geometry differs (ink box board 1338.5,35.5 19.0x17.0, app 1330.0,37.5 25.0x12.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 1329
+y = 35
+w = 39
+h = 18
+
+[[deviation]]
+id = "r08"
+class = "token"
+reason = "same geometry, colour differs (board bg #FCFBF9 ink #464645, capture bg #FCFBF9 ink #6B6B6B; ink box board 1384.5,42.0 15.0x4.0, app 1384.5,42.0 15.0x4.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1384
+y = 42
+w = 18
+h = 4
+
+[[deviation]]
+id = "r09"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 28.0,52.0 12.5x17.0, app 28.0,52.5 13.0x17.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 28
+y = 52
+w = 13
+h = 18
+
+[[deviation]]
+id = "r10"
+class = "type"
+reason = "same start and height, width -16.0 px: type size or weight (ink box board 364.0,52.0 64.5x12.5, app 364.5,52.0 48.5x12.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 364
+y = 52
+w = 65
+h = 13
+
+[[deviation]]
+id = "r11"
+class = "missing"
+reason = "drawn on the board, absent in the app at 448,52 52x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 448
+y = 52
+w = 52
+h = 12
+
+[[deviation]]
+id = "r12"
+class = "layout"
+reason = "element moved further than its region (ink within 24 px) at 437,56 3x4"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 437
+y = 56
+w = 3
+h = 4
+
+[[deviation]]
+id = "r13"
+class = "token"
+reason = "surface colour differs at 318,72 3x27 (board bg #F5F4F1 ink #F5F4F1, capture bg #F5F4F1 ink #F5F4F1)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 318
+y = 72
+w = 3
+h = 27
+
+[[deviation]]
+id = "r14"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 89.0,78.0 14.0x14.0, app 90.0,78.0 13.0x13.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 89
+y = 78
+w = 14
+h = 14
+
+[[deviation]]
+id = "r15"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 112.5,79.5 25.0x12.0, app 112.0,78.5 26.0x13.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 112
+y = 78
+w = 32
+h = 14
+
+[[deviation]]
+id = "r16"
+class = "extra"
+reason = "drawn by the app, not on the board at 285,80 21x10"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 285
+y = 80
+w = 21
+h = 10
+
+[[deviation]]
+id = "r17"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 25.0,97.0 18.0x17.0, app 25.0,97.0 18.0x17.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 25
+y = 97
+w = 18
+h = 17
+
+[[deviation]]
+id = "r18"
+class = "layout"
+reason = "geometry differs (ink box board 836.0,117.0 98.5x11.0, app 840.0,110.0 89.5x10.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 835
+y = 110
+w = 100
+h = 18
+
+[[deviation]]
+id = "r19"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 23.5,123.0 20.5x10.5, app 23.5,123.5 20.5x10.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 23
+y = 122
+w = 21
+h = 12
+
+[[deviation]]
+id = "r20"
+class = "type"
+reason = "text height -1.5 px: type scale (ink box board 90.5,126.5 25.0x12.5, app 90.5,126.5 21.5x11.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 90
+y = 126
+w = 26
+h = 13
+
+[[deviation]]
+id = "r21"
+class = "type"
+reason = "text height -1.5 px: type scale (ink box board 139.5,127.0 25.0x12.0, app 137.5,126.5 21.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 137
+y = 126
+w = 28
+h = 14
+
+[[deviation]]
+id = "r22"
+class = "spacing"
+reason = "same element moved by +0.0,-7.0 px (ink box board 455.0,154.5 12.0x12.0, app 455.0,147.5 12.0x12.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 455
+y = 145
+w = 17
+h = 22
+
+[[deviation]]
+id = "r23"
+class = "layout"
+reason = "geometry differs (ink box board 498.0,155.5 561.5x63.0, app 498.0,152.0 575.0x59.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 498
+y = 152
+w = 582
+h = 67
+
+[[deviation]]
+id = "r24"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 23.0,162.0 21.5x35.5, app 23.0,162.0 22.0x36.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 23
+y = 162
+w = 22
+h = 36
+
+[[deviation]]
+id = "r25"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 144.5,179.0 74.0x33.0, app 144.5,178.0 74.0x33.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 144
+y = 178
+w = 76
+h = 34
+
+[[deviation]]
+id = "r26"
+class = "token"
+reason = "same geometry, colour differs (board bg #EFEFEF ink #414141, capture bg #E7E7E7 ink #3C3C3C; ink box board 110.0,189.0 5.0x10.5, app 110.0,189.0 5.0x9.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 110
+y = 189
+w = 5
+h = 11
+
+[[deviation]]
+id = "r27"
+class = "missing"
+reason = "drawn on the board, absent in the app at 293,196 15x18"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 293
+y = 196
+w = 15
+h = 18
+
+[[deviation]]
+id = "r28"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 39.0,231.0 3.0x10.0, app 39.0,231.0 3.0x10.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 39
+y = 231
+w = 3
+h = 10
+
+[[deviation]]
+id = "r29"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 25.0,235.0 4.0x7.0, app 25.0,235.0 4.0x6.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 25
+y = 235
+w = 4
+h = 8
+
+[[deviation]]
+id = "r30"
+class = "layout"
+reason = "geometry differs (ink box board 738.0,242.0 588.0x64.0, app 694.0,235.5 600.0x64.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 694
+y = 235
+w = 632
+h = 71
+
+[[deviation]]
+id = "r31"
+class = "spacing"
+reason = "same element moved by +0.0,-0.5 px (ink box board 18.0,252.0 33.0x11.5, app 18.0,251.5 32.5x10.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 18
+y = 251
+w = 33
+h = 13
+
+[[deviation]]
+id = "r32"
+class = "layout"
+reason = "geometry differs (ink box board 104.5,266.5 13.5x14.5, app 92.0,254.0 40.0x40.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 91
+y = 253
+w = 42
+h = 42
+
+[[deviation]]
+id = "r33"
+class = "token"
+reason = "same geometry, colour differs (board bg #E6E5E2 ink #606060, capture bg #F5F4F1 ink #575656; ink box board 144.5,259.0 162.5x33.0, app 144.0,258.0 162.0x33.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 144
+y = 258
+w = 164
+h = 35
+
+[[deviation]]
+id = "r34"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 18.0,311.0 32.0x35.5, app 17.5,311.0 32.5x36.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 17
+y = 311
+w = 33
+h = 36
+
+[[deviation]]
+id = "r35"
+class = "type"
+reason = "text height -4.0 px: type scale (ink box board 455.0,328.0 13.0x12.5, app 455.0,326.0 12.0x8.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 455
+y = 326
+w = 17
+h = 15
+
+[[deviation]]
+id = "r36"
+class = "type"
+reason = "text height -6.0 px: type scale (ink box board 498.0,329.5 25.5x13.0, app 498.0,329.0 25.5x7.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 498
+y = 329
+w = 34
+h = 17
+
+[[deviation]]
+id = "r37"
+class = "layout"
+reason = "geometry differs (ink box board 92.0,334.0 40.0x40.0, app 105.0,347.5 12.5x12.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 92
+y = 334
+w = 40
+h = 40
+
+[[deviation]]
+id = "r38"
+class = "layout"
+reason = "geometry differs (ink box board 144.0,339.0 163.0x35.5, app 144.5,338.0 162.0x34.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 144
+y = 338
+w = 163
+h = 37
+
+[[deviation]]
+id = "r39"
+class = "type"
+reason = "text height -6.0 px: type scale (ink box board 498.5,354.0 412.0x17.0, app 498.5,354.0 412.0x11.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 498
+y = 354
+w = 421
+h = 18
+
+[[deviation]]
+id = "r40"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 23.0,376.0 21.0x34.5, app 23.0,376.0 21.0x35.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 23
+y = 376
+w = 21
+h = 35
+
+[[deviation]]
+id = "r41"
+class = "layout"
+reason = "geometry differs (ink box board 506.5,395.0 258.0x33.0, app 518.5,391.0 265.5x29.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 506
+y = 391
+w = 279
+h = 37
+
+[[deviation]]
+id = "r42"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 144.5,419.0 30.0x33.5, app 144.0,418.0 30.5x34.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 144
+y = 418
+w = 31
+h = 35
+
+[[deviation]]
+id = "r43"
+class = "layout"
+reason = "geometry differs (ink box board 287.0,419.0 20.5x10.5, app 280.0,421.5 26.0x8.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 280
+y = 419
+w = 28
+h = 11
+
+[[deviation]]
+id = "r44"
+class = "extra"
+reason = "drawn by the app, not on the board at 949,422 27x8"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 949
+y = 422
+w = 27
+h = 8
+
+[[deviation]]
+id = "r45"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 104.5,428.0 13.0x13.0, app 105.5,428.0 11.5x12.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 104
+y = 428
+w = 14
+h = 13
+
+[[deviation]]
+id = "r46"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 183.5,440.0 64.0x12.0, app 183.5,439.5 64.0x12.0)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 183
+y = 436
+w = 65
+h = 17
+
+[[deviation]]
+id = "r47"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 144.5,499.0 74.0x33.0, app 144.0,498.0 74.5x33.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 144
+y = 498
+w = 75
+h = 34
+
+[[deviation]]
+id = "r48"
+class = "layout"
+reason = "geometry differs (ink box board 286.5,499.5 21.5x34.5, app 280.0,501.5 27.0x30.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 280
+y = 499
+w = 28
+h = 35
+
+[[deviation]]
+id = "r49"
+class = "type"
+reason = "text height -2.0 px: type scale (ink box board 104.0,506.5 14.5x14.5, app 105.5,507.5 12.0x12.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 104
+y = 506
+w = 15
+h = 15
+
+[[deviation]]
+id = "r50"
+class = "token"
+reason = "same geometry, colour differs (board bg #F5F4F1 ink #585857, capture bg #F5F4F1 ink #636262; ink box board 144.5,579.0 161.5x33.5, app 144.5,578.0 161.5x33.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 144
+y = 578
+w = 162
+h = 35
+
+[[deviation]]
+id = "r51"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 105.0,586.5 13.0x14.5, app 105.0,587.5 13.0x12.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 105
+y = 586
+w = 13
+h = 15
+
+[[deviation]]
+id = "r52"
+class = "spacing"
+reason = "same element moved by +0.0,-19.0 px (ink box board 23.5,751.0 21.0x36.5, app 23.5,732.0 21.0x36.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 23
+y = 732
+w = 22
+h = 56
+
+[[deviation]]
+id = "r53"
+class = "spacing"
+reason = "same element moved by +0.0,-10.0 px (ink box board 25.5,808.5 17.0x19.0, app 25.5,798.5 17.0x19.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 25
+y = 798
+w = 18
+h = 30
+
+[[deviation]]
+id = "r54"
+class = "layout"
+reason = "geometry differs (ink box board 461.5,850.5 17.5x19.0, app 460.5,851.5 11.5x12.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 460
+y = 850
+w = 19
+h = 20
+
+[[deviation]]
+id = "r55"
+class = "layout"
+reason = "geometry differs (ink box board 494.5,854.0 73.0x14.5, app 496.0,850.0 68.5x14.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 494
+y = 850
+w = 74
+h = 19
+
+[[deviation]]
+id = "r56"
+class = "type"
+reason = "text height -3.0 px: type scale (ink box board 26.0,852.0 15.0x15.5, app 27.0,853.5 13.0x12.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 26
+y = 852
+w = 15
+h = 16
+
+[[deviation]]
+id = "r57"
+class = "missing"
+reason = "drawn on the board, absent in the app at 1296,854 12x12"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 1296
+y = 854
+w = 12
+h = 12
+
+[[deviation]]
+id = "r58"
+class = "rasterisation"
+reason = "glyph rasterisation only: position and metrics within 1 px (ink box board 25.0,230.0 4.0x12.0, app 25.0,230.0 4.0x11.5)"
+decision = "accepted"
+reviewer = "lead"
+
+[deviation.region]
+x = 25
+y = 230
+w = 4
+h = 12
+
+[[deviation]]
+id = "r59"
+class = "spacing"
+reason = "same element moved by +0.0,-6.5 px (ink box board 498.0,329.5 95.0x39.0, app 498.0,323.0 95.0x39.5)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 498
+y = 323
+w = 95
+h = 46
+
+[[deviation]]
+id = "r60"
+class = "spacing"
+reason = "same element moved by +0.0,-6.0 px (ink box board 603.5,354.0 307.0x17.0, app 603.5,348.0 307.0x17.0)"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 603
+y = 348
+w = 308
+h = 23
+
+[[deviation]]
+id = "r61"
+class = "extra"
+reason = "drawn by the app, not on the board at 941,423 27x9"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 941
+y = 423
+w = 27
+h = 9

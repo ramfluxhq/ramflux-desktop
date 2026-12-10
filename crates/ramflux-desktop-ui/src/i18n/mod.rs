@@ -73,15 +73,25 @@ pub fn system_locale() -> &'static str {
 /// The text of `key` in catalogue `tag`: for a count, the plural form when
 /// `tag` has every category of its language (else the plain key).
 fn in_catalogue(tag: &str, key: &str, count: Option<u64>) -> Option<&'static str> {
-    let form =
-        |category: plural::Category| catalog::get(tag, &format!("{key}.{}", category.name()));
+    serve(tag, key, count, catalog::get)
+}
+
+/// [`in_catalogue`] over any lookup `get(tag, key)`, so the plural rule can
+/// be checked against a deliberately incomplete catalogue.
+fn serve(
+    tag: &str,
+    key: &str,
+    count: Option<u64>,
+    get: impl Fn(&str, &str) -> Option<&'static str>,
+) -> Option<&'static str> {
+    let form = |category: plural::Category| get(tag, &format!("{key}.{}", category.name()));
     let plural = count.and_then(|n| {
         let complete = plural::categories(tag).iter().all(|c| form(*c).is_some());
         complete.then(|| form(plural::category(tag, n))).flatten()
     });
     match count {
-        Some(_) => plural.or_else(|| catalog::get(tag, key)),
-        None => catalog::get(tag, key).or_else(|| form(plural::Category::Other)),
+        Some(_) => plural.or_else(|| get(tag, key)),
+        None => get(tag, key).or_else(|| form(plural::Category::Other)),
     }
 }
 
@@ -164,6 +174,7 @@ pub fn current_locale() -> &'static Locale {
 pub fn set_locale(tag: &str) {
     let locale = locale::set_current(tag);
     direction::set_layout_direction(locale.direction);
+    ramflux_desktop_navigation::scale::set_cjk_interface(crate::assets::cjk_interface(locale.tag));
     gpui_kit::component::set_locale(locale.kit);
 }
 
@@ -223,28 +234,124 @@ pub fn unsupported(store: &Store, method: &str) -> Option<SharedString> {
     store.unsupported_reason(method).map(backend_text)
 }
 
+/// What a refused username lookup or change says, by the directory's typed
+/// code: a retry delay when the directory gave one, the unreachable state
+/// for a directory that cannot be used now, else a generic sentence (the
+/// code is never shown).
+pub fn username_refusal(code: &str, retry_after_ms: Option<u64>) -> SharedString {
+    match (code, retry_after_ms) {
+        ("rate_limited" | "capacity", Some(ms)) => {
+            let seconds = ms.div_ceil(1_000).max(1).to_string();
+            tr_args("username.error.retry", &[("seconds", &seconds)])
+        }
+        ("directory_unavailable", _) => tr("settings.account.username_unavailable"),
+        ("transport" | "timeout", _) => tr("username.error.unreachable"),
+        _ => tr("username.error.other"),
+    }
+}
+
 /// A backend reason or message: translated when it is a locale key
-/// (`backend.*`), else shown as the daemon wrote it. A key may be followed
-/// by one space and a JSON object of string arguments, substituted into the
-/// translation (`backend.failure.partial {"done":"1","total":"2",…}`).
+/// (`backend.*`) or a typed code the desktop knows. Any other text (a daemon
+/// or transport message) is never shown as written: the user reads the
+/// generic sentence. This runs while views render, so it logs nothing; the
+/// text went to the app log once, where the failure entered the store
+/// ([`log_unmapped`]). A key may be followed by one space and a JSON object
+/// of string arguments, substituted into the translation
+/// (`backend.failure.partial {"done":"1","total":"2",…}`).
 pub fn backend_text(text: &str) -> SharedString {
     if !text.starts_with("backend.") {
-        return SharedString::from(text.to_owned());
+        return known_code(text).unwrap_or_else(|| tr("backend.failure.generic"));
     }
     let Some((key, args)) = text.split_once(' ') else { return tr(text) };
     let Ok(serde_json::Value::Object(args)) = serde_json::from_str::<serde_json::Value>(args)
     else {
-        return SharedString::from(text.to_owned());
+        return tr("backend.failure.generic");
     };
+    // An argument is a key to translate or the text it carries (a name).
     let args: Vec<(&str, String)> = args
         .iter()
         .map(|(name, value)| {
             let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-            (name.as_str(), backend_text(&value).to_string())
+            let value = if value.starts_with("backend.") {
+                backend_text(&value).to_string()
+            } else {
+                value
+            };
+            (name.as_str(), value)
         })
         .collect();
     let borrowed: Vec<(&str, &str)> = args.iter().map(|(n, v)| (*n, v.as_str())).collect();
     tr_args(key, &borrowed)
+}
+
+/// The sentence for a typed failure code the desktop knows, or `None`.
+/// A code may carry its message after a colon (`code: message`): only the
+/// code is read.
+/// How many distinct unmapped texts [`log_unmapped`] remembers before it
+/// starts afresh.
+const LOGGED_TEXTS: usize = 256;
+
+/// Writes a failure text that [`backend_text`] shows as the generic sentence
+/// to the app log, once per distinct text: called where a failure enters the
+/// store, never from a render path. Only a hash of each logged text is kept.
+pub fn log_unmapped(text: &str) {
+    use std::hash::{Hash as _, Hasher as _};
+    if text.is_empty() || text.starts_with("backend.") || known_code(text).is_some() {
+        return;
+    }
+    // The store is applied on the UI thread: no lock is needed.
+    thread_local! {
+        static LOGGED: std::cell::RefCell<std::collections::HashSet<u64>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let digest = hasher.finish();
+    let first = LOGGED.with(|logged| {
+        let mut seen = logged.borrow_mut();
+        if seen.len() >= LOGGED_TEXTS {
+            seen.clear();
+        }
+        seen.insert(digest)
+    });
+    if first {
+        ramflux_desktop_sdk::local::app_log::warn(&format!("unmapped failure text: {text}"));
+    }
+}
+
+fn known_code(text: &str) -> Option<SharedString> {
+    let code = text.split_once(':').map_or(text, |(code, _)| code).trim();
+    match code {
+        "directory_unavailable" | "UsernameDirectoryRefused" => {
+            return Some(tr("settings.account.username_unavailable"));
+        }
+        "unsupported" => return Some(tr("backend.failure.unsupported")),
+        "transport" | "transport error" | "timeout" | "unreachable" => {
+            return Some(tr("backend.failure.network"));
+        }
+        "send_cost_required" | "send_cost_rejected" => {
+            return Some(tr("backend.open.send_cost"));
+        }
+        "account_busy" => return Some(tr("backend.call.account_busy")),
+        _ => {}
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("transport error:") || lower.contains("transport error") {
+        return Some(tr("backend.failure.network"));
+    }
+    if lower.contains("voice call: account busy") || lower.contains("account busy") {
+        return Some(tr("backend.call.account_busy"));
+    }
+    if lower.contains("send_cost_required") || lower.contains("send_cost_rejected") {
+        return Some(tr("backend.open.send_cost"));
+    }
+    if lower.contains("reach_closed") {
+        return Some(tr("backend.open.reach_closed"));
+    }
+    if lower.contains("recipient_blocked") {
+        return Some(tr("backend.open.recipient_blocked"));
+    }
+    None
 }
 
 /// What a failed request was about, in words (never the method name): the
@@ -323,9 +430,37 @@ mod tests {
         assert!(chinese.is_some() && chinese == in_catalogue("zh-CN", key, Some(7)));
         // Not translated yet: the next locale of the chain serves it.
         assert_eq!(in_catalogue("ru", key, Some(3)), None);
-        assert_eq!(in_catalogue("ar", key, Some(2)), None);
-        assert_eq!(in_catalogue("ar", "common.cancel", None), None);
+        assert_eq!(in_catalogue("ru", "common.cancel", None), None);
         assert_eq!(in_catalogue("en", "no.such.key", None), None);
+        // A complete Arabic catalogue serves each of its six categories.
+        assert_eq!(in_catalogue("ar", key, Some(2)), Some("عضوان"));
+    }
+
+    #[test]
+    fn an_incomplete_plural_set_is_not_served() {
+        let get = |missing: Option<&'static str>| {
+            move |_: &str, k: &str| -> Option<&'static str> {
+                let name = k.strip_prefix("p.")?;
+                (Some(name) != missing).then_some(match name {
+                    "zero" => "zero",
+                    "one" => "one",
+                    "two" => "two",
+                    "few" => "few",
+                    "many" => "many",
+                    "other" => "other",
+                    _ => return None,
+                })
+            }
+        };
+        // Arabic needs all six categories: the full set serves the count's form.
+        assert_eq!(serve("ar", "p", Some(2), get(None)), Some("two"));
+        assert_eq!(serve("ar", "p", Some(3), get(None)), Some("few"));
+        // With `two` missing, no plural form is served for any count, even
+        // one that falls into a present category; the plain key is absent too.
+        assert_eq!(serve("ar", "p", Some(2), get(Some("two"))), None);
+        assert_eq!(serve("ar", "p", Some(3), get(Some("two"))), None);
+        // Without a count the `other` form still serves.
+        assert_eq!(serve("ar", "p", None, get(Some("two"))), Some("other"));
     }
 
     #[test]
@@ -333,5 +468,30 @@ mod tests {
         assert_eq!(in_catalogue("de", "format.number.group", None), Some("."));
         assert_eq!(in_catalogue("hi", "format.number.group_sizes", None), Some("3,2"));
         assert_eq!(in_catalogue("tr", "format.percent", None), Some("%%{value}"));
+    }
+
+    #[test]
+    fn known_code_maps_common_runtime_errors() {
+        assert_eq!(
+            known_code("transport error: connection reset by peer"),
+            Some(tr("backend.failure.network"))
+        );
+        assert_eq!(
+            known_code("local bus error: voice call: account busy"),
+            Some(tr("backend.call.account_busy"))
+        );
+        assert_eq!(
+            known_code("gateway session rejected: send_cost_required"),
+            Some(tr("backend.open.send_cost"))
+        );
+        assert_eq!(
+            known_code("gateway session rejected: reach_closed"),
+            Some(tr("backend.open.reach_closed"))
+        );
+        assert_eq!(
+            known_code("gateway session rejected: recipient_blocked"),
+            Some(tr("backend.open.recipient_blocked"))
+        );
+        assert_eq!(known_code("some unknown internal error"), None);
     }
 }

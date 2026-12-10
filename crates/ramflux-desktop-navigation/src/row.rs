@@ -4,10 +4,11 @@
 //! Stateless two-line conversation content; a Kit Button owns row interaction.
 
 use crate::direction::h_flex;
+use crate::scale::{DesignText as _, space, style};
 use crate::theme;
-use gpui_kit::component::{StyledExt as _, v_flex};
+use gpui_kit::component::{Sizable as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, IntoElement, SharedString, div, rems};
+use gpui_kit::{App, FontWeight, IntoElement, SharedString, div, rems};
 
 /// Avatar shape is a source identity-kind fact, never a trust assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +32,21 @@ pub struct Row {
     pub unread: u32,
     /// Loaded pending decisions.
     pub attention: usize,
+    /// A warning glyph before the counts (a changed contact identity); the
+    /// host puts the words in the row's accessibility label.
+    pub warning: bool,
     /// Source kind; this does not mean verified.
     pub kind: AvatarKind,
     /// A fixed avatar glyph instead of the title's initial (the strangers
     /// entry shows "?").
     pub glyph: Option<SharedString>,
+    /// Whether the row shows its avatar (the component board `List row /
+    /// Conversation` draws none; every screen board does).
+    pub avatar: bool,
+    /// The AI marker after an agent's name (D-8), localized by the host.
+    pub marker: Option<SharedString>,
+    /// Optional cached local PNG path for the row avatar; falls back to initials.
+    pub avatar_path: Option<String>,
 }
 
 impl Row {
@@ -48,8 +59,12 @@ impl Row {
             time: SharedString::default(),
             unread: 0,
             attention: 0,
+            warning: false,
             kind: AvatarKind::Person,
             glyph: None,
+            avatar: true,
+            marker: None,
+            avatar_path: None,
         }
     }
 
@@ -75,62 +90,92 @@ impl Row {
         h_flex()
             .w_full()
             .min_w_0()
-            .gap_3()
-            .child(
-                div()
-                    .flex_none()
-                    .size(rem(crate::geometry::AVATAR))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(if self.kind == AvatarKind::Agent {
-                        // The design's agent avatar: a 10 px corner on 40 px.
-                        rem(crate::geometry::AVATAR / 4.0)
-                    } else {
-                        rem(palette.radius_full)
-                    })
-                    .bg(background)
-                    .text_color(foreground)
-                    .font_semibold()
-                    .child(initial),
-            )
+            .gap(space(3.))
+            .when(self.avatar, |row| {
+                let radius = if self.kind == AvatarKind::Agent {
+                    // The design's agent avatar: a 10 px corner on 40 px.
+                    rem(crate::geometry::AVATAR / 4.0)
+                } else {
+                    rem(palette.radius_full)
+                };
+                if let Some(path) = self.avatar_path.as_deref().filter(|p| !p.is_empty()) {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(rem(crate::geometry::AVATAR))
+                            .overflow_hidden()
+                            .rounded(radius)
+                            .bg(background)
+                            .child(
+                                gpui_kit::img(std::path::PathBuf::from(path))
+                                    .size_full()
+                                    .object_fit(gpui_kit::ObjectFit::Cover),
+                            ),
+                    )
+                } else {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(rem(crate::geometry::AVATAR))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius)
+                            .bg(background)
+                            .text_color(foreground)
+                            .font_semibold()
+                            .child(initial),
+                    )
+                }
+            })
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(space(2.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(rem(palette.size_body))
-                                    .font_medium()
+                                    .design_text(style::body().weight(FontWeight::MEDIUM))
                                     .text_color(palette.text)
                                     .child(self.title),
                             )
+                            .when_some(self.marker, |line, marker| {
+                                line.child(marker_chip(marker, cx))
+                            })
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(rem(palette.size_caption))
+                                    .design_text(style::caption())
                                     .text_color(palette.secondary)
                                     .child(self.time),
                             ),
                     )
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(space(2.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(rem(palette.size_secondary))
+                                    .design_text(style::secondary())
                                     .text_color(palette.secondary)
                                     .child(self.preview),
                             )
+                            .when(self.warning, |row| {
+                                row.child(
+                                    gpui_kit::component::Icon::new(
+                                        gpui_kit::assets::IconName::TriangleAlert,
+                                    )
+                                    .xsmall()
+                                    .text_color(palette.warning),
+                                )
+                            })
                             .when(self.attention > 0, |row| {
                                 row.child(
                                     div()
@@ -160,6 +205,22 @@ impl Row {
                     ),
             )
     }
+}
+
+/// The outlined chip that marks an agent after its name (D-8), with the
+/// host's localized marker text. Shared by every place that names an agent.
+pub fn marker_chip(marker: SharedString, cx: &App) -> gpui_kit::Div {
+    let palette = theme::palette(cx);
+    let rem = |px: f32| rems(px / 15.0);
+    div()
+        .flex_none()
+        .px(rem(4.0))
+        .rounded(rem(palette.radius_xs))
+        .border_1()
+        .border_color(palette.line_strong)
+        .design_text(style::caption())
+        .text_color(palette.secondary)
+        .child(marker)
 }
 
 /// Single-line untrusted label, bounded before copying and isolated from surrounding UI.

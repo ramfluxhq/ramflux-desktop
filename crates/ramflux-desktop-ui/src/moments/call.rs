@@ -15,6 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Hsla, IntoElement, SharedString, div};
 use ramflux_desktop_core::{Call, CallDirection, CallOutcome, CallState};
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_secondary};
 
 use super::RowRefs;
 use crate::bubble::EventSink;
@@ -32,14 +33,26 @@ pub fn summary(call: &Call) -> (SharedString, Option<SharedString>, IconName, bo
     let outgoing = call.direction == CallDirection::Outgoing;
     let title = |missed: bool| {
         tr(if missed {
-            "moment.call.missed"
+            if call.video_negotiated { "moment.call.missed_video" } else { "moment.call.missed" }
         } else if outgoing {
-            "moment.call.outgoing"
+            if call.video_negotiated {
+                "moment.call.outgoing_video"
+            } else {
+                "moment.call.outgoing"
+            }
+        } else if call.video_negotiated {
+            "moment.call.incoming_video"
         } else {
             "moment.call.incoming"
         })
     };
-    let way = if outgoing { IconName::PhoneOutgoing } else { IconName::PhoneIncoming };
+    let way = if call.video_negotiated {
+        IconName::Video
+    } else if outgoing {
+        IconName::PhoneOutgoing
+    } else {
+        IconName::PhoneIncoming
+    };
     match (call.state, call.outcome()) {
         (_, Some(CallOutcome::Answered { duration_ms })) => {
             (title(false), Some(duration_text(duration_ms)), way, false)
@@ -67,12 +80,7 @@ pub fn summary(call: &Call) -> (SharedString, Option<SharedString>, IconName, bo
 }
 
 /// Renders a call record.
-pub fn render(
-    refs: &RowRefs,
-    sink: &EventSink,
-    state: &super::RowState,
-    cx: &App,
-) -> impl IntoElement {
+pub fn render(refs: &RowRefs, sink: &EventSink, cx: &App) -> impl IntoElement {
     let Some(call) = refs.call.as_ref() else {
         return div().id("call-record").into_any_element();
     };
@@ -84,11 +92,7 @@ pub fn render(
     let color: Hsla = if missed { cx.theme().danger } else { cx.theme().muted_foreground };
     let call_back = call.state.is_ended().then(|| {
         // The same gate as the header's Call button.
-        let on_click = crate::identity::call_gate(
-            refs.call_stale,
-            std::rc::Rc::clone(&state.ask_call),
-            sink.clone(),
-        );
+        let on_click = crate::identity::call_gate(refs.call_changed.clone(), sink.clone());
         Button::new("call-back")
             .small()
             .ghost()
@@ -100,8 +104,8 @@ pub fn render(
     h_flex()
         .id("call-record")
         .aria_label(spoken)
-        .gap_2()
-        .text_sm()
+        .gap(space(2.))
+        .text_size(text_secondary())
         .child(Icon::new(icon).small().text_color(color))
         .child(
             div()

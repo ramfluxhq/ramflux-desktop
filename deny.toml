@@ -1,0 +1,81 @@
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = [
+    # Same advisory and the same follow-up as the core deny.toml: the PEM
+    # loader comes in through the pinned product SDK, not a desktop dependency.
+    "RUSTSEC-2025-0134", # rustls-pemfile unmaintained (not a vulnerability)
+    # Unmaintained notices (not vulnerabilities) for crates that come in only
+    # through the pinned GUI toolkit (gpui-kit: fonts, timers, macros) and its
+    # Linux accessibility and secret-service stack (accesskit/atspi, oo7, zbus).
+    # No desktop crate depends on them directly; revisit on each gpui-kit bump.
+    "RUSTSEC-2024-0384", # instant
+    "RUSTSEC-2024-0436", # paste
+    "RUSTSEC-2026-0192", # ttf-parser
+    "RUSTSEC-2026-0206", # rustybuzz
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0372", # zvariant_derive
+    "RUSTSEC-2026-0543", # chrono
+    "RUSTSEC-2026-0173", # proc-macro-error2 unmaintained (not a vulnerability, build-time proc-macro only); via hpke-rs/libcrux <- openmls_rust_crypto <- ramflux-mls
+]
+
+[licenses]
+version = 2
+# The workspace crates are AGPL-3.0-or-later (workspace.package.license);
+# every third-party licence must be on this list.
+allow = [
+    "AGPL-3.0-or-later",
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+# rusqlite 0.42 bundled-sqlcipher uses sqlcipher-src (SQLCipher amalgamation +
+# SQLite blessing + libtomcrypt WTFPL). MIT/BSD-3-Clause of that crate already
+# match the allow list; the two extra licenses are crate-scoped.
+exceptions = [
+    { crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+highlight = "all"
+# Workspace members depend on each other by path with `workspace = true`.
+allow-wildcard-paths = true
+deny = [
+    { name = "native-tls" },
+    { name = "openssl" },
+    # Local SQLCipher (rusqlite bundled-sqlcipher, through libsqlite3-sys)
+    # vendors OpenSSL for database encryption; it is not a Rust TLS backend.
+    # Only that wrapper is excepted, as in the core deny.toml.
+    { name = "openssl-sys", wrappers = ["libsqlite3-sys"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The product SDK crates are pinned by full commit `rev` in the workspace
+# manifest; the Unicode forks are pinned the same way in Cargo.lock.
+allow-git = [
+    "https://github.com/ramfluxhq/ramflux.git",
+    # openmls fork pinned at one commit (draft-08 PQ code points) via the core pin until upstream releases it.
+    "https://github.com/ramfluxhq/openmls",
+    "https://github.com/unicode-rs/unicode-normalization",
+    "https://github.com/unicode-rs/unicode-segmentation",
+]

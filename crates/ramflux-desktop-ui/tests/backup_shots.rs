@@ -52,6 +52,18 @@ mod shots {
 
     const PASSPHRASE: &str = "river stone lantern harbor";
 
+    /// The window size: `RAMFLUX_SHOTS_WINDOW=WIDTHxHEIGHT` (for example the
+    /// minimum window size), else `default`.
+    fn window_size(default: (f32, f32)) -> (f32, f32) {
+        std::env::var("RAMFLUX_SHOTS_WINDOW")
+            .ok()
+            .and_then(|value| {
+                let (width, height) = value.split_once('x')?;
+                Some((width.parse().ok()?, height.parse().ok()?))
+            })
+            .unwrap_or(default)
+    }
+
     struct Run {
         cx: HeadlessAppContext,
         handle: WindowHandle<Root>,
@@ -71,8 +83,9 @@ mod shots {
         ) -> Self {
             let (handle, shell) = cx
                 .update(|cx| {
+                    let (width, height) = window_size((1280., height));
                     let bounds =
-                        Bounds { origin: Point::default(), size: size(px(1280.), px(height)) };
+                        Bounds { origin: Point::default(), size: size(px(width), px(height)) };
                     gpui_kit::open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -126,9 +139,34 @@ mod shots {
             result
         }
 
+        /// Clicks `id`; a target that is not on screen fails the program.
         fn click(&mut self, id: &str) {
             let id = id.to_owned();
+            let probe = id.clone();
+            assert!(
+                self.window(move |w, _| w.try_find(probe).is_some()),
+                "click target {id} missing"
+            );
             self.window(move |window, cx| window.click(id, cx));
+        }
+
+        /// The lifecycle action the fake daemon models (a lock or an
+        /// unlock of the account): the daemon lists its accounts again
+        /// after it, as in `backup_ui`.
+        fn lifecycle(&mut self, open: bool) {
+            let account = ramflux_desktop_core::AccountId::new("acct-main");
+            let intent = if open {
+                ramflux_desktop_core::IntentKind::Unlock {
+                    account_id: account,
+                    secret: ramflux_desktop_core::SecretInput::new("fixture passphrase"),
+                }
+            } else {
+                ramflux_desktop_core::IntentKind::LockAccount { account_id: account }
+            };
+            let root = self.cx.update(|cx| self.shell.read(cx).root().clone());
+            self.window(move |window, cx| {
+                root.update(cx, |root, cx| root.submit_secret(intent, window, cx));
+            });
         }
 
         fn store<R>(&mut self, f: impl FnOnce(&Store) -> R) -> R {
@@ -241,6 +279,8 @@ mod shots {
         cx.update(|cx| {
             gpui_kit::init(cx);
             ramflux_desktop_ui::init(cx);
+            // The bundled faces, as the app registers them at start-up.
+            ramflux_desktop_ui::assets::load_fonts(cx).expect("bundled fonts");
             ramflux_desktop_ui::i18n::select_locale(locale, cx);
         });
         cx
@@ -250,7 +290,7 @@ mod shots {
     fn set_account(state: &sdk_fake::Shared, lock_state: &str) {
         let open = lock_state == "unlocked";
         state.lock().expect("state").accounts = Some(serde_json::json!({
-            "accounts": if open { vec!["acct-main"] } else { vec![] },
+            "accounts": [{ "id": "acct-main", "display_name": "Personal", "locked": !open }],
             "account_details": [{ "id": "acct-main", "label": "Personal", "kind": "human",
                                   "state": lock_state }],
         }));
@@ -292,7 +332,7 @@ mod shots {
         run.until("the job API at daemon scope", |r| {
             r.store(|s| s.unsupported_reason(methods::RESTORE_VERIFY).is_none())
         });
-        run.click("entry-path-2");
+        run.click("entry-path-1");
         let panel = run.cx.update(|cx| run.shell.read(cx).entry().read(cx).full_restore().clone());
         run.cx.update(|cx| {
             panel.update(cx, |panel, cx| {
@@ -309,6 +349,24 @@ mod shots {
         run.wait_phase(BackupPhase::Verifying);
         backup.run_out();
         run.wait_phase(BackupPhase::Verified);
+        // A fresh installation asks for its own six-digit code, twice.
+        run.settle();
+        run.shot("f22_18_restore_code_review");
+        let typed = panel.clone();
+        run.window(move |window, cx| {
+            let [first, second] = typed.read(cx).code_inputs().map(Clone::clone);
+            first.update(cx, |input, cx| input.set_value("483926", window, cx));
+            second.update(cx, |input, cx| input.set_value("483927", window, cx));
+        });
+        run.settle();
+        run.shot("f22_19_restore_code_mismatch");
+        let typed = panel.clone();
+        run.window(move |window, cx| {
+            let second = typed.read(cx).code_inputs()[1].clone();
+            second.update(cx, |input, cx| input.set_value("483926", window, cx));
+        });
+        run.settle();
+        run.shot("f22_20_restore_code_ready");
         // The daemon installs, reopens the account, unlocked.
         {
             let state = state.lock().expect("state");
@@ -326,20 +384,73 @@ mod shots {
         run.until("the jobs listed", |r| {
             r.store(|s| s.is_listed(ramflux_desktop_core::Listing::BackupJobs))
         });
+        // The restored account stays closed until it is unlocked with the
+        // new local code: the done page offers "Unlock with new code".
+        set_account(&state, "locked");
+        run.lifecycle(false);
+        run.until("the restored account closed", |r| {
+            r.store(|s| s.accounts().next().map(|a| a.lock_state) == Some(LockState::Locked))
+        });
+        run.settle();
+        assert!(
+            run.window(|w, _| w.try_find("entry-open-account").is_some()),
+            "unlock is offered for the closed restored account"
+        );
+        run.shot("f22_21_restored_networking_pending");
+        // Recover networking asks before it starts.
+        run.click("restore-recover-networking");
+        run.settle();
+        run.shot("f22_23_recover_networking_confirm");
+        run.click("restore-recover-decline");
+        run.settle();
         // The account locks and opens again, and its new session never
         // answers: past the bound the page says so and offers a way out.
         set_account(&state, "locked");
+        run.lifecycle(false);
         run.until("locked", |r| {
             r.store(|s| s.accounts().next().map(|a| a.lock_state) != Some(LockState::Unlocked))
         });
         let reads = state.lock().expect("state").account_reads.clone();
         reads.close();
         set_account(&state, "unlocked");
+        run.lifecycle(true);
         run.until("the session never loads", |r| {
             r.cx.update(|cx| r.shell.read(cx).entry().read(cx).session_failed(cx))
         });
         run.settle();
         run.shot("f22_14_session_failed");
+        // One account: "Add another account" leads to the create and
+        // restore choice, with the way back (lead decision 10.17 row 4).
+        assert!(run.window(|w, _| w.try_find("entry-session-add").is_some()), "the way out");
+        run.click("entry-session-add");
+        run.settle();
+        assert!(run.window(|w, _| w.try_find("account-add-choice").is_some()), "the add choice");
+        run.shot("f22_15_session_failed_add");
+        run.click("account-add-back");
+        assert!(run.window(|w, _| w.try_find("entry-session-failed").is_some()), "back");
+        // Two accounts listed: "Back to accounts" next to "Try again".
+        state.lock().expect("state").accounts = Some(serde_json::json!({
+            "accounts": [
+                { "id": "acct-main", "display_name": "Personal", "locked": false },
+                { "id": "acct-work", "display_name": "Work", "locked": true },
+            ],
+            "account_details": [
+                { "id": "acct-main", "label": "Personal", "kind": "human", "state": "unlocked" },
+                { "id": "acct-work", "label": "Work", "kind": "human", "state": "locked" },
+            ],
+        }));
+        // An unlock answered by the fake daemon: it lists its accounts
+        // again after it.
+        run.lifecycle(true);
+        run.until("the second account listed", |r| {
+            r.window(|w, _| w.try_find("entry-session-accounts").is_some())
+        });
+        run.shot("f22_16_session_failed_several");
+        run.click("entry-session-accounts");
+        run.until("the closed account's lock page", |r| {
+            r.window(|w, _| w.try_find("lock-title").is_some() && w.try_find("lock-back").is_some())
+        });
+        run.shot("f22_17_lock_page_from_session_failed");
         reads.open();
         if let Ok(fake) = Arc::try_unwrap(fake) {
             fake.shutdown();
@@ -473,6 +584,55 @@ mod shots {
         backup.run_out();
         run.wait_phase(BackupPhase::Failed);
         run.shot("f22_12_truncated");
+        run.click("backup-job-close");
+
+        // A merge the daemon turns into a new account between the check and
+        // the install: the same job asks for the new account code.
+        backup.demand_local_code(true);
+        run.click("restore-open");
+        run.set_file("/Users/me/Documents/ramflux-backup-2026-10-20.rfbackup");
+        run.settle();
+        run.set_input(2, PASSPHRASE);
+        run.click("restore-verify");
+        run.wait_phase(BackupPhase::Verifying);
+        backup.run_out();
+        run.wait_phase(BackupPhase::Verified);
+        run.click("restore-install");
+        run.until("the code asked for", |r| r.window(|w, _| w.try_find("restore-code").is_some()));
+        run.settle();
+        run.shot("f22_22_restore_setup_required");
+        run.click("restore-discard");
+        run.settle();
+
+        // Rule 7: the install request got no answer. The restore is not
+        // installed again; the review page says so and offers only
+        // "Discard and check again".
+        backup.demand_local_code(false);
+        if run.window(|w, _| w.try_find("backup-job-close").is_some()) {
+            run.click("backup-job-close");
+        }
+        run.settle();
+        run.click("restore-open");
+        run.set_file("/Users/me/Documents/ramflux-backup-2026-10-20.rfbackup");
+        run.settle();
+        run.set_input(2, PASSPHRASE);
+        run.click("restore-verify");
+        run.wait_phase(BackupPhase::Verifying);
+        backup.run_out();
+        run.wait_phase(BackupPhase::Verified);
+        backup.lose_next_install_reply();
+        run.click("restore-install");
+        run.until("the unknown outcome said", |r| {
+            r.window(|w, _| w.try_find("restore-install-unknown").is_some())
+        });
+        run.settle();
+        assert!(
+            run.window(|w, _| w.try_find("restore-install").is_none()),
+            "no install button in the unknown state"
+        );
+        run.shot("f22_24_restore_install_unknown");
+        run.click("restore-discard");
+        run.settle();
 
         if let Ok(fake) = Arc::try_unwrap(fake) {
             fake.shutdown();

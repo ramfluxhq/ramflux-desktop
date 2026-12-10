@@ -3,11 +3,12 @@
 
 //! Generated presentation slots around existing settings behavior owners.
 use crate::i18n::tr;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ElementId, IntoElement, Role, SharedString, TestSupportExt as _, div,
 };
+use ramflux_desktop_navigation::scale::space;
 use ramflux_desktop_navigation::{generated::catalog, palette};
 
 pub(super) fn contract_reason(gap: ramflux_desktop_sdk::business::ContractGap) -> SharedString {
@@ -22,7 +23,7 @@ pub(super) fn contract_reason(gap: ramflux_desktop_sdk::business::ContractGap) -
 pub(crate) fn field(label: SharedString, editor: impl IntoElement, cx: &App) -> AnyElement {
     // Keep the host's masked editor, IDs and one-shot secret handoff intact.
     gpui_kit::component::v_flex()
-        .gap_2()
+        .gap(space(2.))
         .min_w_0()
         // Design: a 13 px medium label above the editor.
         .child(
@@ -36,6 +37,13 @@ pub(crate) fn field(label: SharedString, editor: impl IntoElement, cx: &App) -> 
         .into_any_element()
 }
 
+pub(super) struct NoticeSpec {
+    pub(super) id: ElementId,
+    pub(super) title: SharedString,
+    pub(super) description: SharedString,
+    pub(super) kind: catalog::StateKind,
+}
+
 pub(super) fn notice(
     id: impl Into<ElementId>,
     title: SharedString,
@@ -43,6 +51,41 @@ pub(super) fn notice(
     kind: catalog::StateKind,
     cx: &App,
 ) -> AnyElement {
+    notice_with_dismiss(NoticeSpec { id: id.into(), title, description, kind }, None, cx)
+}
+
+pub(super) fn dismissible_notice(
+    spec: NoticeSpec,
+    dismiss_id: &'static str,
+    on_dismiss: impl Fn(&mut gpui_kit::Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::Sizable as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    let close = Button::new(dismiss_id)
+        .ghost()
+        .xsmall()
+        .icon(IconName::Close)
+        .accessibility_label(tr("common.close"))
+        .tooltip(tr("common.close"))
+        .on_click(move |_, window, cx| on_dismiss(window, cx))
+        .into_any_element();
+    notice_with_dismiss(spec, Some(close), cx)
+}
+
+fn notice_with_dismiss(spec: NoticeSpec, dismiss: Option<AnyElement>, cx: &App) -> AnyElement {
+    let NoticeSpec { id, title, description, kind } = spec;
+    let bar = crate::status::tip_bar(
+        if kind == catalog::StateKind::Error {
+            crate::status::Tone::Danger
+        } else {
+            crate::status::Tone::Neutral
+        },
+        (kind == catalog::StateKind::Loading).then_some(IconName::LoaderCircle),
+        crate::i18n::sentences(&title, &description),
+        cx,
+    )
+    .children(dismiss);
     div()
         .id(id)
         .test_support()
@@ -51,38 +94,9 @@ pub(super) fn notice(
         .min_w_0()
         .w_full()
         .whitespace_normal()
-        // Design `RF / Tip bar`: the notice sits on the surface fill.
-        .p_3()
-        .rounded(gpui_kit::rems(palette(cx).radius_md / 15.0))
-        .bg(palette(cx).surface)
-        .child(catalog::state_block(
-            "settings-state".into(),
-            title,
-            description,
-            kind,
-            div(),
-            palette(cx),
-        ))
-        .into_any_element()
-}
-
-/// One muted line with a warning icon: a cautious fact with no action.
-pub(super) fn compact_warning(
-    id: impl Into<ElementId>,
-    title: SharedString,
-    cx: &App,
-) -> AnyElement {
-    ramflux_desktop_navigation::direction::h_flex()
-        .id(id)
-        .test_support()
-        .role(Role::Status)
-        .aria_label(title.clone())
-        .gap_2()
-        .min_w_0()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().warning))
-        .child(div().min_w_0().truncate().child(title))
+        // Design `RF / Tip bar`: the tone's icon and one line of text
+        // (title, then description), danger for an error.
+        .child(bar)
         .into_any_element()
 }
 

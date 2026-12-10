@@ -3,13 +3,13 @@
 
 //! Contact requests in the contacts dock (DESK-F21, on CONTACT-02):
 //!
-//! - a pending request from someone: who asks (with their kind as far as
-//!   it is proven, and a warning on a name that could pass for another's,
-//!   see [`crate::identity`]), their note, the safety
-//!   number to compare before accepting, the messages they sent meanwhile
-//!   (held until an answer: a "message request", with a preview of the
-//!   first), and Accept, Decline and Block (Block drops anything they send
-//!   from now on, and needs the confirmation);
+//! - a pending request from someone, a card on the Contacts page: who asks
+//!   (with the short id line, their kind as far as it is proven, and a
+//!   short warning on a name that could pass for another's), their note,
+//!   the messages they sent meanwhile (held until an answer: a "message
+//!   request", with a preview of the first), and Block (quiet), Decline,
+//!   and Accept (Block drops anything they send from now on, and
+//!   needs the confirmation). No safety number: trust is automatic;
 //! - the account's setting: accept every request automatically;
 //! - on a contact this account asked: that the request waits for them
 //!   (with Send again, the explicit retry of the same request), that they
@@ -21,13 +21,11 @@
 //! is said so; the requests already known stay answerable, and the next
 //! poll reads them again.
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, SharedString, div};
 use ramflux_desktop_core::{
@@ -35,6 +33,7 @@ use ramflux_desktop_core::{
     methods, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_args};
@@ -45,8 +44,9 @@ pub fn reason(store: &Store) -> Option<SharedString> {
     crate::gate::reason(store, methods::CONTACT_REQUEST_ACCEPT)
 }
 
-/// A pending incoming request with its note, held messages, safety number
-/// and the three answers.
+/// A pending incoming request on the Contacts page: who asks with the
+/// short id line, their note, the messages they sent meanwhile, then Block
+/// (quiet), Decline, and Accept (primary, rightmost).
 pub fn pending_row(
     request: &ContactRequest,
     from: Option<&Participant>,
@@ -54,21 +54,28 @@ pub fn pending_row(
     reason: Option<&SharedString>,
     cx: &App,
 ) -> AnyElement {
-    let name: SharedString =
-        from.map_or_else(|| request.peer.short(), |p| p.display.clone()).into();
+    let name: SharedString = ramflux_desktop_navigation::row::list_text(
+        &from.map_or_else(|| request.peer.short(), |p| p.display.clone()),
+    );
     let muted = cx.theme().muted_foreground;
     let answer = |id: &'static str, answer: RequestAnswer| {
         let sink = sink.clone();
         let request_id = request.id.clone();
-        let label = match answer {
-            RequestAnswer::Accept => "dock.contacts.request.accept",
-            RequestAnswer::Decline => "dock.contacts.request.decline",
-            RequestAnswer::Block => "dock.contacts.request.block",
+        let (label, spoken) = match answer {
+            RequestAnswer::Accept => {
+                ("dock.contacts.request.accept", "dock.contacts.request.accept_for")
+            }
+            RequestAnswer::Decline => {
+                ("dock.contacts.request.decline", "dock.contacts.request.decline_for")
+            }
+            RequestAnswer::Block => {
+                ("dock.contacts.request.block", "dock.contacts.request.block_for")
+            }
         };
         let button = Button::new(id)
-            .xsmall()
-            .label(tr(label))
-            .accessibility_label(tr_args(&format!("{label}_for"), &[("name", &name)]))
+            .small()
+            .design_label(tr(label))
+            .accessibility_label(tr_args(spoken, &[("name", &name)]))
             .on_click(move |_, window, cx| {
                 sink.emit(
                     UiEventKind::ContactRequestAnswered { request_id: request_id.clone(), answer },
@@ -77,95 +84,71 @@ pub fn pending_row(
                 );
             });
         let button = match answer {
-            RequestAnswer::Accept => button.primary(),
-            RequestAnswer::Decline => button.outline(),
-            RequestAnswer::Block => button.ghost(),
+            RequestAnswer::Accept => button.design_primary(cx),
+            RequestAnswer::Decline => button.design_secondary(cx),
+            RequestAnswer::Block => button.design_quiet(cx),
         };
-        crate::gate::gated(button, reason.cloned())
+        crate::gate::gated(button, reason.cloned(), cx).into_any_element()
     };
-    v_flex()
-        .id(domain_id("contacts-request", &request.peer))
-        .test_support()
-        .px_3()
-        .py_1()
-        .gap_1()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(Icon::new(IconName::CircleUser).small().text_color(cx.theme().warning))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .font_medium()
-                        .child(tr_args("dock.contacts.request.asks", &[("name", &name)])),
-                )
-                .children(
-                    from.and_then(|p| crate::identity::kind_mark("request-kind", p.kind_claim, cx)),
-                ),
-        )
-        .children(from.and_then(|p| crate::identity::name_warning("request-name-warning", p, cx)))
-        // The daemon sends the note and the preview as delimited, sanitized
-        // quoted fields ("…" with escapes); they are shown exactly as sent,
-        // untrusted text, never quoted again.
-        .when_some(request.note.clone(), |col, note| {
-            let note = tr_args("dock.contacts.request.note", &[("note", &note)]);
-            col.child(
-                div()
-                    .id("request-note")
-                    .aria_label(note.clone())
-                    .test_support()
-                    .text_sm()
-                    .child(note),
-            )
-        })
-        .when(request.held_messages > 0, |col| {
-            let count = request.held_messages.to_string();
-            let one = request.held_messages == 1;
-            let held = match (&request.preview, one) {
-                (Some(preview), true) => {
-                    tr_args("dock.contacts.request.held_one_preview", &[("preview", preview)])
-                }
-                (Some(preview), false) => tr_args(
-                    "dock.contacts.request.held_preview",
-                    &[("count", &count), ("preview", preview)],
-                ),
-                (None, true) => tr("dock.contacts.request.held_one"),
-                (None, false) => tr_args("dock.contacts.request.held", &[("count", &count)]),
-            };
-            col.child(
-                div()
-                    .id("request-held")
-                    .aria_label(held.clone())
-                    .test_support()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(held),
-            )
-        })
-        .child(
+    let mut lines = Vec::new();
+    // The daemon sends the note and the preview as delimited, sanitized
+    // quoted fields ("…" with escapes); they are shown exactly as sent,
+    // untrusted text, never quoted again.
+    if let Some(note) = request.note.clone() {
+        let note = tr_args("dock.contacts.request.note", &[("note", &note)]);
+        lines.push(
             div()
-                .id("request-safety")
+                .id("request-note")
+                .aria_label(note.clone())
                 .test_support()
-                .text_xs()
-                .font_family(cx.theme().mono_font_family.clone())
+                .truncate()
+                .text_size(text_secondary())
                 .text_color(muted)
-                .child(match &request.safety_number {
-                    Some(number) => tr_args("dock.contacts.safety_number", &[("number", number)]),
-                    None => tr("dock.contacts.request.no_safety_number"),
-                }),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .justify_row_end()
-                .child(answer("request-block", RequestAnswer::Block))
-                .child(answer("request-decline", RequestAnswer::Decline))
-                .child(answer("request-accept", RequestAnswer::Accept)),
-        )
-        .into_any_element()
+                .child(note)
+                .into_any_element(),
+        );
+    }
+    if request.held_messages > 0 {
+        let count = request.held_messages.to_string();
+        let one = request.held_messages == 1;
+        let held = match (&request.preview, one) {
+            (Some(preview), true) => {
+                tr_args("dock.contacts.request.held_one_preview", &[("preview", preview)])
+            }
+            (Some(preview), false) => tr_args(
+                "dock.contacts.request.held_preview",
+                &[("count", &count), ("preview", preview)],
+            ),
+            (None, true) => tr("dock.contacts.request.held_one"),
+            (None, false) => tr_args("dock.contacts.request.held", &[("count", &count)]),
+        };
+        lines.push(
+            div()
+                .id("request-held")
+                .aria_label(held.clone())
+                .test_support()
+                .truncate()
+                .text_size(text_caption())
+                .text_color(muted)
+                .child(held)
+                .into_any_element(),
+        );
+    }
+    super::rows::request_card(
+        domain_id("contacts-request", &request.peer),
+        super::rows::RequestCard {
+            name: name.clone(),
+            id: request.peer.as_str(),
+            participant: from,
+            lines,
+            actions: vec![
+                answer("request-block", RequestAnswer::Block),
+                answer("request-decline", RequestAnswer::Decline),
+                answer("request-accept", RequestAnswer::Accept),
+            ],
+        },
+        cx,
+    )
 }
 
 /// Why the requests could not be read just now, with the ones already
@@ -178,9 +161,9 @@ pub fn read_error(store: &Store, cx: &App) -> Option<AnyElement> {
             .id("contacts-requests-error")
             .aria_label(text.clone())
             .test_support()
-            .px_3()
-            .pb_1()
-            .text_xs()
+            .px(space(3.))
+            .pb(space(1.))
+            .text_size(text_caption())
             .text_color(cx.theme().warning)
             .child(text)
             .into_any_element(),
@@ -216,9 +199,9 @@ pub fn floors_notice(store: &Store, sink: &EventSink, cx: &App) -> Option<AnyEle
         v_flex()
             .id("contacts-floors")
             .test_support()
-            .px_3()
-            .pb_1()
-            .gap_1()
+            .px(space(3.))
+            .pb(space(1.))
+            .gap(space(1.))
             // A status region: it appears while the user is elsewhere.
             .child(
                 div()
@@ -226,19 +209,19 @@ pub fn floors_notice(store: &Store, sink: &EventSink, cx: &App) -> Option<AnyEle
                     .role(gpui_kit::Role::Status)
                     .aria_label(text.clone())
                     .test_support()
-                    .text_xs()
+                    .text_size(text_caption())
                     .text_color(cx.theme().warning)
                     .child(text),
             )
             .when(floors.clearable > 0, |col| {
                 let button = Button::new("contacts-floors-clear")
                     .xsmall()
-                    .outline()
-                    .label(tr_args("dock.contacts.floors.clear", &args))
+                    .design_secondary(cx)
+                    .design_label(tr_args("dock.contacts.floors.clear", &args))
                     .on_click(move |_, window, cx| {
                         sink.emit(UiEventKind::ClearRequestFloorsPressed, window, cx);
                     });
-                col.child(h_flex().justify_row_end().child(crate::gate::gated(button, reason)))
+                col.child(h_flex().justify_row_end().child(crate::gate::gated(button, reason, cx)))
             })
             .into_any_element(),
     )
@@ -250,9 +233,9 @@ pub fn policy_switch(store: &Store, sink: &EventSink, cx: &App) -> AnyElement {
     let auto = store.request_policy() == Some(RequestPolicy::AutoAccept);
     let sink = sink.clone();
     v_flex()
-        .px_3()
-        .py_1()
-        .gap_1()
+        .px(space(3.))
+        .py(space(1.))
+        .gap(space(1.))
         .child(
             Switch::new("contacts-auto-accept")
                 .label(tr("dock.contacts.request.auto_accept"))
@@ -270,7 +253,7 @@ pub fn policy_switch(store: &Store, sink: &EventSink, cx: &App) -> AnyElement {
             div()
                 .id("contacts-auto-accept-help")
                 .test_support()
-                .text_xs()
+                .text_size(text_caption())
                 .text_color(cx.theme().muted_foreground)
                 .child(reason.unwrap_or_else(|| {
                     tr(if auto {
@@ -278,6 +261,40 @@ pub fn policy_switch(store: &Store, sink: &EventSink, cx: &App) -> AnyElement {
                     } else {
                         "dock.contacts.request.auto_accept_help"
                     })
+                })),
+        )
+        .into_any_element()
+}
+
+/// The open-account messaging reach setting: allow anyone with this account's
+/// `@username` to start a conversation (`account.reach.set`).
+pub fn reach_switch(store: &Store, sink: &EventSink, cx: &App) -> AnyElement {
+    let reach = store.account_reach();
+    let open = reach.is_some_and(|r| r.mode == ramflux_desktop_core::AccountReachMode::Open);
+    let sink = sink.clone();
+    v_flex()
+        .px(space(3.))
+        .py(space(1.))
+        .gap(space(1.))
+        .child(
+            Switch::new("contacts-open-reach")
+                .label(tr("dock.contacts.reach.open"))
+                .checked(open)
+                .disabled(reach.is_none())
+                .on_change(move |checked, window, cx| {
+                    sink.emit(UiEventKind::AccountReachSwitched { open: *checked }, window, cx);
+                }),
+        )
+        .child(
+            div()
+                .id("contacts-open-reach-help")
+                .test_support()
+                .text_size(text_caption())
+                .text_color(cx.theme().muted_foreground)
+                .child(tr(if open {
+                    "dock.contacts.reach.open_on_help"
+                } else {
+                    "dock.contacts.reach.open_help"
                 })),
         )
         .into_any_element()

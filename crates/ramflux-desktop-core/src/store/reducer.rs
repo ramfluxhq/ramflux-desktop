@@ -17,11 +17,41 @@ use super::{MAX_AUDIT, Store};
 use crate::event::DomainEvent;
 use crate::ids::{AccountId, ContextId, GrantId, MomentId, NodeId, Timestamp};
 use crate::model::{
-    Context, Disappearing, GrantState, Lifecycle, LockState, Moment, MomentKind, NodeHealth,
-    NodeProbe,
+    AgentHostState, AgentHostStatus, AgentRecord, AgentRefusal, AgentRosterState, AppLock,
+    AppLockState, Context, Disappearing, GrantState, Lifecycle, LockState, Moment, MomentKind,
+    NodeHealth, NodeProbe,
 };
 
 impl Store {
+    /// Replaces the record of its anchor when it changed. A record is a
+    /// whole record: the daemon never sends part of one.
+    fn upsert_agent(&mut self, record: &AgentRecord, changes: &mut Changes) {
+        if self.agents.get(&record.agent_anchor) != Some(record) {
+            self.agents.insert(record.agent_anchor.clone(), record.clone());
+            changes.agents = true;
+        }
+    }
+
+    /// Keeps a numbered runtime answer by its number: as the newest answer,
+    /// as the newest adoptable answer, and as the newest runtime change, each
+    /// only when it is higher than the one held.
+    fn record_host_answer(&mut self, status: &AgentHostStatus, changes: &mut Changes) {
+        if self.host_newest.as_ref().is_none_or(|held| status.nonce > held.nonce) {
+            self.host_newest = Some(status.clone());
+            changes.agents = true;
+        }
+        if let Some(dir) = status.adoptable()
+            && self.host_adoptable.as_ref().is_none_or(|(held, _)| status.nonce > *held)
+        {
+            self.host_adoptable = Some((status.nonce, dir.to_path_buf()));
+            changes.agents = true;
+        }
+        if status.changes_runtime && status.nonce > self.host_floor {
+            self.host_floor = status.nonce;
+            changes.agents = true;
+        }
+    }
+
     pub(super) fn reduce(
         &mut self,
         at: Timestamp,
@@ -52,13 +82,106 @@ impl Store {
                     }
                 }
                 let was = self.accounts.insert(account.id.clone(), merged);
+                self.restored_account_seen(&account.id);
                 let was_unlocked = was.is_some_and(|a| a.lock_state == LockState::Unlocked);
                 if was_unlocked && account.lock_state == LockState::Locked {
                     self.drop_bodies(changes);
+                    self.mls_clear(changes);
                 }
             }
+            DomainEvent::AccountRemoved { account_id } => {
+                self.accounts.remove(account_id);
+                self.app_locks.remove(account_id);
+                self.app_lock_sheets.remove(account_id);
+                self.app_lock_refusals.remove(account_id);
+                self.app_lock_reports.remove(account_id);
+                self.schema.remove(account_id);
+                self.username_claims.remove(account_id);
+                self.username_lookups.remove(&Some(account_id.clone()));
+                changes.accounts.insert(account_id.clone());
+                changes.app_locks.insert(account_id.clone());
+                changes.app_lock_codes.insert(account_id.clone());
+                self.drop_bodies(changes);
+                self.mls_clear(changes);
+            }
             DomainEvent::AccountLockChanged { account_id, lock_state } => {
+                // An unlock that succeeded leaves no refusal of its code on screen.
+                if *lock_state == LockState::Unlocked {
+                    self.app_lock_refusals.remove(account_id);
+                    changes.app_lock_codes.insert(account_id.clone());
+                }
                 self.set_lock(account_id, *lock_state, changes)?;
+            }
+            DomainEvent::AppLockLifecycleAnswered { account_id, phase } => {
+                changes.lifecycle_phases.insert(account_id.clone(), *phase);
+                if *phase == crate::intent::AppLockPhase::Foreground {
+                    *changes.foreground_answers.entry(account_id.clone()).or_default() += 1;
+                }
+            }
+            DomainEvent::AppLockChanged { account_id, lock } => {
+                self.app_lock_changed(account_id, lock, changes);
+            }
+            DomainEvent::AppLockReported { account_id, report } => {
+                // Only a report received on the current connection counts:
+                // one that arrives while disconnected is not kept.
+                if self.source_status == crate::event::SourceStatus::Connected {
+                    self.app_lock_reports.insert(account_id.clone(), report.clone());
+                    changes.accounts.insert(account_id.clone());
+                }
+            }
+            DomainEvent::PendingSendsReplaced(rows) => {
+                let next: std::collections::BTreeMap<String, crate::model::PendingSend> =
+                    rows.iter().cloned().map(|row| (row.operation_id.clone(), row)).collect();
+                if self.pending_sends != next {
+                    for row in self.pending_sends.values().chain(next.values()) {
+                        changes.contexts.insert(row.context_id.clone());
+                    }
+                    self.pending_sends = next;
+                }
+            }
+            DomainEvent::PendingSendStatusUpdated {
+                operation_id,
+                phase,
+                delivered,
+                message_id,
+            } => {
+                if *delivered == Some(true) || phase == "completed" {
+                    if let Some(removed) = self.pending_sends.remove(operation_id) {
+                        changes.contexts.insert(removed.context_id);
+                    }
+                } else if let Some(entry) = self.pending_sends.get_mut(operation_id) {
+                    let changed = entry.phase != *phase
+                        || entry.delivered != *delivered
+                        || entry.message_id != *message_id;
+                    if changed {
+                        entry.phase.clone_from(phase);
+                        entry.delivered = *delivered;
+                        entry.message_id.clone_from(message_id);
+                        changes.contexts.insert(entry.context_id.clone());
+                    }
+                }
+            }
+            DomainEvent::AppLockCodeSheet { account_id, open } => {
+                if *open {
+                    self.app_lock_sheets.insert(account_id.clone());
+                    // A new code request starts with no refusal on screen.
+                    self.app_lock_refusals.remove(account_id);
+                } else {
+                    self.app_lock_sheets.remove(account_id);
+                    self.app_lock_refusals.remove(account_id);
+                }
+                changes.app_lock_codes.insert(account_id.clone());
+            }
+            DomainEvent::AppLockCodeRefused { account_id, refusal } => {
+                self.app_lock_refusals.insert(account_id.clone(), *refusal);
+                changes.app_lock_codes.insert(account_id.clone());
+                // The count read before this attempt is one too high: it is
+                // left unsaid until the lock is read again.
+                if let Some(lock) = self.app_locks.get_mut(account_id)
+                    && lock.code_attempts_left.take().is_some()
+                {
+                    changes.app_locks.insert(account_id.clone());
+                }
             }
             DomainEvent::NodeUpserted(node) => {
                 changes.nodes.insert(node.id.clone());
@@ -91,6 +214,72 @@ impl Store {
                 changes.participants.insert(participant.id.clone());
                 self.participants.insert(participant.id.clone(), participant.clone());
             }
+            DomainEvent::IdentityChanged {
+                participant,
+                username,
+                previous_anchor,
+                new_anchor,
+                ai_flag,
+            } => {
+                let change = crate::model::IdentityChange {
+                    previous_anchor: previous_anchor.clone(),
+                    new_anchor: new_anchor.clone(),
+                    username: username.clone(),
+                    seen_at: at,
+                };
+                self.identity_changed(at, participant, change, *ai_flag, changes)?;
+            }
+            DomainEvent::IdentityStateRead { participant, state } => {
+                self.identity_state_read(participant, *state, changes)?;
+            }
+            DomainEvent::IdentityAccepted { participant, new_anchor } => {
+                self.identity_accepted(at, participant, new_anchor.as_deref(), changes)?;
+            }
+            DomainEvent::IdentityAcceptFailed { participant, reason, attempted_anchor } => {
+                self.identity_accept_failed(
+                    participant,
+                    *reason,
+                    attempted_anchor.as_deref(),
+                    changes,
+                )?;
+            }
+            DomainEvent::ConversationSecurityRead { context, security } => {
+                self.conversation_security(at, context, security, changes)?;
+            }
+            DomainEvent::SendBlockedByIdentity { context, participant, moment } => {
+                self.send_blocked_by_identity(context, participant, moment, changes)?;
+            }
+            DomainEvent::MlsStarted(_)
+            | DomainEvent::MlsGroupsListed { .. }
+            | DomainEvent::MlsFailed { .. }
+            | DomainEvent::MlsGroupInfoRead { .. }
+            | DomainEvent::MlsMembersPage { .. }
+            | DomainEvent::MlsHistoryPage { .. }
+            | DomainEvent::MlsGroupEvent { .. }
+            | DomainEvent::MlsCreated { .. }
+            | DomainEvent::MlsCreateFailed { .. }
+            | DomainEvent::MlsInviteCreated { .. }
+            | DomainEvent::MlsInvitesListed { .. }
+            | DomainEvent::MlsInviteRevoked { .. }
+            | DomainEvent::MlsJoinOutcome { .. }
+            | DomainEvent::MlsJoinPendingListed { .. }
+            | DomainEvent::MlsSendOutcome { .. }
+            | DomainEvent::MlsDeleteOutcome { .. }
+            | DomainEvent::MlsLeft { .. }
+            | DomainEvent::MlsRefreshed { .. }
+            | DomainEvent::MlsMarkedRead { .. }
+            | DomainEvent::MlsRequestsPage { .. }
+            | DomainEvent::MlsAdminOutcome { .. }
+            | DomainEvent::MlsDeclineOutcome { .. }
+            | DomainEvent::MlsPushOutcome { .. }
+            | DomainEvent::MlsSkipOutcome { .. }
+            | DomainEvent::MlsUnavailable { .. }
+            | DomainEvent::MlsJoinCancelled { .. }
+            | DomainEvent::MlsBansPage { .. }
+            | DomainEvent::MlsAvatarOutcome { .. }
+            | DomainEvent::MlsEditOutcome { .. }
+            | DomainEvent::MlsReactOutcome { .. }
+            | DomainEvent::AgentGroupOutcome { .. } => self.mls_reduce(at, event, changes)?,
             DomainEvent::ContextUpserted(context) => self.upsert_context(context, changes),
             DomainEvent::ContextSettingsChanged { context_id, pinned, muted, disappearing } => {
                 self.context_settings(context_id, *pinned, *muted, *disappearing, changes)?;
@@ -99,13 +288,12 @@ impl Store {
                 self.remove_context(context_id, changes)?;
             }
             DomainEvent::MomentAdded(moment) => self.add_moment(at, moment, changes)?,
+            DomainEvent::MomentRemoved { moment_id } => self.remove_moment(moment_id, changes),
             DomainEvent::MomentUpdated { moment_id, lifecycle, kind } => {
                 self.update_moment(at, moment_id, *lifecycle, kind.as_ref(), changes)?;
             }
             DomainEvent::Surface(event) => self.surface_event(at, event, changes)?,
-            DomainEvent::SurfacePatched { moment_id, surface_id, ops, base_hash } => {
-                self.patch_surface(moment_id, surface_id, ops, base_hash.as_ref(), changes)?;
-            }
+            DomainEvent::Card(event) => self.card_event(event, changes),
             DomainEvent::ObjectUpserted(object) => {
                 changes.objects.insert(object.id.clone());
                 self.objects.insert(object.id.clone(), object.clone());
@@ -192,7 +380,72 @@ impl Store {
                 }
                 self.failures.push(failure.clone());
                 self.failures_total += 1;
+                self.install_failed(failure);
                 changes.source_status = true;
+            }
+            DomainEvent::EffectSucceeded { method } => {
+                changes.succeeded_methods.insert(method.clone());
+                self.install_answered(method);
+                // A node confirmed or added clears what its earlier steps
+                // reported (a probe, the first add before the key check).
+                let node = method.starts_with("node.");
+                let before = self.failures.len();
+                self.failures
+                    .retain(|f| f.method != *method && !(node && f.method.starts_with("node.")));
+                if self.failures.len() != before {
+                    changes.source_status = true;
+                }
+            }
+            DomainEvent::UsernameStatusUpdated(status) => {
+                if self.username.as_ref() != Some(status) {
+                    self.username = Some(status.clone());
+                    changes.source_status = true;
+                }
+            }
+            DomainEvent::UsernameLookupUpdated { account, lookup } => {
+                let changed = match lookup {
+                    // An answer for an account the daemon reports locked is
+                    // a late one: its scope ended.
+                    Some(lookup) if !account.as_ref().is_some_and(|a| self.is_locked(a)) => {
+                        self.username_lookups.insert(account.clone(), lookup.clone()).as_ref()
+                            != Some(lookup)
+                    }
+                    Some(_) => false,
+                    None => self.username_lookups.remove(account).is_some(),
+                };
+                changes.source_status |= changed;
+            }
+            DomainEvent::UsernameClaimUpdated { account, claim } => {
+                let changed = match claim {
+                    Some(claim) if !self.is_locked(account) => {
+                        self.username_claims.insert(account.clone(), claim.clone()).as_ref()
+                            != Some(claim)
+                    }
+                    Some(_) => false,
+                    None => self.username_claims.remove(account).is_some(),
+                };
+                changes.source_status |= changed;
+            }
+            DomainEvent::UsernameClaimSettled { account, operation_id, committed } => {
+                // Only the claim this operation is: a claim replaced since is
+                // left alone.
+                if let Some(claim) = self.username_claims.get_mut(account)
+                    && let crate::UsernameClaim::StillPublishing { name, operation_id: Some(id) } =
+                        claim
+                    && id.as_str() == operation_id.as_str()
+                {
+                    let name = std::mem::take(name);
+                    *claim = if *committed {
+                        crate::UsernameClaim::Committed { name }
+                    } else {
+                        crate::UsernameClaim::Failed {
+                            name,
+                            code: "aborted".to_owned(),
+                            retry_after_ms: None,
+                        }
+                    };
+                    changes.source_status = true;
+                }
             }
             DomainEvent::OwnContactCardUpdated(card) => {
                 if self.own_card.as_ref() != Some(card) {
@@ -229,6 +482,18 @@ impl Store {
                     changes.contact_requests = true;
                 }
             }
+            DomainEvent::AccountReachUpdated(reach) => {
+                if self.account_reach != *reach {
+                    self.account_reach = *reach;
+                    changes.contact_requests = true;
+                }
+            }
+            DomainEvent::CallAlwaysRelayUpdated(always_relay) => {
+                if self.call_always_relay != *always_relay {
+                    self.call_always_relay = *always_relay;
+                    changes.call_settings = true;
+                }
+            }
             DomainEvent::ContactRequestFloorsUpdated(floors) => {
                 if self.request_floors != Some(*floors) {
                     self.request_floors = Some(*floors);
@@ -238,16 +503,106 @@ impl Store {
             DomainEvent::BackupJobUpdated(job) => self.upsert_backup_job(job, changes)?,
             DomainEvent::CeremonyUpdated(ceremony) => self.update_ceremony(ceremony, changes)?,
             DomainEvent::RecoveryUpdated(recovery) => self.update_recovery(recovery, changes)?,
-            DomainEvent::CustodianKnown { agent, custodian } => {
-                if self.custodians.get(agent) != Some(custodian) {
-                    self.custodians.insert(agent.clone(), custodian.clone());
-                    changes.accounts.insert(agent.clone());
+            DomainEvent::AgentsListed { records, journal_cursor } => {
+                for record in records {
+                    self.upsert_agent(record, changes);
+                }
+                self.agent_roster = Some(AgentRosterState::Ready);
+                // A listing keeps the cursor of its first page (the later
+                // pages carry none), and a watch answer advances it.
+                if !journal_cursor.is_empty() {
+                    self.agent_cursor = Some(journal_cursor.clone());
+                }
+                changes.agents = true;
+            }
+            DomainEvent::AgentCursorReset => {
+                // The daemon does not know the cursor: the next read is a
+                // fresh listing, which brings a new one.
+                self.agent_cursor = None;
+                changes.agents = true;
+            }
+            DomainEvent::AgentRecordUpdated(record) => self.upsert_agent(record, changes),
+            DomainEvent::AgentRosterStateChanged(state) => {
+                if self.agent_roster.as_ref() != Some(state) {
+                    self.agent_roster = Some(state.clone());
+                    changes.agents = true;
                 }
             }
-            DomainEvent::AgentExportUpdated(export) => {
-                if self.agent_exports.get(&export.account_id) != Some(export) {
-                    self.agent_exports.insert(export.account_id.clone(), export.clone());
-                    changes.agent_exports.insert(export.account_id.clone());
+            DomainEvent::AgentCreationUpdated(creation) => {
+                if self.agent_creations.get(&creation.request_id) != Some(creation) {
+                    self.agent_creations.insert(creation.request_id.clone(), creation.clone());
+                    changes.agents = true;
+                }
+            }
+            DomainEvent::AgentCatalogLoaded(catalog) => {
+                if self.agent_catalog.as_ref() != Some(catalog) {
+                    self.agent_catalog = Some(catalog.clone());
+                    changes.agents = true;
+                }
+            }
+            DomainEvent::AgentSettingsChanged { agent_anchor, settings } => {
+                if let Some(record) = self.agents.get_mut(agent_anchor)
+                    && record.settings.as_ref() != Some(settings)
+                {
+                    record.settings = Some(settings.clone());
+                    changes.agents = true;
+                }
+            }
+            DomainEvent::AgentHostUpdated(status) => {
+                // A numbered answer is also kept by its number: the newest
+                // answer, the newest adoptable one and the newest runtime
+                // change, whatever arrives after them in the same batch. An
+                // answer older than the newest runtime change is stale and
+                // does not touch the shown status.
+                let stale = status.nonce != 0 && status.nonce < self.host_floor;
+                if status.nonce != 0 {
+                    self.record_host_answer(status, changes);
+                }
+                if stale {
+                    return Ok(());
+                }
+                // A refused action reports no state of its own: the runtime
+                // stays as it was last seen, with the refusal and the number.
+                let next = match (&self.agent_host, &status.refusal) {
+                    (Some(held), Some(refusal)) => AgentHostStatus {
+                        // A runtime that was running (or starting) and did not
+                        // answer is unreachable until a request reaches it
+                        // again. A stopped or stale one keeps its state: the
+                        // refusal is shown beside it.
+                        state: if matches!(
+                            held.state,
+                            AgentHostState::Running | AgentHostState::Starting
+                        ) && matches!(
+                            refusal,
+                            AgentRefusal::PrxUnavailable | AgentRefusal::PrxSpawn
+                        ) {
+                            AgentHostState::Unreachable
+                        } else {
+                            held.state
+                        },
+                        refusal: status.refusal.clone(),
+                        applied: false,
+                        nonce: status.nonce,
+                        changes_runtime: status.changes_runtime,
+                        ..held.clone()
+                    },
+                    _ => status.clone(),
+                };
+                if self.agent_host.as_ref() != Some(&next) {
+                    self.agent_host = Some(next);
+                    changes.agents = true;
+                }
+            }
+            DomainEvent::AgentJobsUpdated { agent, jobs } => {
+                if self.agent_jobs.get(agent) != Some(jobs) {
+                    self.agent_jobs.insert(agent.clone(), jobs.clone());
+                    changes.agents = true;
+                }
+            }
+            DomainEvent::AgentApprovalsUpdated(approvals) => {
+                if self.agent_approvals != *approvals {
+                    self.agent_approvals = approvals.clone();
+                    changes.agents = true;
                 }
             }
             DomainEvent::TaskStepChanged { task_id, version, step_id, state, needs_me } => {
@@ -274,10 +629,48 @@ impl Store {
                 self.answer_task(task_id, answer, changes)?;
             }
             DomainEvent::TaskRemoved { task_id } => self.remove_task(task_id, changes)?,
+            DomainEvent::JournalSnapshot { sequence } => {
+                // The first answer is the snapshot the session started from.
+                self.journal_snapshot.get_or_insert(*sequence);
+            }
+            DomainEvent::MessageAnnounced { moment_id, sequence } => {
+                // Nothing is stored: the notifier reads it from the batch.
+                changes.announced.entry(moment_id.clone()).or_insert(*sequence);
+            }
             DomainEvent::SourceStatusChanged(status) => {
                 if self.source_status != *status {
                     self.source_status = *status;
                     changes.source_status = true;
+                }
+                // A lost connection (a daemon restart included) or a closed
+                // account takes the runtime's card sessions with it.
+                if *status != crate::event::SourceStatus::Connected {
+                    self.cards_reset(changes);
+                    // No report of an app lock outlives its connection: until
+                    // a lock is read again, nothing vouches for it. The lock
+                    // states the lock screen reads stay as they are.
+                    self.app_lock_reports.clear();
+                    self.pending_sends.clear();
+                }
+            }
+            DomainEvent::OwnAvatarUpdated(state) => {
+                self.own_avatar = state.clone();
+                changes.avatars = true;
+            }
+            DomainEvent::OwnAvatarFailed { error } => {
+                self.own_avatar.busy = false;
+                self.own_avatar.error = Some(error.clone());
+                changes.avatars = true;
+            }
+            DomainEvent::ContactAvatarUpdated(state) => {
+                self.contact_avatars.insert(state.contact.clone(), state.clone());
+                changes.participants.insert(state.contact.clone());
+                changes.avatars = true;
+            }
+            DomainEvent::ContactAvatarEvicted { contact } => {
+                if self.contact_avatars.remove(contact).is_some() {
+                    changes.participants.insert(contact.clone());
+                    changes.avatars = true;
                 }
             }
         }
@@ -286,6 +679,30 @@ impl Store {
 
     fn node_mut(&mut self, node_id: &NodeId) -> Result<&mut crate::model::Node, ApplyError> {
         self.nodes.get_mut(node_id).ok_or_else(|| ApplyError::UnknownNode(node_id.clone()))
+    }
+
+    fn app_lock_changed(&mut self, account_id: &AccountId, lock: &AppLock, changes: &mut Changes) {
+        let before = self.app_locks.insert(account_id.clone(), lock.clone());
+        changes.accounts.insert(account_id.clone());
+        changes.app_locks.insert(account_id.clone());
+        // A new policy or state (the daemon's change counter moved) ends the
+        // refusal shown for the previous one. A re-read of the same lock keeps it.
+        let changed = before.as_ref().is_none_or(|b| {
+            b.generation != lock.generation
+                || b.enabled != lock.enabled
+                || b.timeout_ms != lock.timeout_ms
+                || b.state != lock.state
+        });
+        if changed && self.app_lock_refusals.remove(account_id).is_some() {
+            changes.app_lock_codes.insert(account_id.clone());
+        }
+        // Closing the lock drops what was on screen, as locking the account does.
+        let closed = lock.state == AppLockState::Locked;
+        if closed && before.is_none_or(|b| b.state != AppLockState::Locked) {
+            self.drop_bodies(changes);
+            self.mls_clear(changes);
+            self.clear_call_video(changes);
+        }
     }
 
     fn set_lock(
@@ -303,8 +720,22 @@ impl Store {
         changes.accounts.insert(account_id.clone());
         if locking {
             self.drop_bodies(changes);
+            self.mls_clear(changes);
+            self.clear_call_video(changes);
         }
         Ok(())
+    }
+
+    /// Clears active local and remote video flags on every call when the
+    /// account or app lock engages so camera/video state never survives lock.
+    fn clear_call_video(&mut self, changes: &mut Changes) {
+        for (id, call) in &mut self.calls {
+            if call.local_video_enabled || call.peer_video_enabled {
+                call.local_video_enabled = false;
+                call.peer_video_enabled = false;
+                changes.calls.insert(id.clone());
+            }
+        }
     }
 
     /// Message bodies (and what contact requesters wrote) never outlive
@@ -312,6 +743,13 @@ impl Store {
     fn drop_bodies(&mut self, changes: &mut Changes) {
         if self.bodies.clear() {
             changes.bodies_cleared = true;
+        }
+        if self.own_avatar != crate::model::OwnAvatarState::default()
+            || !self.contact_avatars.is_empty()
+        {
+            self.own_avatar = crate::model::OwnAvatarState::default();
+            self.contact_avatars.clear();
+            changes.avatars = true;
         }
         self.drop_request_content(changes);
     }
@@ -364,7 +802,7 @@ impl Store {
         Ok(())
     }
 
-    fn upsert_context(&mut self, context: &Context, changes: &mut Changes) {
+    pub(super) fn upsert_context(&mut self, context: &Context, changes: &mut Changes) {
         self.sync_pin_order(&context.id, context.pinned, changes);
         changes.contexts.insert(context.id.clone());
         let old = self.contexts.insert(context.id.clone(), context.clone());
@@ -414,7 +852,7 @@ impl Store {
         Ok(())
     }
 
-    fn remove_context(
+    pub(super) fn remove_context(
         &mut self,
         context_id: &ContextId,
         changes: &mut Changes,
@@ -458,6 +896,17 @@ impl Store {
         Ok(())
     }
 
+    /// Erases a moment from the store, its body, its indexes and its surface.
+    fn remove_moment(&mut self, id: &MomentId, changes: &mut Changes) {
+        if let Some(moment) = self.moments.remove(id) {
+            let since = self.needs_me_since.remove(id);
+            self.index.remove_moment(&moment, since);
+            self.bodies.remove(id);
+            self.forget_surface(id);
+            changes.moments.insert(id.clone());
+        }
+    }
+
     pub(super) fn add_moment(
         &mut self,
         at: Timestamp,
@@ -485,14 +934,14 @@ impl Store {
             self.needs_me_since.insert(moment.id.clone(), since);
         }
         keep_body(&mut self.bodies, &stored.id, &mut stored.kind);
-        self.track_surface(&moment.id, &mut stored.kind);
+        self.track_surface(&moment.id, &stored.kind);
         self.index.add_moment(&stored, since);
         changes.moments.insert(moment.id.clone());
         self.moments.insert(moment.id.clone(), stored);
         Ok(())
     }
 
-    fn update_moment(
+    pub(super) fn update_moment(
         &mut self,
         at: Timestamp,
         moment_id: &MomentId,
@@ -513,7 +962,21 @@ impl Store {
         };
         let next =
             if follows_task { moment.lifecycle } else { lifecycle.unwrap_or(moment.lifecycle) };
-        if next != moment.lifecycle {
+        // An outgoing message that failed may transition back to InProgress on
+        // manual retry, or Done if a late delivery receipt confirms it.
+        let message_retry = moment.lifecycle == Lifecycle::Failed
+            && matches!(&moment.kind, MomentKind::Message(_))
+            && match (next, kind) {
+                (Lifecycle::InProgress, Some(MomentKind::Message(p))) => {
+                    matches!(p.receipt, crate::Receipt::Sending)
+                }
+                (Lifecycle::Done, Some(MomentKind::Message(p))) => matches!(
+                    p.receipt,
+                    crate::Receipt::Sent | crate::Receipt::Delivered | crate::Receipt::Read
+                ),
+                _ => false,
+            };
+        if next != moment.lifecycle && !message_retry {
             check_transition(|| format!("moment {moment_id}"), moment.lifecycle, next)?;
         }
         if let Some(kind) = kind
@@ -535,7 +998,7 @@ impl Store {
         if let Some(kind) = kind {
             let mut kind = kind.clone();
             keep_body(&mut self.bodies, moment_id, &mut kind);
-            self.track_surface(moment_id, &mut kind);
+            self.track_surface(moment_id, &kind);
             let moment = self
                 .moments
                 .get_mut(moment_id)

@@ -14,40 +14,39 @@
 //! they never touch the store.
 
 pub mod call;
+pub mod card;
 mod conflict;
 mod contact;
-mod governance;
 pub mod grant_failure;
-mod group_rename;
 mod handoff;
+mod identity;
 mod intervention;
+pub(crate) mod markdown;
 mod message;
 pub(crate) mod message_bubble;
 pub(crate) mod message_text;
+pub(crate) mod mls_group;
 mod name_change;
 mod notice;
 mod object_transfer;
 mod privacy;
-mod safety;
-pub mod surface;
 mod task_event;
 mod task_progress;
 mod task_status;
 
+use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style, text_caption};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::diff::DiffState;
-use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, FocusHandle, IntoElement, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
-    Actor, AuditEntry, BlockId, BlockKind, Call, Grant, GrantId, Lifecycle, Moment, MomentId,
-    MomentKind, Object, ObjectId, Participant, ParticipantId, Store, Task, selectors,
+    Actor, AuditEntry, Call, Grant, GrantId, Lifecycle, Moment, MomentId, MomentKind, Object,
+    ObjectId, Participant, ParticipantId, Scope, Store, Task, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 
@@ -98,9 +97,24 @@ pub struct RowRefs {
     pub call: Option<Call>,
     /// For an ended call: whether a call back could be placed now.
     pub call_back: bool,
-    /// For a call record: the peer's verification went stale, so a call
-    /// back asks for the acknowledgement first.
-    pub call_stale: bool,
+    /// For a call record: the peer whose identity change is not accepted,
+    /// so a call back opens the identity change sheet first.
+    pub call_changed: Option<ParticipantId>,
+    /// For an own post of an MLS group that is being deleted for everyone.
+    pub mls_deleting: bool,
+    /// For an own post of an MLS group whose delete was refused: the code.
+    pub mls_delete_error: Option<String>,
+    /// The group's daily limit is used up: Retry is off until it resets.
+    pub mls_locked: bool,
+    /// A download may be paused (the local service has the download form of
+    /// the pause).
+    pub download_pause: bool,
+    /// Replying to this message is gated by the backend for its conversation kind.
+    pub reply_gated: bool,
+    /// Editing this message is gated by the backend for its conversation kind.
+    pub edit_gated: bool,
+    /// Deleting this message is gated by the backend for its conversation kind.
+    pub delete_gated: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -170,8 +184,8 @@ pub struct MomentRow {
     pub day_header: Option<SharedString>,
     /// The local user wrote it (receipts are shown on outbound messages).
     pub outbound: bool,
-    /// For a surface: its version and renderer verdict.
-    pub surface: Option<surface::SurfaceStatus>,
+    /// For a surface: the card the runtime holds, and the surface's actions.
+    pub card: Option<card::CardSnapshot>,
 }
 
 impl MomentRow {
@@ -192,6 +206,12 @@ impl MomentRow {
             || SharedString::from(moment.origin.short()),
             |p| p.display.clone().into(),
         );
+        // A member of an MLS group with no name reads "Member" (never blank).
+        let author = if author.is_empty() && is_mls(moment) {
+            crate::i18n::tr("group.member.unnamed")
+        } else {
+            author
+        };
         let author_warning = origin.and_then(|p| {
             let mixed_only = p.name_warnings.confusable_with.is_none();
             crate::identity::name_warning_of(p).map(|warning| (warning, mixed_only))
@@ -202,6 +222,7 @@ impl MomentRow {
             }
             _ => None,
         };
+        let author_for_card = author.clone();
         Self {
             moment: moment.clone(),
             body,
@@ -210,7 +231,7 @@ impl MomentRow {
             refs: refs(store, moment, audit),
             day_header: None,
             outbound: me == Some(&moment.origin),
-            surface: surface::SurfaceStatus::of(store, moment),
+            card: card::CardSnapshot::of(store, moment, author_for_card),
         }
     }
 
@@ -218,6 +239,11 @@ impl MomentRow {
     pub fn is_missing_body(&self) -> bool {
         matches!(&self.moment.kind, MomentKind::Message(p) if !p.tombstone) && self.body.is_none()
     }
+}
+
+/// Whether `moment` belongs to an MLS group.
+fn is_mls(moment: &Moment) -> bool {
+    moment.context_id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
 }
 
 fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
@@ -234,8 +260,37 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
     };
     let people: Vec<&ParticipantId> = match &moment.kind {
         MomentKind::Message(p) => {
+            if let Some(post) = crate::root::intent_map::mls_post_of(store, &moment.id)
+                && let Some(group) = moment
+                    .context_id
+                    .as_str()
+                    .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+            {
+                refs.mls_deleting =
+                    store.mls_timeline(group).is_some_and(|tl| tl.deleting.contains(&post));
+                refs.mls_delete_error = store.mls_delete_failure(&post).map(str::to_owned);
+            }
+            refs.download_pause = store
+                .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
+                .is_none();
+            let gated = |method: &str| {
+                store.unsupported_reason(method).is_some()
+                    || store.context(&moment.context_id).is_some_and(|c| {
+                        store
+                            .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                                method, c.kind,
+                            ))
+                            .is_some()
+                    })
+            };
+            refs.reply_gated = gated(ramflux_desktop_core::methods::MESSAGE_REPLY);
+            refs.edit_gated = gated(ramflux_desktop_core::methods::MESSAGE_EDIT);
+            refs.delete_gated = gated(ramflux_desktop_core::methods::MESSAGE_DELETE);
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
+            }
+            for media in &p.media {
+                object(&media.object_id, &mut refs);
             }
             refs.reply_excerpt = p.reply_to.as_ref().and_then(|reply| {
                 let target = store
@@ -244,7 +299,13 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
                 refs.reply_available = true;
                 refs.reply_author = Some(store.participant(&target.origin).map_or_else(
                     || ramflux_desktop_navigation::row::list_text(target.origin.short().as_str()),
-                    |p| ramflux_desktop_navigation::row::list_text(&p.display),
+                    |p| {
+                        if p.display.is_empty() && is_mls(moment) {
+                            crate::i18n::tr("group.member.unnamed")
+                        } else {
+                            ramflux_desktop_navigation::row::list_text(&p.display)
+                        }
+                    },
                 ));
                 refs.reply_deleted = matches!(&target.kind, MomentKind::Message(p) if p.tombstone);
                 if refs.reply_deleted {
@@ -254,14 +315,7 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             });
             Vec::new()
         }
-        MomentKind::AgentSurface(p) => {
-            for block in p.blocks.iter().filter(|b| b.kind == BlockKind::Approval) {
-                if let Some(id) = block.data.get("grant_id").and_then(|v| v.as_str()) {
-                    grant(&GrantId::new(id), &mut refs);
-                }
-            }
-            Vec::new()
-        }
+        MomentKind::AgentSurface(_) => Vec::new(),
         MomentKind::ObjectTransfer(p) => {
             object(&p.object_id, &mut refs);
             Vec::new()
@@ -321,21 +375,24 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             vec![&moment.origin]
         }
         MomentKind::NameChange(p) => vec![&p.participant_id],
-        MomentKind::GroupRename(_) => Vec::new(),
-        MomentKind::SafetyChange(p) => vec![&p.participant_id],
-        MomentKind::Governance(p) => vec![&p.target],
+        MomentKind::MlsService(_) => Vec::new(),
+        MomentKind::IdentityChange(p) => vec![&p.participant_id],
+        MomentKind::SecurityNotice(_) => Vec::new(),
         MomentKind::ContactRequest(p) => vec![&p.from],
         MomentKind::Handoff(p) => p.to_device.iter().chain([&p.from_device]).collect(),
         MomentKind::PrivacyReveal(p) => p.revealed.iter().map(|r| &r.by).collect(),
         MomentKind::Fallback(_) | MomentKind::System(_) => Vec::new(),
         MomentKind::Call(p) => {
             refs.call = store.call(&p.call_id).cloned();
-            refs.call_stale = ramflux_desktop_core::call_peer(store, &moment.context_id)
+            refs.call_changed = ramflux_desktop_core::call_peer(store, &moment.context_id)
                 .and_then(|peer| store.participant(&peer))
-                .is_some_and(|p| p.safety.is_stale());
-            refs.call_back = ramflux_desktop_core::check_start_call(store, &moment.context_id)
-                .is_ok()
-                && store.unsupported_reason(ramflux_desktop_core::methods::CALL_INVITE).is_none();
+                .filter(|p| p.identity.is_changed())
+                .map(|p| p.id.clone());
+            refs.call_back =
+                matches!(
+                    ramflux_desktop_core::check_start_call(store, &moment.context_id),
+                    Ok(_) | Err(ramflux_desktop_core::IntentError::IdentityUnresolved(_))
+                ) && store.unsupported_reason(ramflux_desktop_core::methods::CALL_INVITE).is_none();
             refs.call.as_ref().map(|c| vec![&c.peer]).unwrap_or_default()
         }
     };
@@ -372,21 +429,15 @@ pub struct RowState {
     pub message_text: Option<Entity<gpui_kit::component::input::TextareaState>>,
     /// The row is the target of "take me to what needs me".
     pub highlighted: bool,
-    /// Selected values of surface select blocks, by block.
-    pub fields: Rc<BTreeMap<BlockId, String>>,
-    /// Text inputs of surface input blocks, by block.
-    pub inputs: Rc<BTreeMap<BlockId, Entity<InputState>>>,
+    /// Text field drafts of a card, by node key.
+    pub card_inputs: card::Inputs,
+    /// Tabs, modal and list presentation a card keeps locally.
+    pub card_local: card::Local,
     /// Compare state of a conflict.
     pub diff: Option<Entity<DiffState>>,
     /// Keyboard focus of the highlighted row ("take me to what needs me"
     /// moves focus here; Tab then reaches the row's own controls).
     pub focus: Option<FocusHandle>,
-    /// A pending confirmation on this surface was cancelled because the
-    /// surface changed; the user reviews it again.
-    pub review_again: bool,
-    /// Opens the stale-verification acknowledgement of the conversation's
-    /// call (Call back on a call record asks through it).
-    pub ask_call: crate::identity::AskCall,
 }
 
 /// One rendered moment row.
@@ -411,13 +462,16 @@ impl RenderOnce for MomentView {
         let lifecycle = moment.lifecycle;
         let body = match &moment.kind {
             MomentKind::Message(p) => {
-                message::render(p, &row, &state, &sink, cx).into_any_element()
+                message::render(p, &row, &state, &sink, window, cx).into_any_element()
             }
-            MomentKind::AgentSurface(p) => match row.surface.clone() {
-                Some(status) => {
-                    surface::SurfaceBody::new(p.clone(), status, &row.refs, sink.clone(), &state)
-                        .into_any_element()
-                }
+            MomentKind::AgentSurface(p) => match row.card.clone() {
+                Some(snap) => card::CardBody::new(
+                    snap,
+                    sink.scoped(Scope::Surface(p.surface_id.clone())),
+                    state.card_inputs.clone(),
+                    state.card_local.clone(),
+                )
+                .into_any_element(),
                 None => div().into_any_element(),
             },
             MomentKind::ObjectTransfer(p) => {
@@ -432,10 +486,8 @@ impl RenderOnce for MomentView {
                     .expanded(state.expanded)
                     .into_any_element()
             }
-            MomentKind::SafetyChange(p) => {
-                safety::render(p, &row.refs, lifecycle, &sink, cx).into_any_element()
-            }
-            MomentKind::Governance(p) => governance::render(p, &row, cx).into_any_element(),
+            MomentKind::IdentityChange(p) => identity::render(p, &row.refs, cx).into_any_element(),
+            MomentKind::SecurityNotice(p) => identity::notice(p, cx).into_any_element(),
             MomentKind::ContactRequest(p) => {
                 contact::render(p, &row.refs, lifecycle, &sink, cx).into_any_element()
             }
@@ -451,12 +503,14 @@ impl RenderOnce for MomentView {
             MomentKind::Handoff(p) => {
                 handoff::render(p, &row.refs, lifecycle, &sink, cx).into_any_element()
             }
-            MomentKind::System(p) => notice::system(p, cx).into_any_element(),
+            MomentKind::System(p) => notice::system(p, &sink, cx).into_any_element(),
             MomentKind::Fallback(p) => notice::fallback(p, cx).into_any_element(),
             MomentKind::TaskEvent(p) => task_event::render(p, &row, cx).into_any_element(),
-            MomentKind::Call(_) => call::render(&row.refs, &sink, &state, cx).into_any_element(),
+            MomentKind::Call(_) => call::render(&row.refs, &sink, cx).into_any_element(),
             MomentKind::NameChange(p) => name_change::render(p, &row, cx).into_any_element(),
-            MomentKind::GroupRename(p) => group_rename::render(p, &row, cx).into_any_element(),
+            MomentKind::MlsService(line) => {
+                mls_group::render(line, &moment.context_id, &sink, cx).into_any_element()
+            }
         };
         // A task event, a name change, a group rename and a membership record
         // from a signed group state are one compact line each: they carry
@@ -482,14 +536,14 @@ impl RenderOnce for MomentView {
                 .when_some(state.focus.as_ref(), |el, focus| el.track_focus(focus))
                 .w_full()
                 .min_w_0()
-                .gap_1()
+                .gap(space(1.))
                 .when_some(row.day_header.clone(), |col, day| col.child(day_header(day, cx)))
                 .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
                         .items_start()
-                        .gap_2()
+                        .gap(space(2.))
                         .when(row.outbound, |line| line.justify_row_end())
                         .when(!row.outbound, |line| {
                             line.child(
@@ -513,13 +567,52 @@ impl RenderOnce for MomentView {
                                 .min_w_0()
                                 .max_w(gpui_kit::rems(448.0 / 15.0))
                                 .w_full()
-                                .gap_1()
+                                .gap(space(1.))
                                 .rounded(cx.theme().radius)
                                 .when(state.highlighted, |r| r.bg(cx.theme().muted))
                                 .when(focused, |r| r.focus_ring_style(window, cx))
                                 .child(header(&row, cx))
                                 .child(body),
                         ),
+                )
+                .into_any_element();
+        }
+        if matches!(moment.kind, MomentKind::AgentSurface(_)) {
+            let palette = ramflux_desktop_navigation::palette(cx);
+            let submitting = row.card.as_ref().and_then(|c| c.record.as_ref()).is_some_and(|r| {
+                r.status == ramflux_desktop_core::CardStatus::PendingSubmit && !r.submit_failed
+            });
+            return v_flex()
+                .id(domain_id("moment", &moment.id))
+                .role(Role::ListItem)
+                .aria_label(accessible_label(&row))
+                .aria_selected(state.highlighted)
+                .test_support()
+                .when_some(state.focus.as_ref(), |el, focus| el.track_focus(focus))
+                .w_full()
+                .min_w_0()
+                .gap(space(1.))
+                .when_some(row.day_header.clone(), |col, day| col.child(day_header(day, cx)))
+                .child(
+                    v_flex()
+                        .id("agent-card-surface")
+                        .w_full()
+                        .min_w_0()
+                        .max_w(design_px(640.0))
+                        .gap(space(3.))
+                        .p(space(4.))
+                        .rounded(design_px(palette.radius_card))
+                        .bg(palette.surface_white)
+                        .border_1()
+                        .border_color(if state.highlighted {
+                            cx.theme().ring
+                        } else {
+                            palette.line
+                        })
+                        .when(submitting, |r| r.opacity(0.6))
+                        .when(focused, |r| r.focus_ring_style(window, cx))
+                        .child(header(&row, cx))
+                        .child(body),
                 )
                 .into_any_element();
         }
@@ -532,15 +625,15 @@ impl RenderOnce for MomentView {
             .when_some(state.focus.as_ref(), |el, focus| el.track_focus(focus))
             .w_full()
             .min_w_0()
-            .gap_1()
+            .gap(space(1.))
             .when_some(row.day_header.clone(), |col, day| col.child(day_header(day, cx)))
             .child(
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
+                    .gap(space(1.))
+                    .px(space(2.))
+                    .py(space(1.))
                     .rounded(cx.theme().radius)
                     .when(state.highlighted, |r| r.bg(cx.theme().muted))
                     .when(focused, |r| r.focus_ring_style(window, cx))
@@ -563,29 +656,20 @@ fn body_direction(row: &MomentRow) -> ramflux_desktop_navigation::direction::Lay
 }
 
 fn is_compact(kind: &MomentKind) -> bool {
-    match kind {
-        MomentKind::TaskEvent(_) | MomentKind::NameChange(_) | MomentKind::GroupRename(_) => true,
-        MomentKind::Governance(p) => p.unattributed,
-        _ => false,
-    }
+    matches!(
+        kind,
+        MomentKind::TaskEvent(_)
+            | MomentKind::NameChange(_)
+            | MomentKind::MlsService(_)
+            | MomentKind::IdentityChange(_)
+            | MomentKind::SecurityNotice(_)
+    )
 }
 
 /// What assistive technology announces for a row: its kind, author, time
-/// and lifecycle state, plus the risk of a decision. A row that shows no
-/// author (a membership record from a signed group state) is announced
-/// without one: the account it is filed under did not make the change.
+/// and lifecycle state.
 pub fn accessible_label(row: &MomentRow) -> SharedString {
     let moment = &row.moment;
-    if matches!(&moment.kind, MomentKind::Governance(p) if p.unattributed) {
-        return i18n::tr_args(
-            "moment.a11y.row_unattributed",
-            &[
-                ("kind", &i18n::moment_kind(&moment.kind)),
-                ("time", &i18n::time_of_day(moment.at)),
-                ("state", &state_label(row).0),
-            ],
-        );
-    }
     let base = i18n::tr_args(
         "moment.a11y.row",
         &[
@@ -595,27 +679,27 @@ pub fn accessible_label(row: &MomentRow) -> SharedString {
             ("state", &state_label(row).0),
         ],
     );
-    match &moment.kind {
-        MomentKind::Intervention(p) => {
-            i18n::tr_args("moment.a11y.with_risk", &[("row", &base), ("risk", &i18n::risk(p.risk))])
-        }
-        _ => base,
-    }
+    // No spoken risk level (D-7), as there is no risk badge on screen.
+    base
 }
 
 /// A day header: its rules share the row content's inset (`px_2`), so they
 /// end where the cards below end.
+/// The date separator's line.
+const DAY_LINE_PX: f32 = 16.0;
+
 fn day_header(day: SharedString, cx: &App) -> impl IntoElement {
     // Design `RF / Date separator`: a centred chip on the surface colour.
     let palette = ramflux_desktop_navigation::palette(cx);
-    h_flex().w_full().justify_center().pt_2().child(
+    // 20 px high (12 px text on a 16 px line), 12 px above the first
+    // bubble of the day (the row's 4 px gap and 8 px here).
+    h_flex().w_full().justify_center().pt(space(2.)).pb(space(2.)).child(
         div()
-            .px_2()
-            .py(gpui_kit::px(2.))
+            .px(space(2.))
+            .py(space(0.5))
             .rounded(gpui_kit::rems(palette.radius_chip / 15.0))
             .bg(palette.surface)
-            .text_size(gpui_kit::rems(palette.size_meta / 15.0))
-            .font_medium()
+            .design_text(style::meta().line(DAY_LINE_PX))
             .text_color(palette.secondary)
             .child(day),
     )
@@ -661,10 +745,27 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
     let moment = &row.moment;
     let (label, tone) = state_label(row);
     let marker = tone.map(|tone| (label, crate::tone::text(tone.color(cx), cx)));
+    // An agent's card says so beside its name, as its messages do.
+    let agent = row
+        .refs
+        .people
+        .get(&moment.origin)
+        .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
+    let author = if agent {
+        i18n::join(&row.author, &i18n::tr("message_ui.agent"))
+    } else {
+        row.author.clone()
+    };
     h_flex()
-        .gap_2()
-        .text_xs()
-        .child(div().font_semibold().text_color(cx.theme().foreground).child(row.author.clone()))
+        .gap(space(2.))
+        .text_size(text_caption())
+        .child(
+            div()
+                .id("moment-sender")
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(author),
+        )
         // A name that could pass for another's: a visible word, the full
         // id and an explanation, next to the name (never a mark on the
         // name itself).
@@ -680,15 +781,5 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
         .child(div().text_color(cx.theme().muted_foreground).child(i18n::time_of_day(moment.at)))
         .when_some(marker, |header, (label, color)| {
             header.child(div().id("row-state").text_color(color).child(label).test_support())
-        })
-        .when_some(
-            row.surface
-                .as_ref()
-                .and_then(|s| s.updated_at)
-                .and_then(|updated| surface::updated_mark(moment.at, updated, cx)),
-            |header, mark| header.child(mark),
-        )
-        .when(matches!(&moment.kind, MomentKind::AgentSurface(p) if p.streaming), |header| {
-            header.child(surface::writing_mark(cx))
         })
 }

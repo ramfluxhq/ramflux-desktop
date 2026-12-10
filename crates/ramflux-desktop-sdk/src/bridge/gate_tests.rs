@@ -8,7 +8,6 @@ use super::*;
 use crate::bus::BusRequest;
 use crate::bus::approval::is_message_method;
 use crate::config::{Deadlines, SchemaSupport};
-use crate::receipts::Delivered;
 use ramflux_desktop_core::{AccountId, SchemaGate};
 use ramflux_desktop_test::fake_bus::{FakeBus, Reply, socket_path};
 use serde_json::json;
@@ -286,16 +285,6 @@ fn seed_plaintext(task: &mut Task) {
     assert_eq!(task.translator.plaintext_len(), 1, "the oracle is seeded");
 }
 
-fn receipt() -> Delivered {
-    Delivered {
-        conversation_id: "c-1".to_owned(),
-        message_id: "m-9".to_owned(),
-        receiver_device_id: "dev-me".to_owned(),
-        sender_device_id: "dev-ana".to_owned(),
-        sender_target: "target-ana".to_owned(),
-    }
-}
-
 /// Answers the gate's status as the daemon would on the current connection.
 fn answer(task: &mut Task, generation: serde_json::Value) {
     let epoch = task.gate.epoch();
@@ -353,11 +342,7 @@ async fn schema_gate_state_machine_blocks_message_traffic() {
     assert_eq!(verdict(&task), SchemaGate::Unresolved);
     assert_eq!(
         task.gate.queued_reads(),
-        [
-            Fetch::first(Paged::Groups),
-            Fetch::first(Paged::Conversations),
-            Fetch::first(Paged::Objects)
-        ],
+        [Fetch::first(Paged::Groups), Fetch::first(Paged::Conversations), Fetch::PendingSends],
         "the snapshot's message reads are held in snapshot order"
     );
     assert_eq!(message_requests(&fake), Vec::<String>::new(), "zero message-class requests");
@@ -367,7 +352,7 @@ async fn schema_gate_state_machine_blocks_message_traffic() {
     pump(&mut task, &mut inbox, |t| verdict(t) == SchemaGate::Open).await;
     settle(&mut task, &mut inbox).await;
     let sent = message_requests(&fake);
-    for method in ["group.list", "conversation.directory", "object.directory"] {
+    for method in ["group.list", "conversation.directory"] {
         assert!(sent.iter().any(|m| m == method), "{method} is sent after the release: {sent:?}");
     }
     assert_eq!(gates(&delivered), [(SchemaGate::Open, Some(0))]);
@@ -407,7 +392,7 @@ async fn schema_gate_state_machine_blocks_message_traffic() {
 #[tokio::test]
 async fn schema_gate_table_per_generation_and_support() {
     #[cfg(feature = "test-support")]
-    let supports = [SchemaSupport::Legacy, SchemaSupport::V1Candidate];
+    let supports = [SchemaSupport::Legacy, SchemaSupport::V1];
     #[cfg(not(feature = "test-support"))]
     let supports = [SchemaSupport::Legacy];
     let rows: [(&str, Status); 6] = [
@@ -446,16 +431,20 @@ async fn schema_gate_table_per_generation_and_support() {
 /// message-class. A literal in `plan/*.rs` that is not here fails the
 /// completeness test below.
 const INVENTORY: &[(&str, bool)] = &[
+    ("account.app_lock.configure", false),
+    ("account.app_lock.lock", false),
+    ("account.app_lock.lifecycle", false),
+    ("account.app_lock.state", false),
     ("account.backup.cancel", false),
     ("account.backup.create", false),
-    ("account.backup.export", false),
-    ("account.backup.import", false),
     ("account.backup.jobs", false),
     ("account.create", false),
-    ("account.export_agent_credentials", false),
     ("account.list", false),
     ("account.lock", false),
+    ("account.remove_local", false),
     ("account.passphrase.rotate", false),
+    ("account.reach.get", false),
+    ("account.reach.set", false),
     ("account.restore.install", false),
     ("account.restore.verify", false),
     ("account.status", false),
@@ -464,8 +453,9 @@ const INVENTORY: &[(&str, bool)] = &[
     ("call.hangup", false),
     ("call.invite", false),
     ("call.list", true),
-    ("call.media.session", false),
     ("call.reject", false),
+    ("call.settings.get", false),
+    ("call.settings.set", false),
     ("contact.accept", false),
     ("contact.add", false),
     ("contact.block", false),
@@ -476,14 +466,29 @@ const INVENTORY: &[(&str, bool)] = &[
     ("contact.remove", false),
     ("contact.requests.list", false),
     ("contact.requests.policy.set", false),
+    ("contact.requests.reply", false),
     ("contact.unblock", false),
-    ("contact.verify", false),
+    ("contact.trust.accept_change", false),
+    ("contact.verification.status", false),
     ("conversation.directory", true),
     ("conversation.disappearing.set", true),
+    ("conversation.delete", true),
+    ("conversation.edit", true),
     ("conversation.mute", true),
+    ("conversation.reply", true),
+    ("conversation.security", true),
+    ("conversation.send.pending", true),
+    ("conversation.send.status", true),
     ("conversation.start", true),
     ("daemon.status", false),
     ("device.list", false),
+    ("device.pair.approve", false),
+    ("device.pair.begin", false),
+    ("device.pair.cancel", false),
+    ("device.pair.confirm", false),
+    ("device.pair.join", false),
+    ("device.pair.status", false),
+    ("device.rename", false),
     ("device.revoke", false),
     ("grant.approve", false),
     ("grant.deny", false),
@@ -491,23 +496,45 @@ const INVENTORY: &[(&str, bool)] = &[
     ("grant.list_standing_approvals", false),
     ("grant.revoke", false),
     ("grant.revoke_standing_approval", false),
+    ("group.avatar.clear", true),
+    ("group.avatar.get", true),
+    ("group.avatar.set", true),
+    ("group.bans.list", true),
+    ("group.catch_up", true),
     ("group.create", true),
+    ("group.dissolve", true),
+    ("group.history", true),
+    ("group.info", true),
     ("group.invite.create", true),
+    ("group.invite.list", true),
+    ("group.invite.revoke", true),
+    ("group.join", true),
+    ("group.join.cancel", true),
+    ("group.join.pending", true),
+    ("group.leave", true),
     ("group.list", true),
-    ("group.member.add", true),
+    ("group.mark_read", true),
     ("group.member.ban", true),
-    ("group.member.kick", true),
     ("group.member.remove", true),
-    ("group.name.set", true),
-    ("group.receive", true),
+    ("group.member.unban", true),
+    ("group.members", true),
+    ("group.message.delete", true),
+    ("group.message.edit", true),
+    ("group.message.react", true),
+    ("group.owner.transfer", true),
+    ("group.refresh", true),
+    ("group.requests.approve", true),
+    ("group.requests.decline", true),
+    ("group.requests.list", true),
     ("group.role.set", true),
     ("group.send", true),
+    ("group.settings.set", true),
+    ("group.void", true),
     ("identity.directory", false),
     ("mcp.approval.list", false),
     ("mcp.server.list", false),
     ("mcp.tool.list", false),
-    ("message.list", true),
-    ("message.receipt.delivered", true),
+    ("message.read", true),
     ("message.submit", true),
     ("node.add", false),
     ("node.confirm", false),
@@ -518,6 +545,8 @@ const INVENTORY: &[(&str, bool)] = &[
     ("node.set_enabled", false),
     ("object.directory", true),
     ("object.get", true),
+    ("object.open", true),
+    ("object.transfer.pause", true),
     ("object.transfer.resume", true),
     ("surface.action", true),
     ("surface.get", true),
@@ -545,12 +574,11 @@ fn every_planned_wire_operation_is_classified() {
         include_str!("../plan/contact_card.rs"),
         include_str!("../plan/conversation.rs"),
         include_str!("../plan/fetch.rs"),
-        include_str!("../plan/group.rs"),
-        include_str!("../plan/group_create.rs"),
-        include_str!("../plan/identity.rs"),
         include_str!("../plan/message.rs"),
         include_str!("../plan/mod.rs"),
-        include_str!("../plan/object.rs"),
+        include_str!("../plan/media.rs"),
+        include_str!("../plan/mls_group.rs"),
+        include_str!("../plan/pairing.rs"),
         include_str!("../plan/surface.rs"),
         include_str!("../plan/task.rs"),
     ];
@@ -1245,12 +1273,6 @@ async fn reconnect_revokes_the_approval_and_a_late_old_epoch_answer_cannot_reope
     assert!(!message_requests(&fake).is_empty());
     let first_epoch = task.gate.epoch();
     seed_plaintext(&mut task);
-    // A retry that is not due yet when the connection drops.
-    task.receipts
-        .as_mut()
-        .expect("receipts")
-        .observe(vec![receipt()], Instant::now() + Duration::from_secs(30));
-    assert_eq!(task.receipts.as_ref().map(Receipts::pending_len), Some(1));
     delivered.try_iter().for_each(drop);
     fake.shutdown();
 
@@ -1267,15 +1289,6 @@ async fn reconnect_revokes_the_approval_and_a_late_old_epoch_answer_cannot_reope
     assert_eq!(verdict(&task), SchemaGate::Unresolved, "the approval is revoked");
     assert_eq!(message_requests(&fake), Vec::<String>::new(), "zero message-class requests");
     assert_eq!(task.translator.plaintext_len(), 0, "caches are empty at the data layer");
-    assert_eq!(
-        task.receipts.as_ref().map(Receipts::pending_len),
-        Some(0),
-        "receipt retries dropped"
-    );
-    assert!(
-        fake.seen().iter().all(|r| r.method != "message.receipt.delivered"),
-        "no receipt is sent while unresolved"
-    );
     // An old epoch's compatible answer cannot open the gate.
     task.internal(Internal::SchemaAnswer {
         stamp: Stamp { epoch: first_epoch, attempt: task.read_attempt },
@@ -1347,18 +1360,6 @@ async fn a_changed_status_in_the_same_epoch_blocks_at_once_and_late_results_are_
     assert_eq!(verdict(&task), SchemaGate::UpdateApp);
     assert_eq!(task.translator.plaintext_len(), 0, "translator caches are dropped");
     assert_eq!(gates(&delivered), [(SchemaGate::UpdateApp, Some(1))]);
-    // A group receive that was in flight completes late: not translated.
-    let late = Fetch::GroupReceive {
-        context: ramflux_desktop_core::ContextId::new("c-1"),
-        group: "g-1".to_owned(),
-        title: None,
-    };
-    task.internal(task.fetched_now((
-        late.clone(),
-        None,
-        Ok(json!({ "decrypted_messages": [{ "message_id": "m-late", "body_utf8": "late" }] })),
-    )));
-    assert_eq!(task.translator.plaintext_len(), 0, "a late result does not repopulate");
     // Message-class effects are refused; nothing reaches the daemon.
     task.effect(Effect::Call {
         method: "message.send".to_owned(),
@@ -1372,7 +1373,7 @@ async fn a_changed_status_in_the_same_epoch_blocks_at_once_and_late_results_are_
     task.spawn_fetches(vec![Fetch::Messages(ramflux_desktop_core::ContextId::new("c-1"))]);
     settle(&mut task, &mut inbox).await;
     assert_eq!(
-        fake.seen()[before..].iter().filter(|r| r.method == "message.list").count(),
+        fake.seen()[before..].iter().filter(|r| r.method == "message.read").count(),
         0,
         "blocked reads are dropped"
     );
@@ -1472,9 +1473,8 @@ async fn an_older_epochs_single_read_completing_after_reopening_is_not_translate
     attach(&mut task, &mut inbox).await;
     pump(&mut task, &mut inbox, |t| verdict(t) == SchemaGate::Open).await;
     settle(&mut task, &mut inbox).await;
-    let old_epoch = task.gate.epoch();
-    // A group receive is outstanding when the connection changes: a new
-    // epoch begins, closes on an incompatible status, and reopens.
+    // The connection changes: a new epoch begins, closes on an incompatible
+    // status, and reopens.
     *shared.status.lock().expect("status") = Status::Field(json!(2));
     // A new epoch on the same connection (the status is read again).
     task.recover_connection();
@@ -1486,25 +1486,6 @@ async fn an_older_epochs_single_read_completing_after_reopening_is_not_translate
     settle(&mut task, &mut inbox).await;
     assert_eq!(task.pending_markers, 0, "the epoch marker has been seen");
     assert_eq!(task.translator.plaintext_len(), 0);
-    // The old epoch's receive completes only now.
-    let late = Fetch::GroupReceive {
-        context: ramflux_desktop_core::ContextId::new("c-1"),
-        group: "g-1".to_owned(),
-        title: None,
-    };
-    task.internal(Internal::FetchedAt {
-        stamp: Stamp { epoch: old_epoch, attempt: task.read_attempt },
-        read: (
-            late,
-            None,
-            Ok(json!({ "decrypted_messages": [{ "message_id": "m-old", "body_utf8": "old" }] })),
-        ),
-    });
-    assert_eq!(
-        task.translator.plaintext_len(),
-        0,
-        "an older epoch's result is dropped untranslated"
-    );
     fake.shutdown();
 }
 
@@ -1659,7 +1640,7 @@ async fn a_subscription_resync_reads_the_prerequisites_before_the_messages() {
         .filter(|m| m != "task.start")
         .collect();
     let identities = order.iter().position(|m| m == "identity.directory").expect("identities");
-    let messages = order.iter().position(|m| m == "message.list").expect("the held focus read");
+    let messages = order.iter().position(|m| m == "message.read").expect("the held focus read");
     assert!(identities < messages, "identities first: {order:?}");
     assert_eq!(task.guard_violations, 0, "no message read left the ordered pipeline");
     fake.shutdown();
@@ -1750,10 +1731,29 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
     // Message-class sites are gated at the client; reads go through
     // `spawn_reads` or `run_batch`.
     let known: &[(&str, usize, usize, usize)] = &[
-        ("effects.rs", 8, 0, 0),
-        ("mod.rs", 1, 0, 0),
+        // Live 1:1 voice PCM transport: status, push_pcm, take_pcm, and close.
+        ("call_transport.rs", 4, 0, 0),
+        // Live 1:1 video H.264 AVCC transport: initial status, periodic status, video_submit, video_take.
+        ("call_video_transport.rs", 4, 0, 0),
+        // The image read of a card slot: fetch, begin, read, finish and the
+        // directory row, each an object-class request gated at the client.
+        ("card_image.rs", 5, 0, 0),
+        ("effects.rs", 7, 0, 0),
+        // Attachments: enable, the prepare steps and the message send, the
+        // import steps, the cancels, and the transfer pause, resume and
+        // listing; each an object- or message-class request gated at the
+        // client.
+        ("media.rs", 23, 0, 0),
+        // The delete for everyone of an unfinished send: the state reads,
+        // the cancels, the replay, the pending-replay status poll, the delete
+        // and the revoke, all through the account's media gate.
+        ("media_delete.rs", 6, 0, 0),
+        ("mod.rs", 2, 0, 0),
         ("scope.rs", 3, 1, 2),
         ("sends.rs", 1, 0, 0),
+        // The username claim job: prepare, submit and status polls, each an
+        // effect-level request gated at the client like `effects.rs`.
+        ("username.rs", 3, 0, 0),
     ];
     let modules = bridge_modules();
     assert!(modules.iter().any(|m| m.file == "scope.rs"), "the scan found the bridge");

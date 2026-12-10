@@ -7,7 +7,7 @@
 
 use ramflux_desktop_core::{
     AccountId, Context, ContextId, ContextKind, DomainEvent, EventEnvelope, FallbackPayload,
-    GovernanceAction, MessagePayload, Moment, MomentId, MomentKind, SpanKind, Store, Timestamp,
+    MessagePayload, Moment, MomentId, MomentKind, SpanKind, Store, Timestamp,
 };
 use ramflux_desktop_sdk::Scope;
 use ramflux_desktop_sdk::translate::Translator;
@@ -40,6 +40,7 @@ fn context() -> Context {
         roles: std::collections::BTreeMap::new(),
         epoch: None,
         last_activity: None,
+        preview: None,
     }
 }
 
@@ -107,7 +108,7 @@ fn v1_message_service_projection_and_order() {
     // A pin names its target message; it sits in the stream by its clock.
     let mut pin = service_update(
         identity(CONTEXT, &id_of(4), "dev-bo", 250, 2),
-        ServiceAction::ServicePinChanged,
+        ServiceAction::ServicePinAdded,
         &[],
         None,
     );
@@ -133,7 +134,6 @@ fn v1_message_service_projection_and_order() {
         .map(|m| {
             let kind = match &m.kind {
                 MomentKind::Message(_) => "message",
-                MomentKind::GroupRename(_) => "rename",
                 MomentKind::System(_) => "pin",
                 _ => "other",
             };
@@ -142,11 +142,11 @@ fn v1_message_service_projection_and_order() {
         .collect();
     assert_eq!(
         stream.iter().map(|(_, kind)| *kind).collect::<Vec<_>>(),
-        vec!["message", "rename", "pin", "message"],
+        vec!["message", "pin", "message"],
         "one stream, ordered by hlc: {stream:?}"
     );
-    assert!(stream[0].0.ends_with("01010101") && stream[3].0.ends_with("03030303"));
-    let pinned = store.moment(&MomentId::new(stream[2].0.clone())).expect("pin row");
+    assert!(stream[0].0.ends_with("01010101") && stream[2].0.ends_with("03030303"));
+    let pinned = store.moment(&MomentId::new(stream[1].0.clone())).expect("pin row");
     let MomentKind::System(note) = &pinned.kind else { panic!("system row") };
     assert_eq!(note.text, r#"backend.service.pin_changed {"actor":"dev-bo"}"#);
 
@@ -174,19 +174,14 @@ fn service_actions_project_to_their_rows() {
         &["dev-bo", "dev-cy"],
         None,
     ));
-    assert_eq!(added.len(), 2, "one row per subject");
-    assert!(added.iter().all(|m| matches!(
-        &m.kind,
-        MomentKind::Governance(g) if g.action == GovernanceAction::Joined
-    )));
-    assert_ne!(added[0].id, added[1].id);
+    assert!(added.is_empty(), "legacy group service actions project to no rows");
     let unknown = one(&unknown_service_update(identity(CONTEXT, &id_of(5), "dev-ana", 11, 5), 77));
     let info = refused(&unknown).unsupported.as_ref().expect("info");
     assert_eq!(info.reason, "unknown_service_action");
     // No target message: the same neutral row (pin versus unpin is not defined).
     let untargeted = one(&service_update(
         identity(CONTEXT, &id_of(6), "dev-ana", 12, 6),
-        ServiceAction::ServicePinChanged,
+        ServiceAction::ServicePinAdded,
         &[],
         None,
     ));

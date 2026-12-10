@@ -116,11 +116,51 @@ impl Task {
             return;
         }
         let Some(send) = self.sends.remove(id) else { return };
-        let receipt =
-            if result.is_ok() { Receipt::Sent } else { Receipt::Failed { retryable: false } };
+        // A send held back by an identity change that is not accepted: the
+        // message stays as a failed moment with its text, the composer says
+        // why, and nothing is sent again by itself.
+        if let Err(error) = &result
+            && let Some((blocked, follow)) =
+                self.translator.identity_send_blocked(&send.body, Some(id), error)
+        {
+            let mut events = self.translator.outgoing_message(
+                &send.body,
+                id,
+                // Resending is the user's own retry; the send is not kept, so
+                // nothing sends it again by itself.
+                Receipt::Failed { retryable: true },
+                send.at,
+            );
+            events.extend(blocked);
+            self.emit(events);
+            self.spawn_fetches(follow);
+            return;
+        }
+        if let Ok(answer) = &result
+            && let Some(daemon) = answer["message_id"].as_str()
+        {
+            self.translator.sent_as(id, daemon);
+        }
+        let receipt = match &result {
+            Ok(_) => Receipt::Sent,
+            Err(BusError::Timeout | BusError::Transport(_)) => Receipt::Failed { retryable: false },
+            Err(BusError::Daemon { message, .. })
+                if crate::translate::send_failures::unreachable_members(message).is_some() =>
+            {
+                Receipt::Failed { retryable: false }
+            }
+            Err(_) => Receipt::Failed { retryable: true },
+        };
         let events = self.translator.outgoing_message(&send.body, id, receipt, send.at);
         self.emit(events);
-        self.on_effect_done(methods::SEND_MESSAGE, &send.body, result, send.refresh.clone());
+        let named = self.scope.account().cloned();
+        self.on_effect_done(
+            methods::SEND_MESSAGE,
+            &send.body,
+            named.as_ref(),
+            result,
+            send.refresh.clone(),
+        );
     }
 
     pub(super) fn retry_sends(&mut self, live: bool) {

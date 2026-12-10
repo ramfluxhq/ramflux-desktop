@@ -2,148 +2,243 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! Stored messages of conversations and groups, as message moments.
+//!
+//! The source reads a conversation through the daemon's message read model
+//! (`message.read` with `read_model: true`, schema
+//! `ramflux.message.read_model.v1`): a newest-first page of rendered rows
+//! rebuilt from the durable account store, direct and group conversations
+//! alike. Each row names its original event (`id`, base64url, the same id
+//! `message.submit` answers with), its author device, whether this account
+//! wrote it (`is_own`), its state (`content`, `unsupported` or `tombstone`),
+//! its kind, the text in force after edits, and the per-device receipts.
+//!
+//! Only `message` rows become message moments here. Calls, tasks and
+//! surfaces have their own reads (`call.list`, `task.list`, `surface.list`)
+//! that come with every message read, and control kinds (edits, reactions,
+//! receipts, typing) are already folded into the rows they change.
 
 use ramflux_desktop_core::{
-    ContextId, ContextKind, DomainEvent, FallbackPayload, Lifecycle, MessagePayload, Moment,
-    MomentId, MomentKind, ParticipantId, Receipt, Timestamp,
+    ContextId, DomainEvent, FallbackPayload, Lifecycle, MessagePayload, Moment, MomentId,
+    MomentKind, ParticipantId, Receipt, Timestamp, UnsupportedInfo,
 };
 use serde_json::Value;
 
 use super::conversation::message_moment_id;
-use super::surfaces::is_surface_row;
-use super::{Translated, Translator, list, seconds, text};
+use super::{Translated, Translator, list, text};
+use crate::plan::fetch::Fetch;
+
+/// The contract every read-model page carries.
+pub(crate) const READ_MODEL_SCHEMA: &str = "ramflux.message.read_model.v1";
+
+/// The newest peer content row (message or call summary) seen in a
+/// conversation, used to advance the read cursor via `message.receipt.read`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PeerReadMark {
+    pub(super) at: u64,
+    pub(super) id: String,
+    pub(super) is_call: bool,
+}
 
 impl Translator {
-    /// Keeps decrypted bodies the daemon returned from a receive: a group's
-    /// stored bodies are ciphertext, so its text is known only from here
-    /// (or from what this device sent).
-    pub(super) fn remember_plaintext(&mut self, value: &Value) {
-        for message in list(value, "decrypted_messages") {
-            let id = text(message, "message_id");
-            if let Some(body) = message["body_utf8"].as_str()
-                && !id.is_empty()
-            {
-                self.plaintext.insert(&MomentId::new(id), body.to_owned());
-            }
-        }
-    }
-
-    /// Remembers the text of a message this device sent.
+    /// Remembers the text of a message this device sent, shown until the
+    /// read model lists it.
     pub(super) fn remember_sent(&mut self, message_id: &str, body: &str) {
         self.plaintext.insert(&MomentId::new(message_id), body.to_owned());
     }
 
-    /// Stored messages of a known context. Senders are device ids: a
-    /// message's origin is the sender's principal when the directories name
-    /// it (this account's principal for this device), else the device id as
-    /// the daemon reported it. Senders never become context participants;
-    /// the conversation directory lists those.
+    /// One read-model page of a known context (its newest page, or an
+    /// older one). A page of another schema is not read. The page's
+    /// snapshot becomes the conversation's change cursor; its `next_before`
+    /// is where older history continues (the newest page sets it only
+    /// while no older page was read).
     pub(super) fn messages(
+        &mut self,
+        context: &ContextId,
+        fetch: &Fetch,
+        value: &Value,
+        now: Timestamp,
+    ) -> Translated {
+        let older = matches!(fetch, Fetch::MessagesBefore(..));
+        if older {
+            self.older_reading.remove(context);
+        }
+        if !self.contexts.contains_key(context) || text(value, "schema") != READ_MODEL_SCHEMA {
+            return Translated::default();
+        }
+        let snapshot = value["snapshot_sequence"].as_u64();
+        if let Some(snapshot) = snapshot {
+            let cursor = self.read_cursors.entry(context.clone()).or_insert(snapshot);
+            *cursor = (*cursor).max(snapshot);
+        }
+        let next = match &value["next_before"] {
+            Value::Null => None,
+            before => Some(before.to_string()),
+        };
+        if older || !self.older.contains_key(context) {
+            self.older.insert(context.clone(), next);
+        }
+        // Oldest first, so moments are added in the order they were written.
+        let rows: Vec<Value> = list(value, "messages").iter().rev().cloned().collect();
+        // An older page is history whatever its rows' journal positions say
+        // (a reaction moves an old row's position forward): its rows carry
+        // none, so they are never taken for arrivals.
+        let mut events: Vec<DomainEvent> = snapshot
+            .map(|sequence| DomainEvent::JournalSnapshot { sequence })
+            .into_iter()
+            .collect();
+        events.extend(self.message_rows(context, &rows, !older, now));
+        Translated { events, follow: Vec::new() }
+    }
+
+    /// The rows of a known context changed after its cursor, oldest change
+    /// first; the cursor moves to `next_after`, and while `more` remains
+    /// the next changes are read.
+    pub(super) fn message_changes(
         &mut self,
         context: &ContextId,
         value: &Value,
         now: Timestamp,
     ) -> Translated {
-        let Some(kind) = self.contexts.get(context).map(|c| c.kind) else {
+        if !self.contexts.contains_key(context) || text(value, "schema") != READ_MODEL_SCHEMA {
             return Translated::default();
-        };
-        let mut events = Vec::new();
-        let mut surface_rows = Vec::new();
-        let mut task_rows = Vec::new();
-        let mut copies = Vec::new();
-        for record in list(value, "messages") {
-            // A call record is its call: the call's own moment shows it.
-            if text(record, "kind") == "call" {
-                events.extend(self.call_row(&record["call"]).events);
-                continue;
-            }
-            // A task message is the task's record; its task card shows it
-            // (a task not shown yet is read by the `task_id` it names), and
-            // what a member did to it besides updating it is a line.
-            if text(record, "content_type") == "task" {
-                task_rows.push(record);
-                let task_id = text(record, "task_id");
-                if let Some(moment) = self.task_event_moment(context, record, task_id, now) {
-                    events.extend(self.report_moment(moment));
-                }
-                continue;
-            }
-            // A copy of this account's own task event without the task
-            // fields: the same, never message text.
-            if let Some(task_id) = self.own_task_copy(record) {
-                if let Some(moment) = self.task_event_moment(context, record, &task_id, now) {
-                    events.extend(self.report_moment(moment));
-                }
-                copies.push(serde_json::json!({ "task_id": task_id }));
-                continue;
-            }
-            if text(record, "sender_id").is_empty() {
-                continue;
-            }
-            // A surface message is shown as its surface (one moment per
-            // surface, however many versions), never as message text.
-            if is_surface_row(record) {
-                surface_rows.push(record);
-                continue;
-            }
-            if kind == ContextKind::Direct {
-                self.note_received(context, record);
-            }
-            let moment = self.message_moment(context, kind, record, now);
-            events.extend(self.report_moment(moment));
         }
-        task_rows.extend(copies.iter());
-        let mut follow = self.surface_rows(context, &surface_rows);
-        follow.extend(self.task_rows(context, &task_rows));
+        let rows: Vec<Value> = list(value, "changes").to_vec();
+        let mut events: Vec<DomainEvent> = value["snapshot_sequence"]
+            .as_u64()
+            .map(|sequence| DomainEvent::JournalSnapshot { sequence })
+            .into_iter()
+            .collect();
+        events.extend(self.message_rows(context, &rows, true, now));
+        let mut follow = Vec::new();
+        if let Some(after) = value["next_after"].as_u64() {
+            let cursor = self.read_cursors.entry(context.clone()).or_insert(after);
+            *cursor = (*cursor).max(after);
+            if value["more"].as_bool().unwrap_or(false) {
+                follow.push(Fetch::MessageChanges(context.clone(), *cursor));
+            }
+        }
         Translated { events, follow }
     }
 
-    /// Notes a listed direct message from a peer, for its delivery receipt:
-    /// never this device's own, nor one from this account's principal or
-    /// its other devices, nor a deleted one. A received row names its
-    /// sender by principal (this device's own rows name the device), so the
-    /// receipt goes to that peer's first verified device with a delivery
-    /// target (the row does not say which device sent it); a row naming a
-    /// device sends to that device. Skipped while no target is listed.
-    fn note_received(&mut self, context: &ContextId, record: &Value) {
-        let (message, sender) = (text(record, "message_id"), text(record, "sender_id"));
-        let Some(me) = self.self_device.clone() else { return };
-        if message.is_empty() || sender == me || record["deleted"].as_bool().unwrap_or(false) {
-            return;
-        }
-        let principal = match self.directory.principal_of_device(sender) {
-            Some(principal) => principal,
-            None if self.directory.identities.contains_key(sender) => sender,
-            None => return,
-        };
-        if Some(principal) == self.directory.self_principal.as_deref() {
-            return;
-        }
-        let Some(identity) = self.directory.identities.get(principal) else { return };
-        if identity.is_self {
-            return;
-        }
-        let device = if sender == principal {
-            identity.devices.iter().find(|d| d.routable())
-        } else {
-            identity.devices.iter().find(|d| d.device_id == sender)
-        };
-        let Some((device, Some(target))) = device.map(|d| (d.device_id.clone(), d.target.clone()))
-        else {
-            return;
-        };
-        self.delivered.push(crate::receipts::Delivered {
-            conversation_id: context.to_string(),
-            message_id: message.to_owned(),
-            receiver_device_id: me,
-            sender_device_id: device,
-            sender_target: target,
-        });
+    /// The read of the page older than what is shown of `context`, unless
+    /// its beginning was read, no page was read yet, or one is on its way.
+    pub fn older_read(&mut self, context: &ContextId) -> Option<Fetch> {
+        let before = self.older.get(context)?.clone()?;
+        let read = Fetch::MessagesBefore(context.clone(), before);
+        self.older_reading.insert(context.clone()).then_some(read)
     }
 
-    /// The received direct messages listed since the last call.
-    pub fn take_delivered(&mut self) -> Vec<crate::receipts::Delivered> {
-        std::mem::take(&mut self.delivered)
+    /// The older page of `context` could not be read: it may be asked for
+    /// again.
+    pub fn older_failed(&mut self, context: &ContextId) {
+        self.older_reading.remove(context);
+    }
+
+    /// The change cursor of `context` is no longer usable (pruned, or
+    /// ahead of the journal): its newest page is read again.
+    pub fn forget_read_cursor(&mut self, context: &ContextId) {
+        self.read_cursors.remove(context);
+        self.older.remove(context);
+        self.older_reading.remove(context);
+    }
+
+    /// Projects read-model rows (oldest first) of a known context; with
+    /// `positioned` each moment carries its row's journal sequence.
+    fn message_rows(
+        &mut self,
+        context: &ContextId,
+        rows: &[Value],
+        positioned: bool,
+        now: Timestamp,
+    ) -> Vec<DomainEvent> {
+        if !self.contexts.contains_key(context) {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for row in rows {
+            let state = text(row, "state");
+            let id = text(row, "id");
+            if id.is_empty() || self.superseded_ids.contains(id) {
+                continue;
+            }
+            // Erased on this device only (a delete for me): the row leaves
+            // the conversation here, and no other device is changed.
+            if state == "tombstone" {
+                if let Some(own) = self.own_messages.get_mut(context) {
+                    own.remove(id);
+                }
+                if row["erasure"]["scope"].as_str() == Some("local") {
+                    let moment_id = message_moment_id(context, self.local_id(id));
+                    self.message_targets.remove(&moment_id);
+                    if self.moments.remove(&moment_id).is_some() {
+                        events.push(DomainEvent::MomentRemoved { moment_id });
+                    }
+                    continue;
+                }
+            }
+            let is_own = row["is_own"].as_bool().unwrap_or(false);
+            if state == "content" {
+                let kind = text(row, "kind");
+                if kind == "call" {
+                    // Incoming call summaries (missed/declined/completed) are
+                    // rendered via `call.list`, not as message moments, but
+                    // they still increment Core's unread count and must advance
+                    // the read mark when the conversation is opened.
+                    if !is_own {
+                        self.record_peer_read_mark(context, id, row_read_order_ms(row), true);
+                    }
+                    continue;
+                }
+                if kind != "message" {
+                    continue;
+                }
+            }
+            // An own row the daemon lists before it answered the send is
+            // that send: it is shown once its id is known (the send's
+            // refresh reads it again), never as a second message.
+            if is_own
+                && !self.sending.is_empty()
+                && !self.local_ids.contains_key(id)
+                && !self.moments.contains_key(&message_moment_id(context, id))
+            {
+                continue;
+            }
+            // If `message.submit` failed after persisting the message locally in
+            // the DM journal, reconcile the journal row onto the existing failed
+            // local moment instead of spawning a second `✓` bubble.
+            if is_own
+                && !id.is_empty()
+                && !self.local_ids.contains_key(id)
+                && !self.moments.contains_key(&message_moment_id(context, id))
+                && let Some(row_text) = row["text"].as_str()
+                && let Some(pos) = self
+                    .failed_sends
+                    .iter()
+                    .position(|(ctx, _, txt)| ctx == context && txt == row_text)
+            {
+                let (_, local_id, _) = self.failed_sends.remove(pos);
+                self.sent_as(&local_id, id);
+            }
+            // The newest content row a peer wrote is the conversation's read
+            // mark (by its clock: a page of older history never moves it
+            // back). Own messages are tracked separately as fallback anchors
+            // in case an `hlc = 0` incoming call summary read is refused.
+            if state == "content" {
+                let at = row_read_order_ms(row);
+                if is_own {
+                    self.record_own_message(context, id, at);
+                } else {
+                    self.record_peer_read_mark(context, id, at, false);
+                }
+            }
+            let (mut moment, objects) = self.message_moment(context, row, now);
+            if positioned {
+                moment.journal = row["journal_sequence"].as_u64();
+            }
+            events.extend(objects);
+            events.extend(self.report_moment(moment));
+        }
+        events
     }
 
     /// The participant a sending device stands for.
@@ -165,8 +260,6 @@ impl Translator {
         let wanted = self.resend.remove(&moment.id);
         let known = self.moments.get(&moment.id).copied();
         let event = match known {
-            // A body that is no longer in memory here (an evicted group
-            // plaintext) never replaces the message already shown.
             Some(seen) if seen.message && !is_message => return None,
             Some(seen) if seen.digest == digest && !wanted => return None,
             Some(_) => DomainEvent::MomentUpdated {
@@ -181,64 +274,753 @@ impl Translator {
     }
 
     fn message_moment(
-        &self,
+        &mut self,
         context: &ContextId,
-        kind: ContextKind,
-        record: &Value,
+        row: &Value,
         now: Timestamp,
-    ) -> Moment {
-        let message = text(record, "message_id");
-        let sender = text(record, "sender_id");
-        let outbound = self.self_device.as_deref() == Some(sender);
-        // A direct message row carries its text as `body_utf8` (an older
-        // daemon stored it as the body bytes); a group message is stored as
-        // ciphertext, so only a received or sent copy gives its text.
-        let direct =
-            (kind != ContextKind::Group).then(|| super::task_events::row_text(record)).flatten();
-        let body = self.plaintext.get(&MomentId::new(message)).map(ToString::to_string).or(direct);
-        let deleted = record["deleted"].as_bool().unwrap_or(false);
-        let payload = match body {
-            Some(text) => MomentKind::Message(MessagePayload {
-                text,
-                receipt: if outbound { receipt(record) } else { Receipt::default() },
-                tombstone: deleted,
-                attachment: self.attachment_of(message),
-                franking: None,
-                ..Default::default()
-            }),
-            None if deleted => MomentKind::Message(MessagePayload {
+    ) -> (Moment, Vec<DomainEvent>) {
+        // A message this device sent keeps the moment it was shown as.
+        let daemon_id = text(row, "id").to_owned();
+        let message = self.local_id(&daemon_id).to_owned();
+        let own = row["is_own"].as_bool().unwrap_or(false);
+        let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
+        let thumbnails = self.thumbnails_from(&origin, own);
+        let (media, objects) = match text(row, "state") {
+            "content" => self.row_media(&message, &daemon_id, (own, thumbnails), row),
+            // Deleted: the private copies of its files are erased at once.
+            "tombstone" => (Vec::new(), self.purge_message_media(&message)),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let message = message.as_str();
+        let moment_id = message_moment_id(context, message);
+        if !daemon_id.is_empty() {
+            self.message_targets.insert(
+                moment_id.clone(),
+                crate::plan::message::MessageTarget {
+                    daemon_id: daemon_id.clone(),
+                    revision: row["revision"].as_u64().unwrap_or(0),
+                },
+            );
+        }
+        let reply_to = reply_target(row).map(|target| ramflux_desktop_core::ReplyRef {
+            message_id: message_moment_id(context, self.local_id(&target)),
+        });
+        let row_failed = text(row, "delivery_state") == "failed"
+            || text(row, "status") == "failed"
+            || (own
+                && self.failed_ids.contains(message)
+                && !matches!(receipt(row), Receipt::Delivered | Receipt::Read));
+        let row_pending = own
+            && !row_failed
+            && matches!(text(row, "delivery_state"), "pending" | "submitting")
+            && !matches!(receipt(row), Receipt::Delivered | Receipt::Read);
+        let kind = match text(row, "state") {
+            "tombstone" => {
+                MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })
+            }
+            "content" => {
+                let body = row["text"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        self.plaintext.get(&MomentId::new(message)).map(ToString::to_string)
+                    })
+                    .unwrap_or_default();
+                MomentKind::Message(MessagePayload {
+                    text: body,
+                    receipt: if own {
+                        if row_failed {
+                            Receipt::Failed { retryable: true }
+                        } else if row_pending {
+                            Receipt::Sending
+                        } else {
+                            receipt(row)
+                        }
+                    } else {
+                        Receipt::default()
+                    },
+                    media,
+                    revision: row["revision"].as_u64().unwrap_or(0),
+                    reply_to,
+                    ..Default::default()
+                })
+            }
+            _ => MomentKind::Fallback(FallbackPayload {
+                reason: "backend.message.unsupported_kind".to_owned(),
                 text: String::new(),
-                receipt: Receipt::default(),
-                tombstone: true,
-                attachment: None,
-                franking: None,
-                ..Default::default()
-            }),
-            None => MomentKind::Fallback(FallbackPayload {
-                reason: "backend.message.encrypted_at_rest".to_owned(),
-                text: String::new(),
-                unsupported: None,
+                unsupported: Some(UnsupportedInfo {
+                    kind: row["unsupported"]["kind"].to_string(),
+                    layer: row["unsupported"]["layer"].to_string(),
+                    reason: text(&row["unsupported"], "reason").to_owned(),
+                    raw_length: row["unsupported"]["raw_length"].as_u64().unwrap_or(0),
+                }),
             }),
         };
-        Moment {
+        let moment = Moment {
+            journal: None,
             order: None,
-            id: message_moment_id(context, message),
+            id: moment_id,
             context_id: context.clone(),
-            origin: self.origin(sender),
-            at: seconds(&record["created_at"]).unwrap_or(now),
-            kind: payload,
-            lifecycle: Lifecycle::Done,
-        }
+            origin,
+            at: row["hlc_ms"].as_u64().map_or(now, |ms| Timestamp(ms.try_into().unwrap_or(0))),
+            kind,
+            lifecycle: if row_failed {
+                Lifecycle::Failed
+            } else if row_pending {
+                Lifecycle::InProgress
+            } else {
+                Lifecycle::Done
+            },
+        };
+        (moment, objects)
     }
 }
 
-fn receipt(record: &Value) -> Receipt {
-    let states: Vec<&str> = list(record, "receipts").iter().map(|r| text(r, "state")).collect();
+/// The daemon id of the message a read-model row replies to (its typed
+/// content's `reply_to`), base64url like every read-model id.
+fn reply_target(row: &Value) -> Option<String> {
+    if row["content"].is_null() {
+        return None;
+    }
+    let content: ramflux_protocol::message::Content =
+        serde_json::from_value(row["content"].clone()).ok()?;
+    match content.value? {
+        ramflux_protocol::message::content::Value::Message(message) => message
+            .reply_to
+            .filter(|target| !target.id.is_empty())
+            .map(|target| ramflux_protocol::encode_base64url(&target.id)),
+        _ => None,
+    }
+}
+
+/// The device that wrote a read-model row, or empty.
+fn author_device(row: &Value) -> &str {
+    text(&row["author"], "device_id")
+}
+
+/// The best receipt any recipient device reported for an own message.
+fn receipt(row: &Value) -> Receipt {
+    let states: Vec<&str> = list(row, "receipts").iter().map(|r| text(r, "state")).collect();
     if states.contains(&"read") {
         Receipt::Read
     } else if states.contains(&"delivered") {
         Receipt::Delivered
     } else {
         Receipt::Sent
+    }
+}
+
+impl Translator {
+    fn record_peer_read_mark(&mut self, context: &ContextId, id: &str, at: u64, is_call: bool) {
+        match self.newest_peer.get_mut(context) {
+            Some(seen) if seen.id == id => {
+                if at > seen.at {
+                    seen.at = at;
+                }
+                return;
+            }
+            Some(seen) if at < seen.at || (at == seen.at && id <= seen.id.as_str()) => return,
+            _ => {}
+        }
+        self.newest_peer.insert(context.clone(), PeerReadMark { at, id: id.to_owned(), is_call });
+        self.refused_call_reads.remove(context);
+        self.read_fallback.remove(context);
+    }
+
+    fn record_own_message(&mut self, context: &ContextId, id: &str, at: u64) {
+        self.own_messages.entry(context.clone()).or_default().insert(id.to_owned(), at);
+        if let Some((call_at, call_id)) = self.refused_call_reads.get(context).cloned()
+            && self.newest_peer.get(context).is_some_and(|mark| mark.id == call_id && mark.is_call)
+            && at > call_at
+        {
+            self.refused_call_reads.remove(context);
+            self.read_fallback.insert(context.clone(), id.to_owned());
+        }
+    }
+
+    fn earliest_own_message_after(&self, context: &ContextId, after_ms: u64) -> Option<String> {
+        self.own_messages
+            .get(context)?
+            .iter()
+            .filter(|(_, at)| **at > after_ms)
+            .min_by(|(id_a, at_a), (id_b, at_b)| at_a.cmp(at_b).then_with(|| id_a.cmp(id_b)))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Handles a failed `message.receipt.read` request.
+    ///
+    /// Shared call-summary rows carry `hlc = 0` in Core's storage identity, so
+    /// `message.receipt.read` on an incoming call summary can be refused with
+    /// `authorization_rejected` when an earlier read cursor has a higher order
+    /// key. Falling back to the earliest subsequent own non-deleted message row
+    /// advances the local read cursor and clears the unread badge without
+    /// marking unseen incoming messages.
+    pub fn read_failed(
+        &mut self,
+        context: &ContextId,
+        message_id: &str,
+        error: &crate::bus::BusError,
+    ) {
+        if !is_call_read_refused(error) {
+            return;
+        }
+        let Some(mark) = self.newest_peer.get(context).cloned() else {
+            return;
+        };
+        if !mark.is_call || mark.id != message_id {
+            return;
+        }
+        if let Some(fallback) = self.earliest_own_message_after(context, mark.at) {
+            self.refused_call_reads.remove(context);
+            self.read_fallback.insert(context.clone(), fallback);
+        } else {
+            self.refused_call_reads.insert(context.clone(), (mark.at, mark.id));
+        }
+    }
+
+    /// The read receipts due: the conversation shown (focused) is marked
+    /// read through its newest message or call summary a peer wrote, once per
+    /// new mark (`message.receipt.read` `{conversation_id, message_id, reader_id}`).
+    /// The SDK routes the receipt to the author's device, so the peer sees
+    /// the message read. Own messages are never the mark unless an `hlc = 0`
+    /// call-summary read was refused and fell back to the earliest subsequent
+    /// own message row to clear the local unread cursor.
+    pub fn take_reads(&mut self) -> Vec<crate::bus::BusRequest> {
+        let (Some(reader), Some(account)) =
+            (self.self_device.clone(), self.scope.account().map(ToString::to_string))
+        else {
+            return Vec::new();
+        };
+        let mut requests = Vec::new();
+        for (context, fallback_id) in std::mem::take(&mut self.read_fallback) {
+            requests.push(read_receipt_request(&account, &context, &fallback_id, &reader));
+        }
+        if let Some(context) = self.focus.clone()
+            && let Some(mark) = self.newest_peer.get(&context).cloned()
+            && self.read_sent.get(&context) != Some(&mark.id)
+        {
+            self.read_sent.insert(context.clone(), mark.id.clone());
+            requests.push(read_receipt_request(&account, &context, &mark.id, &reader));
+        }
+        requests
+    }
+}
+
+fn read_receipt_request(
+    account: &str,
+    context: &ContextId,
+    message_id: &str,
+    reader: &str,
+) -> crate::bus::BusRequest {
+    let body = serde_json::json!({
+        "conversation_id": context,
+        "message_id": message_id,
+        "reader_id": reader,
+    });
+    let key = format!(
+        "desk-read-{}",
+        ramflux_protocol::hash_hex(
+            "ramflux.desktop.read",
+            format!("{context}\n{message_id}").as_bytes()
+        )
+    );
+    crate::bus::BusRequest::new(Some(account), "message", "message.receipt.read", body)
+        .with_operation_id(key.chars().take(64).collect())
+}
+
+fn is_call_read_refused(error: &crate::bus::BusError) -> bool {
+    let crate::bus::BusError::Daemon { code, reason_code, .. } = error else {
+        return false;
+    };
+    let matches = |value: &str| {
+        matches!(
+            value,
+            "authorization_rejected"
+                | "AuthorizationRejected"
+                | "permission_denied"
+                | "PermissionDenied"
+        )
+    };
+    matches(code.as_str()) || reason_code.as_deref().is_some_and(matches)
+}
+
+fn row_read_order_ms(row: &Value) -> u64 {
+    let hlc_ms = row["hlc_ms"].as_u64().unwrap_or(0);
+    if hlc_ms > 0 {
+        return hlc_ms;
+    }
+    if text(row, "kind") != "call" {
+        return 0;
+    }
+    call_summary_timestamp_ms(row).unwrap_or(0)
+}
+
+fn call_summary_timestamp_ms(row: &Value) -> Option<u64> {
+    if !row["content"].is_null()
+        && let Ok(content) =
+            serde_json::from_value::<ramflux_protocol::message::Content>(row["content"].clone())
+        && let Some(ramflux_protocol::message::content::Value::Call(call)) = content.value
+        && let Some(ramflux_protocol::message::call::Payload::Summary(summary)) = call.payload
+    {
+        for raw in [Some(summary.created_at), Some(summary.ended_at), summary.answered_at]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(ts) = u64::try_from(raw)
+                && ts > 0
+            {
+                return Some(normalize_epoch_ms(ts));
+            }
+        }
+    }
+    let call = &row["content"]["call"];
+    let summary = if call["summary"].is_object() { &call["summary"] } else { call };
+    const KEYS: [&str; 12] = [
+        "started_at_ms",
+        "startedAtMs",
+        "created_at_ms",
+        "createdAtMs",
+        "createdAt",
+        "created_at",
+        "ended_at_ms",
+        "endedAtMs",
+        "endedAt",
+        "ended_at",
+        "answeredAt",
+        "answered_at",
+    ];
+    for container in [summary, call, row] {
+        for key in KEYS {
+            if let Some(ts) = json_positive_u64(&container[key]) {
+                let ms = if key.ends_with("_ms") || key.ends_with("Ms") {
+                    ts
+                } else {
+                    normalize_epoch_ms(ts)
+                };
+                return Some(ms);
+            }
+        }
+    }
+    None
+}
+
+fn json_positive_u64(value: &Value) -> Option<u64> {
+    let parsed = value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|v| u64::try_from(v).ok()))
+        .or_else(|| value.as_str().and_then(|s| s.parse::<u64>().ok()))?;
+    (parsed > 0).then_some(parsed)
+}
+
+fn normalize_epoch_ms(raw: u64) -> u64 {
+    if raw > 10_000_000_000 { raw } else { raw.saturating_mul(1_000) }
+}
+
+#[cfg(test)]
+mod tests {
+    use ramflux_desktop_core::{
+        AccountId, ContextId, DomainEvent, Lifecycle, MomentKind, Receipt, Timestamp,
+    };
+    use serde_json::json;
+
+    use crate::bus::BusError;
+    use crate::plan::fetch::{Fetch, Paged};
+    use crate::translate::messages::READ_MODEL_SCHEMA;
+    use crate::translate::{Scope, Translator};
+
+    fn translator_with_dm(context: &str) -> Translator {
+        let mut translator = Translator::new(Scope::Account(AccountId::new("acct-1")), "test.sock");
+        translator.self_device = Some("dev-self".to_owned());
+        let _ = translator.fetched(
+            &Fetch::first(Paged::Conversations),
+            &json!({
+                "conversations": [{
+                    "id": context,
+                    "kind": "direct",
+                    "title": "Peer",
+                    "last_activity": 200,
+                    "unread_count": 1
+                }],
+                "next_cursor": null
+            }),
+            Timestamp(0),
+        );
+        translator
+    }
+
+    #[test]
+    fn failed_send_reconciles_journal_row_without_duplicate_sent_bubble() {
+        let mut translator = Translator::new(Scope::Account(AccountId::new("acct-1")), "test.sock");
+        let context = ContextId::new("dm:peer-1");
+        let body = json!({ "context_id": "dm:peer-1", "text": "hello agent" });
+        let _ = translator.outgoing_message(&body, "local-1", Receipt::Sending, Timestamp(100));
+        let _ = translator.outgoing_message(
+            &body,
+            "local-1",
+            Receipt::Failed { retryable: false },
+            Timestamp(100),
+        );
+        let journal = json!({
+            "messages": [{
+                "id": "daemon-99",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "hello agent",
+                "hlc_ms": 100,
+                "journal_sequence": 29,
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            }]
+        });
+        let translated = translator.fetched(&Fetch::Messages(context), &journal, Timestamp(101));
+        assert!(
+            !translated.events.iter().any(|ev| matches!(ev, DomainEvent::MomentAdded(_))),
+            "journal row for failed send must not spawn a duplicate bubble: {:?}",
+            translated.events
+        );
+        for ev in &translated.events {
+            if let DomainEvent::MomentUpdated { lifecycle, kind, .. } = ev {
+                assert_eq!(*lifecycle, Some(Lifecycle::Failed));
+                if let Some(MomentKind::Message(msg)) = kind {
+                    assert!(matches!(msg.receipt, Receipt::Failed { .. }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incoming_call_summary_advances_read_mark_without_spawning_message_moment() {
+        let context = ContextId::new("dm:peer-1");
+        let mut translator = translator_with_dm("dm:peer-1");
+        // Core lists newest-first by `order_key`, placing `hlc_ms = 0` shared call
+        // summary rows after timed messages.
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 12,
+            "next_before": null,
+            "messages": [
+                {
+                    "id": "msg-earlier",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "hello",
+                    "hlc_ms": 100_000,
+                    "journal_sequence": 10,
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                },
+                {
+                    "id": "call-missed",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "call",
+                    "text": "incoming",
+                    "hlc_ms": 0,
+                    "journal_sequence": 12,
+                    "content": {
+                        "call": {
+                            "summary": {
+                                "createdAt": "200",
+                                "endedAt": "200"
+                            }
+                        }
+                    },
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                }
+            ]
+        });
+        let translated =
+            translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(250));
+        let added_ids: Vec<String> = translated
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                DomainEvent::MomentAdded(moment) => Some(moment.id.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(added_ids.len(), 1);
+        assert!(added_ids[0].contains("msg-earlier"));
+
+        translator.set_focus(Some(context));
+        let reads = translator.take_reads();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].method, "message.receipt.read");
+        assert_eq!(reads[0].body["message_id"], "call-missed");
+        assert_eq!(reads[0].body["reader_id"], "dev-self");
+        assert!(translator.take_reads().is_empty());
+    }
+
+    #[test]
+    fn refused_call_summary_read_falls_back_to_earliest_subsequent_own_message() {
+        let context = ContextId::new("dm:peer-1");
+        let mut translator = translator_with_dm("dm:peer-1");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 20,
+            "next_before": null,
+            "messages": [
+                {
+                    "id": "own-2",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "second reply",
+                    "hlc_ms": 400_000,
+                    "journal_sequence": 20,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "own-1",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "first reply",
+                    "hlc_ms": 300_000,
+                    "journal_sequence": 19,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "own-deleted",
+                    "is_own": true,
+                    "state": "tombstone",
+                    "kind": "tombstone",
+                    "hlc_ms": 250_000,
+                    "journal_sequence": 18,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "msg-1",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "earlier",
+                    "hlc_ms": 100_000,
+                    "journal_sequence": 15,
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                },
+                {
+                    "id": "own-0",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "before call",
+                    "hlc_ms": 50_000,
+                    "journal_sequence": 14,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "own-call",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "call",
+                    "hlc_ms": 0,
+                    "journal_sequence": 17,
+                    "content": { "call": { "summary": { "created_at": 260, "ended_at": 260 } } },
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "call-missed",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "call",
+                    "hlc_ms": 0,
+                    "journal_sequence": 16,
+                    "content": { "call": { "summary": { "created_at": 200, "ended_at": 200 } } },
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                }
+            ]
+        });
+        let _ = translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(450));
+        translator.set_focus(Some(context.clone()));
+
+        let first = translator.take_reads();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].body["message_id"], "call-missed");
+
+        // Core refuses `hlc = 0` call summary read with `authorization_rejected`.
+        translator.read_failed(
+            &context,
+            "call-missed",
+            &BusError::daemon("authorization_rejected", "read cursor cannot rewind"),
+        );
+
+        let fallback = translator.take_reads();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].method, "message.receipt.read");
+        assert_eq!(fallback[0].body["message_id"], "own-1");
+
+        // Subsequent calls must not loop on either the call summary or the fallback.
+        translator.read_failed(
+            &context,
+            "own-1",
+            &BusError::daemon("authorization_rejected", "refused"),
+        );
+        assert!(translator.take_reads().is_empty());
+    }
+
+    #[test]
+    fn refused_call_summary_read_triggers_when_subsequent_own_message_arrives() {
+        let context = ContextId::new("dm:peer-1");
+        let mut translator = translator_with_dm("dm:peer-1");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 10,
+            "next_before": null,
+            "messages": [{
+                "id": "call-1",
+                "is_own": false,
+                "state": "content",
+                "kind": "call",
+                "hlc_ms": 0,
+                "journal_sequence": 10,
+                "content": { "call": { "summary": { "created_at": 200, "ended_at": 200 } } },
+                "receipts": [],
+                "author": { "device_id": "dev-peer" }
+            }]
+        });
+        let _ = translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(210));
+        translator.set_focus(Some(context.clone()));
+        assert_eq!(translator.take_reads()[0].body["message_id"], "call-1");
+
+        // Refused before any subsequent own message exists: no fallback emitted yet.
+        translator.read_failed(
+            &context,
+            "call-1",
+            &BusError::daemon("authorization_rejected", "read cursor cannot rewind"),
+        );
+        assert!(translator.take_reads().is_empty());
+
+        // Later own message arrives via changes feed and immediately unlocks fallback.
+        let changes = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 11,
+            "next_after": 11,
+            "more": false,
+            "changes": [{
+                "id": "own-after",
+                "is_own": true,
+                "state": "content",
+                "kind": "message",
+                "text": "calling back",
+                "hlc_ms": 300_000,
+                "journal_sequence": 11,
+                "receipts": [],
+                "author": { "device_id": "dev-self" }
+            }]
+        });
+        let _ = translator.fetched(
+            &Fetch::MessageChanges(context.clone(), 10),
+            &changes,
+            Timestamp(310),
+        );
+        let fallback = translator.take_reads();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].body["message_id"], "own-after");
+
+        // A later peer message supersedes the call mark normally.
+        let peer_changes = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 12,
+            "next_after": 12,
+            "more": false,
+            "changes": [{
+                "id": "peer-later",
+                "is_own": false,
+                "state": "content",
+                "kind": "message",
+                "text": "got it",
+                "hlc_ms": 500_000,
+                "journal_sequence": 12,
+                "receipts": [],
+                "author": { "device_id": "dev-peer" }
+            }]
+        });
+        let _ =
+            translator.fetched(&Fetch::MessageChanges(context, 11), &peer_changes, Timestamp(510));
+        let next = translator.take_reads();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].body["message_id"], "peer-later");
+    }
+
+    #[test]
+    fn own_message_rows_with_pending_or_submitting_delivery_state_stay_in_progress() {
+        let mut translator = translator_with_dm("dm-ana");
+        let context = ContextId::new("dm-ana");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 3,
+            "messages": [
+                {
+                    "id": "m-pending",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "on the way",
+                    "hlc_ms": 1_000,
+                    "journal_sequence": 1,
+                    "delivery_state": "pending",
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "m-submitting",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "still submitting",
+                    "hlc_ms": 2_000,
+                    "journal_sequence": 2,
+                    "delivery_state": "submitting",
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "m-submitted",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "sent",
+                    "hlc_ms": 3_000,
+                    "journal_sequence": 3,
+                    "delivery_state": "submitted",
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                }
+            ]
+        });
+        let translated = translator.fetched(&Fetch::Messages(context), &page, Timestamp(4_000));
+        let added: Vec<_> = translated
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                DomainEvent::MomentAdded(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(added.len(), 3);
+        for (id, expected_lifecycle, expected_receipt) in [
+            ("msg:dm-ana:m-pending", Lifecycle::InProgress, Receipt::Sending),
+            ("msg:dm-ana:m-submitting", Lifecycle::InProgress, Receipt::Sending),
+            ("msg:dm-ana:m-submitted", Lifecycle::Done, Receipt::Sent),
+        ] {
+            let moment = added.iter().find(|m| m.id.as_str() == id).expect(id);
+            assert_eq!(moment.lifecycle, expected_lifecycle, "{id}");
+            assert!(
+                matches!(&moment.kind, MomentKind::Message(p) if p.receipt == expected_receipt),
+                "{id}: {:?}",
+                moment.kind
+            );
+        }
     }
 }

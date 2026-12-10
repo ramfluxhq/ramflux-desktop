@@ -45,6 +45,7 @@ pub fn context(id: &str, pinned: bool) -> Context {
         roles: std::collections::BTreeMap::new(),
         epoch: None,
         last_activity: None,
+        preview: None,
     }
 }
 
@@ -61,6 +62,7 @@ pub fn message(text: &str) -> MomentKind {
 
 pub fn moment(id: &str, ctx: &str, at: i64, kind: MomentKind, lifecycle: Lifecycle) -> Moment {
     Moment {
+        journal: None,
         order: None,
         id: MomentId::new(id),
         context_id: ContextId::new(ctx),
@@ -93,9 +95,10 @@ pub fn participant(id: &str, kind: ParticipantKind, display: &str, contact: bool
         id: ParticipantId::new(id),
         kind,
         display: display.to_owned(),
-        safety: SafetyState::Unverified,
+        identity: ramflux_desktop_core::IdentityState::Tofu,
+        pending_change: None,
+        ai_flag: false,
         contact,
-        safety_number: None,
         link: ramflux_desktop_core::ContactLink::None,
         reachable: None,
         kind_claim: ramflux_desktop_core::KindClaim::None,
@@ -116,11 +119,6 @@ pub fn surface(id: &str) -> MomentKind {
     MomentKind::AgentSurface(AgentSurfacePayload {
         surface_id: SurfaceId::new(id),
         fallback_text: "Agent output".to_owned(),
-        blocks: vec![Block::new(
-            BlockId::new("b-text"),
-            BlockKind::Text,
-            serde_json::json!({ "text": "Hello" }),
-        )],
         actions: vec![
             SurfaceAction {
                 id: "run".to_owned(),
@@ -135,6 +133,5 @@ pub fn surface(id: &str) -> MomentKind {
                 disabled_reason: Some("export is disabled on this device".to_owned()),
             },
         ],
-        streaming: true,
     })
 }

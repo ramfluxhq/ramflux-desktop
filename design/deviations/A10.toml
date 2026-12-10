@@ -1,0 +1,189 @@
+# Expected deviations of design board A10. Format and rules:
+# crates/ramflux-desktop-design/src/deviations.rs and docs/design-instrument.md.
+# decision: unreviewed | accepted | fix. Never widen a region to hide a new difference.
+
+board = "A10"
+capture = "A10__zh-CN__light__1440x1040"
+reference_sha256 = "53394898d36f929549c41aa78d9f04503970af26070637d85d2bcb7cbcc9ba49"
+
+[[deviation]]
+id = "r01"
+class = "missing"
+reason = "drawn on the board, absent in the app at 417,57 87x18"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 417
+y = 57
+w = 87
+h = 18
+
+[[deviation]]
+id = "r04"
+class = "layout"
+reason = "geometry differs (ink box board 416.5,114.0 153.5x77.5, app 556.0,107.5 14.0x109.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 416
+y = 94
+w = 154
+h = 128
+
+[[deviation]]
+id = "r07"
+class = "layout"
+reason = "geometry differs (ink box board 432.5,242.0 316.0x39.5, app 556.5,246.5 17.5x12.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 416
+y = 242
+w = 333
+h = 40
+
+[[deviation]]
+id = "r08"
+class = "layout"
+reason = "geometry differs (ink box board 757.5,268.0 95.0x12.0, app 772.0,275.5 81.0x4.5)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 757
+y = 268
+w = 96
+h = 12
+
+[[deviation]]
+id = "r12"
+class = "missing"
+reason = "drawn on the board, absent in the app at 417,341 188x37"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 417
+y = 341
+w = 188
+h = 37
+
+[[deviation]]
+id = "r13"
+class = "missing"
+reason = "drawn on the board, absent in the app at 415,390 601x61"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 415
+y = 390
+w = 601
+h = 61
+
+[[deviation]]
+id = "r21"
+class = "extra"
+reason = "drawn by the app, not on the board at 560,73 185x17"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 560
+y = 73
+w = 185
+h = 17
+
+[[deviation]]
+id = "r22"
+class = "layout"
+reason = "geometry differs (ink box board 416.5,114.0 153.5x77.5, app 556.0,107.5 328.0x81.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 416
+y = 107
+w = 468
+h = 85
+
+[[deviation]]
+id = "r23"
+class = "extra"
+reason = "drawn by the app, not on the board at 556,204 168x14"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 556
+y = 204
+w = 168
+h = 14
+
+[[deviation]]
+id = "r24"
+class = "extra"
+reason = "drawn by the app, not on the board at 734,204 142x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 734
+y = 204
+w = 142
+h = 13
+
+[[deviation]]
+id = "r25"
+class = "extra"
+reason = "drawn by the app, not on the board at 556,225 83x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 556
+y = 225
+w = 83
+h = 13
+
+[[deviation]]
+id = "r26"
+class = "extra"
+reason = "drawn by the app, not on the board at 647,225 134x14"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 647
+y = 225
+w = 134
+h = 14
+
+[[deviation]]
+id = "r27"
+class = "extra"
+reason = "drawn by the app, not on the board at 790,225 90x13"
+decision = "fix"
+reviewer = "rf-design classify"
+
+[deviation.region]
+x = 790
+y = 225
+w = 90
+h = 13
+
+[[deviation]]
+id = "r28"
+class = "layout"
+reason = "geometry differs (ink box board 757.5,268.0 95.0x12.0, app 772.0,275.5 112.0x32.0)"
+decision = "unreviewed"
+reviewer = ""
+
+[deviation.region]
+x = 757
+y = 268
+w = 127
+h = 40

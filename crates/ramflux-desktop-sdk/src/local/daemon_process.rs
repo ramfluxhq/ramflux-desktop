@@ -5,8 +5,8 @@
 //!
 //! The desktop never starts a daemon by itself: [`DaemonProcess::spawn`]
 //! is called only after the user pressed "Start local daemon". It runs
-//! `rf --socket <socket> daemon start --data-root <data dir>` as a child
-//! process, with its output appended to a log file.
+//! `rf --socket <socket> daemon start --data-root <data dir> --in-process-media`
+//! as a child process, with its output appended to a log file.
 //!
 //! A daemon the desktop owns is stopped gracefully over the local bus
 //! (`daemon.stop`, through the bridge); this handle is the bounded fallback
@@ -34,19 +34,28 @@ pub struct DaemonCommand {
     pub data_dir: PathBuf,
     /// Where the daemon's output goes; `None` discards it.
     pub log_file: Option<PathBuf>,
+    /// The PRX state directory the daemon adopts its runtime from (after an
+    /// install or a restart of the runtime). `None` starts without PRX.
+    pub prx_state_dir: Option<PathBuf>,
 }
 
 impl DaemonCommand {
     /// The arguments after the binary.
     pub fn args(&self) -> Vec<std::ffi::OsString> {
-        vec![
+        let mut args: Vec<std::ffi::OsString> = vec![
             "--socket".into(),
             self.socket.clone().into_os_string(),
             "daemon".into(),
             "start".into(),
             "--data-root".into(),
             self.data_dir.clone().into_os_string(),
-        ]
+            "--in-process-media".into(),
+        ];
+        if let Some(dir) = &self.prx_state_dir {
+            args.push("--prx-state-dir".into());
+            args.push(dir.clone().into_os_string());
+        }
+        args
     }
 }
 
@@ -107,7 +116,21 @@ fn child_command(command: &DaemonCommand) -> Command {
     let mut child = Command::new(&command.binary);
     child.args(command.args()).stdin(Stdio::null());
     set_child_log(&mut child, std::env::var_os("RUST_LOG"));
+    set_child_username_center(&mut child);
     child
+}
+
+/// Hands the daemon the username centre this computer uses (the bundled
+/// pin, or the environment override), so its username answers are checked
+/// against the same authority the desktop authorizes with.
+fn set_child_username_center(child: &mut Command) {
+    if let Some(pin) = crate::username_center::current() {
+        child
+            .env("RAMFLUX_USERNAME_CENTER_URL", pin.url)
+            .env("RAMFLUX_USERNAME_CENTER_ID", pin.id)
+            .env("RAMFLUX_USERNAME_CENTER_PUBLIC_KEY", pin.public_key)
+            .env("RAMFLUX_USERNAME_TRUST_GENERATION", pin.generation.to_string());
+    }
 }
 
 /// Keep the parent filter, including an explicitly empty filter.
@@ -246,6 +269,7 @@ mod tests {
             socket: "s".into(),
             data_dir: "d".into(),
             log_file: None,
+            prx_state_dir: None,
         };
         let child = child_command(&command);
         let filter = child.get_envs().find(|(key, _)| *key == "RUST_LOG").expect("child filter").1;
@@ -267,6 +291,7 @@ mod tests {
             socket: dir.join("s"),
             data_dir: dir.join("d"),
             log_file: None,
+            prx_state_dir: None,
         };
         let missing = dir.join("nope");
         assert_eq!(
@@ -285,5 +310,53 @@ mod tests {
             "a directory is not a binary"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod prx_state_dir_tests {
+    use super::*;
+
+    #[test]
+    fn the_daemon_adopts_the_runtime_from_its_state_directory_when_given() {
+        let mut command = DaemonCommand {
+            binary: "rf".into(),
+            socket: "s".into(),
+            data_dir: "d".into(),
+            log_file: None,
+            prx_state_dir: None,
+        };
+        assert!(!command.args().iter().any(|arg| arg == "--prx-state-dir"));
+        command.prx_state_dir = Some("/state/prx".into());
+        let args = command.args();
+        let at = args.iter().position(|arg| arg == "--prx-state-dir").expect("the flag");
+        assert_eq!(args[at + 1], "/state/prx");
+        assert_eq!(args[4], "--data-root", "the flag follows the data root");
+    }
+
+    #[test]
+    fn the_daemon_enables_in_process_media_for_local_bus_video() {
+        let command = DaemonCommand {
+            binary: "rf".into(),
+            socket: "/run/rfd.sock".into(),
+            data_dir: "/var/rf".into(),
+            log_file: None,
+            prx_state_dir: None,
+        };
+        let args = command.args();
+        let rendered: Vec<String> =
+            args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            rendered,
+            vec![
+                "--socket",
+                "/run/rfd.sock",
+                "daemon",
+                "start",
+                "--data-root",
+                "/var/rf",
+                "--in-process-media",
+            ]
+        );
     }
 }

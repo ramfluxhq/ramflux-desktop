@@ -41,6 +41,25 @@ Production code may not unwrap, expect, panic or take `std::sync` locks; the
 workspace lints and each crate root enforce it (tests may). See the comment
 on `[workspace.lints]` in `Cargo.toml`.
 
+### Card gallery (test builds only)
+
+The card gallery draws every card fixture through the card renderer, live
+against the standalone card runtime, and runs the conformance (checks A to C).
+It is behind the non-default feature `card-gallery` and is never part of the
+default or the release build. The fixtures are copies of the core's host
+fixtures at the pinned revision:
+
+```sh
+scripts/sync-card-fixtures.sh <core-checkout> <full-core-rev> --check
+cargo run -p ramflux-desktop --features card-gallery -- --card-gallery
+cargo run -p ramflux-desktop --features card-gallery -- --card-gallery --card-gallery-exit
+```
+
+`--card-gallery-locale zh-CN` and `--card-gallery-dark` choose the
+presentation. The records go to stdout and to `card-conformance.json` in the
+temp directory; failures, with full values, go to
+`card-conformance-failures.json`.
+
 ### Demo scenarios
 
 The scripted scenarios (`fixtures/scenarios`), the mock source that plays
@@ -50,6 +69,23 @@ before. Release packaging leaves it out: `scripts/package-macos.sh` builds
 with `cargo build --release --locked -p ramflux-desktop --no-default-features`,
 so a packaged app has no mock data and always runs on a daemon. CI checks that
 configuration and that it does not depend on `ramflux-desktop-test`.
+
+Cards (agent surfaces) are drawn by the card runtime, which the daemon runs
+behind the `card.session.*` bus methods. Every `rf` links it. Build the daemon in
+the core checkout at the revision pinned in `Cargo.lock`, with the profile that
+keeps unwinding on (the card C ABI refuses `panic = "abort"`, so `--release` fails):
+
+```sh
+cargo build -p ramflux-rf --profile ffi-release
+```
+
+The desktop draws every card from the runtime's native tree. A card runs in the
+same daemon session as the rest of the account. The daemon allows two resident
+cards per process (shared by every account and by the TUI); the desktop suspends
+the least recently used one when it needs a slot, and suspends them all while the
+window is away for a minute. The daemon drops an account's card sessions when the
+app locks, the account signs out or is removed: the desktop keeps each card's last
+tree read-only and opens it again on the next interaction.
 
 Live tests against a real `rf daemon` (no node needed) are ignored by
 default. Install `rf` from the product revision pinned in `Cargo.lock`, then:
@@ -67,6 +103,14 @@ removes the directory afterwards.
 `scripts/package-macos.sh` builds `dist/Ramflux Desktop.app` (an ad hoc signed
 development build). `docs/demo.md` is a getting-started guide for running on a real
 daemon and node.
+
+System notifications on macOS come only from the app bundle (registered as
+`org.ramflux.desktop`); a binary started with `cargo run` shows none, and
+Settings › Notifications says so. The first message that would be shown asks
+for permission once; if it is refused, Settings › Notifications says where to
+turn notifications on. What notifications show, when they are raised and
+when they are taken back is described in [docs/linux.md](docs/linux.md#notifications)
+and holds for both platforms.
 
 ## Keyboard
 

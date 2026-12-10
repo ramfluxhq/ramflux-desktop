@@ -30,8 +30,6 @@ pub enum AttentionReason {
     TaskProposal,
     /// A conflict must be resolved.
     Conflict,
-    /// A key safety change must be acknowledged.
-    Safety,
     /// An agent surface waits for input.
     SurfaceInput,
     /// A handoff offer.
@@ -49,18 +47,18 @@ impl AttentionReason {
             MomentKind::ContactRequest(_) => Self::ContactRequest,
             MomentKind::TaskProgress(_) => Self::TaskInput,
             MomentKind::Conflict(_) => Self::Conflict,
-            MomentKind::SafetyChange(_) => Self::Safety,
             MomentKind::AgentSurface(_) => Self::SurfaceInput,
             MomentKind::Handoff(_) => Self::Handoff,
             MomentKind::Call(_) => Self::IncomingCall,
             MomentKind::Message(_)
             | MomentKind::ObjectTransfer(_)
-            | MomentKind::Governance(_)
             | MomentKind::PrivacyReveal(_)
             | MomentKind::Fallback(_)
             | MomentKind::TaskEvent(_)
             | MomentKind::NameChange(_)
-            | MomentKind::GroupRename(_)
+            | MomentKind::IdentityChange(_)
+            | MomentKind::SecurityNotice(_)
+            | MomentKind::MlsService(_)
             | MomentKind::System(_) => Self::Other,
         }
     }
@@ -208,6 +206,36 @@ pub fn in_flight(store: &Store) -> Vec<MomentId> {
     moments.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
     moments.dedup_by(|a, b| a.id == b.id);
     moments.into_iter().map(|m| m.id.clone()).collect()
+}
+
+/// An AI agent currently running a turn in `context_id`, returning
+/// `(agent_account_id, optional_turn_id)` so the conversation header can offer
+/// an inline Stop control (`agent.turn.stop`) in both DMs and MLS groups.
+pub fn active_agent_turn(
+    store: &Store,
+    context_id: &ContextId,
+) -> Option<(String, Option<String>)> {
+    if let Some(task) = store.tasks().find(|t| {
+        t.context_id == *context_id
+            && matches!(
+                t.state,
+                crate::model::TaskState::Running | crate::model::TaskState::NeedsMe
+            )
+            && store
+                .participant(&t.assignee)
+                .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+    }) {
+        return Some((task.assignee.as_str().to_owned(), Some(task.id.as_str().to_owned())));
+    }
+    store
+        .in_progress()
+        .find(|m| {
+            m.context_id == *context_id
+                && store
+                    .participant(&m.origin)
+                    .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+        })
+        .map(|m| (m.origin.as_str().to_owned(), None))
 }
 
 /// Moments of one context ordered by `(at, id)`; O(k) in the context's size.

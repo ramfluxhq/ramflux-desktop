@@ -20,8 +20,8 @@ type Handle = WindowHandle<gpui_kit::base::Root>;
 fn open_contacts(cx: &mut TestAppContext) -> (Handle, gpui_kit::Entity<ramflux_desktop_ui::Shell>) {
     let (handle, shell) = open(cx, "s04_safety");
     advance(cx, 1_000);
-    click(cx, handle, "rail-contacts");
-    assert!(exists(cx, handle, "dock-content-contacts"));
+    click(cx, handle, "nav-contacts");
+    assert!(exists(cx, handle, "dock-contacts"));
     (handle, shell)
 }
 
@@ -131,7 +131,9 @@ fn a_failed_add_shows_the_daemon_reason_under_the_field(cx: &mut TestAppContext)
     let Some(FormNote::Error(text)) = note(cx, &shell) else {
         panic!("an error under the field, got {:?}", note(cx, &shell))
     };
-    assert!(text.contains("account database is not unlocked"), "{text}");
+    // A daemon's own message is never shown: the generic sentence is.
+    assert!(!text.contains("account database is not unlocked"), "{text}");
+    assert!(!text.is_empty(), "the failure is said");
     assert_eq!(field(cx, &shell), "principal-locked", "the input is kept to retry");
     assert_eq!(link(cx, &shell, "principal-locked"), None);
 }
@@ -209,7 +211,7 @@ fn unblocking_needs_no_confirmation(cx: &mut TestAppContext) {
     assert!(exists(cx, handle, "contacts-p-ivo"));
     // Removing an accepted contact goes through its menu and the confirmation.
     click_in(cx, handle, "contacts-p-ivo", "contact-actions");
-    click_label(cx, handle, &tr("dock.contacts.remove"));
+    click_label(cx, handle, &tr("dock.contacts.remove_contact"));
     assert!(strip_open(cx, &shell));
     tap_confirm(cx, handle);
     assert_eq!(last_body(cx, &shell, methods::CONTACT_REMOVE)["participant_id"], "p-ivo");
@@ -224,7 +226,7 @@ fn the_palette_opens_the_add_contact_field(cx: &mut TestAppContext) {
     in_window(cx, handle, move |window, cx| window.input(&query, cx));
     in_window(cx, handle, |window, cx| window.press("enter", cx));
     assert!(!cx.update(|cx| shell.read(cx).is_palette_open()));
-    assert!(exists(cx, handle, "dock-content-contacts"), "the contacts dock is open");
+    assert!(exists(cx, handle, "contact-add-id"), "the add-contact dialog is open");
     let workspace = workspace(cx, &shell);
     let focused = in_window(cx, handle, move |window, cx| {
         workspace.read(cx).contacts_dock().read(cx).add_focused(window, cx)

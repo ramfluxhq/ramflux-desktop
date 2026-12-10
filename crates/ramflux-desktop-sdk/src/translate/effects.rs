@@ -5,12 +5,15 @@
 
 use ramflux_desktop_core::{
     AccountId, AccountKind, Actor, AuditEntry, ContextId, Disappearing, DomainEvent, GrantId,
-    GrantState, LockState, NodeId, ObjectId, ParticipantId, Timestamp, methods,
+    GrantState, LockState, NodeId, ParticipantId, Timestamp, methods,
 };
 use serde_json::Value;
 
+use super::agents;
 use super::daemon::node_from_profile;
 use super::{Translator, text};
+use crate::plan::agents::RUNTIME_METHOD;
+use crate::plan::fetch::Fetch;
 
 impl Translator {
     /// Translates the daemon's answer to a performed effect.
@@ -39,12 +42,47 @@ impl Translator {
         let node_id = || NodeId::new(text(body, "node_id"));
         let context = || ContextId::new(text(body, "context_id"));
         match method {
-            methods::AGENT_EXPORT_CREDENTIALS => self.export_done(body, answer),
+            methods::AGENT_CREATE
+            | methods::AGENT_OPERATION_GET
+            | methods::AGENT_PERSONA_EDIT
+            | methods::AGENT_ACCESS_SET
+            | methods::AGENT_DELETE => agents::effect_events(method, answer),
+            RUNTIME_METHOD => {
+                let nonce = body["nonce"].as_u64().unwrap_or_default();
+                vec![DomainEvent::AgentHostUpdated(agents::host_status_of(
+                    answer,
+                    text(body, "action"),
+                    nonce,
+                ))]
+            }
+            // The roster's changes since the cursor: its records and the new cursor.
+            methods::AGENT_WATCH => agents::read_events(&Fetch::AgentList, answer),
+            // The job list of the agent the panel asked for.
+            methods::AGENT_JOB_LIST => agents::read_events(
+                &Fetch::AgentJobs(text(body, "agent_anchor").to_owned()),
+                answer,
+            ),
             methods::NODE_ADD => {
                 let default = self.default_node().map(str::to_owned);
                 let mut node = node_from_profile(&answer["node"], default.as_deref(), false);
                 if let Some(fingerprint) = answer["key_fingerprint"].as_str() {
                     node.fingerprint = Some(fingerprint.to_owned());
+                }
+                // A node already pinned with this very key is trusted as it
+                // stands: nothing waits for a decision, and what the listing
+                // carries (default, enabled, last probe) is kept.
+                if let Some(known) = self.nodes.get(&node.id)
+                    && known.confirmed
+                    && !known.key_changed
+                    && !node.key_changed
+                    && known.public_key == node.public_key
+                {
+                    node.confirmed = true;
+                    node.enabled = known.enabled;
+                    node.is_default = known.is_default;
+                    node.pin_source = known.pin_source;
+                    node.health = known.health;
+                    node.probe.clone_from(&known.probe);
                 }
                 vec![self.upsert_node(node)]
             }
@@ -83,27 +121,41 @@ impl Translator {
                     is_default: None,
                 }]
             }
-            methods::ACCOUNT_UNLOCK | methods::ACCOUNT_BACKUP_IMPORT => {
+            methods::ACCOUNT_UNLOCK => {
                 let id = AccountId::new(text(answer, "local_account_id"));
-                self.opened_account(&id, answer, None)
-            }
-            methods::ACCOUNT_CREATE => {
-                let id = AccountId::new(text(answer, "local_account_id"));
-                let kind = serde_json::from_value(body["kind"].clone()).unwrap_or_default();
-                let mut events = self.opened_account(&id, answer, Some(kind));
-                let mut account = self.account_record(&id);
-                account.node_id = Some(node_id());
-                // The daemon keeps the label in the account manifest.
-                let label = text(body, "label").trim();
-                if !label.is_empty() {
-                    label.clone_into(&mut account.label);
-                }
-                events.extend(self.put_account(account));
+                let mut events = self.opened_account(&id, answer, None);
+                events.extend(self.app_unlocked(&id));
                 events
             }
             methods::ACCOUNT_LOCK => {
                 let id = AccountId::new(text(body, "account_id"));
                 self.set_lock(&id, LockState::Locked)
+            }
+            methods::ACCOUNT_REACH_SET => super::account::account_reach(answer),
+            methods::CALL_SETTINGS_SET => super::calls::call_settings(answer),
+            // The daemon erased the account's local data: the account and
+            // everything held for it leaves the store.
+            methods::ACCOUNT_REMOVE_LOCAL if answer["removed"].as_bool() == Some(true) => {
+                let id = AccountId::new(text(body, "account_id"));
+                self.accounts.remove(&id);
+                vec![DomainEvent::AccountRemoved { account_id: id }]
+            }
+            methods::APP_LOCK_STATE | methods::APP_LOCK_CONFIGURE | methods::APP_LOCK_LOCK => {
+                self.app_lock_answer(&AccountId::new(text(body, "account_id")), answer)
+            }
+            methods::APP_LOCK_LIFECYCLE => {
+                let id = AccountId::new(text(body, "account_id"));
+                let mut events = self.app_lock_answer(&id, answer);
+                let phase = match body["state"].as_str() {
+                    Some("foreground") => Some(ramflux_desktop_core::AppLockPhase::Foreground),
+                    Some("background") => Some(ramflux_desktop_core::AppLockPhase::Background),
+                    Some("device_locked") => Some(ramflux_desktop_core::AppLockPhase::DeviceLocked),
+                    _ => None,
+                };
+                if let Some(phase) = phase {
+                    events.push(DomainEvent::AppLockLifecycleAnswered { account_id: id, phase });
+                }
+                events
             }
             methods::GRANT_APPROVE | methods::GRANT_DENY if body["retry"] == true => {
                 self.task_decision_resent(text(body, "grant_id"))
@@ -124,7 +176,14 @@ impl Translator {
             methods::CALL_INVITE
             | methods::CALL_ANSWER
             | methods::CALL_REJECT
-            | methods::CALL_HANGUP => self.call_row(answer).events,
+            | methods::CALL_HANGUP
+            | methods::CALL_SET_VIDEO => self.call_row(answer).events,
+            methods::PROFILE_AVATAR_GET
+            | methods::PROFILE_AVATAR_SET
+            | methods::PROFILE_AVATAR_REMOVE => self.own_avatar_answer(answer).events,
+            methods::CONTACT_AVATAR_GET => {
+                self.contact_avatar_answer(text(body, "contact"), answer).events
+            }
             methods::GRANT_DENY => {
                 self.resolve(&GrantId::new(text(body, "grant_id")), GrantState::Denied)
             }
@@ -158,16 +217,37 @@ impl Translator {
             | methods::CONTACT_REMOVE => {
                 // The daemon answers with the link record (the federated
                 // accept wraps it in `link`).
-                self.contact_record(answer.get("link").unwrap_or(answer))
+                let mut events = self.contact_record(answer.get("link").unwrap_or(answer));
+                if matches!(method, methods::CONTACT_REMOVE | methods::CONTACT_BLOCK) {
+                    let principal = text(body, "participant_id");
+                    let principal =
+                        if principal.is_empty() { text(body, "from") } else { principal };
+                    events.extend(self.evict_contact_avatar(principal));
+                }
+                events
             }
             methods::CONTACT_CARD_EXPORT => crate::plan::contact_card::exported_card(answer)
                 .map(DomainEvent::OwnContactCardUpdated)
                 .into_iter()
                 .collect(),
             methods::CONVERSATION_START => self.conversation_started(body, answer),
-            methods::ATTACH_OBJECT => self.attachment_sent(body),
+            methods::IDENTITY_STATUS => {
+                self.identity_status_read(&ParticipantId::new(text(body, "participant_id")), answer)
+            }
+            methods::IDENTITY_ACCEPT_CHANGE => {
+                let anchor = Some(text(body, "new_anchor")).filter(|a| !a.is_empty());
+                self.identity_accepted(
+                    &ParticipantId::new(text(body, "participant_id")),
+                    anchor,
+                    answer,
+                )
+            }
+            methods::CONVERSATION_SECURITY => self.security_read(&context(), answer),
             methods::SEND_MESSAGE => {
-                if let Some(id) = answer["message_id"].as_str() {
+                // A group post is named by its `post_id`.
+                if let Some(id) =
+                    answer["message_id"].as_str().or_else(|| answer["post_id"].as_str())
+                {
                     self.remember_sent(id, text(body, "text"));
                 }
                 Vec::new()
@@ -175,10 +255,6 @@ impl Translator {
             methods::SURFACE_ACTION | methods::SURFACE_REQUEST_RESYNC => {
                 self.surface_effect_done(method, body, answer)
             }
-            methods::OBJECT_SAVE => match answer["saved_to"].as_str() {
-                Some(path) => self.object_saved(&ObjectId::new(text(body, "object_id")), path),
-                None => Vec::new(),
-            },
             _ => Vec::new(),
         }
     }
@@ -190,8 +266,7 @@ impl Translator {
     }
 
     /// An account a creation or recovery ceremony opened (unlocked), named
-    /// as the ceremony named it: a person's account, or an AI participant
-    /// with the custodian that made it.
+    /// as the ceremony named it: a person's account, or an AI participant.
     pub(crate) fn native_account_opened(
         &mut self,
         opened: &crate::bridge::NativeAccount,
@@ -205,11 +280,7 @@ impl Translator {
         if account.networking_session.is_none() {
             account.networking = opened.networking;
         }
-        let mut events = self.put_account(account);
-        if let Some(custodian) = &opened.custodian {
-            events.extend(self.custodian_made(&opened.id, custodian));
-        }
-        events
+        self.put_account(account)
     }
 
     fn opened_account(

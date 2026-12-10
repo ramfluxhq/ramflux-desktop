@@ -25,24 +25,86 @@ pub mod key {
     pub const NOT_A_MEMBER_DEVICE: &str = "backend.gap.no_member_device";
     /// The identity commitment of the contact is not listed.
     pub const NO_COMMITMENT: &str = "backend.gap.no_commitment";
-    /// The account's node relay is not known.
-    pub const NO_RELAY: &str = "backend.gap.no_relay";
     /// This account's own ids are not known yet.
     pub const NO_SELF: &str = "backend.gap.no_self";
+    /// A local credential input (the account code a prompt asked for) was
+    /// cancelled or refused (`credential_input_refused`).
+    pub const CREDENTIAL_INPUT_REFUSED: &str = "backend.failure.credential_input_refused";
+    /// A group leave the group's pacing holds back (`rate_limited`): it is
+    /// on its way.
+    pub const GROUP_LEAVING: &str = "backend.group.leaving";
     /// The object's direction is not known.
     pub const NO_DIRECTION: &str = "backend.gap.no_direction";
-    /// An attachment over the one-frame limit (`limit`).
+    /// An attachment over the desktop's send limit (`limit`, bytes).
     pub const ATTACHMENT_TOO_LARGE: &str = "backend.failure.attachment_too_large";
+    /// A file could not be sent: no home node is pinned for the contact
+    /// (a contact added by id only); exchanging contact cards pins it.
+    pub const MEDIA_NO_HOME: &str = "backend.media.no_home";
+    /// The file's access window ended; it can no longer be downloaded.
+    pub const MEDIA_EXPIRED: &str = "backend.media.expired";
+    /// The sender deleted the file.
+    pub const MEDIA_DELETED: &str = "backend.media.deleted";
+    /// The transfer was cancelled here.
+    pub const MEDIA_CANCELLED: &str = "backend.media.cancelled";
+    /// The recipient's app is too old for this file.
+    pub const MEDIA_PEER_UPGRADE: &str = "backend.media.peer_upgrade";
+    /// The daemon refused the file with another code (`code`).
+    pub const MEDIA_REFUSED: &str = "backend.media.refused";
+    /// The recipient (`name`) needs a newer app to receive media.
+    pub const MEDIA_PEER_UPGRADE_NAMED: &str = "backend.media.peer_upgrade_named";
+    /// Too many devices to share the file with (`max_devices`).
+    pub const MEDIA_RECIPIENT_LIMIT: &str = "backend.media.recipient_limit";
+    /// The file is larger than the node accepts.
+    pub const MEDIA_FILE_TOO_LARGE: &str = "backend.media.file_too_large";
+    /// The message carries too much to send together.
+    pub const MEDIA_MANIFEST_TOO_LARGE: &str = "backend.media.manifest_too_large";
+    /// The account's storage on its node is full.
+    pub const MEDIA_QUOTA: &str = "backend.media.quota";
+    /// This device has no room for the file.
+    pub const MEDIA_DISK_FULL: &str = "backend.media.disk_full";
+    /// The transfer waits for the connection to come back.
+    pub const MEDIA_WAITING: &str = "backend.media.waiting";
+    /// Media cannot be used by this account yet.
+    pub const MEDIA_NOT_ENABLED: &str = "backend.media.not_enabled";
+    /// The downloaded file did not verify.
+    pub const MEDIA_INTEGRITY: &str = "backend.media.integrity";
+    /// A send failed for another reason.
+    pub const MEDIA_SEND_FAILED: &str = "backend.media.send_failed";
+    /// A download failed for another reason.
+    pub const MEDIA_DOWNLOAD_FAILED: &str = "backend.media.download_failed";
+    /// More pictures and videos than one message carries (`limit`).
+    pub const MEDIA_TOO_MANY: &str = "backend.media.too_many";
+    /// A file chosen for an album is not a picture or a video (`name`).
+    pub const MEDIA_NOT_MEDIA: &str = "backend.media.not_media";
+    /// A media send left unfinished when the desktop closed could not be
+    /// finished.
+    pub const MEDIA_RESTART_UNFINISHED: &str = "backend.media.restart_unfinished";
+    /// A media send left unfinished when the desktop closed was not deleted
+    /// for everyone, and may have reached the chat (it is listed in Files,
+    /// with Retry and Remove from this device).
+    pub const MEDIA_RESTART_UNDECIDED: &str = "backend.media.restart_undecided";
+    /// A media send left unfinished when the desktop closed was stopped,
+    /// and may have reached the chat (listed in Files, with Delete for
+    /// everyone and Remove from this device).
+    pub const MEDIA_RESTART_STOPPED: &str = "backend.media.restart_stopped";
+    /// The account's media is open in another Ramflux Desktop process: it
+    /// stays shut in this one.
+    pub const MEDIA_OPEN_ELSEWHERE: &str = "backend.media.open_elsewhere";
     /// The file could not be read or written (`reason`).
     pub const FILE: &str = "backend.failure.file";
     /// A group send reached no one: `members` could not be resolved.
     pub const GROUP_ROUTES_UNRESOLVED: &str = "backend.failure.group_routes_unresolved";
+    /// An edit named a revision the message no longer has (`edit_conflict`).
+    pub const MESSAGE_EDIT_CONFLICT: &str = "backend.message.edit_conflict";
     /// The node's host is unreachable because Local Network access was not
     /// allowed (macOS privacy).
     pub const LOCAL_NETWORK: &str = "backend.failure.local_network";
     /// A request to `host` on the local network failed without a reason
     /// the daemon passed on; Local Network access may be missing.
     pub const LOCAL_NETWORK_MAYBE: &str = "backend.failure.local_network_maybe";
+    /// A restore from a backup was refused because another account on this
+    /// device is locked.
+    pub const OTHER_ACCOUNT_LOCKED: &str = "backend.backup.other_account_locked";
     /// A multi-step effect stopped (`done` of `total` applied, `reason`).
     pub const PARTIAL: &str = "backend.failure.partial";
     /// A new conversation: the identity directory does not list the
@@ -58,6 +120,8 @@ pub mod key {
     /// The daemon did not send a surface action (`reason`).
     pub const SURFACE_ACTION_REJECTED: &str = "backend.failure.surface_action_rejected";
     pub const SCHEMA_GATE_CLOSED: &str = "backend.failure.schema_gate_closed";
+    /// A second app lock change while one is running (the first one answers).
+    pub const APP_LOCK_BUSY: &str = "backend.failure.app_lock_busy";
     /// The daemon refused a surface request with a code the desktop does
     /// not know (`code`).
     pub const SURFACE_REFUSED: &str = "backend.surface.refused";
@@ -114,6 +178,16 @@ pub mod key {
     /// Re-asking a contact refused while their decline cools down (24 h;
     /// CONTACT-02 r2): `name`.
     pub const CONTACT_REQUEST_COOLDOWN: &str = "backend.contact.request_cooldown";
+    /// Open-account send refused: recipient only accepts messages from contacts.
+    pub const OPEN_REACH_CLOSED: &str = "backend.open.reach_closed";
+    /// Open-account send refused neutrally (recipient blocked).
+    pub const OPEN_RECIPIENT_BLOCKED: &str = "backend.open.recipient_blocked";
+    /// Open-account send refused: recipient policy temporarily unavailable.
+    pub const OPEN_POLICY_UNAVAILABLE: &str = "backend.open.policy_unavailable";
+    /// Open-account send refused: send-cost verification failed.
+    pub const OPEN_SEND_COST: &str = "backend.open.send_cost";
+    /// Open-account reach update conflicted with another device's revision.
+    pub const OPEN_REACH_CONFLICT: &str = "backend.open.reach_conflict";
     /// Contact request refusal `request_closed`: answered or expired already.
     pub const CONTACT_REQUEST_CLOSED: &str = "backend.contact.request_closed";
     /// Contact request refusal `request_not_found`: no such request.
@@ -183,48 +257,6 @@ pub mod key {
     /// was never begun): nothing was changed.
     pub const CEREMONY_REFUSED: &str = "backend.failure.ceremony";
 
-    /// Why exporting an AI participant's credentials did not happen, one
-    /// key per typed refusal (`AgentExportRefusal`).
-    pub const AGENT_EXPORT_NO_LOCATION: &str = "backend.agent.export.no_location";
-    /// The daemon does not take the export from this session.
-    pub const AGENT_EXPORT_NOT_OWNER_SESSION: &str = "backend.agent.export.not_owner_session";
-    /// The owner's account is locked.
-    pub const AGENT_EXPORT_OWNER_LOCKED: &str = "backend.agent.export.owner_locked";
-    /// The owner is not the custodian, or the account is not an AI participant.
-    pub const AGENT_EXPORT_NOT_CUSTODIAN: &str = "backend.agent.export.not_custodian";
-    /// An account is not connected to its node.
-    pub const AGENT_EXPORT_NOT_CONNECTED: &str = "backend.agent.export.not_connected";
-    /// A file is already at the location.
-    pub const AGENT_EXPORT_FILE_EXISTS: &str = "backend.agent.export.file_exists";
-    /// The location cannot be written.
-    pub const AGENT_EXPORT_LOCATION_DENIED: &str = "backend.agent.export.location_denied";
-    /// The location's folder does not exist.
-    pub const AGENT_EXPORT_LOCATION_MISSING: &str = "backend.agent.export.location_missing";
-    /// The credentials were exported already, or are not held.
-    pub const AGENT_EXPORT_CREDENTIALS_GONE: &str = "backend.agent.export.credentials_gone";
-    /// The daemon did not answer in time.
-    pub const AGENT_EXPORT_TIMEOUT: &str = "backend.agent.export.timeout";
-    /// The connection to the daemon broke.
-    pub const AGENT_EXPORT_TRANSPORT: &str = "backend.agent.export.transport";
-    /// A refusal without its own wording.
-    pub const AGENT_EXPORT_OTHER: &str = "backend.agent.export.other";
-    /// The key vault refused an AI participant's credential export: `vault_missing`.
-    pub const AGENT_EXPORT_VAULT_MISSING: &str = "backend.agent.export.vault_missing";
-    /// The key vault refused an AI participant's credential export: `vault_init_pending`.
-    pub const AGENT_EXPORT_VAULT_INIT_PENDING: &str = "backend.agent.export.vault_init_pending";
-    /// The key vault refused an AI participant's credential export: `vault_import_pending`.
-    pub const AGENT_EXPORT_VAULT_IMPORT_PENDING: &str = "backend.agent.export.vault_import_pending";
-    /// The key vault refused an AI participant's credential export: `vault_corrupt`.
-    pub const AGENT_EXPORT_VAULT_CORRUPT: &str = "backend.agent.export.vault_corrupt";
-    /// The key vault refused an AI participant's credential export: `vault_permission`.
-    pub const AGENT_EXPORT_VAULT_PERMISSION: &str = "backend.agent.export.vault_permission";
-    /// The key vault refused an AI participant's credential export: `vault_locked`.
-    pub const AGENT_EXPORT_VAULT_LOCKED: &str = "backend.agent.export.vault_locked";
-    /// The key vault refused an AI participant's credential export: `vault_busy`.
-    pub const AGENT_EXPORT_VAULT_BUSY: &str = "backend.agent.export.vault_busy";
-    /// The key vault refused an AI participant's credential export: `vault_primary_unavailable`.
-    pub const AGENT_EXPORT_VAULT_PRIMARY_UNAVAILABLE: &str =
-        "backend.agent.export.vault_primary_unavailable";
     /// A request failed because the key vault refused it: `vault_missing`.
     pub const VAULT_MISSING: &str = "backend.failure.vault_missing";
     /// A request failed because the key vault refused it: `vault_init_pending`.
@@ -245,27 +277,9 @@ pub mod key {
     pub const VAULT_MODE_MISMATCH: &str = "backend.failure.vault_mode_mismatch";
 
     /// Every key above (each needs a translation).
-    pub const ALL: [&str; 95] = [
-        AGENT_EXPORT_NO_LOCATION,
-        AGENT_EXPORT_NOT_OWNER_SESSION,
-        AGENT_EXPORT_OWNER_LOCKED,
-        AGENT_EXPORT_NOT_CUSTODIAN,
-        AGENT_EXPORT_NOT_CONNECTED,
-        AGENT_EXPORT_FILE_EXISTS,
-        AGENT_EXPORT_LOCATION_DENIED,
-        AGENT_EXPORT_LOCATION_MISSING,
-        AGENT_EXPORT_CREDENTIALS_GONE,
-        AGENT_EXPORT_TIMEOUT,
-        AGENT_EXPORT_TRANSPORT,
-        AGENT_EXPORT_OTHER,
-        AGENT_EXPORT_VAULT_MISSING,
-        AGENT_EXPORT_VAULT_INIT_PENDING,
-        AGENT_EXPORT_VAULT_IMPORT_PENDING,
-        AGENT_EXPORT_VAULT_CORRUPT,
-        AGENT_EXPORT_VAULT_PERMISSION,
-        AGENT_EXPORT_VAULT_LOCKED,
-        AGENT_EXPORT_VAULT_BUSY,
-        AGENT_EXPORT_VAULT_PRIMARY_UNAVAILABLE,
+    pub const ALL: [&str; 100] = [
+        CREDENTIAL_INPUT_REFUSED,
+        GROUP_LEAVING,
         VAULT_MISSING,
         VAULT_INIT_PENDING,
         VAULT_IMPORT_PENDING,
@@ -281,12 +295,34 @@ pub mod key {
         NO_MEMBER_ROUTE,
         NOT_A_MEMBER_DEVICE,
         NO_COMMITMENT,
-        NO_RELAY,
         NO_SELF,
         NO_DIRECTION,
         ATTACHMENT_TOO_LARGE,
+        MEDIA_NO_HOME,
+        MEDIA_EXPIRED,
+        MEDIA_DELETED,
+        MEDIA_CANCELLED,
+        MEDIA_PEER_UPGRADE,
+        MEDIA_REFUSED,
+        MEDIA_PEER_UPGRADE_NAMED,
+        MEDIA_RECIPIENT_LIMIT,
+        MEDIA_FILE_TOO_LARGE,
+        MEDIA_MANIFEST_TOO_LARGE,
+        MEDIA_QUOTA,
+        MEDIA_DISK_FULL,
+        MEDIA_WAITING,
+        MEDIA_NOT_ENABLED,
+        MEDIA_INTEGRITY,
+        MEDIA_SEND_FAILED,
+        MEDIA_DOWNLOAD_FAILED,
+        MEDIA_TOO_MANY,
+        MEDIA_NOT_MEDIA,
+        MEDIA_RESTART_UNFINISHED,
+        MEDIA_RESTART_UNDECIDED,
+        MEDIA_RESTART_STOPPED,
         FILE,
         GROUP_ROUTES_UNRESOLVED,
+        MESSAGE_EDIT_CONFLICT,
         LOCAL_NETWORK,
         LOCAL_NETWORK_MAYBE,
         PARTIAL,
@@ -295,6 +331,7 @@ pub mod key {
         START_UNVERIFIED_KEY,
         SURFACE_ACTION_REJECTED,
         SCHEMA_GATE_CLOSED,
+        APP_LOCK_BUSY,
         SURFACE_REFUSED,
         SURFACE_STALE_VERSION,
         SURFACE_STALE_HASH,

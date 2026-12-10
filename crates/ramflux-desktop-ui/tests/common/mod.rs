@@ -166,10 +166,13 @@ pub fn click(cx: &mut TestAppContext, handle: WindowHandle<Root>, id: &'static s
 
 fn reveal_on_entry(cx: &mut TestAppContext, handle: WindowHandle<Root>, id: &'static str) {
     for _ in 0..40 {
+        // Hidden also when only a sliver shows at the window's bottom edge:
+        // a click lands on the control's centre, which must be on screen.
         let hidden = in_window(cx, handle, |window, _| {
             let found = window.find_all(id);
+            let bottom = window.viewport_size().height;
             found.len() == 1
-                && !found[0].visible()
+                && (!found[0].visible() || found[0].bounds().bottom() > bottom)
                 && window.try_find("entry").is_some_and(|entry| entry.visible())
         });
         if !hidden {
@@ -283,7 +286,40 @@ pub fn effects(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Vec<String> {
     bodies(cx, shell).into_iter().map(|(label, _)| label).collect()
 }
 
-/// Every effect the active source received, with its secret-free body.
+/// Read-only calls a view makes when it opens a direct conversation or a
+/// contact (the identity state and the conversation's security). They change
+/// nothing, so "nothing was sent" assertions do not count them; accepting a
+/// change (`identity.accept_change`) stays visible.
+fn is_identity_read(label: &str) -> bool {
+    matches!(label, "identity.status" | "conversation.security")
+}
+
+/// Read-only calls the MLS groups list makes when the Groups route opens
+/// (the group list and the join requests the SDK holds). They change
+/// nothing, so "nothing was sent" assertions do not count them.
+fn is_mls_read(label: &str) -> bool {
+    matches!(label, "mls_group.list" | "mls_group.join.pending")
+}
+
+/// Card runtime calls that only keep a drawn card alive (open on render,
+/// update, present, suspend, resume, dispose). They carry no user intent, so
+/// "nothing was sent" assertions do not count them; `card.session.event`,
+/// `.slot` and `.submit` stay visible.
+fn is_card_lifecycle(label: &str) -> bool {
+    matches!(
+        label,
+        "card.session.open"
+            | "card.session.update"
+            | "card.session.present"
+            | "card.session.suspend"
+            | "card.session.resume"
+            | "card.session.dispose"
+    )
+}
+
+/// Every effect the active source received, with its secret-free body, except
+/// the card runtime's keep-alive calls (see [`is_card_lifecycle`]) and the
+/// identity reads (see [`is_identity_read`]).
 pub fn bodies(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Vec<(String, JsonValue)> {
     cx.update(|cx| {
         shell
@@ -291,7 +327,14 @@ pub fn bodies(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Vec<(String, Js
             .store()
             .read(cx)
             .session()
-            .map(|s| s.effects().map(|(l, b)| (l.to_owned(), b.clone())).collect())
+            .map(|s| {
+                s.effects()
+                    .filter(|(l, _)| {
+                        !is_card_lifecycle(l) && !is_identity_read(l) && !is_mls_read(l)
+                    })
+                    .map(|(l, b)| (l.to_owned(), b.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     })
 }
@@ -351,4 +394,28 @@ pub fn exists_in(
 ) -> bool {
     let (scope, id) = (scope.to_owned(), id.to_owned());
     in_window(cx, handle, move |window, _| window.within(scope).try_find(id).is_some())
+}
+
+/// Locks the active account with `account.lock` (as `rf account lock` or a
+/// restart does). Settings no longer offers a session lock beside the app
+/// lock, so the tests that cover a locked account start it here.
+pub fn lock_active_account(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    shell: &Entity<Shell>,
+) {
+    let root = cx.update(|cx| shell.read(cx).root().clone());
+    let store = store_handle(cx, shell);
+    in_window(cx, handle, move |window, cx| {
+        let account_id = store.read(cx).active_account().cloned().expect("test: an active account");
+        root.update(cx, |root, cx| {
+            root.submit(
+                ramflux_desktop_core::Intent::human(
+                    ramflux_desktop_core::IntentKind::LockAccount { account_id },
+                ),
+                window,
+                cx,
+            )
+        });
+    });
 }

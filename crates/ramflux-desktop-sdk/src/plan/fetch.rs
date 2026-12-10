@@ -17,6 +17,9 @@ use crate::bus::BusRequest;
 /// Rows asked for per page (the daemon's maximum).
 pub const PAGE_LIMIT: u32 = 100;
 
+/// Rows asked for per `group.history` page (the daemon rejects above 200).
+pub const GROUP_PAGE_LIMIT: u32 = 100;
+
 /// A paged list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Paged {
@@ -26,8 +29,6 @@ pub enum Paged {
     Conversations,
     /// `group.list`.
     Groups,
-    /// `object.directory`.
-    Objects,
     /// `mcp.approval.list`.
     Approvals,
     /// `mcp.server.list`.
@@ -41,7 +42,6 @@ impl Paged {
             Self::Identities => ("contact", "identity.directory", "identities"),
             Self::Conversations => ("message", "conversation.directory", "conversations"),
             Self::Groups => ("group", "group.list", "groups"),
-            Self::Objects => ("object", "object.directory", "objects"),
             Self::Approvals => ("mcp", "mcp.approval.list", "approvals"),
             Self::McpServers => ("mcp", "mcp.server.list", "server_details"),
         }
@@ -60,8 +60,14 @@ pub enum Fetch {
     NodeList,
     /// `account.list`.
     AccountList,
+    /// `account.list` asked as one account (the request names it), read
+    /// only for that account's display name: the daemon names an account its
+    /// app lock holds closed only to a request that names it.
+    AccountName(AccountId),
     /// `account.status` of one account.
     AccountStatus(AccountId),
+    /// `account.app_lock.state` of one account: its lock policy and state.
+    AppLock(AccountId),
     /// `device.list`.
     DeviceList,
     /// One page of a paged list; `None` asks for the first page.
@@ -74,8 +80,18 @@ pub enum Fetch {
     StandingApprovals,
     /// `mcp.tool.list`.
     McpTools,
-    /// `message.list` of one direct context.
+    /// `message.read` (the read model's newest page) of one conversation,
+    /// direct or group.
     Messages(ContextId),
+    /// `message.read` of the page older than `before` (the `next_before`
+    /// event identity of the last page, as JSON text).
+    MessagesBefore(ContextId, String),
+    /// `message.read` of the rows changed after journal sequence `after`.
+    MessageChanges(ContextId, u64),
+    /// `conversation.send.pending`: unfinished prepare sends on reconnect/unlock.
+    PendingSends,
+    /// `conversation.send.status`: read-only reconciliation of one pending send.
+    SendStatus(String),
     /// `surface.list` of one conversation; `None` asks for the first page.
     Surfaces(ContextId, Option<String>),
     /// `surface.get` of one surface, by the daemon's scoped `surface_ref`.
@@ -95,19 +111,47 @@ pub enum Fetch {
     /// and recent). Its answer also tells whether the daemon has the full
     /// backup API.
     BackupJobs,
-    /// `group.receive` for one group conversation (pull from the node);
-    /// answers with the conversation's stored messages.
-    GroupReceive {
-        /// The conversation (the context).
-        context: ContextId,
-        /// The group it belongs to, as the conversation directory links it.
-        group: String,
-        /// The name this account keeps for the conversation. The daemon
-        /// records the name from every group call that names the
-        /// conversation and clears it when the call carries none, so each
-        /// call carries it.
-        title: Option<String>,
+    /// `group.history` of one MLS group (its newest page): the context of
+    /// a group is named by its group id.
+    GroupHistory(ContextId),
+    /// `group.history` of the page older than log position `before`.
+    GroupHistoryBefore(ContextId, u64),
+    /// `username.status`: this account's username, or why the directory
+    /// cannot be used.
+    /// A claim's own operation id asks for that operation's state; `None`
+    /// reads the current one.
+    UsernameStatus(Option<String>),
+    /// `account.reach.get`: this account's open-account messaging reach mode and revision.
+    AccountReach,
+    /// `call.settings.get`: this account's call relay-only ICE policy (`always_relay`).
+    CallSettings,
+    /// `profile.avatar.get {include_bytes: true}`: this account's own avatar.
+    OwnAvatar,
+    /// `agent.list`: the first page of the account's named agents.
+    AgentList,
+    /// `agent.list` from a page's `next` cursor: the rest of the roster.
+    AgentListPage(String),
+    /// `agent.approval.list`: the approvals of agents waiting for an answer.
+    AgentApprovals,
+    /// `agent.job.list` of one agent, by its anchor.
+    AgentJobs(String),
+    /// `agent.operation.get` of one creation request this desktop started.
+    AgentOperation(String),
+    /// `agent.catalog`: the PRX catalog of models, tools and reserved names.
+    AgentCatalog,
+    /// `agent.get` of one agent, by its anchor: its configuration with the
+    /// revision a change must be sent with.
+    AgentGet(String),
+    /// `contact.verification.status` of one contact: the participant it
+    /// answers for and the identifier the SDK knows the contact by.
+    IdentityStatus {
+        /// The participant (principal) id.
+        participant: String,
+        /// The `contact` identifier sent.
+        contact: String,
     },
+    /// `conversation.security` of one direct conversation.
+    ConversationSecurity(ContextId),
 }
 
 impl Fetch {
@@ -125,8 +169,14 @@ impl Fetch {
             }
             Self::NodeList => BusRequest::new(None, "node", "node.list", empty),
             Self::AccountList => BusRequest::new(None, "account", "account.list", empty),
+            Self::AccountName(id) => {
+                BusRequest::new(Some(id.as_str()), "account", "account.list", empty)
+            }
             Self::AccountStatus(id) => {
                 BusRequest::new(Some(id.as_str()), "account", "account.status", empty)
+            }
+            Self::AppLock(id) => {
+                BusRequest::new(Some(id.as_str()), "account", "account.app_lock.state", empty)
             }
             Self::DeviceList => BusRequest::new(account, "device", "device.list", empty),
             Self::Page(paged, cursor) => {
@@ -149,11 +199,93 @@ impl Fetch {
                 BusRequest::new(account, "contact", "contact.requests.list", empty)
             }
             Self::BackupJobs => BusRequest::new(account, "account", "account.backup.jobs", empty),
+            Self::GroupHistory(group) => BusRequest::new(
+                account,
+                "group",
+                "group.history",
+                json!({ "group_id": group, "limit": GROUP_PAGE_LIMIT }),
+            ),
+            Self::GroupHistoryBefore(group, before) => BusRequest::new(
+                account,
+                "group",
+                "group.history",
+                json!({ "group_id": group, "before_log_seq": before, "limit": GROUP_PAGE_LIMIT }),
+            ),
+            Self::AgentList => BusRequest::new(
+                account,
+                "agent",
+                "agent.list",
+                json!({ "cursor": null, "limit": PAGE_LIMIT }),
+            ),
+            Self::AgentListPage(cursor) => BusRequest::new(
+                account,
+                "agent",
+                "agent.list",
+                json!({ "cursor": cursor, "limit": PAGE_LIMIT }),
+            ),
+            Self::AgentApprovals => BusRequest::new(account, "agent", "agent.approval.list", empty),
+            Self::AgentJobs(anchor) => BusRequest::new(
+                account,
+                "agent",
+                "agent.job.list",
+                json!({ "agent": super::agents::prx_name(anchor).unwrap_or_default() }),
+            ),
+            Self::AgentCatalog => BusRequest::new(account, "agent", "agent.catalog", json!({})),
+            Self::AgentGet(anchor) => {
+                BusRequest::new(account, "agent", "agent.get", json!({ "agent_anchor": anchor }))
+            }
+            Self::AgentOperation(request_id) => BusRequest::new(
+                account,
+                "agent",
+                "agent.operation.get",
+                json!({ "operation_id": request_id }),
+            ),
+            Self::UsernameStatus(operation_id) => BusRequest::new(
+                account,
+                "username",
+                "username.status",
+                json!({ "operation_id": operation_id }),
+            ),
+            Self::AccountReach => BusRequest::new(account, "account", "account.reach.get", empty),
+            Self::CallSettings => BusRequest::new(account, "call", "call.settings.get", empty),
+            Self::OwnAvatar => BusRequest::new(
+                account,
+                "profile",
+                "profile.avatar.get",
+                json!({ "include_bytes": true }),
+            ),
             Self::Messages(context) => BusRequest::new(
                 account,
                 "message",
-                "message.list",
-                json!({ "conversation_id": context }),
+                "message.read",
+                json!({ "conversation_id": context, "read_model": true, "limit": PAGE_LIMIT }),
+            ),
+            Self::MessagesBefore(context, before) => BusRequest::new(
+                account,
+                "message",
+                "message.read",
+                json!({
+                    "conversation_id": context,
+                    "read_model": true,
+                    "limit": PAGE_LIMIT,
+                    "before_order_key": serde_json::from_str::<serde_json::Value>(before)
+                        .unwrap_or_default(),
+                }),
+            ),
+            Self::MessageChanges(context, after) => BusRequest::new(
+                account,
+                "message",
+                "message.read",
+                json!({ "conversation_id": context, "after_sequence": after, "limit": PAGE_LIMIT }),
+            ),
+            Self::PendingSends => {
+                BusRequest::new(account, "message", "conversation.send.pending", json!({}))
+            }
+            Self::SendStatus(operation_id) => BusRequest::new(
+                account,
+                "message",
+                "conversation.send.status",
+                json!({ "operation_id": operation_id }),
             ),
             Self::Surfaces(context, cursor) => BusRequest::new(
                 account,
@@ -177,20 +309,24 @@ impl Fetch {
                 "task.list",
                 json!({ "conversation_id": context, "limit": PAGE_LIMIT, "cursor": cursor }),
             ),
+            Self::IdentityStatus { contact, .. } => BusRequest::new(
+                account,
+                "contact",
+                "contact.verification.status",
+                json!({ "contact_identity_commitment": contact }),
+            ),
+            Self::ConversationSecurity(context) => BusRequest::new(
+                account,
+                "conversation",
+                "conversation.security",
+                json!({ "conversation_id": context }),
+            ),
             Self::Task(context, task) => BusRequest::new(
                 account,
                 "task",
                 "task.get",
                 json!({ "conversation_id": context, "task_id": task }),
             ),
-            Self::GroupReceive { context, group, title } => {
-                let mut body =
-                    json!({ "group_id": group, "conversation_id": context, "limit": 100 });
-                if let Some(title) = title {
-                    body["title"] = json!(title);
-                }
-                BusRequest::new(account, "group", "group.receive", body)
-            }
         }
     }
 
@@ -216,7 +352,9 @@ impl Fetch {
             Self::StandingApprovals,
             Self::McpTools,
             Self::first(Paged::McpServers),
-            Self::first(Paged::Objects),
+            Self::UsernameStatus(None),
+            Self::AccountReach,
+            Self::CallSettings,
         ]
     }
 }

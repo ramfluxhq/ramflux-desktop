@@ -1,5 +1,5 @@
 {
-  "_about": "Response bodies of the daemon local bus, by method. Entries marked recorded were captured from rfd at product commit fd3b184 with an empty data root and re-checked unchanged at b38b4e4 and 3f8d726 (where account.list adds account_details); the others follow the SDK's serialized types and the client read model rows (docs/client_read_model.md, bus/read_model/rows.rs, bus/group_delivery.rs) at 3f8d726 (NodeProfile, DirectMessageRecord, GroupState plus member routes, FriendLinkRecord, approval directory records, LocalMcpGrantRecord, LocalMcpStandingApprovalRecord, LocalBusDeviceListResponse, LocalBusAccountCreateResponse).",
+  "_about": "Response bodies of the daemon local bus, by method. Entries marked recorded were captured from rfd at product commit fd3b184 with an empty data root and re-checked unchanged at b38b4e4 and 3f8d726 (where account.list adds account_details); the others follow the SDK's serialized types and the client read model rows (docs/client_read_model.md, bus/read_model/rows.rs, bus/group_delivery.rs) at 3f8d726 (NodeProfile, DirectMessageRecord, GroupState plus member routes, FriendLinkRecord, approval directory records, LocalMcpGrantRecord, LocalMcpStandingApprovalRecord, LocalBusDeviceListResponse, LocalBusAccountCreateResponse). message.read follows the SDK's read model (MessageViewPage, client/typed_read_model.rs) at e39111de; identity rows carry the signed verified_classification (person / ai_agent / unknown) since 14e38cda.",
   "daemon.status#recorded": {
     "accounts": 0,
     "socket_path": "/tmp/ramflux-f2/rfd.sock"
@@ -50,7 +50,8 @@
   },
   "daemon.status": {
     "accounts": 1,
-    "socket_path": "/tmp/ramflux-f2/rfd.sock"
+    "socket_path": "/tmp/ramflux-f2/rfd.sock",
+    "schema_generation": 1
   },
   "node.list": {
     "default_node_id": "n-harbor",
@@ -91,7 +92,21 @@
   "account.list": {
     "active_account_id": "acct-main",
     "accounts": [
-      "acct-main"
+      {
+        "id": "acct-main",
+        "display_name": "Me",
+        "locked": false
+      },
+      {
+        "id": "acct-work",
+        "display_name": "Work",
+        "locked": true
+      },
+      {
+        "id": "acct-old",
+        "display_name": "",
+        "locked": true
+      }
     ],
     "account_details": [
       {
@@ -204,38 +219,33 @@
       }
     ]
   },
-  "message.list": {
+  "message.read": {
+    "schema": "ramflux.message.read_model.v1",
+    "conversation_id": "dm-ana",
     "messages": [
       {
+        "id": "m2",
         "conversation_id": "dm-ana",
-        "message_id": "m1",
-        "sender_id": "device-ana",
-        "encrypted_body": [
-          104,
-          105
-        ],
-        "metadata": {
-          "mentions": [],
-          "forward_count": 0
+        "author": {
+          "account_anchor": "",
+          "device_id": "device-me",
+          "device_epoch": 0
         },
-        "deleted": false,
-        "created_at": 1790000000,
-        "receipts": []
-      },
-      {
-        "conversation_id": "dm-ana",
-        "message_id": "m2",
-        "sender_id": "device-me",
-        "encrypted_body": [
-          111,
-          107
-        ],
-        "metadata": {
-          "mentions": [],
-          "forward_count": 0
-        },
-        "deleted": false,
-        "created_at": 1790000060,
+        "device_sequence": "00000000000000000000",
+        "hlc_ms": 1790000060000,
+        "hlc_logical": 0,
+        "group_id": null,
+        "journal_sequence": 0,
+        "is_own": true,
+        "state": "content",
+        "kind": "message",
+        "text": "ok",
+        "content": null,
+        "unsupported": null,
+        "erasure": null,
+        "revision": 0,
+        "edited": false,
+        "reactions": [],
         "receipts": [
           {
             "device_id": "device-ana",
@@ -244,20 +254,41 @@
             "read_at": null
           }
         ]
+      },
+      {
+        "id": "m1",
+        "conversation_id": "dm-ana",
+        "author": {
+          "account_anchor": "",
+          "device_id": "device-ana",
+          "device_epoch": 0
+        },
+        "device_sequence": "00000000000000000000",
+        "hlc_ms": 1790000000000,
+        "hlc_logical": 0,
+        "group_id": null,
+        "journal_sequence": 0,
+        "is_own": false,
+        "state": "content",
+        "kind": "message",
+        "text": "hi",
+        "content": null,
+        "unsupported": null,
+        "erasure": null,
+        "revision": 0,
+        "edited": false,
+        "reactions": [],
+        "receipts": []
       }
     ],
-    "rejected": []
+    "next_before": null,
+    "snapshot_sequence": 2,
+    "read_through_message_id": null,
+    "first_unread_message_id": null
   },
   "message.receive": {
     "entries": [],
     "decrypted_messages": []
-  },
-  "group.receive": {
-    "gateway_entries": [],
-    "sender_key_distributions": [],
-    "decrypted_messages": [],
-    "pending_undecrypted_count": 0,
-    "messages": []
   },
   "mcp.approval.list": {
     "approvals": [
@@ -494,10 +525,7 @@
             "signing_public_key": "key-ana"
           }
         ],
-        "device_set_hash": "set-ana",
-        "safety_state": "unverified",
-        "safety_number": null,
-        "safety_number_available": false
+        "device_set_hash": "set-ana"
       },
       {
         "id": "principal-bo",
@@ -505,7 +533,8 @@
         "principal_commitment": "cm-bo",
         "contact_identity_commitment": "cm-bo",
         "display_name": null,
-        "kind": "bot",
+        "kind": "headless_ai",
+        "verified_classification": "ai_agent",
         "is_self": false,
         "devices": [
           {
@@ -518,10 +547,7 @@
             "signing_public_key": "key-bo"
           }
         ],
-        "device_set_hash": "set-bo",
-        "safety_state": "verified",
-        "safety_number": "12345 67890",
-        "safety_number_available": true
+        "device_set_hash": "set-bo"
       },
       {
         "id": "principal-cy",
@@ -551,10 +577,7 @@
             "signing_public_key": "key-cy-2"
           }
         ],
-        "device_set_hash": "set-cy",
-        "safety_state": "verification_stale",
-        "safety_number": null,
-        "safety_number_available": false
+        "device_set_hash": "set-cy"
       },
       {
         "id": "principal-me",
@@ -573,10 +596,7 @@
             "target_delivery_id": "target-me",
             "signing_public_key": "key-me"
           }
-        ],
-        "safety_state": "unverified",
-        "safety_number": null,
-        "safety_number_available": false
+        ]
       }
     ],
     "next_cursor": null

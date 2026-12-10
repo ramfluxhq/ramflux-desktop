@@ -27,6 +27,7 @@ pub(crate) const fn prefixes(section: SettingsSection) -> &'static [&'static str
         SettingsSection::Agents => &["agent.", "identity."],
         SettingsSection::Integrations
         | SettingsSection::Diagnostics
+        | SettingsSection::Notifications
         | SettingsSection::Appearance => &[],
     }
 }
@@ -103,7 +104,7 @@ impl ErrorScope {
             (SettingsSection::Account, !domain.accounts.is_empty()),
             (SettingsSection::Backup, !domain.backup_jobs.is_empty()),
             (SettingsSection::Nodes, !domain.nodes.is_empty()),
-            (SettingsSection::Agents, !domain.agent_exports.is_empty()),
+            (SettingsSection::Agents, domain.agents),
         ];
         for (section, changed) in succeeded {
             if changed {
@@ -133,10 +134,15 @@ impl ErrorScope {
         store: &'a Store,
     ) -> Option<&'a EffectFailure> {
         let owned = prefixes(section);
-        self.since(account, section, store)
-            .iter()
-            .rev()
-            .find(|failure| owned.iter().any(|prefix| failure.method.starts_with(prefix)))
+        self.since(account, section, store).iter().rev().find(|failure| {
+            // Wizard and catalog reads show their errors inline instead of
+            // duplicating in the settings top banner.
+            !matches!(
+                failure.method.as_str(),
+                ramflux_desktop_core::methods::AGENT_CREATE
+                    | ramflux_desktop_core::methods::AGENT_CATALOG
+            ) && owned.iter().any(|prefix| failure.method.starts_with(prefix))
+        })
     }
 
     /// The newest current failure of exactly `method` within `section`.

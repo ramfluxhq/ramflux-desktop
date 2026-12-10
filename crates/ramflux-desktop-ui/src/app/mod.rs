@@ -15,30 +15,32 @@
 //! unlocked account; sessions appear when the daemon reports an account
 //! unlocked and disappear when it reports it locked. See `live`.
 
+mod agent_sync;
 mod call_audio;
 mod changes;
 mod clock;
 mod inspector;
 mod live;
 mod names;
-mod renderer_errors;
+mod resume_hold;
 mod session;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, EventEmitter, Task};
 use ramflux_desktop_core::{
-    AccountId, AttentionItem, CallState, ContextId, Intent, MomentId, Store, Timestamp, selectors,
+    AccountId, AppLockPhase, AttentionItem, CallState, ContextId, Intent, IntentKind, LockState,
+    MomentId, Store, SurfaceId, Timestamp, selectors,
 };
 #[cfg(feature = "demo")]
 use ramflux_desktop_test::{Scenario, load_fixture};
 
 pub use call_audio::{
     CallAudio, CallAudioView, CallQuality, DeviceAudio, LiveCall, LiveStatus, NO_AUDIO,
-    media_session,
+    quality_from_stats,
 };
 pub use changes::ChangeSet;
 pub use inspector::{INSPECTOR_CAP, Inspector, InspectorEntry, UiOutcome};
@@ -46,8 +48,7 @@ pub use names::{
     effect_label, event_name, format_path, format_scope, intent_kind_name, intent_name,
     ui_event_name,
 };
-pub use renderer_errors::{MAX_RENDERER_ERRORS, RendererErrors};
-pub use session::{AccountSession, Applied, DispatchOutcome, audit_label};
+pub use session::{AccountSession, Applied, DispatchOutcome, SessionSerial, audit_label};
 
 /// Interval of the clock task.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -79,9 +80,80 @@ pub struct AccountAttention {
     pub item: AttentionItem,
 }
 
+/// The session a confirmation was raised on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBinding {
+    /// The rendered account at raise time; `None` when the daemon session
+    /// decided it.
+    account: Option<AccountId>,
+    serial: SessionSerial,
+}
+
+/// Why a binding no longer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingLost {
+    /// Another account (or none) is rendered.
+    AccountChanged,
+    /// The same account is rendered by another session instance.
+    SessionReplaced,
+    /// No session takes intents any more.
+    SessionClosed,
+    /// The account is locked while it is still rendered.
+    Locked,
+}
+
+/// How long a card waits for the card freed for it before it is tried anyway.
+const CARD_WAIT_MS: u64 = 5_000;
+
+/// A card the runtime would not open or resume for a limit, waiting for
+/// another card to free a slot; it is tried again once.
+#[derive(Debug)]
+struct CardWait {
+    account: AccountId,
+    hit: session::CardLimitHit,
+    /// The card asked to make room (the account, the card, and whether it
+    /// is disposed rather than suspended), if there was one.
+    victim: Option<(AccountId, SurfaceId, bool)>,
+    waited_ms: u64,
+}
+
 /// Owns every account session and is the only path to the store and source.
 pub struct StoreHandle {
+    /// Whether the active account was locked at the last publish (a lock
+    /// makes its cards forget their sessions).
+    cards_locked: bool,
+    /// The resumed cards of the whole process, counted across accounts.
+    card_budget: ramflux_desktop_core::ResumedBudget,
+    /// Restores whose install outcome is unknown, shared by every store.
+    install_marks: ramflux_desktop_core::InstallMarks,
+    /// Cards waiting for another card to free a slot before they are tried
+    /// again, once.
+    card_waits: Vec<CardWait>,
+    /// Accounts whose app lock the window waits for after it came back to
+    /// the front, with the number of foreground reports not answered yet:
+    /// their content stays covered until the daemon has answered the latest
+    /// one (an answer to an older report, or any other app lock change,
+    /// does not release it) or has closed the lock.
+    resume_hold: resume_hold::ResumeHold,
+    /// The presented account on a live daemon ("P" of lead decision 10.17):
+    /// the person account the window shows. It follows the rendered account,
+    /// except that it stays on an account while that account's app lock holds
+    /// it (core's hard app lock closes the session and the rendered account
+    /// moves on; the cover stays bound to P). Memory only.
+    presented: Option<AccountId>,
+    /// An account the user just unlocked or asked to open: it becomes the
+    /// rendered and presented account as soon as its session exists (see
+    /// [`crate::route::next_presentation`]).
+    prefer: Option<AccountId>,
+    /// The daemon store's failure count when `prefer` was set: an unlock
+    /// failure after it ends the preference.
+    prefer_failures: u64,
+    /// A request of the account switcher for the entry page (lead decision
+    /// 10.17, rows 3 and 4), taken by the entry page.
+    accounts_request: Option<crate::route::AccountsRequest>,
     sessions: BTreeMap<AccountId, AccountSession>,
+    /// The serial the next installed session gets (never reused).
+    next_serial: u64,
     active: Option<AccountId>,
     inspector: Inspector,
     clock: Option<Task<()>>,
@@ -97,11 +169,12 @@ pub struct StoreHandle {
     /// The daemon session's connection as last announced (a status change
     /// of the daemon is announced even while an account session is shown).
     daemon_status: Option<ramflux_desktop_core::SourceStatus>,
-    agent_ceremony: bool,
     call_audio: Option<Rc<dyn CallAudio>>,
     call: Option<call_audio::CallLink>,
     ringer: Option<Box<dyn std::any::Any>>,
     ringing: bool,
+    /// The periodic agent reads of a live store (see [`agent_sync`]).
+    agent_sync: agent_sync::AgentSync,
 }
 
 impl EventEmitter<StoreEvent> for StoreHandle {}
@@ -116,7 +189,17 @@ impl StoreHandle {
     /// Creates a handle with no account and a stopped clock.
     pub fn new() -> Self {
         Self {
+            cards_locked: false,
+            card_budget: ramflux_desktop_core::ResumedBudget::new(),
+            install_marks: ramflux_desktop_core::InstallMarks::in_memory(),
+            card_waits: Vec::new(),
+            resume_hold: resume_hold::ResumeHold::default(),
+            presented: None,
+            prefer: None,
+            prefer_failures: 0,
+            accounts_request: None,
             sessions: BTreeMap::new(),
+            next_serial: 1,
             active: None,
             inspector: Inspector::default(),
             clock: None,
@@ -130,11 +213,24 @@ impl StoreHandle {
             wall_clock: false,
             live: None,
             daemon_status: None,
-            agent_ceremony: false,
             call_audio: None,
             call: None,
             ringer: None,
             ringing: false,
+            agent_sync: agent_sync::AgentSync::default(),
+        }
+    }
+
+    /// Uses `marks` for the restores whose install outcome is unknown: every
+    /// store of the process, the daemon's and each account's, shares it.
+    /// Call before the daemon is attached.
+    pub fn set_install_marks(&mut self, marks: ramflux_desktop_core::InstallMarks) {
+        self.install_marks = marks;
+        for session in self.sessions.values_mut() {
+            session.share_install_marks(self.install_marks.clone());
+        }
+        if let Some(link) = self.live.as_mut() {
+            link.daemon_mut().share_install_marks(self.install_marks.clone());
         }
     }
 
@@ -147,11 +243,13 @@ impl StoreHandle {
 
     #[cfg(feature = "demo")]
     fn new_session(&self, scenario: &Scenario) -> AccountSession {
-        if self.wall_clock {
+        let mut session = if self.wall_clock {
             AccountSession::with_epoch(scenario, wall_clock_now())
         } else {
             AccountSession::new(scenario)
-        }
+        };
+        session.share_card_budget(self.card_budget.clone());
+        session
     }
 
     /// Plays `scenario` as the active account and its companions as
@@ -163,11 +261,12 @@ impl StoreHandle {
         self.live = None;
         self.completion_task = None;
         self.sessions.clear();
-        self.sessions.insert(account.clone(), self.new_session(scenario));
+        let session = self.new_session(scenario);
+        self.install_session(account.clone(), session);
         for companion in &scenario.companions {
             if let Ok(other) = load_fixture(&companion.scenario) {
                 let session = self.new_session(&other);
-                self.sessions.insert(companion.account_id.clone(), session);
+                self.install_session(companion.account_id.clone(), session);
             }
         }
         self.active = Some(account);
@@ -184,19 +283,150 @@ impl StoreHandle {
         cx: &mut Context<Self>,
     ) {
         let session = self.new_session(scenario);
-        self.sessions.insert(account.clone(), session);
+        self.install_session(account.clone(), session);
         if self.active.is_none() {
             self.active = Some(account);
             self.emit_reset(cx);
         }
     }
 
-    /// Switches the rendered account. Switching keeps every store; nothing reloads.
+    /// A serial no session of this handle has had.
+    fn mint_serial(&mut self) -> SessionSerial {
+        let serial = SessionSerial(self.next_serial);
+        self.next_serial = self.next_serial.saturating_add(1);
+        serial
+    }
+
+    /// Installs `session` as `id`'s, with a fresh serial. Every account
+    /// session enters the handle here.
+    fn install_session(&mut self, id: AccountId, mut session: AccountSession) {
+        session.set_serial(self.mint_serial());
+        session.share_install_marks(self.install_marks.clone());
+        self.sessions.insert(id, session);
+    }
+
+    /// The binding of the session intents are decided on now (see
+    /// [`StoreHandle::session`]); `None` when there is none.
+    pub fn binding(&self) -> Option<SessionBinding> {
+        self.session().map(|session| SessionBinding {
+            account: self.active.clone(),
+            serial: session.serial(),
+        })
+    }
+
+    /// Whether `binding` no longer names the session intents would go to
+    /// now, and why. This is the one test of whether a confirmation raised
+    /// on a session may still be confirmed there.
+    pub fn binding_lost(&self, binding: &SessionBinding) -> Option<BindingLost> {
+        if self.active.as_ref() != binding.account.as_ref() {
+            return Some(BindingLost::AccountChanged);
+        }
+        let Some(session) = self.session() else {
+            return Some(BindingLost::SessionClosed);
+        };
+        if session.serial() != binding.serial {
+            return Some(BindingLost::SessionReplaced);
+        }
+        if let Some(account) = &binding.account {
+            // A missing account record is not a loss (a scenario may lack
+            // one); removal and sign-out close the session instead.
+            let entry = self.entry_store();
+            let locked = entry.app_locked(account)
+                || entry.account(account).is_some_and(|a| a.lock_state != LockState::Unlocked);
+            if locked {
+                return Some(BindingLost::Locked);
+            }
+        }
+        None
+    }
+
+    /// Dispatches `intent` on the session `binding` names, or nowhere: when
+    /// the binding no longer holds nothing is decided or submitted. The test
+    /// and the dispatch run in one call, so no switch falls between them.
+    pub fn dispatch_bound(
+        &mut self,
+        intent: Intent,
+        binding: &SessionBinding,
+        cx: &mut Context<Self>,
+    ) -> DispatchOutcome {
+        if self.binding_lost(binding).is_some() {
+            return DispatchOutcome::SessionChanged;
+        }
+        self.dispatch_decided(intent, cx)
+    }
+
+    /// Switches the rendered account. Switching keeps every store; nothing
+    /// reloads. An account the daemon's app lock holds is never switched to:
+    /// it is met on its own lock page (lead decision 10.17).
     pub fn set_active_account(&mut self, account: &AccountId, cx: &mut Context<Self>) {
+        // Never to a held account, and never away from a held P (the cover
+        // offers nothing else; a request that reaches here anyway is refused).
+        let presented = if self.live.is_some() { self.presented.as_ref() } else { None };
+        if !crate::route::may_switch(self.entry_store(), presented, account) {
+            return;
+        }
         if self.sessions.contains_key(account) && self.active.as_ref() != Some(account) {
+            // Tear down video transport and disable local camera on any
+            // backgrounded account before switching away.
+            if let Some(link) = self.call.as_mut().filter(|l| &l.account != account) {
+                link.video_transport = None;
+                link.video_requested = false;
+                let old_account = link.account.clone();
+                if let Some(old_session) = self.sessions.get_mut(&old_account)
+                    && let Some(call_id) = selectors::current_call(old_session.store())
+                        .filter(|c| c.local_video_enabled)
+                        .map(|c| c.id.clone())
+                {
+                    let _ = old_session.dispatch(Intent::human(
+                        ramflux_desktop_core::IntentKind::SetCallVideo { call_id, enabled: false },
+                    ));
+                }
+            }
             self.active = Some(account.clone());
+            if self.live.is_some() {
+                self.presented = Some(account.clone());
+            }
             self.emit_reset(cx);
         }
+    }
+
+    /// The presented account ("P" of lead decision 10.17): on a live daemon
+    /// the one kept by [`StoreHandle::reconcile_live`], else the rendered
+    /// account (a scenario keeps every session).
+    pub fn presented_account(&self) -> Option<&AccountId> {
+        if self.live.is_some() { self.presented.as_ref() } else { self.active.as_ref() }
+    }
+
+    /// The account the user just unlocked: it is rendered and presented as
+    /// soon as the daemon opens it, unless the daemon refuses the unlock or
+    /// the lock page is left first ([`StoreHandle::forget_preference`]).
+    pub fn prefer_account(&mut self, account: AccountId) {
+        self.prefer_failures =
+            self.live.as_ref().map_or(0, |link| link.daemon().store().failures_total());
+        self.prefer = Some(account);
+    }
+
+    /// The lock page the preference was typed on is gone (Back, another
+    /// account picked or requested, the cover taking over): nothing the
+    /// daemon opens later moves the window for it (R4-M1).
+    pub fn forget_preference(&mut self) {
+        self.prefer = None;
+    }
+
+    /// Asks the entry page for a lock page, the picker or the add paths from
+    /// the account switcher (lead decision 10.17, row 3).
+    pub fn request_accounts(
+        &mut self,
+        request: crate::route::AccountsRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.accounts_request = Some(request);
+        cx.emit(StoreEvent::Inspected);
+    }
+
+    /// The pending request of the account switcher, once.
+    pub fn take_accounts_request(&mut self) -> Option<crate::route::AccountsRequest> {
+        self.accounts_request.take()
     }
 
     /// Every account slot, ordered by id.
@@ -267,10 +497,14 @@ impl StoreHandle {
         self.live.is_some()
     }
 
-    /// Tells the rendered account's source which context the user looks at.
-    pub fn focus(&mut self, context: Option<&ContextId>) {
+    /// Tells the rendered account's source which context the user looks at;
+    /// what that conversation shows as a system notification is taken back.
+    pub fn focus(&mut self, context: Option<&ContextId>, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session_mut() {
             session.focus(context);
+        }
+        if let (Some(account), Some(context)) = (self.active.clone(), context) {
+            crate::notify::withdraw_conversation(&account, context, cx);
         }
     }
 
@@ -279,6 +513,14 @@ impl StoreHandle {
     pub fn request_bodies(&mut self, moments: &[MomentId]) {
         if let Some(session) = self.active_session_mut() {
             session.request_bodies(moments);
+        }
+    }
+
+    /// Asks the rendered account's source for the history older than what
+    /// a view shows of `context`.
+    pub fn request_older(&mut self, context: &ContextId) {
+        if let Some(session) = self.active_session_mut() {
+            session.request_older(context);
         }
     }
 
@@ -372,6 +614,16 @@ impl StoreHandle {
         }
     }
 
+    /// Marks whether camera permission is currently denied for the active call.
+    pub fn set_call_camera_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        if let Some(link) = self.call.as_mut()
+            && link.camera_blocked != blocked
+        {
+            link.camera_blocked = blocked;
+            cx.emit(StoreEvent::CallAudio);
+        }
+    }
+
     /// Makes the audio follow the calls: the ring tone while a call rings
     /// in the rendered account, the media engine while a call is under way.
     /// A call's audio stays with its account while another one is shown
@@ -382,11 +634,28 @@ impl StoreHandle {
         // Media completions may belong to the account whose call continues
         // while another account is rendered. Drain stale answers too.
         for (account, session) in &mut self.sessions {
-            while let Some((id, answer)) = session.take_call_media() {
+            while let Some((id, answer)) = session.take_call_transport() {
                 if let Some(link) =
                     self.call.as_mut().filter(|l| l.call_id == id && &l.account == account)
                 {
-                    link.media(answer, audio.as_ref());
+                    link.transport(answer, audio.as_ref());
+                    changed = true;
+                }
+            }
+            while let Some((id, answer)) = session.take_call_video_transport() {
+                if let Some(link) =
+                    self.call.as_mut().filter(|l| l.call_id == id && &l.account == account)
+                {
+                    match answer {
+                        Ok(transport) => {
+                            link.video_transport = Some(transport);
+                            link.camera_blocked = false;
+                        }
+                        Err(reason) => {
+                            link.video_transport = None;
+                            link.camera_blocked = call_audio::is_camera_permission_error(&reason);
+                        }
+                    }
                     changed = true;
                 }
             }
@@ -403,19 +672,48 @@ impl StoreHandle {
             }
             return;
         };
-        let (answered, active) = selectors::current_call(session.store())
+        let locked = session.store().app_locked(&account);
+        let is_active_account = self.active.as_ref() == Some(&account);
+        let (answered, active, video_ready) = selectors::current_call(session.store())
             .filter(|c| matches!(c.state, CallState::Connecting | CallState::Active))
-            .map_or((None, false), |c| (Some(c.id.clone()), c.state == CallState::Active));
+            .map_or((None, false, false), |c| {
+                let active = c.state == CallState::Active;
+                let video_ready = active
+                    && !locked
+                    && is_active_account
+                    && c.video_negotiated
+                    && (c.local_video_enabled || c.peer_video_enabled)
+                    && session.store().offers_call_video_transport();
+                (Some(c.id.clone()), active, video_ready)
+            });
         let linked = self.call.as_ref().map(|l| (&l.account, &l.call_id));
         if answered.as_ref().map(|id| (&account, id)) != linked {
             self.call = answered.map(|id| call_audio::CallLink::new(account.clone(), id));
             changed = true;
         }
-        // The daemon hands the media session out once the call is active,
-        // and only once: it is asked for once per call.
+        // Immediately tear down video transport whenever the account is locked
+        // or backgrounded (voice continues uninterrupted on account switch).
+        if let Some(link) = self.call.as_mut()
+            && (locked || !is_active_account)
+            && (link.video_transport.is_some() || link.video_requested || link.camera_blocked)
+        {
+            link.video_transport = None;
+            link.video_requested = false;
+            link.camera_blocked = false;
+            changed = true;
+        }
+        // Open the daemon PCM transport once the call is active.
         if let Some(link) = self.call.as_mut().filter(|link| active && !link.requested) {
             link.requested = true;
-            session.request_call_media(&link.call_id);
+            session.request_call_transport(&link.call_id);
+            changed = true;
+        }
+        // Open the daemon H.264 AVCC video transport once the call is active,
+        // unlocked, on the active account, video-negotiated, supported by the
+        // daemon, and either side has video enabled.
+        if let Some(link) = self.call.as_mut().filter(|link| video_ready && !link.video_requested) {
+            link.video_requested = true;
+            session.request_call_video_transport(&link.call_id);
             changed = true;
         }
         let store = session.store();
@@ -435,8 +733,14 @@ impl StoreHandle {
         let active = self.active.clone();
         let mut background = Vec::new();
         let mut foreground = None;
+        let mut arrivals = Vec::new();
         for (account, session) in &mut self.sessions {
             let applied = session.advance(ms);
+            let announced = &applied.changes.domain().announced;
+            if !announced.is_empty() {
+                let arrived = crate::notify::incoming::Arrivals { announced: announced.clone() };
+                arrivals.push((account.clone(), arrived));
+            }
             if Some(account) == active.as_ref() {
                 foreground = Some(applied);
             } else if !applied.changes.is_domain_empty() {
@@ -450,8 +754,79 @@ impl StoreHandle {
             cx.emit(StoreEvent::BackgroundChanged(account));
         }
         self.advance_live(ms, cx);
+        // Notifications are decided only now, once the daemon session's
+        // changes of this wake (app locks, accounts, the resume hold) are
+        // applied: a lock and a message arriving together never notify, and
+        // what a locked or closed account shows is taken back before the
+        // window renders the lock.
+        crate::notify::incoming::wake(self, &arrivals, cx);
+        self.coordinate_cards(ms);
         self.drive_calls(cx);
         self.refresh_clocks(cx);
+    }
+
+    /// Frees a card for the ones the runtime would not take for a limit, and
+    /// tries them again once. The runtime's resident-card cap is per daemon
+    /// process, so the card to suspend is the least recently used resumed
+    /// card of any account; the sessions-per-account cap frees the least
+    /// recently used held card of that account.
+    fn coordinate_cards(&mut self, ms: u64) {
+        let mut hits = Vec::new();
+        for (account, session) in &mut self.sessions {
+            for hit in session.take_card_limits() {
+                hits.push((account.clone(), hit));
+            }
+        }
+        for (account, hit) in hits {
+            let victim = match hit.limit {
+                ramflux_desktop_core::CardLimit::Account => self
+                    .sessions
+                    .get(&account)
+                    .and_then(|session| session.card_lru_open(&hit.surface))
+                    .map(|card| (account.clone(), card, true)),
+                ramflux_desktop_core::CardLimit::Process => self
+                    .sessions
+                    .iter()
+                    .filter_map(|(id, session)| {
+                        let keep = (id == &account).then_some(&hit.surface);
+                        session.card_lru_resumed(keep).map(|(card, used)| (used, id, card))
+                    })
+                    .min_by_key(|(used, _, _)| *used)
+                    .map(|(_, id, card)| (id.clone(), card, false)),
+            };
+            if let Some((owner, card, dispose)) = &victim
+                && let Some(session) = self.sessions.get_mut(owner)
+            {
+                let records = if *dispose {
+                    session.card_dispose_one(card)
+                } else {
+                    session.card_suspend_one(card)
+                };
+                for record in records {
+                    self.inspector.push(record);
+                }
+            }
+            self.card_waits.push(CardWait { account, hit, victim, waited_ms: 0 });
+        }
+        let waits = std::mem::take(&mut self.card_waits);
+        for mut wait in waits {
+            wait.waited_ms = wait.waited_ms.saturating_add(ms);
+            let freed = match &wait.victim {
+                None => true,
+                Some((owner, card, dispose)) => self.sessions.get(owner).is_none_or(|session| {
+                    if *dispose { !session.card_held(card) } else { !session.card_resumed(card) }
+                }),
+            };
+            if !freed && wait.waited_ms < CARD_WAIT_MS {
+                self.card_waits.push(wait);
+                continue;
+            }
+            if let Some(session) = self.sessions.get_mut(&wait.account) {
+                for record in session.card_retry(&wait.hit) {
+                    self.inspector.push(record);
+                }
+            }
+        }
     }
 
     /// Whether the active session's clock is frozen.
@@ -488,23 +863,86 @@ impl StoreHandle {
     /// Runs policy for `intent` against the active store and submits the
     /// resulting effects to the active source.
     pub fn dispatch(&mut self, intent: Intent, cx: &mut Context<Self>) -> DispatchOutcome {
-        let begins = match &intent.kind {
-            ramflux_desktop_core::IntentKind::BeginAgentCeremony { .. } => Some(true),
-            ramflux_desktop_core::IntentKind::BeginCeremony { .. } => Some(false),
-            _ => None,
-        };
-        let outcome = self.dispatch_decided(intent, cx);
-        if let (Some(agent), DispatchOutcome::Submitted(_)) = (begins, &outcome) {
-            self.agent_ceremony = agent;
-        }
-        outcome
+        self.dispatch_decided(intent, cx)
     }
 
-    /// Whether the creation ceremony last begun is an AI participant's
-    /// (else a person's account's): the entry page's panel and the AI
-    /// participants section each take the recovery phrase of their own.
-    pub fn agent_ceremony(&self) -> bool {
-        self.agent_ceremony
+    /// Suspends every card session: the window went away for a while, or the
+    /// app locked. The runtime drops its VMs and keeps the drafts.
+    pub fn card_suspend_all(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Intent::human(IntentKind::CardSuspendAll), cx);
+    }
+
+    /// Resumes the most recently used cards, when the app is unlocked.
+    pub fn card_resume_all(&mut self, cx: &mut Context<Self>) {
+        let locked = self
+            .active
+            .as_ref()
+            .and_then(|id| self.session().map(|s| s.store().app_locked(id)))
+            .unwrap_or(false);
+        if !locked {
+            self.dispatch(Intent::human(IntentKind::CardResumeAll), cx);
+        }
+    }
+
+    /// Releases the sessions of cards that are no longer in the loaded
+    /// window (`visible`), once each.
+    pub fn card_retain(&mut self, visible: &BTreeSet<SurfaceId>, cx: &mut Context<Self>) {
+        // Decoded pictures of cards that are gone (disposed, forgotten) are released.
+        let keep: BTreeSet<String> =
+            self.sessions.values().flat_map(AccountSession::card_image_paths).collect();
+        crate::moments::card::images::retain(cx, &keep);
+        let stale: Vec<(MomentId, SurfaceId)> = match self.session() {
+            Some(session) if !session.is_live() => return,
+            Some(session) => session
+                .cards_held()
+                .into_iter()
+                .filter(|card| !visible.contains(card) && !session.card_disposing(card))
+                .filter_map(|card| session.card_moment(&card).map(|moment| (moment, card)))
+                .collect(),
+            None => return,
+        };
+        for (moment_id, surface_id) in stale {
+            self.dispatch(Intent::human(IntentKind::CardDispose { moment_id, surface_id }), cx);
+        }
+    }
+
+    /// Brings a card on screen up to date: its session is opened once, or
+    /// presented again in `locale` and `dark` when the runtime shows another
+    /// presentation. Nothing is sent when neither applies.
+    pub fn card_on_screen(
+        &mut self,
+        moment: &MomentId,
+        surface: &SurfaceId,
+        locale: &str,
+        dark: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // A demo (mock) session answers cards from the fixture trees; a surface
+        // without one is refused and shows its fallback text.
+        // The images a card shows are read once, beside its own session.
+        if let Some(records) = self.active_session_mut().map(|s| s.card_load_images(surface)) {
+            for record in records {
+                self.inspector.push(record);
+            }
+        }
+        let kind = match self.session() {
+            Some(session) if session.card_open_pending(surface) => IntentKind::CardOpen {
+                moment_id: moment.clone(),
+                surface_id: surface.clone(),
+                locale: locale.to_owned(),
+                dark,
+            },
+            Some(session) if session.card_presentation_stale(surface, locale, dark) => {
+                IntentKind::CardPresent {
+                    moment_id: moment.clone(),
+                    surface_id: surface.clone(),
+                    locale: locale.to_owned(),
+                    dark,
+                }
+            }
+            _ => return,
+        };
+        self.dispatch(Intent::human(kind), cx);
     }
 
     fn dispatch_decided(&mut self, intent: Intent, cx: &mut Context<Self>) -> DispatchOutcome {
@@ -540,12 +978,133 @@ impl StoreHandle {
         self.sessions.get_mut(&id)
     }
 
+    /// Covers the content of `accounts` until the daemon answers the
+    /// foreground report about to be sent for each of them.
+    pub fn hold_for_resume(&mut self, accounts: Vec<AccountId>, cx: &mut Context<Self>) {
+        if accounts.is_empty() {
+            return;
+        }
+        for account in accounts {
+            self.resume_hold.hold(account);
+        }
+        // What a held account (with its lock on) shows goes at once, not at
+        // the next wake.
+        crate::notify::sweep_now(self, cx);
+        self.emit_reset(cx);
+    }
+
+    /// Takes back one hold of `accounts` whose foreground report was never
+    /// sent (the window went to the background again before it settled).
+    pub fn cancel_resume_hold(&mut self, accounts: &[AccountId], cx: &mut Context<Self>) {
+        let mut released = false;
+        for account in accounts {
+            released |= self.resume_hold.answered(account, 1);
+        }
+        if released {
+            self.emit_reset(cx);
+        }
+    }
+
+    /// Whether an account's app lock is still awaited after a resume.
+    pub fn resume_held(&self) -> bool {
+        !self.resume_hold.is_empty()
+    }
+
+    /// Whether `account`'s app lock is still awaited after a resume.
+    pub fn resume_holds(&self, account: &AccountId) -> bool {
+        self.resume_hold.holds(account)
+    }
+
+    /// Releases the resume hold of an account when the daemon answered its
+    /// latest foreground report, or when its app lock is closed (the lock
+    /// page covers it, and nothing is left to wait for). Any other change
+    /// naming the account leaves the hold in place.
+    fn release_resume_hold(&mut self, changes: &ChangeSet) {
+        let domain = changes.domain();
+        for (account, phase) in &domain.lifecycle_phases {
+            self.resume_hold.reported(account, *phase);
+        }
+        // Another client's unlock leaves the account open with no deadline
+        // while this window is in the background: it is reported again.
+        let unarmed: Vec<AccountId> = domain
+            .app_locks
+            .iter()
+            .filter(|id| {
+                self.entry_store().app_lock(id).is_some_and(|lock| {
+                    lock.state == ramflux_desktop_core::AppLockState::Unlocked && !lock.armed
+                })
+            })
+            .cloned()
+            .collect();
+        for account in &unarmed {
+            self.resume_hold.unarmed(account);
+        }
+        if self.resume_hold.is_empty() {
+            return;
+        }
+        for (account, answers) in &domain.foreground_answers {
+            self.resume_hold.answered(account, *answers);
+        }
+        let closed: Vec<AccountId> = domain
+            .app_locks
+            .iter()
+            .filter(|id| self.resume_hold.holds(id) && self.entry_store().app_locked(id))
+            .cloned()
+            .collect();
+        for account in closed {
+            self.resume_hold.closed(&account);
+        }
+    }
+
+    /// The phase of the window the daemon last answered for `account`.
+    pub fn reported_phase(&self, account: &AccountId) -> Option<AppLockPhase> {
+        self.resume_hold.phase(account)
+    }
+
+    /// Forgets the phases of accounts that are no longer reported.
+    pub fn retain_reported(&mut self, accounts: &[AccountId]) {
+        self.resume_hold.retain_phases(accounts);
+    }
+
+    /// Whether the daemon's connection is up (only then does it have an app
+    /// lock to report to).
+    pub fn daemon_connected(&self) -> bool {
+        self.daemon_store().is_some_and(|store| {
+            store.source_status() == ramflux_desktop_core::SourceStatus::Connected
+        })
+    }
+
     fn publish(&mut self, applied: Applied, cx: &mut Context<Self>) {
-        if applied.changes.is_empty() && applied.records.is_empty() {
+        // A locked app holds no card session: they are suspended with the lock
+        // and resumed when it opens.
+        let locked = self
+            .active
+            .as_ref()
+            .and_then(|id| self.session().map(|s| s.store().app_locked(id)))
+            .unwrap_or(false);
+        if locked != self.cards_locked {
+            self.cards_locked = locked;
+            // The daemon drops an account's card sessions when its lock
+            // closes: the handles are forgotten here without a call, and
+            // unlocking resumes nothing (a card opens on the next interaction).
+            if locked && let Some(session) = self.active_session_mut() {
+                session.forget_cards();
+            }
+        }
+        if applied.changes.is_empty() && applied.records.is_empty() && applied.open_urls.is_empty()
+        {
             return;
         }
         for record in applied.records {
             self.inspector.push(record);
+        }
+        // A link the host confirmed opens in the system browser now, and only
+        // now: the runtime's `opened` answer came after the sheet's Open.
+        for url in &applied.open_urls {
+            // Checked again right before the platform opener sees it.
+            if ramflux_desktop_core::https_host(url).is_some() {
+                cx.open_url(url);
+            }
         }
         cx.emit(StoreEvent::Changed(Rc::new(applied.changes)));
     }

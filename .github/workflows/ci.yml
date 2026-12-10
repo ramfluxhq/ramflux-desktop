@@ -1,9 +1,11 @@
 name: CI
 
+# Runs on pushes and pull requests to main and next (or by hand).
 on:
   push:
-    branches: ["**"]
+    branches: [main, next]
   pull_request:
+    branches: [main, next]
   workflow_dispatch:
 
 # One group per ref: a newer push to a feature branch cancels the older run.
@@ -44,6 +46,15 @@ jobs:
 
       - name: Licence headers
         run: scripts/check-license-headers.sh
+
+      - name: Linux desktop entry and AppStream metadata
+        timeout-minutes: 5
+        env:
+          REQUIRE_VALIDATORS: "1"
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y desktop-file-utils appstream
+          scripts/validate-linux-metadata.sh
 
       - name: Prepare APT package cache
         id: apt-cache
@@ -87,6 +98,14 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # Design tokens by value against the design variables, and the design
+      # scale guard: no rem-based Kit spacing or type utility in UI code.
+      - name: Design tokens
+        timeout-minutes: 5
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo run --locked -q -p ramflux-desktop-design --bin rf-design -- tokens --check
 
       # The screenshot programs are `test = false` targets, which
       # `--all-targets` skips; lint them explicitly so they cannot rot.
@@ -137,7 +156,7 @@ jobs:
     # flaky tests; any failing repeat fails the workflow.
     name: test linux (repeat ${{ matrix.repeat }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     env:
       # Line tables keep backtraces with line numbers at a fraction of the
       # debuginfo size, so the test build fits on the hosted runner disk.
@@ -198,13 +217,31 @@ jobs:
           CARGO_HTTP_TIMEOUT: "30"
         run: cargo fetch --locked
 
+      # The checker gives each cargo command 300 s, a budget for running a
+      # test, not for building one: on a cold cache the UI library test
+      # build alone takes longer. Build every binary the checker runs first,
+      # as the macOS job does.
+      - name: Build bus alignment test binaries
+        if: matrix.repeat == 1
+        timeout-minutes: 30
+        env:
+          CARGO_NET_OFFLINE: "true"
+        # One invocation per distinct package and feature selection, with the
+        # same flags the checker uses, so the checker finds every binary built.
+        run: |
+          cargo test --locked -p ramflux-desktop-sdk --lib --test directories --test tasks --test custody --test requests --no-run
+          cargo test --locked -p ramflux-desktop-sdk --lib --features bus-trace --no-run
+          cargo test --locked -p ramflux-desktop-ui --lib --test demo_rehearsal_fake --test backup_ui --test ceremony_ui --test s5_bus_align --no-run
+
       - name: Required bus alignment tests (positive counts)
         if: matrix.repeat == 1
         timeout-minutes: 15
         run: python3 scripts/check-bus-align-tests.py
 
+      # A passing repeat took about 18 minutes here; repeat 1 hit the old
+      # 25 minute limit. 35 minutes leaves roughly 40 % over a 25 minute run.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 35
         env:
           CARGO_NET_OFFLINE: "true"
         run: cargo test --workspace --no-fail-fast
@@ -216,12 +253,26 @@ jobs:
     name: fmt, clippy, test (macos)
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/')
     runs-on: macos-15
-    timeout-minutes: 60
+    # Warm cache: 44-50 min. Cold cache (run 46364138733): 17 min clippy, then
+    # the test build ran past 30 min. 150 min covers a cold run end to end.
+    timeout-minutes: 150
+    env:
+      # The hosted macOS disk filled up while linking test binaries (errno 28).
+      # Skip incremental artefacts and keep only line tables in debuginfo.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /Users/runner/Library/Android /Users/runner/.dotnet /Users/runner/hostedtoolcache/CodeQL /Library/Developer/CoreSimulator/Caches "$HOME/Library/Developer/Xcode/DerivedData" || true
+          sudo xcrun simctl delete all || true
+          df -h /
 
       - name: Cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
@@ -229,6 +280,9 @@ jobs:
         continue-on-error: true
         with:
           key: ${{ runner.os }}
+          # A cold run that fails late still saves what it compiled, so the
+          # next run starts warm instead of cold again.
+          cache-on-failure: true
 
       - name: Fetch dependencies
         timeout-minutes: 5
@@ -253,13 +307,21 @@ jobs:
           CARGO_NET_OFFLINE: "true"
         run: scripts/check-shot-programs.sh
 
-      # Clippy checks metadata but does not link the UI test executable.
-      # Keep cold compilation outside the checker's per-command test budget.
-      - name: Build UI library tests
-        timeout-minutes: 30
+      # Clippy checks metadata but does not link test executables. Keep cold
+      # compilation of every binary the checker runs outside its per-command
+      # test budget.
+      # A cold build (no cache) exceeded 30 min on a hosted macOS runner; a
+      # warm one takes 5-7 min. 75 min is 2.5x the point where the cold run was cut off.
+      - name: Build bus alignment test binaries
+        timeout-minutes: 75
         env:
           CARGO_NET_OFFLINE: "true"
-        run: cargo test --locked -p ramflux-desktop-ui --lib --no-run
+        # One invocation per distinct package and feature selection, with the
+        # same flags the checker uses, so the checker finds every binary built.
+        run: |
+          cargo test --locked -p ramflux-desktop-sdk --lib --test directories --test tasks --test custody --test requests --no-run
+          cargo test --locked -p ramflux-desktop-sdk --lib --features bus-trace --no-run
+          cargo test --locked -p ramflux-desktop-ui --lib --test demo_rehearsal_fake --test backup_ui --test ceremony_ui --test s5_bus_align --no-run
 
       - name: Required bus alignment tests (positive counts)
         timeout-minutes: 30
@@ -281,8 +343,9 @@ jobs:
           path: ${{ runner.temp }}/s5-shots
           if-no-files-found: error
 
+      # Warm: 20-24 min. Cold: the rest of the workspace compiles here too.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 45
         # Hosted macOS runners give no real-time scheduling guarantees, so the
         # real-time media loopback test (two_engines_talk_through_a_relay)
         # misses its jitter deadlines there. It stays blocking in the Linux

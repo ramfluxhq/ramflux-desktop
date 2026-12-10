@@ -29,6 +29,7 @@ use ramflux_desktop_core::{
     Store, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use ramflux_desktop_navigation::{
     row::{AvatarKind, Row},
     theme,
@@ -73,6 +74,10 @@ struct Entry {
     muted: bool,
     needs_me: usize,
     unread: u32,
+    /// The peer of a direct conversation has an identity change that waits.
+    identity_changed: bool,
+    /// Cached local PNG path for the peer or group avatar, if ready.
+    avatar_path: Option<String>,
 }
 
 /// Retained full-list state. The historical name keeps keyboard/API callers stable.
@@ -320,9 +325,17 @@ fn order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
 }
 
 fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<Entry> {
-    if filter == ListFilter::Groups && row.context.kind != ContextKind::Group {
+    if filter == ListFilter::Groups
+        && !matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup)
+    {
         return None;
     }
+    let mls_summary = (row.context.kind == ContextKind::MlsGroup)
+        .then(|| {
+            ramflux_desktop_core::mls_group::group_of(&row.context.id)
+                .and_then(|g| store.mls_group(g))
+        })
+        .flatten();
     let has_task = || {
         store
             .context_moments(&row.context.id)
@@ -337,13 +350,24 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         } else {
             "navigation.tasks_none_loaded"
         })
+    } else if mls_summary.is_some_and(|g| g.dissolved) {
+        tr("group.state.dissolved")
     } else {
         match row.preview {
+            Preview::Text(text) if ramflux_desktop_core::mls_group::contains_invite_link(text) => {
+                tr("group.invite.dm_card_title")
+            }
             Preview::Text(text) => ramflux_desktop_navigation::row::list_text(text),
-            Preview::Deleted => tr("moment.message.deleted"),
+            Preview::Deleted => tr(if row.receipt.is_some() {
+                "moment.message.deleted_own"
+            } else {
+                "moment.message.deleted"
+            }),
             Preview::Unavailable => tr("navigation.not_loaded"),
             Preview::Attachment => tr("moment.message.attachment"),
-            Preview::Activity => tr("navigation.activity"),
+            // No placeholder subtitle (D-8): a row whose latest message is
+            // not known shows its title and time only.
+            Preview::Activity => SharedString::default(),
             Preview::Empty => tr("navigation.empty_preview"),
         }
     };
@@ -353,6 +377,7 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             .participants
             .iter()
             .any(|id| store.participant(id).is_some_and(|p| p.kind == ParticipantKind::Agent));
+    let mls_mentions = mls_summary.map_or(0, |g| g.unread_mentions);
     Some(Entry {
         id: row.context.id.clone(),
         at: row.at,
@@ -362,13 +387,42 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         kind: if agent { AvatarKind::Agent } else { AvatarKind::Person },
         pinned: row.context.pinned,
         muted: row.context.muted,
-        needs_me: row.attention,
+        needs_me: row.attention.max(usize::try_from(mls_mentions).unwrap_or(usize::MAX)),
         unread: row.context.unread,
+        identity_changed: row.context.kind == ContextKind::Direct && {
+            let me = ramflux_desktop_core::selectors::self_participant(store);
+            row.context.participants.iter().any(|id| {
+                Some(id) != me.as_ref()
+                    && store.participant(id).is_some_and(|p| p.identity.is_changed())
+            })
+        },
+        avatar_path: match row.context.kind {
+            ContextKind::Direct => {
+                let me = ramflux_desktop_core::selectors::self_participant(store);
+                row.context
+                    .participants
+                    .iter()
+                    .find(|id| Some(*id) != me.as_ref())
+                    .and_then(|peer| store.contact_avatar_path(peer))
+                    .map(str::to_owned)
+            }
+            ContextKind::MlsGroup => ramflux_desktop_core::mls_group::group_of(&row.context.id)
+                .and_then(|g| store.mls_avatar_path(g))
+                .map(str::to_owned),
+            _ => None,
+        },
     })
 }
 
 fn accessible_name(entry: &Entry) -> SharedString {
-    let mut text = vec![entry.title.to_string(), entry.preview.to_string()];
+    let mut text = vec![entry.title.to_string()];
+    if !entry.preview.is_empty() {
+        text.push(entry.preview.to_string());
+    }
+    // The AI marker is the avatar's shape and color; said in words too.
+    if entry.kind == AvatarKind::Agent {
+        text.push(tr("message_ui.agent").to_string());
+    }
     if entry.pinned {
         text.push(tr("stack.pinned").to_string());
     }
@@ -377,6 +431,9 @@ fn accessible_name(entry: &Entry) -> SharedString {
     }
     if entry.unread > 0 {
         text.push(tr_args("stack.unread", &[("count", &entry.unread.to_string())]).to_string());
+    }
+    if entry.identity_changed {
+        text.push(tr("identity.state.changed").to_string());
     }
     if entry.needs_me > 0 {
         text.push(tr_args("stack.needs_me", &[("count", &entry.needs_me.to_string())]).to_string());
@@ -410,7 +467,7 @@ impl Render for ContextStack {
         let this = cx.weak_entity();
         let new_menu = Button::new("stack-new")
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::Plus)
             .accessibility_label(tr("stack.new"))
             .tooltip(tr("stack.new"))
@@ -461,7 +518,12 @@ impl Render for ContextStack {
                         content.time = entry.time.clone();
                         content.unread = entry.unread;
                         content.attention = entry.needs_me;
+                        content.warning = entry.identity_changed;
                         content.kind = entry.kind;
+                        content.avatar_path.clone_from(&entry.avatar_path);
+                        // The AI marker after an agent's name (D-8).
+                        content.marker =
+                            (entry.kind == AvatarKind::Agent).then(|| tr("stack.ai_marker"));
                         Some(
                             div()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
@@ -470,9 +532,10 @@ impl Render for ContextStack {
                                         .ghost()
                                         .w_full()
                                         .h(gpui_kit::rems(theme::ROW_REM))
-                                        .px_3()
+                                        .px(space(3.))
+                                        // Design `List row / Conversation`: md radius.
                                         .rounded(gpui_kit::px(
-                                            ramflux_desktop_navigation::palette(cx).radius_sm,
+                                            ramflux_desktop_navigation::palette(cx).radius_md,
                                         ))
                                         .selected(selected)
                                         .accessibility_label(accessible_name(entry))
@@ -514,14 +577,14 @@ impl Render for ContextStack {
             .bg(palette.nav)
             .border_end_1()
             .border_color(palette.line)
-            .px_3()
+            .px(space(3.))
             .pt(gpui_kit::rems(24.0 / 15.0))
-            .gap_4()
+            .gap(space(4.))
             // Design board 02: the list title with its add command, the
             // search field, then the strangers entry as the first row.
             .child(
                 h_flex()
-                    .px_2()
+                    .px(space(2.))
                     .h(gpui_kit::rems(28.0 / 15.0))
                     .child(
                         div()
@@ -579,7 +642,7 @@ impl Render for ContextStack {
                     h_flex()
                         .id("stack-filters")
                         .test_support()
-                        .gap_1()
+                        .gap(space(1.))
                         .child(chip(
                             "stack-filter-all",
                             "stack.filter.all",
@@ -595,7 +658,8 @@ impl Render for ContextStack {
                 )
             })
             // The strangers entry belongs to the message list only (boards 02, E01).
-            .when(self.filter == ListFilter::Messages, |pane| {
+            // Shown only while someone waits for an answer.
+            .when(self.filter == ListFilter::Messages && request_count > 0, |pane| {
                 pane.child({
                     let mut row = Row::new(
                         tr("navigation.strangers"),
@@ -610,8 +674,8 @@ impl Render for ContextStack {
                         .ghost()
                         .w_full()
                         .h(gpui_kit::rems(theme::ROW_REM))
-                        .px_3()
-                        .rounded(gpui_kit::px(palette.radius_sm))
+                        .px(space(3.))
+                        .rounded(gpui_kit::px(palette.radius_md))
                         .accessibility_label(tr_args(
                             "navigation.strangers_count",
                             &[("count", &request_count.to_string())],
@@ -626,9 +690,9 @@ impl Render for ContextStack {
                         .id("tasks-history-notice")
                         .role(gpui_kit::Role::Status)
                         .test_support()
-                        .px_3()
-                        .pb_2()
-                        .text_xs()
+                        .px(space(3.))
+                        .pb(space(2.))
+                        .text_size(text_caption())
                         .text_color(cx.theme().muted_foreground)
                         .child(tr("navigation.tasks_history_notice")),
                 )
@@ -641,9 +705,9 @@ impl Render for ContextStack {
                         .test_support()
                         .role(gpui_kit::Role::Status)
                         .aria_label(tr("navigation.query_error"))
-                        .px_3()
-                        .pb_2()
-                        .text_sm()
+                        .px(space(3.))
+                        .pb(space(2.))
+                        .text_size(text_secondary())
                         .text_color(cx.theme().danger)
                         .child(tr("navigation.query_error")),
                 )

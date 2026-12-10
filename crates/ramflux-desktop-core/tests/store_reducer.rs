@@ -7,7 +7,6 @@ mod common;
 
 use common::*;
 use ramflux_desktop_core::*;
-use serde_json::json;
 
 fn seeded() -> Feed {
     let mut feed = Feed::new();
@@ -124,67 +123,6 @@ fn needs_me_since_tracks_envelope_time() {
     assert_eq!(feed.store.needs_me_since(&MomentId::new("m-1")), Some(Timestamp(30)));
     feed.ok(40, set_lifecycle("m-1", Lifecycle::InProgress));
     assert_eq!(feed.store.needs_me_since(&MomentId::new("m-1")), None);
-}
-
-#[test]
-fn surface_patches_apply_in_order() {
-    let mut feed = seeded();
-    feed.ok(30, added(moment("m-s", "c-1", 30, surface("s-1"), Lifecycle::InProgress)));
-    feed.ok(
-        40,
-        DomainEvent::SurfacePatched {
-            moment_id: MomentId::new("m-s"),
-            surface_id: SurfaceId::new("s-1"),
-            ops: vec![
-                SurfaceOp::AppendText { block_id: BlockId::new("b-text"), text: ", world".into() },
-                SurfaceOp::AppendBlocks(vec![Block::new(
-                    BlockId::new("b-progress"),
-                    BlockKind::Progress,
-                    json!({ "value": 1.0 }),
-                )]),
-                SurfaceOp::SetStreaming(false),
-            ],
-            base_hash: None,
-        },
-    );
-    let moment = feed.store.moment(&MomentId::new("m-s")).expect("moment");
-    let MomentKind::AgentSurface(payload) = &moment.kind else { panic!("not a surface") };
-    assert_eq!(payload.blocks.len(), 2);
-    assert_eq!(payload.blocks[0].data["text"], "Hello, world");
-    assert!(!payload.streaming);
-}
-
-#[test]
-fn failing_surface_patch_is_atomic() {
-    let mut feed = seeded();
-    feed.ok(30, added(moment("m-s", "c-1", 30, surface("s-1"), Lifecycle::InProgress)));
-    let result = feed.push(
-        40,
-        DomainEvent::SurfacePatched {
-            moment_id: MomentId::new("m-s"),
-            surface_id: SurfaceId::new("s-1"),
-            ops: vec![
-                SurfaceOp::SetStreaming(false),
-                SurfaceOp::AppendText { block_id: BlockId::new("missing"), text: "x".into() },
-            ],
-            base_hash: None,
-        },
-    );
-    assert_eq!(result, Err(ApplyError::UnknownBlock(BlockId::new("missing"))));
-    let moment = feed.store.moment(&MomentId::new("m-s")).expect("moment");
-    let MomentKind::AgentSurface(payload) = &moment.kind else { panic!("not a surface") };
-    assert!(payload.streaming, "first op must not have been applied");
-
-    let wrong = feed.push(
-        50,
-        DomainEvent::SurfacePatched {
-            moment_id: MomentId::new("m-s"),
-            surface_id: SurfaceId::new("s-other"),
-            ops: Vec::new(),
-            base_hash: None,
-        },
-    );
-    assert!(matches!(wrong, Err(ApplyError::SurfaceMismatch { .. })));
 }
 
 #[test]
@@ -319,4 +257,186 @@ fn sync_status_is_replaced_and_reports_a_change_only_when_it_differs() {
     };
     assert!(feed.ok(3, DomainEvent::SyncStatusChanged(polling.clone())).source_status);
     assert_eq!(feed.store.sync_status(), Some(&polling), "a new status replaces the old one");
+}
+
+#[test]
+fn only_an_app_lock_answer_names_the_account_in_app_locks() {
+    let mut feed = Feed::new();
+    let account = AccountId::new("a-1");
+    let lock = AppLock {
+        enabled: true,
+        timeout_ms: 0,
+        state: AppLockState::Locked,
+        reason: None,
+        generation: 1,
+        armed: false,
+        code_retry_after_ms: None,
+        code_attempts_exhausted: false,
+        code_attempts_left: None,
+        engaged: None,
+    };
+    feed.ok(
+        5,
+        DomainEvent::AccountUpdated(Account {
+            id: account.clone(),
+            label: "a-1".to_owned(),
+            kind: AccountKind::HumanInteractive,
+            node_id: None,
+            device_id: None,
+            lock_state: LockState::Unlocked,
+            self_participant_id: None,
+            secure_sessions: SecureSessions::Ready,
+            networking_session: None,
+            networking_custody: None,
+            authority_blocked: false,
+            networking_failure: None,
+            networking_reason: None,
+            networking: Networking::Live,
+        }),
+    );
+    let answered = feed
+        .ok(10, DomainEvent::AppLockChanged { account_id: account.clone(), lock: lock.clone() });
+    assert!(answered.app_locks.contains(&account));
+    assert!(answered.accounts.contains(&account));
+
+    let unrelated = feed.ok(
+        20,
+        DomainEvent::AccountLockChanged {
+            account_id: account.clone(),
+            lock_state: LockState::Locked,
+        },
+    );
+    assert!(unrelated.accounts.contains(&account));
+    assert!(unrelated.app_locks.is_empty());
+}
+
+#[test]
+fn a_report_while_disconnected_is_not_kept() {
+    let mut feed = Feed::new();
+    let account = AccountId::new("a-1");
+    let lock = AppLock { enabled: true, armed: true, ..AppLock::default() };
+    let report = LockReport {
+        unlocked: true,
+        enabled: true,
+        armed: true,
+        remaining_ms: 300_000,
+        at: Some(std::time::Duration::from_secs(1_000)),
+    };
+    let reported =
+        || DomainEvent::AppLockReported { account_id: account.clone(), report: report.clone() };
+    feed.ok(1, DomainEvent::AppLockChanged { account_id: account.clone(), lock: lock.clone() });
+    // A fresh store is disconnected: the report is not kept.
+    assert_eq!(feed.store.source_status(), SourceStatus::Disconnected);
+    feed.ok(2, reported());
+    assert_eq!(feed.store.app_lock_report(&account), None);
+    // Connected, it is.
+    feed.ok(3, DomainEvent::SourceStatusChanged(SourceStatus::Connected));
+    let changes = feed.ok(4, reported());
+    assert_eq!(feed.store.app_lock_report(&account), Some(&report));
+    assert!(changes.accounts.contains(&account));
+    assert!(changes.app_locks.is_empty(), "a report alone is not a lock change");
+    // The connection goes: the report goes with it, the lock state stays.
+    feed.ok(5, DomainEvent::SourceStatusChanged(SourceStatus::Disconnected));
+    assert_eq!(feed.store.app_lock_report(&account), None);
+    assert_eq!(feed.store.app_lock(&account), Some(&lock));
+    // And one that arrives late from the old connection is not kept either.
+    feed.ok(6, reported());
+    assert_eq!(feed.store.app_lock_report(&account), None);
+    // Removing the account removes its report.
+    feed.ok(7, DomainEvent::SourceStatusChanged(SourceStatus::Connected));
+    feed.ok(8, reported());
+    feed.ok(9, DomainEvent::AccountRemoved { account_id: account.clone() });
+    assert_eq!(feed.store.app_lock_report(&account), None);
+}
+
+#[test]
+fn only_a_foreground_lifecycle_answer_counts_for_the_resume_hold() {
+    let mut feed = Feed::new();
+    let account = AccountId::new("a-1");
+    let background = feed.ok(
+        1,
+        DomainEvent::AppLockLifecycleAnswered {
+            account_id: account.clone(),
+            phase: AppLockPhase::Background,
+        },
+    );
+    assert!(background.foreground_answers.is_empty());
+    assert_eq!(background.lifecycle_phases.get(&account), Some(&AppLockPhase::Background));
+    let foreground = feed.ok(
+        2,
+        DomainEvent::AppLockLifecycleAnswered {
+            account_id: account.clone(),
+            phase: AppLockPhase::Foreground,
+        },
+    );
+    assert_eq!(foreground.foreground_answers.get(&account), Some(&1));
+    assert_eq!(foreground.lifecycle_phases.get(&account), Some(&AppLockPhase::Foreground));
+    assert!(!foreground.is_empty());
+}
+
+#[test]
+fn the_first_journal_snapshot_is_kept_and_announcements_stay_in_the_batch() {
+    let mut feed = Feed::new();
+    assert_eq!(feed.store.journal_snapshot(), None);
+    feed.ok(1, DomainEvent::JournalSnapshot { sequence: 3 });
+    feed.ok(2, DomainEvent::JournalSnapshot { sequence: 9 });
+    assert_eq!(feed.store.journal_snapshot(), Some(3), "the first answer is the baseline");
+    let id = MomentId::new("msg:c-1:m-9");
+    let changes = feed.ok(3, DomainEvent::MessageAnnounced { moment_id: id.clone(), sequence: 12 });
+    assert_eq!(changes.announced.get(&id), Some(&12));
+    assert!(!changes.is_empty());
+    assert!(feed.store.moment(&id).is_none(), "an announcement stores nothing");
+    // A batch keeps the first sequence an id was announced with.
+    let mut merged = changes.clone();
+    let mut again = Changes::default();
+    again.announced.insert(id.clone(), 40);
+    merged.merge(again);
+    assert_eq!(merged.announced.get(&id), Some(&12));
+}
+
+#[test]
+fn pending_sends_handle_submitting_failed_and_completed_phases() {
+    let mut feed = Feed::new();
+    let ctx = ContextId::new("dm:OXhDd7a");
+    let row = ramflux_desktop_core::PendingSend {
+        operation_id: "lat-a48e".to_owned(),
+        client_message_id: "VT3bvEhz".to_owned(),
+        context_id: ctx.clone(),
+        group_id: None,
+        phase: "submitting".to_owned(),
+        drain_paused: false,
+        live: true,
+        expires_at: 1_796_825_999,
+        delivered: None,
+        message_id: None,
+    };
+    let replaced = feed.ok(1, DomainEvent::PendingSendsReplaced(vec![row]));
+    assert!(replaced.contexts.contains(&ctx));
+    assert_eq!(feed.store.pending_send("lat-a48e").map(|p| p.phase.as_str()), Some("submitting"));
+
+    let failed = feed.ok(
+        2,
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id: "lat-a48e".to_owned(),
+            phase: "failed".to_owned(),
+            delivered: Some(false),
+            message_id: None,
+        },
+    );
+    assert!(failed.contexts.contains(&ctx));
+    let entry = feed.store.pending_send("lat-a48e").expect("failed row retained");
+    assert_eq!(entry.phase, "failed");
+    assert_eq!(entry.delivered, Some(false));
+
+    let completed = feed.ok(
+        3,
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id: "lat-a48e".to_owned(),
+            phase: "completed".to_owned(),
+            delivered: Some(true),
+            message_id: Some("n7TX9YtG".to_owned()),
+        },
+    );
+    assert!(completed.contexts.contains(&ctx));
+    assert!(feed.store.pending_send("lat-a48e").is_none());
 }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Sylvode LLC
 
-//! Voice calls (CALL-01): the daemon's call rows as `CallUpserted`, and the
-//! media session as the secret `CallMedia`.
+//! Voice calls (CALL-01): the daemon's call rows as `CallUpserted`.
 //!
 //! A call row comes as the answer to a call effect, as the body of each
 //! `call.changed` event (stream or push), in the `calls` of a `call.list`
@@ -22,15 +21,13 @@
 //! naming an unknown state, is dropped (nothing is guessed).
 
 use ramflux_desktop_core::{
-    Call, CallDirection, CallEndReason, CallId, CallKey, CallMedia, CallRebind, CallState,
-    ContextId, DomainEvent, ParticipantId,
+    Call, CallDirection, CallEndReason, CallFailureReason, CallId, CallState, ContextId,
+    DomainEvent, ParticipantId,
 };
 use serde_json::Value;
-use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{Translated, Translator, seconds, text};
 use crate::plan::fetch::{Fetch, Paged};
-use crate::translate::reason::{key, keyed};
 
 fn end_reason(row: &Value) -> CallEndReason {
     match text(row, "end_reason") {
@@ -44,6 +41,18 @@ fn end_reason(row: &Value) -> CallEndReason {
         // An ended call whose reason this desktop does not know failed as
         // far as it can tell.
         _ => CallEndReason::Failed,
+    }
+}
+
+fn failure_reason(row: &Value) -> Option<CallFailureReason> {
+    match text(row, "failure_reason") {
+        "authority_unavailable" => Some(CallFailureReason::AuthorityUnavailable),
+        "authority_refused" => Some(CallFailureReason::AuthorityRefused),
+        "relay_unavailable" => Some(CallFailureReason::RelayUnavailable),
+        "media_lease_expired" => Some(CallFailureReason::MediaLeaseExpired),
+        "daemon_restarted" => Some(CallFailureReason::DaemonRestarted),
+        "signaling_unavailable" => Some(CallFailureReason::SignalingUnavailable),
+        _ => None,
     }
 }
 
@@ -63,8 +72,7 @@ impl Translator {
     fn call_of(&self, row: &Value) -> Option<Call> {
         let id = text(row, "call_id");
         let conversation = text(row, "conversation_id");
-        let peer = text(row, "peer_id");
-        if id.is_empty() || conversation.is_empty() || peer.is_empty() {
+        if id.is_empty() || conversation.is_empty() {
             return None;
         }
         let direction = match text(row, "direction") {
@@ -72,21 +80,73 @@ impl Translator {
             "incoming" => CallDirection::Incoming,
             _ => return None,
         };
+        // Core's ended summary rows in `call.list` omit `peer_id` and provide
+        // `caller_principal_id` / `callee_principal_id` instead.
+        let peer = match text(row, "peer_id") {
+            "" => match direction {
+                CallDirection::Incoming => text(row, "caller_principal_id"),
+                CallDirection::Outgoing => text(row, "callee_principal_id"),
+            },
+            value => value,
+        };
+        if peer.is_empty() {
+            return None;
+        }
         let caller = match direction {
             CallDirection::Incoming => peer.to_owned(),
-            CallDirection::Outgoing => self.directory.self_principal.clone()?,
+            CallDirection::Outgoing => match text(row, "caller_principal_id") {
+                "" => self.directory.self_principal.clone()?,
+                value => value.to_owned(),
+            },
         };
+        let parsed_state = state(row)?;
+        let version = match row["seq"].as_u64() {
+            Some(seq) => seq,
+            None if parsed_state.is_ended() => 0,
+            None => return None,
+        };
+        // Core's live `CallRow` nests video flags under `video: { offered, negotiated,
+        // local_enabled, peer_enabled }`; accept both nested and flat wire forms.
+        let video = row.get("video");
+        let video_offered =
+            video.and_then(|v| v.get("offered")).and_then(Value::as_bool).unwrap_or(false);
+        let video_negotiated = video
+            .and_then(|v| v.get("negotiated"))
+            .and_then(Value::as_bool)
+            .or_else(|| row.get("video_negotiated").and_then(Value::as_bool))
+            .unwrap_or(false)
+            || (video_offered
+                && matches!(parsed_state, CallState::IncomingRinging | CallState::OutgoingRinging));
+        let peer_video_enabled = video
+            .and_then(|v| v.get("peer_enabled"))
+            .and_then(Value::as_bool)
+            .or_else(|| row.get("peer_video_enabled").and_then(Value::as_bool))
+            .unwrap_or(false)
+            && !parsed_state.is_ended();
+        // Iron camera rule: local_video_enabled is never true unless the call is active
+        // and video-negotiated, and peer_video_enabled never enables it.
+        let local_video_enabled = video
+            .and_then(|v| v.get("local_enabled"))
+            .and_then(Value::as_bool)
+            .or_else(|| row.get("local_video_enabled").and_then(Value::as_bool))
+            .unwrap_or(false)
+            && parsed_state == CallState::Active
+            && video_negotiated;
         Some(Call {
             id: CallId::new(id),
             context_id: ContextId::new(conversation),
             peer: ParticipantId::new(peer),
             caller: ParticipantId::new(caller),
             direction,
-            state: state(row)?,
-            version: row["seq"].as_u64()?,
+            state: parsed_state,
+            version,
             started_at: row.get("created_at").and_then(seconds)?,
             answered_at: row.get("answered_at").and_then(seconds),
             ended_at: row.get("ended_at").and_then(seconds),
+            failure_reason: failure_reason(row),
+            video_negotiated,
+            local_video_enabled,
+            peer_video_enabled,
             order: None,
         })
     }
@@ -103,7 +163,7 @@ impl Translator {
             let newer = self
                 .pending_calls
                 .get(&call.id)
-                .is_none_or(|held| held["seq"].as_u64() < Some(call.version));
+                .is_none_or(|held| held["seq"].as_u64().unwrap_or(0) < call.version);
             if newer {
                 self.pending_calls.insert(call.id.clone(), row.clone());
             }
@@ -145,77 +205,137 @@ impl Translator {
     }
 }
 
-/// Reads a `call.media.session` answer and wipes its secrets from it.
-///
-/// Answer fields: `relay.endpoint` (`host:port`), `relay.token` (base64url,
-/// this side's opaque token), `relay.lease_id` (base64url, 16 bytes),
-/// `relay.side` (0 caller, 1 callee), `relay.rebind_key` (base64url, 32
-/// bytes, this side's only), `sframe.cipher_suite`, `sframe.send` /
-/// `sframe.receive`, each `{kid, base_key}` (base64url). The daemon answers
-/// once per call: the keys start once.
-///
-/// # Errors
-///
-/// A locale key (`backend.call.media`) when a field is missing or not
-/// decodable.
-pub fn call_media(call_id: &CallId, mut answer: Value) -> Result<CallMedia, String> {
-    let media = parse_media(call_id, &answer);
-    for path in [
-        ["relay", "token"],
-        ["relay", "rebind_key"],
-        ["relay", "lease_id"],
-        ["sframe", "send"],
-        ["sframe", "receive"],
-    ] {
-        if let Some(value) = answer.get_mut(path[0]).and_then(|v| v.get_mut(path[1])) {
-            wipe_value(value);
-        }
-    }
-    media.ok_or_else(|| keyed(key::CALL_MEDIA, &[]))
-}
-
-fn wipe_value(value: &mut Value) {
-    match value {
-        Value::String(text) => text.zeroize(),
-        Value::Object(map) => map.values_mut().for_each(wipe_value),
-        _ => {}
-    }
-}
-
-fn decode(value: &Value) -> Option<Zeroizing<Vec<u8>>> {
-    ramflux_protocol::decode_base64url(value.as_str()?).ok().map(Zeroizing::new)
-}
-
-fn direction_key(value: &Value) -> Option<CallKey> {
-    let base_key = decode(&value["base_key"]).filter(|k| !k.is_empty())?;
-    Some(CallKey::new(value["kid"].as_u64()?, base_key.to_vec()))
-}
-
-fn parse_media(call_id: &CallId, answer: &Value) -> Option<CallMedia> {
-    let relay = &answer["relay"];
-    let sframe = &answer["sframe"];
-    let endpoint = text(relay, "endpoint");
-    if endpoint.is_empty() {
-        return None;
-    }
-    let token = decode(&relay["token"])?;
-    // A relay allocation comes with this side's rebind credential; a
-    // direct endpoint (no token) has none.
-    let rebind = if token.is_empty() {
-        None
-    } else {
-        let lease_id = <[u8; 16]>::try_from(decode(&relay["lease_id"])?.as_slice()).ok()?;
-        let side = u8::try_from(relay["side"].as_u64()?).ok().filter(|side| *side <= 1)?;
-        let key = decode(&relay["rebind_key"]).filter(|key| key.len() == 32)?;
-        Some(CallRebind { lease_id, side, key })
+/// A `call.settings.get` or `call.settings.set` answer: `{ always_relay: bool }`.
+pub fn call_settings(value: &Value) -> Vec<DomainEvent> {
+    let Some(always_relay) = value.get("always_relay").and_then(Value::as_bool) else {
+        return Vec::new();
     };
-    Some(CallMedia {
-        call_id: call_id.clone(),
-        endpoint: endpoint.to_owned(),
-        token,
-        rebind,
-        suite: u16::try_from(sframe["cipher_suite"].as_u64()?).ok()?,
-        send: direction_key(&sframe["send"])?,
-        receive: direction_key(&sframe["receive"])?,
-    })
+    vec![DomainEvent::CallAlwaysRelayUpdated(Some(always_relay))]
+}
+
+#[cfg(test)]
+mod tests {
+    use ramflux_desktop_core::{AccountId, CallDirection, CallEndReason, CallState, DomainEvent};
+    use serde_json::json;
+
+    use crate::translate::{Scope, Translator};
+
+    fn seeded_translator() -> Translator {
+        let mut translator =
+            Translator::new(Scope::Account(AccountId::new("acct-main")), "rfd.sock");
+        translator.directory.self_principal = Some("principal-me".to_owned());
+        let _ = translator.conversations(&[json!({
+            "id": "dm:peer",
+            "peer_id": "principal-peer",
+            "kind": "direct"
+        })]);
+        translator
+    }
+
+    #[test]
+    fn ended_summary_rows_without_seq_or_peer_id_parse_cleanly() {
+        let mut translator = seeded_translator();
+        let list = json!({
+            "calls": [
+                {
+                    "call_id": "call-in-1",
+                    "conversation_id": "dm:peer",
+                    "state": "ended",
+                    "direction": "incoming",
+                    "end_reason": "missed",
+                    "created_at": 1_700_000_000,
+                    "ended_at": 1_700_000_030,
+                    "caller_principal_id": "principal-peer",
+                    "callee_principal_id": "principal-me"
+                },
+                {
+                    "call_id": "call-out-2",
+                    "conversation_id": "dm:peer",
+                    "state": "ended",
+                    "direction": "outgoing",
+                    "end_reason": "completed",
+                    "created_at": 1_700_000_100,
+                    "answered_at": 1_700_000_105,
+                    "ended_at": 1_700_000_200,
+                    "caller_principal_id": "principal-me",
+                    "callee_principal_id": "principal-peer"
+                }
+            ]
+        });
+        let translated = translator.call_list(&list);
+        assert_eq!(translated.events.len(), 2);
+        let DomainEvent::CallUpserted(first) = &translated.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert_eq!(first.id.as_str(), "call-in-1");
+        assert_eq!(first.peer.as_str(), "principal-peer");
+        assert_eq!(first.direction, CallDirection::Incoming);
+        assert_eq!(first.state, CallState::Ended(CallEndReason::Missed));
+        assert_eq!(first.version, 0);
+
+        let DomainEvent::CallUpserted(second) = &translated.events[1] else {
+            panic!("expected CallUpserted");
+        };
+        assert_eq!(second.id.as_str(), "call-out-2");
+        assert_eq!(second.peer.as_str(), "principal-peer");
+        assert_eq!(second.caller.as_str(), "principal-me");
+        assert_eq!(second.direction, CallDirection::Outgoing);
+        assert_eq!(second.state, CallState::Ended(CallEndReason::Completed));
+        assert_eq!(second.version, 0);
+
+        // Repeated summary row deduplicates cleanly at version 0.
+        assert!(translator.call_list(&list).events.is_empty());
+    }
+
+    #[test]
+    fn nested_video_object_and_media_held_ringing_parse_cleanly() {
+        let mut translator = seeded_translator();
+        let ringing = json!({
+            "call_id": "call-vid-1",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "incoming",
+            "state": "incoming_ringing",
+            "seq": 1,
+            "created_at": 1_700_000_300,
+            "video": {
+                "offered": true,
+                "negotiated": false,
+                "local_enabled": true,
+                "peer_enabled": false
+            }
+        });
+        let first = translator.call_row(&ringing);
+        let DomainEvent::CallUpserted(call) = &first.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert_eq!(call.state, CallState::IncomingRinging);
+        assert!(call.video_negotiated, "offered video shows as video call while ringing");
+        assert!(!call.local_video_enabled, "iron camera rule holds while ringing");
+
+        let active = json!({
+            "call_id": "call-vid-1",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "incoming",
+            "state": "active",
+            "seq": 2,
+            "created_at": 1_700_000_300,
+            "answered_at": 1_700_000_305,
+            "video": {
+                "offered": true,
+                "negotiated": true,
+                "local_enabled": true,
+                "peer_enabled": true
+            }
+        });
+        let second = translator.call_row(&active);
+        let DomainEvent::CallUpserted(active_call) = &second.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert_eq!(active_call.state, CallState::Active);
+        assert!(active_call.video_negotiated);
+        assert!(active_call.local_video_enabled);
+        assert!(active_call.peer_video_enabled);
+    }
 }

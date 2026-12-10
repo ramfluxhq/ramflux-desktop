@@ -18,9 +18,9 @@ use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use ramflux_desktop_core::{
-    ContextId, KindClaim, MomentKind, ParticipantId, PeerKind, SafetyState, SyncMode,
+    ContextId, IdentityState, KindClaim, MomentKind, ParticipantId, PeerKind, SyncMode,
 };
-use ramflux_desktop_ui::i18n::tr_args;
+use ramflux_desktop_ui::i18n::{tr, tr_args};
 use ramflux_desktop_ui::identity::kind_text;
 use ramflux_desktop_ui::route::Page;
 
@@ -36,8 +36,7 @@ struct World {
 }
 
 /// The fake daemon with public profiles: Ana verified as a person whose
-/// name looks like Cy's, Cy verified as a person whose verification went
-/// stale (the fixture's `verification_stale`), Bo an AI participant by its
+/// name looks like Cy's, Cy verified as a person, Bo an AI participant by its
 /// card alone, Zed nothing at all.
 fn open_profiles(cx: &mut TestAppContext, name: &str) -> World {
     let (fake, state, path) = sdk_fake::start(name);
@@ -84,7 +83,7 @@ fn label_of(cx: &mut TestAppContext, world: &World, id: &'static str) -> Option<
 #[gpui_kit::test]
 fn contacts_say_how_far_a_kind_is_proven_and_warn_on_a_confusable_name(cx: &mut TestAppContext) {
     let world = open_profiles(cx, "ui-kind-contacts");
-    click(cx, world.handle, "rail-contacts");
+    click(cx, world.handle, "nav-contacts");
     wait(cx, "the contacts", |cx| exists(cx, world.handle, "contacts-principal-ana"));
     // A root-signed profile: the kind, verified; the mark belongs to the
     // kind, not to the name.
@@ -99,43 +98,21 @@ fn contacts_say_how_far_a_kind_is_proven_and_warn_on_a_confusable_name(cx: &mut 
         label_in(cx, &world, "contacts-principal-bo", "contact-kind").as_deref(),
         Some(claimed_ai.as_ref())
     );
-    // Ana's name looks like Cy's: the warning carries Ana's own id.
+    // Ana's name looks like Cy's: a short mark, no raw id on the row (the
+    // short id line tells the two apart).
     let warning = label_in(cx, &world, "contacts-principal-ana", "contact-name-warning");
-    let warning = warning.expect("a name warning");
-    assert!(warning.contains("principal-ana"), "{warning}");
-    assert!(
-        warning.contains(
-            tr_args(
-                "identity.name.confusable",
-                &[("other", &ParticipantId::new("principal-cy").short())]
-            )
-            .as_ref()
-        ),
-        "{warning}"
+    assert_eq!(warning.as_deref(), Some(tr("identity.name.author_similar").as_ref()));
+    assert_eq!(
+        label_in(cx, &world, "contacts-principal-ana", "contact-short-id").as_deref(),
+        Some("ana")
     );
     assert!(label_in(cx, &world, "contacts-principal-cy", "contact-name-warning").is_none());
-    // A stale verification: said so, with Verify again.
-    assert_eq!(
-        label_in(cx, &world, "contacts-principal-cy", "contact-safety").as_deref(),
-        None,
-        "the safety line is text, not a labeled control"
-    );
-    let cy = with_store(cx, &world.shell, |s| {
-        s.participant(&ParticipantId::new("principal-cy")).cloned()
-    });
-    let cy = cy.expect("cy");
-    assert_eq!(cy.safety, SafetyState::VerificationStale);
-    assert!(cy.safety.needs_attention(), "sticky until verified again");
-    assert_eq!(
-        label_in(cx, &world, "contacts-principal-cy", "verify").as_deref(),
-        Some(tr_args("dock.contacts.verify_again_for", &[("name", "Cy")]).as_ref())
-    );
     // Nothing reported about Zed: the safe default, no mark, no warning.
     let zed = with_store(cx, &world.shell, |s| {
         s.participant(&ParticipantId::new("principal-zed")).cloned()
     });
     let zed = zed.expect("zed");
-    assert_eq!((zed.kind_claim, zed.safety), (KindClaim::None, SafetyState::Unverified));
+    assert_eq!((zed.kind_claim, zed.identity), (KindClaim::None, IdentityState::Tofu));
     assert!(!zed.named());
     assert!(label_in(cx, &world, "contacts-principal-zed", "contact-kind").is_none());
     assert!(label_in(cx, &world, "contacts-principal-zed", "contact-name-warning").is_none());
@@ -198,32 +175,20 @@ fn an_authenticated_rename_is_a_line_in_the_conversation(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn members_carry_their_kind_mark(cx: &mut TestAppContext) {
     let world = open_profiles(cx, "ui-kind-members");
-    show_context(cx, world.handle, &world.shell, "thread-team");
-    click(cx, world.handle, "rail-members");
-    assert!(exists(cx, world.handle, "dock-content-members"));
-    let seen = with_store(cx, &world.shell, |s| {
-        let context = s.context(&ContextId::new("thread-team")).cloned();
-        let members: Vec<String> = context
-            .iter()
-            .flat_map(|c| ramflux_desktop_core::selectors::participants(s, &c.id))
-            .map(|p| format!("{}:{:?}", p.id, p.kind_claim))
-            .collect();
-        format!("{context:?} members {members:?}")
-    });
-    wait(cx, &format!("the members ({seen})"), |cx| {
-        exists(cx, world.handle, "member-principal-bo")
-    });
-    let claimed_ai = kind_text(KindClaim::Asserted(PeerKind::HeadlessAi)).expect("a kind");
+    show_context(cx, world.handle, &world.shell, "mls:g-team");
+    click(cx, world.handle, "mls-header-members-button");
+    wait(cx, "the MLS members", |cx| exists(cx, world.handle, "mls-member-principal-bo"));
+    let ai_label = ramflux_desktop_ui::i18n::peer_kind(PeerKind::HeadlessAi);
     assert_eq!(
-        label_in(cx, &world, "member-principal-bo", "member-kind").as_deref(),
-        Some(claimed_ai.as_ref())
+        label_in(cx, &world, "mls-member-principal-bo", "mls-member-ai").as_deref(),
+        Some(ai_label.as_ref())
     );
-    assert!(label_in(cx, &world, "member-principal-bo", "member-name-warning").is_none());
+    assert!(label_in(cx, &world, "mls-member-principal-me", "mls-member-ai").is_none());
     world.fake.shutdown();
 }
 
 #[gpui_kit::test]
-fn two_long_ids_sharing_a_prefix_stay_apart_in_full(cx: &mut TestAppContext) {
+fn two_long_ids_sharing_a_prefix_are_flagged_as_similar_names(cx: &mut TestAppContext) {
     let (fake, state, path) = sdk_fake::start("ui-kind-long-ids");
     fake.enable_stream();
     let real = "principal-support-team-official-0001";
@@ -242,7 +207,7 @@ fn two_long_ids_sharing_a_prefix_stay_apart_in_full(cx: &mut TestAppContext) {
             s.participant(&ParticipantId::new(other_id)).is_some_and(|p| p.name_warnings.any())
         })
     });
-    click(cx, handle, "rail-contacts");
+    click(cx, handle, "nav-contacts");
     let row = format!("contacts-{other_id}");
     wait(cx, "the row", |cx| exists(cx, handle, &row));
     let text_of = |cx: &mut TestAppContext, scope: String, id: &'static str| {
@@ -250,14 +215,12 @@ fn two_long_ids_sharing_a_prefix_stay_apart_in_full(cx: &mut TestAppContext) {
             window.within(scope).try_find(id).and_then(|e| e.label().map(str::to_owned))
         })
     };
+    // The row that could pass for the other carries the warning mark; no
+    // raw id is shown on the Contacts page (the full ids are on the
+    // profiles).
     let warning = text_of(cx, row.clone(), "contact-name-warning").expect("the warning");
-    // Both ids in full: the one the name is mistaken for and its own.
-    assert!(warning.contains(real), "{warning}");
-    assert!(warning.contains(other_id), "{warning}");
-    // The visible id elements differ and are not shortened.
-    let shown = text_of(cx, row, "principal-id-text");
-    assert_eq!(shown.as_deref(), Some(other_id));
-    let other = text_of(cx, format!("contacts-{real}"), "principal-id-text");
-    assert_eq!(other.as_deref(), Some(real));
+    assert_eq!(warning, tr("identity.name.author_similar").as_ref());
+    assert!(text_of(cx, row, "principal-id-text").is_none());
+    assert!(text_of(cx, format!("contacts-{real}"), "principal-id-text").is_none());
     fake.shutdown();
 }

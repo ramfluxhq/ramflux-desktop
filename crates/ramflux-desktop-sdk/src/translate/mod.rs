@@ -13,12 +13,13 @@
 //! - `pages`: collecting the pages of a paged list.
 //! - `daemon`: daemon status, nodes, accounts.
 //! - `account`: account status, devices, integrations.
-//! - `agents`: AI participants an owner custodies, and exporting their
-//!   credentials.
-//! - `identity`: identities (participants, devices, safety).
+//! - `agents`: named agents, their creation, records, jobs and approvals, and
+//!   the PRX runtime status.
+//! - `identity`: identities (participants and devices).
 //! - `contacts`: participants and contact links.
 //! - `conversation`: conversations and groups as contexts, pins, settings.
 //! - `messages`: stored messages as message moments.
+//! - `mls_group`: MLS groups: replies, error frames and `group.event` frames.
 //! - `objects`: the object directory.
 //! - `grants`: approvals, grants and standing approvals.
 //! - `interventions`: approvals shown in their conversation.
@@ -40,8 +41,11 @@
 
 pub mod account;
 pub mod agents;
+mod app_lock;
+pub mod avatar;
 pub mod backup;
 pub mod calls;
+pub mod card_session;
 mod contact_failures;
 pub mod contact_requests;
 mod contacts;
@@ -50,23 +54,25 @@ mod daemon;
 mod effects;
 mod grant_failures;
 mod grants;
-mod group_sync;
+pub mod history_erase;
 mod identity;
+mod identity_status;
 mod interventions;
 mod messages;
+pub mod mls_group;
 pub(crate) mod node_failures;
-mod objects;
+pub(crate) mod objects;
 mod outgoing;
 pub mod pages;
 pub mod reason;
-mod send_failures;
+pub(crate) mod send_failures;
 pub mod stream;
 mod surface_answers;
 mod surfaces;
 pub mod task_answers;
 mod task_decisions;
-mod task_events;
 pub mod tasks;
+pub mod username;
 pub mod v1;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,6 +88,8 @@ use crate::directory::Directory;
 use crate::plan::Known;
 use crate::plan::fetch::{Fetch, Paged};
 use pages::{Pages, Paging};
+
+pub use app_lock::{app_lock_of, lock_report_of};
 
 /// The source's scope.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -144,6 +152,13 @@ pub struct Translator {
     socket: String,
     nodes: BTreeMap<NodeId, ramflux_desktop_core::Node>,
     accounts: BTreeMap<AccountId, Account>,
+    app_locks: BTreeMap<AccountId, ramflux_desktop_core::AppLock>,
+    /// Per account held closed, the lowest lock `generation` an answer must
+    /// carry to open it (see [`Translator::app_lock_answer`]).
+    app_lock_floors: BTreeMap<AccountId, u64>,
+    /// Accounts held closed whose display name was asked for already
+    /// ([`Fetch::AccountName`]), so a nameless one is not asked on every list.
+    names_asked: std::collections::BTreeSet<AccountId>,
     node_relays: BTreeMap<NodeId, String>,
     self_device: Option<String>,
     /// Whether `self_device` came from `account.status.device_id` (which
@@ -156,6 +171,13 @@ pub struct Translator {
     reported_people: BTreeMap<ParticipantId, Participant>,
     links: BTreeMap<ParticipantId, crate::plan::KnownLink>,
     conversation_rows: Option<Vec<Value>>,
+    /// The conversation rows of the listed MLS groups (`group.list`).
+    group_rows: Vec<Value>,
+    /// This account's role in each listed MLS group, by group id.
+    group_roles: BTreeMap<String, String>,
+    /// The delete for everyone that started a PRX history erase, per
+    /// conversation (see `history_erase`).
+    erase_requests: BTreeMap<ContextId, crate::plan::message::EraseRequest>,
     contexts: BTreeMap<ContextId, Context>,
     pins: Vec<ContextId>,
     pins_changed: bool,
@@ -168,21 +190,69 @@ pub struct Translator {
     interventions: BTreeMap<GrantId, interventions::Placement>,
     standing: BTreeMap<StandingApprovalId, StandingApproval>,
     objects: BTreeMap<ObjectId, Object>,
-    sent_attachments: BTreeMap<String, ObjectId>,
+    /// The journal sequence each read conversation was read up to (the
+    /// read model's change cursor).
+    read_cursors: BTreeMap<ContextId, u64>,
+    /// Where each conversation's older history continues (`next_before`
+    /// as JSON text); `None` once its beginning was read.
+    older: BTreeMap<ContextId, Option<String>>,
+    /// Conversations whose older page is being read.
+    older_reading: BTreeSet<ContextId>,
+    /// What is known about each attachment (to send again or download).
+    media: BTreeMap<ObjectId, crate::plan::media::MediaRef>,
+    /// The private copy of each downloaded (or sent) attachment.
+    media_files: BTreeMap<ObjectId, std::path::PathBuf>,
+    /// Where this account's downloaded files are kept.
+    media_folder: Option<std::path::PathBuf>,
+    /// The upload share each sending object last showed, by generation (a
+    /// share never goes back within one).
+    upload_marks: BTreeMap<ObjectId, (u64, ramflux_desktop_core::Fraction)>,
+    /// The id this device gave a message it sent, by the id the daemon
+    /// answered with (the read model lists the message under the daemon's
+    /// id, the shown moment keeps this device's).
+    local_ids: BTreeMap<String, String>,
+    /// Messages this device is sending whose daemon id is not known yet.
+    sending: BTreeSet<String>,
+    /// Failed outgoing sends `(context, local_id, text)` whose daemon id was
+    /// not returned on error: when the local DM journal lists the same own row,
+    /// reconcile it onto `local_id` as failed instead of showing a duplicate `✓` bubble.
+    failed_sends: Vec<(ContextId, String, String)>,
+    /// Local message ids whose send failed (never upgraded to `Receipt::Sent`
+    /// unless the journal carries an actual `delivered` or `read` receipt).
+    failed_ids: BTreeSet<String>,
+    /// Old daemon or local message ids superseded by an in-place manual retry
+    /// so stale failed journal rows never overwrite the retried moment.
+    superseded_ids: BTreeSet<String>,
+    /// What a reply, edit or delete names of each listed message: the
+    /// daemon's id and the revision shown.
+    message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
+    /// The newest peer content row (message or call summary) listed in each
+    /// conversation (the read mark a read receipt moves to; never this
+    /// account's own).
+    newest_peer: BTreeMap<ContextId, messages::PeerReadMark>,
+    /// Non-deleted own `kind == "message"` rows per conversation
+    /// (`message_id -> order_ms`), used as fallback anchors if Core refuses
+    /// `message.receipt.read` on an `hlc = 0` incoming call summary.
+    own_messages: BTreeMap<ContextId, BTreeMap<String, u64>>,
+    /// The read mark last sent for each conversation.
+    read_sent: BTreeMap<ContextId, String>,
+    /// Pending fallback own-message read marks queued after an incoming call
+    /// summary read was refused with `authorization_rejected`.
+    read_fallback: BTreeMap<ContextId, String>,
+    /// Refused incoming call summary reads waiting for a subsequent own
+    /// message row to arrive (`(call_order_ms, call_message_id)`).
+    refused_call_reads: BTreeMap<ContextId, (u64, String)>,
+    /// Group conversations this account left: the daemon keeps their
+    /// record, the desktop no longer lists them.
+    left: BTreeSet<ContextId>,
     /// Conversations this device started that the directory has not
     /// listed yet: a listing read before the start does not remove them.
     started: BTreeSet<ContextId>,
     /// Names this device gave group conversations that the directory does
     /// not list yet; group calls carry them meanwhile.
     renames: BTreeMap<ContextId, String>,
-    message_objects: BTreeMap<String, ObjectId>,
     /// Surfaces reported, by the daemon's scoped `surface_ref`.
     surfaces: BTreeMap<String, surfaces::KnownSurface>,
-    /// When each surface was posted (conversation, surface id, author), from
-    /// its first message.
-    surface_times: BTreeMap<(ContextId, String, String), Timestamp>,
-    /// v1 surfaces and their pending actions (dormant projection).
-    v1_surfaces: v1::surface::Book,
     /// Tasks reported, by desktop task id.
     tasks: BTreeMap<ramflux_desktop_core::TaskId, tasks::KnownTask>,
     /// The approval (desktop grant) that requested each daemon grant id.
@@ -208,9 +278,6 @@ pub struct Translator {
     focus: Option<ContextId>,
     listed: BTreeSet<Listing>,
     completed: BTreeSet<Paged>,
-    /// Received direct messages listed since the bridge last took them
-    /// (delivery receipts to send, see [`crate::receipts`]).
-    delivered: Vec<crate::receipts::Delivered>,
     /// The sequence number of each call last reported.
     reported_calls: BTreeMap<ramflux_desktop_core::CallId, u64>,
     /// This account's own contact requests, by peer, as last reported.
@@ -227,12 +294,8 @@ pub struct Translator {
     name_changes: Vec<crate::renames::RenameRecord>,
     /// Renames announced since the bridge last took them.
     new_name_changes: Vec<crate::renames::RenameRecord>,
-    /// Whether a complete `group.list` was translated (the baseline of the
-    /// group sync records).
-    groups_listed: bool,
-    /// AI participants: custodians known, and the links told to the store.
-    agents: agents::Agents,
-    /// The local opt-in for inline media thumbnails.
+    /// The local switch that shows inline media thumbnails from anyone
+    /// (this account's own and contacts' are shown without it).
     inline_thumbnails: bool,
     /// Objects whose fetch was refused (revoked or unavailable).
     media_refused: v1::state::Bounded<ObjectId, ramflux_desktop_core::MediaState>,
@@ -253,6 +316,9 @@ impl Translator {
             socket: socket.into(),
             nodes: BTreeMap::new(),
             accounts: BTreeMap::new(),
+            app_locks: BTreeMap::new(),
+            app_lock_floors: BTreeMap::new(),
+            names_asked: std::collections::BTreeSet::new(),
             node_relays: BTreeMap::new(),
             self_device: None,
             status_device: false,
@@ -263,6 +329,9 @@ impl Translator {
             reported_people: BTreeMap::new(),
             links: BTreeMap::new(),
             conversation_rows: None,
+            group_rows: Vec::new(),
+            group_roles: BTreeMap::new(),
+            erase_requests: BTreeMap::new(),
             contexts: BTreeMap::new(),
             pins: Vec::new(),
             pins_changed: false,
@@ -275,13 +344,28 @@ impl Translator {
             interventions: BTreeMap::new(),
             standing: BTreeMap::new(),
             objects: BTreeMap::new(),
-            sent_attachments: BTreeMap::new(),
+            read_cursors: BTreeMap::new(),
+            older: BTreeMap::new(),
+            older_reading: BTreeSet::new(),
+            media: BTreeMap::new(),
+            media_files: BTreeMap::new(),
+            media_folder: None,
+            upload_marks: BTreeMap::new(),
+            local_ids: BTreeMap::new(),
+            sending: BTreeSet::new(),
+            failed_sends: Vec::new(),
+            failed_ids: BTreeSet::new(),
+            superseded_ids: BTreeSet::new(),
+            message_targets: BTreeMap::new(),
+            newest_peer: BTreeMap::new(),
+            own_messages: BTreeMap::new(),
+            read_sent: BTreeMap::new(),
+            read_fallback: BTreeMap::new(),
+            refused_call_reads: BTreeMap::new(),
+            left: BTreeSet::new(),
             started: BTreeSet::new(),
             renames: BTreeMap::new(),
-            message_objects: BTreeMap::new(),
             surfaces: BTreeMap::new(),
-            surface_times: BTreeMap::new(),
-            v1_surfaces: v1::surface::Book::default(),
             tasks: BTreeMap::new(),
             requested_grants: BTreeMap::new(),
             review_again: BTreeSet::new(),
@@ -296,13 +380,10 @@ impl Translator {
             focus: None,
             listed: BTreeSet::new(),
             completed: BTreeSet::new(),
-            delivered: Vec::new(),
             reported_calls: BTreeMap::new(),
             pending_calls: BTreeMap::new(),
             name_changes: Vec::new(),
             new_name_changes: Vec::new(),
-            groups_listed: false,
-            agents: agents::Agents::default(),
             inline_thumbnails: false,
             media_refused: v1::state::Bounded::default(),
             v1: v1::state::V1State::default(),
@@ -381,34 +462,23 @@ impl Translator {
             .collect()
     }
 
-    /// The read that refreshes one context's messages: a group conversation
-    /// is received through the group the directory links it to (none when
-    /// no group is linked).
-    fn messages_read(&self, context: &ContextId, kind: ContextKind) -> Vec<Fetch> {
-        let mut reads = self.message_reads(context, kind);
-        if !reads.is_empty() {
-            // The conversation's surfaces come with its messages.
-            reads.push(Self::surfaces_read(context));
-            // The conversation's tasks come with its messages.
-            reads.push(Fetch::Tasks(context.clone(), None));
+    /// The reads that refresh one context's messages, with its surfaces
+    /// and tasks.
+    /// The read that brings a conversation's messages up to date: once a
+    /// page was read, only what changed after its cursor.
+    fn message_read(&self, context: &ContextId) -> Fetch {
+        match self.read_cursors.get(context) {
+            Some(after) => Fetch::MessageChanges(context.clone(), *after),
+            None => Fetch::Messages(context.clone()),
         }
-        reads
     }
 
-    fn message_reads(&self, context: &ContextId, kind: ContextKind) -> Vec<Fetch> {
-        match kind {
-            ContextKind::Group => self
-                .directory
-                .group_of(context)
-                .map(|group| Fetch::GroupReceive {
-                    context: context.clone(),
-                    group: group.to_owned(),
-                    title: self.kept_title(context).map(str::to_owned),
-                })
-                .into_iter()
-                .collect(),
-            _ => vec![Fetch::Messages(context.clone())],
-        }
+    fn messages_read(&self, context: &ContextId) -> Vec<Fetch> {
+        vec![
+            self.message_read(context),
+            Self::surfaces_read(context),
+            Fetch::Tasks(context.clone(), None),
+        ]
     }
 
     /// Translates one read.
@@ -426,14 +496,15 @@ impl Translator {
             Fetch::NodeList => Listing::Nodes,
             Fetch::AccountList => Listing::Accounts,
             // Contexts are conversations and groups: listed once both are.
+            // Attachments are the files their messages carry, read with the
+            // messages (no directory of their own).
             Fetch::Page(Paged::Conversations | Paged::Groups, _)
                 if complete(Paged::Conversations) && complete(Paged::Groups) =>
             {
-                Listing::Contexts
+                return self.listed(&[Listing::Contexts, Listing::Objects]);
             }
             Fetch::ContactList => Listing::Contacts,
             Fetch::Page(Paged::Approvals, _) if complete(Paged::Approvals) => Listing::Approvals,
-            Fetch::Page(Paged::Objects, _) if complete(Paged::Objects) => Listing::Objects,
             Fetch::BackupJobs => Listing::BackupJobs,
             _ => return None,
         };
@@ -453,7 +524,9 @@ impl Translator {
             Fetch::SchemaStatus(_) => Translated::default(),
             Fetch::NodeList => Translated::events(self.node_list(value)),
             Fetch::AccountList => self.account_list(value),
+            Fetch::AccountName(id) => Translated::events(self.account_name(id, value)),
             Fetch::AccountStatus(id) => Translated::events(self.account_status(id, value)),
+            Fetch::AppLock(id) => Translated::events(self.app_lock_answer(id, value)),
             Fetch::DeviceList => Translated::events(self.device_list(value)),
             Fetch::Page(paged, cursor) => match self.pages.page(*paged, cursor.as_deref(), value) {
                 Paging::More(next) => Translated { events: Vec::new(), follow: vec![next] },
@@ -470,10 +543,99 @@ impl Translator {
             Fetch::Calls => self.call_list(value),
             Fetch::ContactRequests => Translated::events(self.contact_request_list(value)),
             Fetch::BackupJobs => self.backup_job_list(value),
-            Fetch::Messages(context) => self.messages(context, value, now),
-            Fetch::GroupReceive { context, .. } => {
-                self.remember_plaintext(value);
-                self.messages(context, value, now)
+            Fetch::GroupHistory(_) | Fetch::GroupHistoryBefore(_, _) => Translated::default(),
+            Fetch::UsernameStatus(_) => {
+                let mut events = account::username_status(value);
+                if let Some(id) = self.scope.account() {
+                    events.extend(username::settled(id, value));
+                }
+                Translated::events(events)
+            }
+            Fetch::AccountReach => Translated::events(account::account_reach(value)),
+            Fetch::CallSettings => Translated::events(calls::call_settings(value)),
+            Fetch::OwnAvatar => self.own_avatar_answer(value),
+            Fetch::AgentList | Fetch::AgentListPage(_) => agents::list_page(fetch, value),
+            Fetch::AgentApprovals
+            | Fetch::AgentJobs(_)
+            | Fetch::AgentOperation(_)
+            | Fetch::AgentCatalog
+            | Fetch::AgentGet(_) => Translated::events(agents::read_events(fetch, value)),
+            Fetch::Messages(context) | Fetch::MessagesBefore(context, _) => {
+                self.messages(context, fetch, value, now)
+            }
+            Fetch::MessageChanges(context, _) => self.message_changes(context, value, now),
+            Fetch::PendingSends => {
+                let mut rows = Vec::new();
+                let mut follow = Vec::new();
+                if let Some(sends) = value.get("sends").and_then(Value::as_array) {
+                    for row in sends {
+                        let Some(operation_id) = row
+                            .get("operation_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let client_message_id = row
+                            .get("client_message_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let intent = row.get("intent");
+                        let context_id = intent
+                            .and_then(|i| i.get("conversation_id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if context_id.is_empty() {
+                            continue;
+                        }
+                        let group_id = intent
+                            .and_then(|i| i.get("group_id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let phase = row
+                            .get("phase")
+                            .and_then(Value::as_str)
+                            .unwrap_or("reserved")
+                            .to_owned();
+                        let drain_paused =
+                            row.get("drain_paused").and_then(Value::as_bool).unwrap_or(false);
+                        let live = row.get("live").and_then(Value::as_bool).unwrap_or(false);
+                        let expires_at = row.get("expires_at").and_then(Value::as_u64).unwrap_or(0);
+                        if !live {
+                            follow.push(Fetch::SendStatus(operation_id.to_owned()));
+                        }
+                        rows.push(ramflux_desktop_core::PendingSend {
+                            operation_id: operation_id.to_owned(),
+                            client_message_id,
+                            context_id: ContextId::new(context_id),
+                            group_id,
+                            phase,
+                            drain_paused,
+                            live,
+                            expires_at,
+                            delivered: None,
+                            message_id: None,
+                        });
+                    }
+                }
+                Translated { events: vec![DomainEvent::PendingSendsReplaced(rows)], follow }
+            }
+            Fetch::SendStatus(operation_id) => {
+                let phase =
+                    value.get("phase").and_then(Value::as_str).unwrap_or("uncommitted").to_owned();
+                let delivered = value.get("delivered").and_then(Value::as_bool);
+                let message_id = value
+                    .get("message_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                Translated::events(vec![DomainEvent::PendingSendStatusUpdated {
+                    operation_id: operation_id.clone(),
+                    phase,
+                    delivered,
+                    message_id,
+                }])
             }
             Fetch::Surfaces(context, _) => {
                 Translated { events: Vec::new(), follow: self.surface_list(context, value) }
@@ -486,6 +648,12 @@ impl Translator {
             }
             Fetch::Task(..) => {
                 Translated { events: self.task_view(value), follow: self.take_surface_rereads() }
+            }
+            Fetch::IdentityStatus { participant, .. } => Translated::events(
+                self.identity_status_read(&ParticipantId::new(participant.as_str()), value),
+            ),
+            Fetch::ConversationSecurity(context) => {
+                Translated::events(self.security_read(context, value))
             }
         }
     }
@@ -505,7 +673,6 @@ impl Translator {
                 translated.events.extend(self.all_rename_moments());
                 translated
             }
-            Paged::Objects => Translated::events(self.object_listing(rows)),
             Paged::Approvals => Translated::events(self.approval_list(rows, now)),
             Paged::McpServers => Translated::events(self.mcp_servers(rows)),
         }
@@ -533,7 +700,6 @@ impl Translator {
         self.plaintext.clear();
         self.v1.drop_text();
         self.media_refused.clear();
-        self.v1_surfaces.clear();
         self.v1_calls.clear();
         self.set_lock(&id, ramflux_desktop_core::LockState::Locked)
     }
@@ -558,8 +724,13 @@ impl Translator {
         }
         contexts
             .into_iter()
-            .filter_map(|id| self.contexts.get(&id).map(|c| (id.clone(), c.kind)))
-            .flat_map(|(id, kind)| self.messages_read(&id, kind))
+            .filter(|id| self.contexts.contains_key(id))
+            .flat_map(|id| {
+                // Bodies come again with a page, not with the changes.
+                let mut reads = self.messages_read(&id);
+                reads[0] = Fetch::Messages(id);
+                reads
+            })
             .collect()
     }
 
@@ -604,6 +775,14 @@ impl Known for Translator {
         self.directory.self_principal.as_deref()
     }
 
+    fn identity_contact(&self, participant: &str) -> Option<String> {
+        let id = ParticipantId::new(participant);
+        self.people
+            .get(&id)
+            .and_then(|p| p.identity.contact_ref.clone())
+            .or_else(|| self.directory.identities.get(participant)?.commitment.clone())
+    }
+
     fn contact_link(&self, participant: &str) -> Option<&crate::plan::KnownLink> {
         self.known_link(participant)
     }
@@ -624,14 +803,53 @@ impl Known for Translator {
         self.task_target(task_id)
     }
 
-    fn surface_task_binding(&self, surface_ref: &str) -> Option<(String, String)> {
-        self.surface_step(surface_ref)
+    fn media(&self, object: &ObjectId) -> Option<&crate::plan::media::MediaRef> {
+        self.media.get(object)
+    }
+
+    fn media_file(&self, object: &ObjectId) -> Option<&std::path::Path> {
+        self.media_files.get(object).map(std::path::PathBuf::as_path)
+    }
+
+    fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
+        self.transfer_of(object)
+    }
+
+    fn erase_request(&self, context: &ContextId) -> Option<&crate::plan::message::EraseRequest> {
+        self.erase_request_of(context)
+    }
+
+    fn message_target(&self, moment: &MomentId) -> Option<&crate::plan::message::MessageTarget> {
+        self.message_targets.get(moment)
     }
 }
 
 /// Unix seconds to contract milliseconds.
 pub(crate) fn seconds(value: &Value) -> Option<Timestamp> {
     value.as_i64().map(|s| Timestamp(s.saturating_mul(1000)))
+}
+
+/// Whether a daemon refusal names `code`: as its error code, its typed
+/// reason, or the business reason in its body (`details.reason_code`).
+pub(crate) fn refused_as(error: &crate::bus::BusError, code: &str) -> bool {
+    let crate::bus::BusError::Daemon { code: named, reason_code, details, .. } = error else {
+        return false;
+    };
+    named == code
+        || reason_code.as_deref() == Some(code)
+        || details
+            .as_ref()
+            .is_some_and(|d| d.get("reason_code").and_then(Value::as_str) == Some(code))
+}
+
+/// Whether a refusal says a local credential input (the account code a
+/// prompt asked for) was cancelled or refused by the provider
+/// (`credential_input_refused`, also as the pairing token of its details).
+pub(crate) fn credential_input_refused(error: &crate::bus::BusError) -> bool {
+    const REFUSED: &str = "credential_input_refused";
+    refused_as(error, REFUSED)
+        || matches!(error, crate::bus::BusError::Daemon { details: Some(d), .. }
+            if d.get("pairing").and_then(Value::as_str) == Some(REFUSED))
 }
 
 /// A string field, or empty.
@@ -642,4 +860,83 @@ pub(crate) fn text<'a>(value: &'a Value, field: &str) -> &'a str {
 /// The array under `field`, or empty.
 pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value.get(field).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+#[cfg(test)]
+mod send_status_tests {
+    use ramflux_desktop_core::{AccountId, DomainEvent, Timestamp};
+    use serde_json::json;
+
+    use super::{Scope, Translator};
+    use crate::plan::fetch::Fetch;
+
+    #[test]
+    fn send_status_translates_completed_and_failed_phases() {
+        let mut translator = Translator::new(Scope::Account(AccountId::new("a")), "s");
+
+        let pending = translator.fetched(
+            &Fetch::PendingSends,
+            &json!({
+                "sends": [{
+                    "operation_id": "lat-a48e",
+                    "client_message_id": "VT3bvEhz",
+                    "intent": { "conversation_id": "dm:OXhDd7a" },
+                    "phase": "submitting",
+                    "drain_paused": false,
+                    "live": false,
+                    "expires_at": 1_796_825_999
+                }]
+            }),
+            Timestamp(0),
+        );
+        assert_eq!(pending.follow, vec![Fetch::SendStatus("lat-a48e".to_owned())]);
+        assert!(matches!(
+            pending.events.as_slice(),
+            [DomainEvent::PendingSendsReplaced(rows)]
+                if rows.len() == 1 && rows[0].phase == "submitting"
+        ));
+
+        let completed = translator.fetched(
+            &Fetch::SendStatus("lat-a48e".to_owned()),
+            &json!({
+                "phase": "completed",
+                "delivered": true,
+                "effects": "submitted",
+                "message_id": "n7TX9YtG",
+                "cancelled": false,
+                "attachments": []
+            }),
+            Timestamp(1),
+        );
+        assert_eq!(
+            completed.events,
+            vec![DomainEvent::PendingSendStatusUpdated {
+                operation_id: "lat-a48e".to_owned(),
+                phase: "completed".to_owned(),
+                delivered: Some(true),
+                message_id: Some("n7TX9YtG".to_owned()),
+            }]
+        );
+
+        let failed = translator.fetched(
+            &Fetch::SendStatus("lat-fail".to_owned()),
+            &json!({
+                "phase": "failed",
+                "delivered": false,
+                "message_id": null,
+                "cancelled": false,
+                "attachments": []
+            }),
+            Timestamp(2),
+        );
+        assert_eq!(
+            failed.events,
+            vec![DomainEvent::PendingSendStatusUpdated {
+                operation_id: "lat-fail".to_owned(),
+                phase: "failed".to_owned(),
+                delivered: Some(false),
+                message_id: None,
+            }]
+        );
+    }
 }

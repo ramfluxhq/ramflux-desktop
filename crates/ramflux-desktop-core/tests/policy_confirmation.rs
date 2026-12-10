@@ -61,7 +61,7 @@ fn store() -> Store {
     });
     feed.ok(4, added(moment("m-handoff", "c-direct", 4, handoff, Lifecycle::NeedsMe)));
     let mut verified = participant("p-cy", ParticipantKind::Human, "Cy", true);
-    verified.safety = SafetyState::Verified;
+    verified.identity = IdentityState::Verified;
     feed.ok(5, DomainEvent::ParticipantUpserted(verified));
     feed.store
 }
@@ -79,10 +79,6 @@ fn call_body(effects: Vec<Effect>) -> (String, JsonValue) {
         Some(Effect::Call { method, body }) => (method, body),
         other => panic!("expected a call, got {other:?}"),
     }
-}
-
-fn governance(op: GovernanceOp) -> IntentKind {
-    IntentKind::Governance { context_id: ContextId::new("c-group"), op }
 }
 
 #[test]
@@ -134,71 +130,36 @@ fn critical_surface_action_needs_human_confirmation() {
 }
 
 #[test]
-fn kick_ban_and_set_role_need_confirmation_add_and_invite_do_not() {
-    let store = store();
-    let bo = || ParticipantId::new("p-bo");
-    let high = [
-        GovernanceOp::Kick { participant_id: bo() },
-        GovernanceOp::Ban { participant_id: bo() },
-        GovernanceOp::SetRole { participant_id: bo(), role: Role::Admin },
-    ];
-    for op in high {
-        assert!(is_confirmation(&effects(&store, Intent::human(governance(op.clone())))));
-        assert!(is_confirmation(&effects(&store, agent(governance(op.clone())))));
-        let (method, body) = call_body(effects(&store, tapped(agent(governance(op.clone())))));
-        assert_eq!(method, op.method());
-        assert_eq!(body["participant_id"], "p-bo");
-        assert_eq!(body["context_id"], "c-group");
-        assert_eq!(body["proposed_by"]["Agent"], "p-agent", "the proposer is kept");
-        assert_eq!(body["confirmed_by"]["gesture"], "Tap", "the human tapped Confirm");
-    }
-    let add =
-        GovernanceOp::AddMember { participant_id: ParticipantId::new("p-cy"), role: Role::Member };
-    let (method, body) = call_body(effects(&store, Intent::human(governance(add))));
-    assert_eq!(method, methods::GROUP_ADD_MEMBER);
-    assert_eq!(body["role"], "Member");
-    let invite =
-        GovernanceOp::CreateInvite { participant_id: ParticipantId::new("p-cy"), role: Role::Bot };
-    let (method, _) = call_body(effects(&store, Intent::human(governance(invite))));
-    assert_eq!(method, methods::GROUP_CREATE_INVITE);
-    let remove = GovernanceOp::RemoveMember { participant_id: bo() };
-    let (method, _) = call_body(effects(&store, Intent::human(governance(remove))));
-    assert_eq!(method, methods::GROUP_REMOVE_MEMBER);
-}
-
-#[test]
-fn governance_validates_context_and_membership() {
-    let store = store();
-    let refuse = |kind: IntentKind| handle_intent(&store, Intent::human(kind), NOW).err();
-    let direct = IntentKind::Governance {
-        context_id: ContextId::new("c-direct"),
-        op: GovernanceOp::CreateInvite { participant_id: "p-cy".into(), role: Role::Member },
+fn accepting_an_identity_change_is_human_only_and_names_the_anchor_shown() {
+    let mut store = store();
+    let accept = |id: &str, anchor: &str| IntentKind::AcceptIdentityChange {
+        participant_id: ParticipantId::new(id),
+        new_anchor: anchor.to_owned(),
     };
-    assert_eq!(refuse(direct), Some(IntentError::NotAGroup(ContextId::new("c-direct"))));
-    let kick_outsider = governance(GovernanceOp::Kick { participant_id: "p-cy".into() });
-    assert!(matches!(refuse(kick_outsider), Some(IntentError::NotAMember { .. })));
-    let add_member =
-        governance(GovernanceOp::AddMember { participant_id: "p-ana".into(), role: Role::Member });
-    assert!(matches!(refuse(add_member), Some(IntentError::AlreadyMember { .. })));
-    let ghost = governance(GovernanceOp::Ban { participant_id: "p-ghost".into() });
-    assert_eq!(refuse(ghost), Some(IntentError::UnknownParticipant("p-ghost".into())));
-}
-
-#[test]
-fn safety_verification_is_human_only_and_not_repeated() {
-    let store = store();
-    let verify =
-        |id: &str| IntentKind::VerifySafetyNumber { participant_id: ParticipantId::new(id) };
-    let (method, body) = call_body(effects(&store, Intent::human(verify("p-ana"))));
-    assert_eq!(method, methods::SAFETY_VERIFY);
-    assert_eq!(body["participant_id"], "p-ana");
+    // No change waits for p-cy yet.
+    assert_eq!(
+        handle_intent(&store, Intent::human(accept("p-cy", "A2")), NOW).err(),
+        Some(IntentError::NoPendingIdentityChange(ParticipantId::new("p-cy")))
+    );
+    let changed = DomainEvent::IdentityChanged {
+        participant: ParticipantId::new("p-cy"),
+        username: None,
+        previous_anchor: "A1".to_owned(),
+        new_anchor: "A2".to_owned(),
+        ai_flag: false,
+    };
+    store.apply(&EventEnvelope::new(900, Timestamp(5), changed)).expect("changed");
+    let (method, body) = call_body(effects(&store, Intent::human(accept("p-cy", "A2"))));
+    assert_eq!(method, methods::IDENTITY_ACCEPT_CHANGE);
+    assert_eq!(body["new_anchor"], "A2");
     assert!(matches!(
-        handle_intent(&store, agent(verify("p-ana")), NOW),
+        handle_intent(&store, agent(accept("p-cy", "A2")), NOW),
         Err(IntentError::AgentForbidden(_))
     ));
+    // A click that showed an older anchor is refused.
     assert_eq!(
-        handle_intent(&store, Intent::human(verify("p-cy")), NOW).err(),
-        Some(IntentError::AlreadyVerified(ParticipantId::new("p-cy")))
+        handle_intent(&store, Intent::human(accept("p-cy", "A1")), NOW).err(),
+        Some(IntentError::IdentityChangedAgain(ParticipantId::new("p-cy")))
     );
 }
 

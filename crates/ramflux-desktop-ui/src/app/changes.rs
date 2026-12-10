@@ -38,14 +38,12 @@ impl ChangeSet {
     }
 
     /// What an account session's window needs of the daemon session's
-    /// changes: the creation ceremony, the accounts it lists (an AI
-    /// participant appears there) and the credential exports. `None` when
-    /// none of them changed.
+    /// changes: the creation ceremony and the accounts it lists. `None` when
+    /// neither changed.
     pub fn daemon_part(&self) -> Option<Self> {
         let changes = Changes {
             ceremony: self.changes.ceremony,
             accounts: self.changes.accounts.clone(),
-            agent_exports: self.changes.agent_exports.clone(),
             ..Changes::default()
         };
         if changes.is_empty() {
@@ -172,6 +170,7 @@ impl ChangeSet {
             || !self.changes.nodes.is_empty()
             || !self.changes.moments.is_empty()
             || !self.changes.contexts.is_empty()
+            || !self.changes.app_lock_codes.is_empty()
             || self.changes.source_status
     }
 
@@ -181,11 +180,12 @@ impl ChangeSet {
         self.reset
             || !self.changes.accounts.is_empty()
             || !self.changes.backup_jobs.is_empty()
-            || !self.changes.agent_exports.is_empty()
+            || self.changes.agents
             || !self.changes.nodes.is_empty()
             || !self.changes.devices.is_empty()
             || self.changes.integrations
             || self.changes.source_status
+            || self.changes.call_settings
     }
 
     /// The context stack: contexts, pin order, listings, and moments
@@ -253,11 +253,13 @@ mod tests {
             roles: BTreeMap::new(),
             epoch: None,
             last_activity: None,
+            preview: None,
         }
     }
 
     fn message(id: &str, context: &str) -> DomainEvent {
         DomainEvent::MomentAdded(Box::new(Moment {
+            journal: None,
             order: None,
             id: MomentId::new(id),
             context_id: ContextId::new(context),
@@ -312,6 +314,7 @@ mod tests {
             ))
             .expect("apply");
         let event = DomainEvent::MomentAdded(Box::new(Moment {
+            journal: None,
             order: None,
             id: MomentId::new("m-event"),
             context_id: ContextId::new("c-a"),

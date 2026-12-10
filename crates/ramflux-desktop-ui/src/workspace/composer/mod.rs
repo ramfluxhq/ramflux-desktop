@@ -27,6 +27,7 @@ pub mod assignee;
 pub mod attachment;
 mod drafts;
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -37,8 +38,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
 };
-use ramflux_desktop_core::{ContextId, ParticipantId, ParticipantKind, UiEventKind, selectors};
+use ramflux_desktop_core::{
+    ContextId, MomentId, ParticipantId, ParticipantKind, UiEventKind, selectors,
+};
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_caption};
 
 use assignee::Agent;
 
@@ -55,6 +59,25 @@ pub enum ComposerMode {
     Message,
     /// A one-sentence request that starts a task.
     Task,
+}
+
+/// A reply or an edit the composer is writing instead of a new message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageAction {
+    /// A reply that quotes `target`.
+    Reply {
+        /// The message replied to.
+        target: MomentId,
+        /// Its author, as shown.
+        author: SharedString,
+        /// Its text, as one line.
+        excerpt: SharedString,
+    },
+    /// The new text of this account's message `target`.
+    Edit {
+        /// The edited message.
+        target: MomentId,
+    },
 }
 
 /// The new conversation the composer writes the first message of.
@@ -78,6 +101,7 @@ pub struct Composer {
     mode: ComposerMode,
     unavailable: Unavailable,
     staged: Option<Staged>,
+    action: Option<MessageAction>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,6 +186,7 @@ impl Composer {
             mode: ComposerMode::Message,
             unavailable: Unavailable::default(),
             staged: None,
+            action: None,
             _subscriptions: subscriptions,
         }
     }
@@ -177,6 +202,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if self.context != context || self.draft.is_some() {
+            self.action = None;
             self.save_draft(cx);
             let text =
                 context.as_ref().and_then(|id| self.drafts.get(id)).cloned().unwrap_or_default();
@@ -218,6 +244,9 @@ impl Composer {
     }
 
     fn save_draft(&mut self, cx: &App) {
+        if matches!(self.action, Some(MessageAction::Edit { .. })) {
+            return;
+        }
         if let Some(id) =
             self.draft.as_ref().map(|draft| &draft.context_id).or(self.context.as_ref())
         {
@@ -232,6 +261,74 @@ impl Composer {
                 self.drafts.insert(id.clone(), text);
             }
         }
+    }
+
+    /// Quotes `target` in the next message (Reply in a message's menu).
+    pub fn reply_to(
+        &mut self,
+        target: MomentId,
+        author: SharedString,
+        excerpt: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft.is_some() || self.context.is_none() {
+            return;
+        }
+        if matches!(self.action, Some(MessageAction::Edit { .. })) {
+            let restored = self
+                .context
+                .as_ref()
+                .and_then(|id| self.drafts.get(id).cloned())
+                .unwrap_or_default();
+            self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
+        }
+        self.set_mode(ComposerMode::Message, window, cx);
+        self.action = Some(MessageAction::Reply { target, author, excerpt });
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Writes the new text of this account's message `target`, starting
+    /// from `text` (Edit in a message's menu).
+    pub fn edit(
+        &mut self,
+        target: MomentId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft.is_some() || self.context.is_none() {
+            return;
+        }
+        self.save_draft(cx);
+        self.set_mode(ComposerMode::Message, window, cx);
+        self.staged = None;
+        self.action = Some(MessageAction::Edit { target });
+        self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Stops the reply or edit being written (Escape, or the close
+    /// button); an edit's text is dropped and any saved draft is restored.
+    pub fn cancel_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.action.take() {
+            if matches!(action, MessageAction::Edit { .. }) {
+                let restored = self
+                    .context
+                    .as_ref()
+                    .and_then(|id| self.drafts.get(id).cloned())
+                    .unwrap_or_default();
+                self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// The reply or edit being written, if any.
+    pub fn action(&self) -> Option<&MessageAction> {
+        self.action.as_ref()
     }
 
     /// The draft the composer writes for, if any.
@@ -358,24 +455,39 @@ impl Composer {
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
-    /// Opens the native file picker; the chosen file is staged.
+    /// Opens the native file picker; the chosen files are staged.
     pub fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        file_dialog::open_file(
+        file_dialog::open_files(
             tr("composer.attach.prompt"),
             window,
             cx,
-            move |path, window, cx| {
-                this.update(cx, |composer, cx| composer.attach_chosen(&path, window, cx)).ok();
+            move |paths, window, cx| {
+                this.update(cx, |composer, cx| composer.attach_chosen_all(&paths, window, cx)).ok();
             },
         );
     }
 
-    /// Stages the file the picker returned (checked against the frame
-    /// budget at once).
-    pub fn attach_chosen(&mut self, path: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.staged = Some(Staged::check(path));
+    /// Stages the file the picker returned (checked against the send limit
+    /// at once).
+    pub fn attach_chosen(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_chosen_all(&[path.to_owned()], window, cx);
+    }
+
+    /// Stages the files the picker returned: pictures and videos as one
+    /// album (up to 16), any other single file as a file.
+    pub fn attach_chosen_all(&mut self, paths: &[String], _: &mut Window, cx: &mut Context<Self>) {
+        self.staged = Some(Staged::check_all(paths));
         cx.notify();
+    }
+
+    /// Applies a choice made on a staged item's notice ("Send as file" or
+    /// "Remove").
+    pub fn staged_item_action(&mut self, action: attachment::ItemAction, cx: &mut Context<Self>) {
+        if let Some(staged) = self.staged.take() {
+            self.staged = staged.apply(action);
+            cx.notify();
+        }
     }
 
     /// Removes the staged file without sending it.
@@ -408,6 +520,78 @@ impl Composer {
                     cx,
                 );
             }
+            return;
+        }
+        if let Some(action) = self.action.clone() {
+            if text.is_empty() {
+                return;
+            }
+            let is_edit = matches!(action, MessageAction::Edit { .. });
+            let kind = match action {
+                MessageAction::Reply { target, .. } => UiEventKind::SubmitReply { target, text },
+                MessageAction::Edit { target } => UiEventKind::SubmitEdit { target, text },
+            };
+            self.action = None;
+            if is_edit {
+                let restored = self
+                    .context
+                    .as_ref()
+                    .and_then(|id| self.drafts.get(id).cloned())
+                    .unwrap_or_default();
+                self.input.update(cx, |input, cx| input.set_value(restored, window, cx));
+            } else {
+                if let Some(id) = self.context.as_ref() {
+                    self.drafts.remove(id);
+                }
+                self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            sink.emit(kind, window, cx);
+            cx.notify();
+            return;
+        }
+        let album = self.staged.as_ref().and_then(Staged::album_send);
+        if let Some(send) = album.filter(|_| self.mode == ComposerMode::Message) {
+            if self.unavailable.attach.is_some() {
+                return;
+            }
+            // Items that cannot be cleaned stay with their notice; nothing
+            // else to send leaves the composer as it is.
+            if !send.sends() && text.is_empty() {
+                return;
+            }
+            let sent = self.staged.as_ref().and_then(|s| s.sent(self.store.read(cx).store()));
+            self.staged = if send.kept.is_empty() {
+                sent
+            } else {
+                Some(Staged::Album { items: send.kept.clone() })
+            };
+            if let Some(id) = self.context.as_ref() {
+                self.drafts.remove(id);
+            }
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            // An album carries the text as its caption: one message. Without
+            // an album the text goes as its own message.
+            if send.album.is_empty() {
+                if !text.is_empty() {
+                    sink.emit(UiEventKind::SubmitMessage { text }, window, cx);
+                }
+            } else {
+                sink.emit(
+                    UiEventKind::AttachMedia { paths: send.album, caption: text },
+                    window,
+                    cx,
+                );
+            }
+            // Then, each its own message: animated pictures over the cap
+            // (cleaned on the way), and the originals the person chose.
+            for path in send.cleaned_files {
+                let event = UiEventKind::AttachMedia { paths: vec![path], caption: String::new() };
+                sink.emit(event, window, cx);
+            }
+            for path in send.originals {
+                sink.emit(UiEventKind::AttachFile { path }, window, cx);
+            }
+            cx.notify();
             return;
         }
         let file = self.staged.as_ref().and_then(Staged::ready_path).map(str::to_owned);
@@ -460,7 +644,16 @@ impl Render for Composer {
             self.unavailable.attach.clone()
         };
         let chip = self.staged.as_ref().map(|staged| {
-            attachment::chip(staged, cx.listener(|this, _, _, cx| this.remove_staged(cx)), cx)
+            let this = cx.weak_entity();
+            let on_item: attachment::OnItem = std::rc::Rc::new(move |action, _, cx| {
+                this.update(cx, |composer, cx| composer.staged_item_action(action, cx)).ok();
+            });
+            attachment::chip(
+                staged,
+                cx.listener(|this, _, _, cx| this.remove_staged(cx)),
+                on_item,
+                cx,
+            )
         });
         let palette = ramflux_desktop_navigation::palette(cx);
         // Board 04: a task request's send button names the addressee.
@@ -478,10 +671,9 @@ impl Render for Composer {
         let has_text = !self.input.read(cx).value().trim().is_empty() || self.staged.is_some();
         let agents = self.agents(cx);
         let can_ask = (!agents.is_empty() || self.has_unknown_member(cx)) && !in_draft;
-        // Board 04 draws the receiver line in a conversation with an agent;
-        // boards 02/I24 draw a group's composer without it. A group keeps
-        // the mode switch as an icon in the field and shows the line only
-        // while a task request is being written.
+        // Direct Agent conversations use the standard message composer directly
+        // without a task-vs-message mode split or receiver bar. Group chats keep
+        // the mode icon and show the receiver line only while composing a task.
         let direct = {
             let store = self.store.read(cx).store();
             self.context
@@ -502,7 +694,7 @@ impl Render for Composer {
                     this.set_mode(ComposerMode::Task, window, cx);
                 }))
         });
-        let receiver = (can_ask && (direct || task_mode)).then(|| {
+        let receiver = (can_ask && !direct && task_mode).then(|| {
             let name = self
                 .picked
                 .as_ref()
@@ -514,21 +706,21 @@ impl Render for Composer {
             v_flex()
                 .id("composer-receiver")
                 .test_support()
-                .gap_1()
+                .gap(space(1.))
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap(space(2.))
                         .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
                         .child(div().text_color(palette.secondary).child(tr("composer.receiver")))
                         .child(div().child(name))
                         .child(
                             Button::new("composer-mode")
-                                .outline()
+                                .design_secondary(cx)
                                 .xsmall()
                                 .border_color(palette.text)
                                 .selected(task)
                                 .toggled(task)
-                                .label(tr(if task {
+                                .design_label(tr(if task {
                                     "composer.mode_task"
                                 } else {
                                     "composer.mode_message"
@@ -537,7 +729,7 @@ impl Render for Composer {
                                 .tooltip(
                                     task_reason.clone().unwrap_or_else(|| tr("composer.task_mode")),
                                 )
-                                .disabled(!enabled || (task_reason.is_some() && !task))
+                                .design_disabled(!enabled || (task_reason.is_some() && !task), cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let next = match this.mode {
                                         ComposerMode::Message => ComposerMode::Task,
@@ -559,7 +751,7 @@ impl Render for Composer {
         let row = h_flex()
             .items_center()
             .w_full()
-            .gap_2()
+            .gap(space(2.))
             .child(
                 Button::new("composer-attach")
                     .ghost()
@@ -587,32 +779,134 @@ impl Render for Composer {
             )
             .child(
                 Button::new("composer-send")
-                    .primary()
-                    // Design: a quiet surface button until there is text.
+                    .design_primary(cx)
+                    // Design: a quiet surface button with a visible muted arrow until there is text.
                     .when(!has_text, |button| {
-                        button.ghost().bg(palette.surface).text_color(palette.control)
+                        button.ghost().bg(palette.surface).text_color(palette.secondary)
                     })
                     .small()
-                    .icon(IconName::ArrowUp)
-                    .when(ask_name.is_some(), |button| button.label(send_label.clone()))
+                    .icon(
+                        gpui_kit::component::Icon::new(IconName::ArrowUp).small().text_color(
+                            if has_text { palette.on_primary } else { palette.secondary },
+                        ),
+                    )
+                    .when(ask_name.is_some(), |button| button.design_label(send_label.clone()))
                     .rounded(gpui_kit::px(palette.radius_xl))
                     .accessibility_label(send_label.clone())
                     .tooltip(send_label)
                     .disabled(!can_send)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );
+        // A reply quotes its message with the design's quote excerpt (the
+        // same component as in the bubble); an edit names itself.
+        let action_line = self.action.as_ref().map(|action| {
+            let (label, quote) = match action {
+                MessageAction::Reply { author, excerpt, .. } => (
+                    tr_args("composer.reply.to", &[("name", author)]),
+                    Some(ramflux_desktop_navigation::generated::catalog::quote_excerpt(
+                        author.clone(),
+                        excerpt.clone(),
+                        palette,
+                    )),
+                ),
+                MessageAction::Edit { .. } => (tr("composer.edit.label"), None),
+            };
+            h_flex()
+                .id("composer-action")
+                .test_support()
+                .aria_label(label.clone())
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(space(2.))
+                .child(div().flex_1().min_w_0().overflow_hidden().children(quote).when(
+                    matches!(action, MessageAction::Edit { .. }),
+                    |line| {
+                        line.text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                            .text_color(palette.secondary)
+                            .child(label.clone())
+                    },
+                ))
+                .child(
+                    Button::new("composer-action-cancel")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .accessibility_label(tr("composer.action.cancel"))
+                        .tooltip(tr("composer.action.cancel"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.cancel_action(window, cx)),
+                        ),
+                )
+        });
+        // A send the SDK refused for a contact's identity change that waits:
+        // the message stays failed with its text, and the prompt asks the user
+        // to review the change. Sending stays possible; the SDK refuses again
+        // until the change is accepted.
+        let blocked = {
+            let store = self.store.read(cx).store();
+            self.context.as_ref().and_then(|context| store.send_blocked(context)).and_then(
+                |(participant, _)| {
+                    store
+                        .participant(participant)
+                        .filter(|p| p.identity.is_changed())
+                        .map(|p| (p.id.clone(), p.display.clone()))
+                },
+            )
+        };
+        let identity_prompt = blocked.map(|(participant_id, name)| {
+            let text = tr_args("identity.send.blocked", &[("name", &name)]);
+            let sink = self.sink.clone();
+            h_flex()
+                .id("composer-identity")
+                .role(gpui_kit::Role::Alert)
+                .aria_label(text.clone())
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(space(2.))
+                .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                .text_color(crate::tone::text(cx.theme().danger, cx))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    Button::new("composer-identity-review")
+                        .small()
+                        .design_secondary(cx)
+                        .design_label(tr("identity.changed.review"))
+                        .on_click(move |_, window, cx| {
+                            if let Some(sink) = &sink {
+                                sink.emit(
+                                    UiEventKind::ReviewIdentityPressed {
+                                        participant_id: participant_id.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }),
+                )
+        });
         // Design board 02: the composer region is the 880 px reading column,
         // 8 px above and 16 px below.
         v_flex()
             .id("composer")
             .test_support()
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.action.is_some() {
+                    this.cancel_action(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .w_full()
             .max_w(gpui_kit::rems(palette.column_max / 15.0))
             .mx_auto()
-            .gap_1()
-            .pt_2()
+            .gap(space(1.))
+            .pt(space(2.))
             .pb(gpui_kit::rems(16.0 / 15.0))
+            .children(identity_prompt)
             .children(receiver)
+            .children(action_line)
             // Design `Composer / Default`: the generated shell (no empty slot
             // adds space since PEN-GEN-05), the staged file above the editor.
             .child({
@@ -631,7 +925,7 @@ impl Render for Composer {
                 col.child(
                     div()
                         .id("composer-unavailable")
-                        .text_xs()
+                        .text_size(text_caption())
                         .text_color(cx.theme().muted_foreground)
                         .child(reason)
                         .test_support(),

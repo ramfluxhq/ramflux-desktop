@@ -7,6 +7,7 @@
 //! Retry, or why nothing was done). Each
 //! one says its meaning in words; color only supports it.
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
@@ -15,6 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Hsla, SharedString, div};
 use ramflux_desktop_core::{BlockId, Scope, TaskAnswer, TaskRefusal, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use crate::bubble::EventSink;
 
@@ -30,9 +32,9 @@ fn notice(
 ) -> AnyElement {
     h_flex()
         .id(id)
-        .gap_2()
+        .gap(space(2.))
         .items_start()
-        .p_2()
+        .p(space(2.))
         .border_1()
         .border_color(color)
         .rounded(cx.theme().radius)
@@ -40,9 +42,14 @@ fn notice(
         .child(
             v_flex()
                 .min_w_0()
-                .gap_1()
-                .child(div().text_sm().font_medium().child(title))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(text)),
+                .gap(space(1.))
+                .child(div().text_size(text_secondary()).font_medium().child(title))
+                .child(
+                    div()
+                        .text_size(text_caption())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text),
+                ),
         )
         .test_support()
         .into_any_element()
@@ -51,8 +58,8 @@ fn notice(
 fn quiet(id: &'static str, icon: IconName, text: SharedString, cx: &App) -> AnyElement {
     h_flex()
         .id(id)
-        .gap_1()
-        .text_xs()
+        .gap(space(1.))
+        .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(icon).xsmall())
         .child(div().min_w_0().child(text))
@@ -95,16 +102,16 @@ fn undelivered(
     let retry = retry.map(|sink| {
         let sink = sink.scoped(Scope::Block(BlockId::new("retry")));
         Button::new("task-retry-decision")
-            .outline()
+            .design_secondary(cx)
             .small()
-            .label(tr("moment.task.answer.undelivered.retry"))
+            .design_label(tr("moment.task.answer.undelivered.retry"))
             .on_click(move |_, window, cx| sink.emit(UiEventKind::RetryDecisionPressed, window, cx))
     });
     h_flex()
         .id("task-answer")
-        .gap_2()
+        .gap(space(2.))
         .items_start()
-        .p_2()
+        .p(space(2.))
         .border_1()
         .border_color(color)
         .rounded(cx.theme().radius)
@@ -113,16 +120,16 @@ fn undelivered(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .gap(space(1.))
                 .child(
-                    div().text_sm().font_medium().child(tr_args(
+                    div().text_size(text_secondary()).font_medium().child(tr_args(
                         "moment.task.answer.undelivered.title",
                         &[("name", assignee)],
                     )),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(text_caption())
                         .text_color(cx.theme().muted_foreground)
                         .child(tr_args(text, &[("name", assignee)])),
                 ),

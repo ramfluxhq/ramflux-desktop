@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Sylvode LLC
 
-//! A v1 call control (content kind `Call`): all 13 actions.
+//! A v1 call control (content kind `Call`): the nine voice actions.
 //!
 //! Each control is typed: [`signal_of`] maps the generated action to a
-//! [`Signal`] and nothing else is read. Key material (`base_key`), lease
-//! consent and the peer allocation never leave this module; only a rekey's
-//! generation number is kept. The call's state follows the receiver's view
+//! [`Signal`] and nothing else is read. Call media keys are not on the wire
+//! (the relay allocation ack, lease consent and per-call rekey actions were
+//! retired from the schema). The call's state follows the receiver's view
 //! of the signalling:
 //!
-//! - `invite` places the call (ringing, by the local side); `answer` and
-//!   `ack` connect it; `ready` makes it active;
+//! - `invite` places the call (ringing, by the local side); `answer`
+//!   connects it;
 //! - `reject`, `busy`, `hangup`, `timeout`, `failed` and `answered_elsewhere`
 //!   end it, with the reason the local side would show;
-//! - `ringing`, `rekey` and `rekey_ack` leave the state alone; a rekey
-//!   asks for a higher generation and its ack answers exactly that one.
+//! - `ringing` leaves the state alone, and so do the video and media
+//!   negotiation actions, which this client does not read.
 //!
 //! Who may send what is checked: a control must come from the caller or the
 //! callee of its call, and an invite only from the caller. A control at or
@@ -37,7 +37,8 @@ use ramflux_desktop_core::{
     Call, CallDirection, CallEndReason, CallId, CallState, DomainEvent, ParticipantId, Timestamp,
 };
 use ramflux_protocol::message::{
-    Call as WireCall, CallAction, CallEndpoint, EventIdentity, call_action::Value as Action,
+    Call as WireCall, CallAction, CallEndpoint, EventIdentity, call::Payload,
+    call_action::Value as Action,
 };
 
 use super::{context_of, order_of};
@@ -58,10 +59,6 @@ pub enum Signal {
     Ringing,
     /// The callee answers.
     Answer,
-    /// The caller acknowledges the answer with a media allocation.
-    Ack,
-    /// Media is ready.
-    Ready,
     /// The callee declines.
     Reject,
     /// The callee is in another call.
@@ -74,16 +71,6 @@ pub enum Signal {
     Failed,
     /// Another device of the callee's account answered.
     AnsweredElsewhere,
-    /// A new media generation is proposed.
-    Rekey {
-        /// The proposed generation.
-        generation: u64,
-    },
-    /// A proposed generation is accepted.
-    RekeyAck {
-        /// The accepted generation.
-        generation: u64,
-    },
 }
 
 /// The signal of an action, or `None` for an action with no arm.
@@ -93,16 +80,16 @@ pub fn signal_of(action: &CallAction) -> Option<Signal> {
         Action::Invite(_) => Signal::Invite,
         Action::Ringing(_) => Signal::Ringing,
         Action::Answer(_) => Signal::Answer,
-        Action::Ack(_) => Signal::Ack,
-        Action::Ready(_) => Signal::Ready,
         Action::Reject(_) => Signal::Reject,
         Action::Busy(_) => Signal::Busy,
         Action::Hangup(_) => Signal::Hangup,
         Action::Timeout(_) => Signal::Timeout,
         Action::Failed(_) => Signal::Failed,
         Action::AnsweredElsewhere(_) => Signal::AnsweredElsewhere,
-        Action::Rekey(rekey) => Signal::Rekey { generation: rekey.generation },
-        Action::RekeyAck(ack) => Signal::RekeyAck { generation: ack.generation },
+        // Video calls and media negotiation are not read on this client.
+        Action::VideoTrack(_) | Action::Sdp(_) | Action::Ice(_) | Action::Restart(_) => {
+            return None;
+        }
     })
 }
 
@@ -114,8 +101,6 @@ struct Known {
     callee: String,
     /// The last sequence number of each endpoint's controls.
     seen: BTreeMap<String, u64>,
-    requested: u64,
-    acknowledged: u64,
     /// When the invite was made, in seconds.
     invited_at: i64,
 }
@@ -172,13 +157,6 @@ impl Book {
     }
 }
 
-/// The media generations of a call: proposed and acknowledged.
-#[cfg(feature = "test-support")]
-#[must_use]
-pub fn generations(translator: &Translator, call: &CallId) -> Option<(u64, u64)> {
-    translator.v1_calls.calls.get(call).map(|known| (known.requested, known.acknowledged))
-}
-
 /// Live and retired calls (tests only).
 #[cfg(feature = "test-support")]
 #[must_use]
@@ -201,7 +179,9 @@ pub(super) fn project(
     identity: &EventIdentity,
     call: &WireCall,
 ) -> Vec<DomainEvent> {
-    let Some(control) = &call.control else { return Vec::new() };
+    // A person-level call summary (core #507) is not drawn yet; the call
+    // module on the shared media crate takes it over.
+    let Some(Payload::Control(control)) = &call.payload else { return Vec::new() };
     let (Some(caller), Some(callee), Some(sender)) = (
         endpoint(control.caller.as_ref()),
         endpoint(control.callee.as_ref()),
@@ -250,6 +230,10 @@ pub(super) fn project(
             started_at: at,
             answered_at: None,
             ended_at: None,
+            failure_reason: None,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
             order: Some(order_of(identity)),
         };
         let known = Known {
@@ -257,8 +241,6 @@ pub(super) fn project(
             caller: caller.to_owned(),
             callee: callee.to_owned(),
             seen: BTreeMap::from([(sender.to_owned(), control.seq)]),
-            requested: 0,
-            acknowledged: 0,
             invited_at: control.created_at,
         };
         book.calls.insert(id, known);
@@ -273,23 +255,6 @@ pub(super) fn project(
     }
     known.seen.insert(sender.to_owned(), control.seq);
     let next = next_state(known, signal, sender, incoming);
-    match signal {
-        Signal::Rekey { generation } => {
-            let under_way = matches!(known.call.state, CallState::Connecting | CallState::Active);
-            if under_way && generation > known.requested.max(known.acknowledged) {
-                known.requested = generation;
-            }
-            return Vec::new();
-        }
-        Signal::RekeyAck { generation } => {
-            let under_way = matches!(known.call.state, CallState::Connecting | CallState::Active);
-            if under_way && generation == known.requested && generation > known.acknowledged {
-                known.acknowledged = generation;
-            }
-            return Vec::new();
-        }
-        _ => {}
-    }
     let Some(state) = next.filter(|state| *state != known.call.state) else { return Vec::new() };
     if !CallState::can_transition(known.call.state, state) {
         return Vec::new();
@@ -317,12 +282,8 @@ fn next_state(known: &Known, signal: Signal, sender: &str, incoming: bool) -> Op
     let answered = matches!(state, CallState::Connecting | CallState::Active);
     let from_caller = sender == known.caller;
     Some(match signal {
-        Signal::Invite | Signal::Ringing | Signal::Rekey { .. } | Signal::RekeyAck { .. } => {
-            return None;
-        }
+        Signal::Invite | Signal::Ringing => return None,
         Signal::Answer if ringing && !from_caller => CallState::Connecting,
-        Signal::Ack if answered && from_caller => CallState::Connecting,
-        Signal::Ready if state == CallState::Connecting => CallState::Active,
         Signal::Reject if ringing && !from_caller => CallState::Ended(End::Declined),
         Signal::Busy if ringing && !from_caller => CallState::Ended(End::Busy),
         Signal::Hangup if answered => CallState::Ended(End::Completed),

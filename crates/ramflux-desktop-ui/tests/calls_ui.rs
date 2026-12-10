@@ -22,10 +22,10 @@ use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use ramflux_desktop_core::{
-    CallEndReason, CallId, CallMedia, CallOutcome, CallState, ContextId, Store, SyncMode, selectors,
+    CallEndReason, CallId, CallOutcome, CallState, CallTransport, ContextId, SyncMode, selectors,
 };
 use ramflux_desktop_ui::app::{CallAudio, CallQuality, LiveCall, LiveStatus};
-use ramflux_desktop_ui::i18n::{tr, tr_args};
+use ramflux_desktop_ui::i18n::tr_args;
 use ramflux_desktop_ui::route::Page;
 use ramflux_desktop_ui::shell::SourceChoice;
 
@@ -35,7 +35,7 @@ const DM: &str = "dm-ana";
 /// What the stand-in audio saw and reports.
 #[derive(Default)]
 struct Audio {
-    started: Vec<(String, u16, u64, u64)>,
+    started: Vec<CallId>,
     running: bool,
     muted: bool,
     status: Option<LiveStatus>,
@@ -76,14 +76,9 @@ impl Drop for Ring {
 }
 
 impl CallAudio for FakeAudio {
-    fn start(&self, media: CallMedia) -> Result<Box<dyn LiveCall>, String> {
+    fn start(&self, transport: CallTransport) -> Result<Box<dyn LiveCall>, String> {
         let mut audio = self.0.borrow_mut();
-        audio.started.push((
-            media.endpoint.clone(),
-            media.suite,
-            media.send.kid(),
-            media.receive.kid(),
-        ));
+        audio.started.push(transport.call_id.clone());
         audio.running = true;
         Ok(Box::new(FakeLive(self.0.clone())))
     }
@@ -108,10 +103,10 @@ fn open_calls(cx: &mut TestAppContext, name: &str, call_api: bool) -> World {
     open_calls_with(cx, name, call_api, &[])
 }
 
-/// As [`open_calls`], with the manual verification of `stale` gone stale.
-fn open_calls_with(cx: &mut TestAppContext, name: &str, call_api: bool, stale: &[&str]) -> World {
+/// As [`open_calls`], with an identity change of `changed` waiting.
+fn open_calls_with(cx: &mut TestAppContext, name: &str, call_api: bool, changed: &[&str]) -> World {
     let (fake, state, path) = sdk_fake::start(name);
-    state.lock().expect("state").stale.extend(stale.iter().map(|s| (*s).to_owned()));
+    state.lock().expect("state").changed.extend(changed.iter().map(|s| (*s).to_owned()));
     fake.enable_stream();
     let fake = std::sync::Arc::new(fake);
     let calls = state.lock().expect("state").calls.clone();
@@ -141,104 +136,34 @@ fn call_state(cx: &mut TestAppContext, world: &World, id: &CallId) -> Option<Cal
     with_store(cx, &world.shell, |s| s.call(id).map(|c| c.state))
 }
 
-fn label(cx: &mut TestAppContext, world: &World, id: &'static str) -> Option<String> {
-    in_window(cx, world.handle, move |window, _| {
-        window.try_find(id).and_then(|e| e.label().map(str::to_owned))
-    })
-}
-
-fn current(store: &Store) -> Option<CallId> {
-    selectors::current_call(store).map(|c| c.id.clone())
-}
-
+/// Local bus voice transport: answering an incoming call transitions to
+/// active, starts live audio, supports muting, and tears down cleanly on hangup.
 #[gpui_kit::test]
-fn an_outgoing_call_from_the_header_runs_and_hangs_up(cx: &mut TestAppContext) {
-    let world = open_calls(cx, "ui-call-out", true);
-    assert!(exists(cx, world.handle, "conversation-call"));
-    assert!(!exists(cx, world.handle, "call-bar-status"));
-
-    click(cx, world.handle, "conversation-call");
-    wait(cx, "calling", |cx| with_store(cx, &world.shell, current).is_some());
-    let id = with_store(cx, &world.shell, current).unwrap();
-    assert_eq!(call_state(cx, &world, &id), Some(CallState::OutgoingRinging));
-    assert_eq!(label(cx, &world, "call-bar-status").as_deref(), Some(&*tr("call.calling")));
-    assert_eq!(label(cx, &world, "call-hang-up").as_deref(), Some(&*tr("call.cancel")));
-    let invites = world.fake.seen().into_iter().filter(|s| s.method == "call.invite").count();
-    assert_eq!(invites, 1);
-    // The header's call button waits while this call is under way.
+fn answering_a_call_starts_live_audio_and_hangup_tears_down(cx: &mut TestAppContext) {
+    let world = open_calls(cx, "ui-call-transport", true);
     let disabled =
         in_window(cx, world.handle, |window, _| window.find("conversation-call").disabled());
-    assert_eq!(disabled, Some(true));
-    assert!(world.audio.0.borrow().started.is_empty(), "no audio before an answer");
+    assert_ne!(disabled, Some(true), "call button is enabled when call API is available");
 
-    world.calls.peer_answers(id.as_str());
-    wait(cx, "audio", |_| world.audio.0.borrow().running);
-    let (endpoint, suite, send, receive) = world.audio.0.borrow().started[0].clone();
-    assert_eq!((endpoint.as_str(), suite, send, receive), ("203.0.113.7:3478", 5, 0, 1));
+    let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "incoming-call"));
+    click(cx, world.handle, "incoming-answer");
     wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
-    wait(cx, "quality shown", |cx| {
-        label(cx, &world, "call-bar-quality").as_deref() == Some(&*tr("call.quality.good"))
-    });
-    assert_eq!(label(cx, &world, "call-hang-up").as_deref(), Some(&*tr("call.hang_up")));
-    // The media session is asked for once: its keys start once.
-    advance(cx, 1_100);
-    assert_eq!(world.calls.media_sessions(), [id.as_str()]);
+    wait(cx, "audio running", |_| world.audio.0.borrow().running);
+    assert_eq!(world.audio.0.borrow().started, vec![id.clone()]);
 
     click(cx, world.handle, "call-mute");
+    advance(cx, 100);
     assert!(world.audio.0.borrow().muted);
-    assert_eq!(label(cx, &world, "call-mute").as_deref(), Some(&*tr("call.unmute")));
-    click(cx, world.handle, "call-mute");
-    assert!(!world.audio.0.borrow().muted);
-
-    // macOS hands a denied microphone silence: the bar explains it.
-    world.audio.0.borrow_mut().status =
-        Some(LiveStatus { quality: CallQuality::Poor, microphone_blocked: true });
-    advance(cx, 1_100);
-    assert!(exists(cx, world.handle, "call-bar-warning"));
-    assert_eq!(
-        exists(cx, world.handle, "call-open-settings"),
-        cfg!(target_os = "macos"),
-        "the settings shortcut is a macOS one"
-    );
 
     click(cx, world.handle, "call-hang-up");
     wait(cx, "ended", |cx| {
         call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
     });
-    wait(cx, "audio stopped", |_| !world.audio.0.borrow().running);
     advance(cx, 100);
-    assert!(!exists(cx, world.handle, "call-bar-status"));
-    // The call stays as one record, with Call back, which calls again.
-    assert!(rows(cx, &world.shell).iter().any(|row| row == &format!("call:{id}")));
-    click(cx, world.handle, "call-back");
-    wait(cx, "calling back", |cx| {
-        with_store(cx, &world.shell, current).is_some_and(|again| again != id)
-    });
-}
-
-#[gpui_kit::test]
-fn an_incoming_call_rings_and_is_answered_from_its_card(cx: &mut TestAppContext) {
-    let world = open_calls(cx, "ui-call-in", true);
-    let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
-    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
-    advance(cx, 100);
-    assert!(exists(cx, world.handle, "incoming-call"));
-    assert!(exists(cx, world.handle, "incoming-answer"));
-    assert!(world.audio.0.borrow().ringing, "the ring tone plays");
-
-    click(cx, world.handle, "incoming-answer");
-    wait(cx, "answered", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
-    advance(cx, 100);
-    assert!(!world.audio.0.borrow().ringing, "the ring tone stopped");
-    assert!(!exists(cx, world.handle, "incoming-answer"));
-    assert!(exists(cx, world.handle, "call-bar-status"));
-    assert_eq!(world.audio.0.borrow().started[0].2, 1, "the callee sends under its own key");
-
-    world.calls.peer_hangs_up(id.as_str());
-    wait(cx, "ended", |cx| {
-        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
-    });
-    wait(cx, "audio stopped", |_| !world.audio.0.borrow().running);
+    assert!(!world.audio.0.borrow().running, "audio stops cleanly on hangup");
 }
 
 #[gpui_kit::test]
@@ -289,62 +214,351 @@ fn without_the_call_api_the_call_button_is_disabled(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_call_to_a_stale_contact_asks_to_acknowledge_and_never_refuses(cx: &mut TestAppContext) {
-    let world = open_calls_with(cx, "ui-call-stale", true, &["principal-ana"]);
+fn a_call_to_a_changed_contact_opens_the_identity_sheet_and_places_nothing(
+    cx: &mut TestAppContext,
+) {
+    let world = open_calls_with(cx, "ui-call-changed", true, &["principal-ana"]);
     let invites =
         |world: &World| world.fake.seen().into_iter().filter(|s| s.method == "call.invite").count();
-    // The sticky banner stays, in the header.
-    assert!(exists(cx, world.handle, "safety-banner-principal-ana"));
+    // The banner stays, in the header, with Review and no dismiss.
+    wait(cx, "the banner", |cx| exists(cx, world.handle, "identity-banner-principal-ana"));
     let banner = in_window(cx, world.handle, |window, _| {
-        window.find("safety-banner-principal-ana").label().map(str::to_owned)
+        window.find("identity-banner-principal-ana").label().map(str::to_owned)
     });
-    let text = tr_args("identity.safety.stale_banner", &[("name", "principal-ana")]);
+    let text = tr_args("identity.changed.banner", &[("name", "principal-ana")]);
     assert_eq!(banner.as_deref(), Some(text.as_ref()));
     let disabled =
         in_window(cx, world.handle, |window, _| window.find("conversation-call").disabled());
-    assert_ne!(disabled, Some(true), "a stale verification does not disable Call");
+    assert_ne!(disabled, Some(true), "a changed identity does not disable Call");
     click(cx, world.handle, "conversation-call");
-    assert!(exists(cx, world.handle, "call-stale-ack"));
-    assert_eq!(invites(&world), 0, "nothing is placed before Continue");
-    // Verify again closes the acknowledgement without calling.
-    click_in(cx, world.handle, "call-stale-ack", "stale-verify");
     advance(cx, 100);
-    assert!(!exists(cx, world.handle, "call-stale-ack"));
-    assert_eq!(invites(&world), 0);
-    // Continue places the call.
-    click(cx, world.handle, "conversation-call");
-    click_in(cx, world.handle, "call-stale-ack", "stale-continue");
-    wait(cx, "calling", |cx| with_store(cx, &world.shell, current).is_some());
-    assert_eq!(invites(&world), 1);
-    assert!(!exists(cx, world.handle, "call-stale-ack"));
+    assert!(
+        exists(cx, world.handle, "identity-sheet-text"),
+        "Call opens the identity change sheet"
+    );
+    assert_eq!(invites(&world), 0, "no call is placed");
+    // The change is not known yet (status only): nothing can be accepted.
+    let accept =
+        in_window(cx, world.handle, |window, _| window.find("identity-sheet-accept").disabled());
+    assert_eq!(accept, Some(true));
+    click(cx, world.handle, "identity-sheet-later");
+    assert!(!exists(cx, world.handle, "identity-sheet-text"));
+    assert!(
+        !world.fake.seen().iter().any(|s| s.method == "contact.trust.accept_change"),
+        "closing accepts nothing"
+    );
 }
 
 #[gpui_kit::test]
-fn call_back_on_a_stale_contact_goes_through_the_same_acknowledgement(cx: &mut TestAppContext) {
-    let world = open_calls_with(cx, "ui-call-back-stale", true, &["principal-ana"]);
-    let invites =
-        |world: &World| world.fake.seen().into_iter().filter(|s| s.method == "call.invite").count();
-    // A first call, after the acknowledgement, then hung up: a record.
-    click(cx, world.handle, "conversation-call");
-    click_in(cx, world.handle, "call-stale-ack", "stale-continue");
-    wait(cx, "calling", |cx| with_store(cx, &world.shell, current).is_some());
-    let id = with_store(cx, &world.shell, current).unwrap();
-    assert_eq!(invites(&world), 1);
-    world.calls.peer_answers(id.as_str());
-    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+fn video_call_header_button_incoming_options_and_iron_camera_rule(cx: &mut TestAppContext) {
+    let world = open_calls(cx, "ui-video-call", true);
+    // DM header offers Video call alongside Call.
+    assert!(exists(cx, world.handle, "conversation-call"));
+    assert!(exists(cx, world.handle, "conversation-video-call"));
+
+    // Clicking Video call sends call.invite with video: true.
+    click(cx, world.handle, "conversation-video-call");
+    wait(cx, "video outgoing", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.calls().any(|c| c.state == CallState::OutgoingRinging && c.video_negotiated)
+        })
+    });
+    let invite = world
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.method == "call.invite")
+        .expect("call.invite sent");
+    assert_eq!(invite.body["video"], true);
+    let out_id = with_store(cx, &world.shell, |s| s.calls().next().unwrap().id.clone());
+    // Cancel outgoing call so we can test incoming video call flow.
     click(cx, world.handle, "call-hang-up");
-    wait(cx, "ended", |cx| {
-        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    wait(cx, "cancelled", |cx| {
+        call_state(cx, &world, &out_id) == Some(CallState::Ended(CallEndReason::Cancelled))
+    });
+
+    // Incoming video call offers Accept with video + Accept audio only + Decline.
+    let incoming = CallId::new(world.calls.incoming_video(ACCOUNT, DM, true));
+    wait(cx, "incoming video ringing", |cx| {
+        call_state(cx, &world, &incoming) == Some(CallState::IncomingRinging)
     });
     advance(cx, 100);
-    // Call back asks first; nothing is placed before Continue.
-    click(cx, world.handle, "call-back");
-    assert!(exists(cx, world.handle, "call-stale-ack"), "the same acknowledgement");
-    advance(cx, 300);
-    assert_eq!(invites(&world), 1, "no call.invite before Continue");
-    click_in(cx, world.handle, "call-stale-ack", "stale-continue");
-    wait(cx, "calling back", |cx| {
-        with_store(cx, &world.shell, current).is_some_and(|again| again != id)
+    assert!(exists(cx, world.handle, "incoming-decline"));
+    assert!(exists(cx, world.handle, "incoming-answer"));
+    assert!(exists(cx, world.handle, "incoming-answer-video"));
+
+    // Accept audio only: peer_video_enabled is true, local_video_enabled MUST stay false
+    // (iron camera security rule: peer video NEVER activates local camera!).
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "active audio-only answer", |cx| {
+        call_state(cx, &world, &incoming) == Some(CallState::Active)
     });
-    assert_eq!(invites(&world), 2);
+    advance(cx, 100);
+    assert!(
+        exists(cx, world.handle, "call-remote-video"),
+        "peer video surface shown when peer_video_enabled is true"
+    );
+    assert!(
+        !exists(cx, world.handle, "call-local-preview"),
+        "local camera preview MUST NOT appear when peer_video_enabled is true and local did not opt in"
+    );
+    assert!(exists(cx, world.handle, "call-video-toggle"));
+
+    // Peer turns camera off -> seamless avatar fallback.
+    world.calls.set_peer_video(incoming.as_str(), false);
+    wait(cx, "peer video off", |cx| {
+        with_store(cx, &world.shell, |s| s.call(&incoming).is_some_and(|c| !c.peer_video_enabled))
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "call-remote-avatar-fallback"));
+    assert!(!exists(cx, world.handle, "call-local-preview"));
+
+    // Hang up cleanly.
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &incoming) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+
+    // Second incoming video call: Accept with video explicitly opts in -> local preview appears.
+    world.calls.advance(Duration::from_secs(5));
+    let incoming_vid = CallId::new(world.calls.incoming_video(ACCOUNT, DM, true));
+    wait(cx, "second incoming video", |cx| {
+        call_state(cx, &world, &incoming_vid) == Some(CallState::IncomingRinging)
+    });
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer-video");
+    wait(cx, "active with local video", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&incoming_vid)
+                .is_some_and(|c| c.state == CallState::Active && c.local_video_enabled)
+        })
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "call-remote-video"));
+    assert!(exists(cx, world.handle, "call-local-preview"));
+}
+
+#[gpui_kit::test]
+fn account_switch_tears_down_video_and_disables_local_camera(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{
+        Call, CallDirection, Capabilities, DomainEvent, ParticipantId, Timestamp, methods,
+    };
+
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s09_multi_account_day");
+    advance(cx, 500);
+    let store = store_handle(cx, &shell);
+    let (first, second, context_id, peer_id, me_id) = cx.update(|cx| {
+        let h = store.read(cx);
+        let first = h.active_account().cloned().expect("active account");
+        let second = h.accounts().find(|id| *id != &first).cloned().expect("second account in s09");
+        let ctx = h
+            .store()
+            .contexts()
+            .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+            .expect("direct context")
+            .clone();
+        let me = selectors::self_participant(h.store()).expect("self participant");
+        let peer = ctx
+            .participants
+            .iter()
+            .find(|p| **p != me)
+            .cloned()
+            .unwrap_or_else(|| ParticipantId::new("p-peer"));
+        (first, second, ctx.id, peer, me)
+    });
+
+    // Enable video transport capability and inject an active video call with local camera on.
+    let call_id = CallId::new("call-switch-vid");
+    let call = Call {
+        id: call_id.clone(),
+        context_id,
+        peer: peer_id,
+        caller: me_id,
+        direction: CallDirection::Outgoing,
+        state: CallState::Active,
+        version: 1,
+        started_at: Timestamp(1_000),
+        answered_at: Some(Timestamp(2_000)),
+        ended_at: None,
+        failure_reason: None,
+        video_negotiated: true,
+        local_video_enabled: true,
+        peer_video_enabled: true,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("mock source");
+            mock.inject(
+                0,
+                DomainEvent::CapabilitiesUpdated(Capabilities {
+                    call_video_transport: true,
+                    ..Capabilities::default()
+                }),
+            );
+            mock.inject(0, DomainEvent::CallUpserted(call));
+        });
+    });
+    advance(cx, 100);
+    assert!(exists(cx, handle, "call-local-preview"));
+
+    // Switching to the second account must dispatch call.set_video(enabled: false)
+    // on the backgrounded account.
+    cx.update(|cx| store.update(cx, |h, cx| h.set_active_account(&second, cx)));
+    advance(cx, 100);
+
+    // Switch back to inspect the first account's recorded effects.
+    cx.update(|cx| store.update(cx, |h, cx| h.set_active_account(&first, cx)));
+    let disabled_sent = cx.update(|cx| {
+        store.read(cx).session().expect("first session").effects().any(|(method, body)| {
+            method == methods::CALL_SET_VIDEO
+                && body["call_id"] == call_id.as_str()
+                && body["enabled"] == false
+        })
+    });
+    assert!(
+        disabled_sent,
+        "switching accounts must disable local camera via call.set_video(enabled: false)"
+    );
+}
+
+#[gpui_kit::test]
+fn expected_call_outcomes_use_neutral_status_and_camera_blocked_exposes_deep_link(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{
+        Call, CallDirection, CallFailureReason, Capabilities, DomainEvent, ParticipantId, Timestamp,
+    };
+    use ramflux_desktop_ui::workspace::{
+        CAMERA_SETTINGS, MICROPHONE_SETTINGS, is_call_failure_outcome,
+    };
+
+    assert_eq!(
+        MICROPHONE_SETTINGS,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    );
+    assert_eq!(
+        CAMERA_SETTINGS,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+    );
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Busy)));
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Declined)));
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Timeout)));
+    assert!(!is_call_failure_outcome(CallState::Ended(CallEndReason::Cancelled)));
+    assert!(is_call_failure_outcome(CallState::Ended(CallEndReason::Failed)));
+
+    let (handle, shell) = open(cx, "s02_daily");
+    advance(cx, 3_000);
+    let store = store_handle(cx, &shell);
+    let (context_id, peer_id, me_id) = cx.update(|cx| {
+        let h = store.read(cx);
+        let ctx = h
+            .store()
+            .contexts()
+            .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+            .expect("direct context")
+            .clone();
+        let me = selectors::self_participant(h.store()).expect("self participant");
+        let peer = ctx
+            .participants
+            .iter()
+            .find(|p| **p != me)
+            .cloned()
+            .unwrap_or_else(|| ParticipantId::new("p-peer"));
+        (ctx.id, peer, me)
+    });
+
+    // Busy outgoing call renders with neutral Role::Status (not Role::Alert).
+    let busy_call = Call {
+        id: CallId::new("call-busy-neutral"),
+        context_id: context_id.clone(),
+        peer: peer_id.clone(),
+        caller: me_id.clone(),
+        direction: CallDirection::Outgoing,
+        state: CallState::Ended(CallEndReason::Busy),
+        version: 1,
+        started_at: Timestamp(1_000),
+        answered_at: None,
+        ended_at: Some(Timestamp(2_000)),
+        failure_reason: None,
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut().expect("mock source").inject(0, DomainEvent::CallUpserted(busy_call));
+        });
+    });
+    advance(cx, 100);
+    let busy_role = in_window(cx, handle, |window, _| window.find("call-failed").role());
+    assert_eq!(busy_role, Some(gpui_kit::Role::Status), "busy outcome should use neutral status");
+
+    // Hard failure renders with Role::Alert.
+    let failed_call = Call {
+        id: CallId::new("call-failed-alert"),
+        context_id: context_id.clone(),
+        peer: peer_id.clone(),
+        caller: me_id.clone(),
+        direction: CallDirection::Outgoing,
+        state: CallState::Ended(CallEndReason::Failed),
+        version: 1,
+        started_at: Timestamp(3_000),
+        answered_at: None,
+        ended_at: Some(Timestamp(4_000)),
+        failure_reason: Some(CallFailureReason::RelayUnavailable),
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            h.mock_mut().expect("mock source").inject(0, DomainEvent::CallUpserted(failed_call));
+        });
+    });
+    advance(cx, 100);
+    let failed_role = in_window(cx, handle, |window, _| window.find("call-failed").role());
+    assert_eq!(failed_role, Some(gpui_kit::Role::Alert), "actual call failure should use alert");
+
+    // Active video call with camera access denied shows camera guidance (+ macOS deep-link button).
+    let active_video = Call {
+        id: CallId::new("call-active-cam-blocked"),
+        context_id,
+        peer: peer_id,
+        caller: me_id,
+        direction: CallDirection::Outgoing,
+        state: CallState::Active,
+        version: 1,
+        started_at: Timestamp(5_000),
+        answered_at: Some(Timestamp(6_000)),
+        ended_at: None,
+        failure_reason: None,
+        video_negotiated: true,
+        local_video_enabled: true,
+        peer_video_enabled: false,
+        order: None,
+    };
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("mock source");
+            mock.inject(
+                0,
+                DomainEvent::CapabilitiesUpdated(Capabilities {
+                    call_video_transport: true,
+                    ..Capabilities::default()
+                }),
+            );
+            mock.inject(0, DomainEvent::CallUpserted(active_video));
+        });
+    });
+    advance(cx, 100);
+    cx.update(|cx| store.update(cx, |h, cx| h.set_call_camera_blocked(true, cx)));
+    advance(cx, 100);
+    assert!(exists(cx, handle, "call-bar-camera-warning"));
+    if cfg!(target_os = "macos") {
+        assert!(exists(cx, handle, "call-open-camera-settings"));
+    }
 }

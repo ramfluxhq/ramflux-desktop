@@ -5,7 +5,7 @@
 //! production window, on a fake daemon that resolves contacts when they are
 //! added (see `resolve_fake`):
 //!
-//! - a principal id is added, shown as unverified (compare safety numbers),
+//! - a principal id is added, shown with its root provisional until a card pins it,
 //!   reachable, and a direct conversation starts with it at once;
 //! - a contact card (pasted, or imported from a file) adds the contact it
 //!   names, its self-declared kind marked; a bad card or an unknown id
@@ -21,18 +21,17 @@ mod resolve_fake;
 mod sdk_fake;
 
 use common::*;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{MouseButton, TestAppContext, WindowHandle};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{TestAppContext, WindowHandle};
 use ramflux_desktop_core::{
-    ContactLink, ContextId, ContextKind, KindClaim, ParticipantId, PeerKind, RootSource,
-    SafetyState,
+    ContactLink, ContextId, ContextKind, IdentityState, KindClaim, ParticipantId, PeerKind,
+    RootSource,
 };
 use ramflux_desktop_ui::i18n::tr;
 use ramflux_desktop_ui::identity::kind_text;
 use ramflux_desktop_ui::route::Page;
 use ramflux_desktop_ui::workspace::docks::contacts::add_form::FormNote;
 use ramflux_desktop_ui::workspace::docks::contacts::my_card::CardView;
-use ramflux_desktop_ui::workspace::new_group::Phase;
 use serde_json::json;
 
 type Handle = WindowHandle<gpui_kit::base::Root>;
@@ -54,17 +53,8 @@ fn open_with_home(
     wait(cx, "the account", |cx| {
         with_store(cx, &shell, |s| s.context(&ContextId::new("dm-ana")).is_some())
     });
-    click(cx, handle, "rail-contacts");
+    click(cx, handle, "nav-contacts");
     (handle, shell, state, fake)
-}
-
-fn click_label(cx: &mut TestAppContext, handle: Handle, label: &str) {
-    let label = label.to_owned();
-    in_window(cx, handle, move |window, cx| {
-        let at = window.find_by_label(&label).bounds().center();
-        gpui_kit::test::TestEventExt::pointer_down(window, at, MouseButton::Left, cx);
-        gpui_kit::test::TestEventExt::pointer_up(window, at, MouseButton::Left, cx);
-    });
 }
 
 fn clear(cx: &mut TestAppContext, handle: Handle, id: &'static str) {
@@ -149,15 +139,18 @@ fn a_principal_id_is_added_unverified_and_a_conversation_starts_at_once(cx: &mut
             .is_some_and(|p| p.reachable == Some(true) && p.display == "Kai")
     });
     let kai = contact(cx, &shell, "principal-kai").expect("kai");
-    assert_eq!((kai.link_state(), kai.safety), (ContactLink::Accepted, SafetyState::Unverified));
+    assert_eq!((kai.link_state(), kai.identity), (ContactLink::Accepted, IdentityState::Tofu));
     assert_eq!(seen(&state, "contact.add")[0]["principal_id"], "principal-kai");
     wait(cx, "the field cleared", |cx| note(cx, &shell).is_none());
-    assert_eq!(
-        label_in(cx, handle, "contacts-principal-kai", "contact-safety").as_deref(),
-        None,
-        "the safety line is text, not a labeled control"
+    assert!(
+        label_in(cx, handle, "contacts-principal-kai", "contact-identity").is_none(),
+        "an identity first seen on this device carries no badge"
     );
-    assert!(has_label(cx, handle, &tr("dock.contacts.reachable")));
+    // The row tells Kai apart by the short id line.
+    assert_eq!(
+        label_in(cx, handle, "contacts-principal-kai", "contact-short-id").as_deref(),
+        Some("kai")
+    );
     // A name lookup's kind is only claimed: the mark says so.
     let claimed_person = kind_text(KindClaim::Asserted(PeerKind::Human)).expect("a kind");
     assert_eq!(
@@ -217,7 +210,8 @@ fn cards_add_the_contact_they_name_and_refusals_show_the_daemon_reason(cx: &mut 
     assert_eq!(
         (bot.kind, bot.kind_claim, bot.reachable),
         (
-            ramflux_desktop_core::ParticipantKind::Agent,
+            // An unproven claim draws no AI marker.
+            ramflux_desktop_core::ParticipantKind::Unknown,
             KindClaim::Asserted(PeerKind::HeadlessAi),
             Some(true)
         )
@@ -308,137 +302,6 @@ fn the_own_card_is_shown_as_a_qr_code_and_copied(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_new_group_is_created_with_its_members_named_and_renamed(cx: &mut TestAppContext) {
-    let (handle, shell, state, fake) = open(cx, "f14-group");
-    add(cx, handle, "principal-kai");
-    wait(cx, "kai", |cx| {
-        contact(cx, &shell, "principal-kai").is_some_and(|p| p.reachable == Some(true))
-    });
-    add(cx, handle, "principal-lu");
-    wait(cx, "lu", |cx| contact(cx, &shell, "principal-lu").is_some());
-    click(cx, handle, "rail-contacts");
-
-    click(cx, handle, "stack-new");
-    click_label(cx, handle, &tr("stack.new_group"));
-    let form = {
-        let workspace = workspace(cx, &shell);
-        cx.update(|cx| workspace.read(cx).new_group().clone())
-    };
-    assert!(cx.update(|cx| form.read(cx).is_open()));
-    assert!(exists(cx, handle, "new-group"), "the form replaces the conversation field");
-    assert!(!exists(cx, handle, "composer-input"), "no composer while making a group");
-
-    // Refusals before anything is sent.
-    click(cx, handle, "new-group-create");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).phase().clone()),
-        Phase::Failed(tr("group.new.error.empty_name"))
-    );
-    type_into(cx, handle, "new-group-name", "Weekend trip");
-    click(cx, handle, "new-group-create");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).phase().clone()),
-        Phase::Failed(tr("group.new.error.no_members"))
-    );
-    click(cx, handle, "new-group-member-principal-lu");
-    assert!(
-        cx.update(|cx| form.read(cx).members().is_empty()),
-        "an unreachable contact cannot be chosen"
-    );
-    click(cx, handle, "new-group-member-principal-kai");
-    assert_eq!(
-        cx.update(|cx| form.read(cx).members().to_vec()),
-        vec![ParticipantId::new("principal-kai")]
-    );
-    assert!(seen(&state, "group.create").is_empty());
-
-    let id = cx.update(|cx| form.read(cx).context_id().cloned()).expect("an id");
-    click(cx, handle, "new-group-create");
-    wait(cx, "the group shown", |cx| current(cx, &shell) == Some(id.clone()));
-    let created = seen(&state, "group.create");
-    assert_eq!(created.len(), 1);
-    assert_eq!(created[0]["conversation_id"], id.as_str());
-    assert_eq!(created[0]["title"], "Weekend trip");
-    assert_eq!(created[0]["creator_id"], "device-me");
-    let added = seen(&state, "group.member.add");
-    assert_eq!(added.len(), 1);
-    assert_eq!(
-        (added[0]["member_id"].as_str(), added[0]["role"].as_str()),
-        (Some("device-kai"), Some("member"))
-    );
-    let context = with_store(cx, &shell, |s| s.context(&id).cloned()).expect("context");
-    assert_eq!((context.kind, context.title.as_str()), (ContextKind::Group, "Weekend trip"));
-    assert!(context.participants.contains(&ParticipantId::new("principal-kai")));
-
-    // Messages flow; every group call carries the name, so it stays.
-    type_into(cx, handle, "composer-input", "Who brings the tent?");
-    click(cx, handle, "composer-send");
-    wait(cx, "the group message", |cx| {
-        with_store(cx, &shell, |s| s.context_moment_count(&id) == 1)
-    });
-    for _ in 0..10 {
-        advance(cx, 100);
-    }
-    assert!(seen(&state, "group.send").iter().all(|b| b["title"] == "Weekend trip"));
-    assert!(seen(&state, "group.receive").iter().all(|b| b["title"] == "Weekend trip"));
-    assert_eq!(
-        with_store(cx, &shell, |s| s.context(&id).map(|c| c.title.clone())).as_deref(),
-        Some("Weekend trip")
-    );
-
-    // Rename in place.
-    click(cx, handle, "conversation-more");
-    click_label(cx, handle, &tr("group.rename.action"));
-    assert!(exists(cx, handle, "conversation-rename-input"));
-    clear(cx, handle, "conversation-rename-input");
-    click(cx, handle, "conversation-rename-save");
-    assert_eq!(
-        label(cx, handle, "conversation-rename-status").as_deref(),
-        Some(tr("group.new.error.empty_name").as_ref()),
-        "a blank name is refused in place"
-    );
-    type_into(cx, handle, "conversation-rename-input", "Lake trip");
-    in_window(cx, handle, |window, cx| window.press("enter", cx));
-    wait(cx, "the new name", |cx| {
-        with_store(cx, &shell, |s| s.context(&id).is_some_and(|c| c.title == "Lake trip"))
-    });
-    assert!(!exists(cx, handle, "conversation-rename-input"), "the field closes once renamed");
-    for _ in 0..10 {
-        advance(cx, 100);
-    }
-    assert_eq!(
-        with_store(cx, &shell, |s| s.context(&id).map(|c| c.title.clone())).as_deref(),
-        Some("Lake trip"),
-        "later group reads keep it"
-    );
-    fake.shutdown();
-}
-
-#[gpui_kit::test]
-fn a_direct_conversation_has_no_rename_and_cancel_leaves_no_group(cx: &mut TestAppContext) {
-    let (handle, shell, state, fake) = open(cx, "f14-cancel");
-    click(cx, handle, "rail-contacts");
-    show_context(cx, handle, &shell, "dm-ana");
-    click(cx, handle, "conversation-more");
-    assert!(
-        !has_label(cx, handle, &tr("group.rename.action")),
-        "a direct conversation is named after the contact"
-    );
-    in_window(cx, handle, |window, cx| window.press("escape", cx));
-    let workspace = workspace(cx, &shell);
-    in_window(cx, handle, |window, cx| workspace.update(cx, |w, cx| w.open_new_group(window, cx)));
-    assert!(
-        exists(cx, handle, "new-group-no-contacts"),
-        "with no contacts the form says what to do"
-    );
-    click(cx, handle, "new-group-cancel");
-    assert!(!exists(cx, handle, "new-group"));
-    assert!(current(cx, &shell).is_some(), "a conversation is shown again");
-    assert!(seen(&state, "group.create").is_empty());
-    fake.shutdown();
-}
-
-#[gpui_kit::test]
 fn a_looked_up_identity_is_provisional_until_a_card_replaces_it_after_confirmation(
     cx: &mut TestAppContext,
 ) {
@@ -486,24 +349,11 @@ fn a_looked_up_identity_is_provisional_until_a_card_replaces_it_after_confirmati
         adds.iter().filter(|b| b.get("replace_provisional_root").is_some()).count() == 1,
         "only the confirmed card names the root it replaces"
     );
-    wait(cx, "pinned label", |cx| {
-        label_in(cx, handle, "contacts-principal-kai", "contact-root").as_deref()
-            == Some(tr("dock.contacts.root.card").as_ref())
+    // A card's identity is no longer provisional: the row says nothing more.
+    wait(cx, "provisional label gone", |cx| {
+        label_in(cx, handle, "contacts-principal-kai", "contact-root").is_none()
     });
 
-    // Verify compares the number first; then the identity is confirmed.
-    click_in(cx, handle, "contacts-principal-kai", "verify");
-    assert!(exists(cx, handle, "contact-verify-number"));
-    assert!(seen(&state, "contact.verify").is_empty(), "opening the comparison changes nothing");
-    click_in(cx, handle, "contacts-principal-kai", "verify-confirm");
-    wait(cx, "verified", |cx| {
-        contact(cx, &shell, "principal-kai")
-            .is_some_and(|p| p.root_source == Some(RootSource::Verified))
-    });
-    assert_eq!(
-        seen(&state, "contact.verify")[0]["contact_identity_commitment"],
-        "cm-other-principal-kai"
-    );
     fake.shutdown();
 }
 

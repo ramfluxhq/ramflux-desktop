@@ -258,7 +258,7 @@ mod shots {
             "Release review",
             &[("device-me", "principal-me"), ("device-ana", "principal-ana")],
         )]);
-        publish("acct-main", "group.changed", json!({ "group_id": "g-team" }));
+        publish("acct-main", "group.event", json!({ "group_id": "g-team" }));
         run.until("the sync records", |r| {
             r.exists("group-rename") && r.exists("governance-record")
         });
@@ -270,9 +270,11 @@ mod shots {
             .propose(sdk_fake::GROUP, "t-plan", "Draft the release notes", &[("a", "Draft")])
             .expect("proposal");
         tasks.accept_as("principal-ana", sdk_fake::GROUP, "t-plan").expect("accept");
-        run.until("the kind mark", |r| r.exists("task-event-kind"));
+        // The SDK source no longer projects task event lines, the only place
+        // the kind mark (`task-event-kind`) is drawn, so there is no mark to
+        // wait for: the card is shown without it.
         run.settle();
-        run.shot("pin_02_kind_mismatch");
+        run.shot("pin_02_task_card_accepted");
 
         run.show("dm-ana");
 
@@ -281,7 +283,7 @@ mod shots {
         let inbound = requests.incoming("acct-main", "principal-ana", Some("Saw your request too"));
         let _ = requests.outgoing("acct-main", "principal-bo");
         publish("acct-main", "contact.changed", json!({}));
-        run.click("rail-contacts");
+        run.click("nav-contacts");
         run.until("both requests", |r| r.exists("contacts-request-principal-ana"));
         run.settle();
         run.shot("pin_04_crossed_request");
@@ -327,7 +329,7 @@ mod shots {
             r.cx.update(|cx| r.shell.read(cx).page()) == Page::Workspace
         });
         run.settle();
-        run.click("rail-contacts");
+        run.click("nav-contacts");
         run.until("the blocked contact", |r| r.exists("contacts-blocked-p-ivo"));
         run.settle();
         run.shot("pin_07_blocked_contact");

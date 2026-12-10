@@ -65,8 +65,8 @@ impl Translator {
     /// The message of a failed effect: the daemon's, or a translated one
     /// for failures the desktop can explain.
     pub fn failure_message(&self, method: &str, error: &BusError) -> String {
-        if let Some(message) = self.agent_failure(method, error) {
-            return message;
+        if let Some(message) = super::agents::failure_key(method, error) {
+            return message.to_owned();
         }
         if let Some(message) = self.contact_failure(method, error) {
             return message;
@@ -74,19 +74,49 @@ impl Translator {
         if let Some(message) = typed_capacity(error) {
             return message;
         }
+        // A restore names no account: the daemon refuses it while another
+        // account on this device is locked.
         if crate::capabilities::BACKUP_METHODS.contains(&method)
-            && let BusError::Daemon { reason_code: Some(reason), .. } = error
-            && let Some(message) = super::backup::refusal_message(reason)
+            && matches!(error, BusError::Daemon { code, .. } if code == "app_locked")
+        {
+            return key::OTHER_ACCOUNT_LOCKED.to_owned();
+        }
+        // A refusal names its `reason_code`; a plain SDK error of the job
+        // requests (core's `restore_setup_required`) carries only its `code`.
+        if crate::capabilities::BACKUP_METHODS.contains(&method)
+            && let BusError::Daemon { code, reason_code, .. } = error
+            && let Some(message) =
+                super::backup::refusal_message(reason_code.as_deref().unwrap_or(code))
         {
             return message;
         }
         if method == methods::SEND_MESSAGE
-            && let BusError::Daemon { message, .. } = error
-            && let Some(members) = unreachable_members(message)
+            && let BusError::Daemon { code, message, reason_code, .. } = error
         {
-            let names: Vec<String> =
-                members.iter().map(|device| self.member_name(device)).collect();
-            return keyed(key::GROUP_ROUTES_UNRESOLVED, &[("members", &names.join(", "))]);
+            if let Some(members) = unreachable_members(message) {
+                let names: Vec<String> =
+                    members.iter().map(|device| self.member_name(device)).collect();
+                return keyed(key::GROUP_ROUTES_UNRESOLVED, &[("members", &names.join(", "))]);
+            }
+            let reason = reason_code.as_deref().unwrap_or(code.as_str());
+            if matches!(reason, "send_cost_required" | "send_cost_rejected")
+                || message.contains("send_cost_required")
+                || message.contains("send_cost_rejected")
+            {
+                return key::OPEN_SEND_COST.to_owned();
+            }
+            if reason == "reach_closed" || message.contains("reach_closed") {
+                return key::OPEN_REACH_CLOSED.to_owned();
+            }
+            if reason == "recipient_blocked" || message.contains("recipient_blocked") {
+                return key::OPEN_RECIPIENT_BLOCKED.to_owned();
+            }
+        }
+        if method == methods::MESSAGE_EDIT
+            && let BusError::Daemon { code, reason_code, .. } = error
+            && (code == "edit_conflict" || reason_code.as_deref() == Some("edit_conflict"))
+        {
+            return key::MESSAGE_EDIT_CONFLICT.to_owned();
         }
         if method == methods::SURFACE_ACTION
             && let BusError::Daemon { code, .. } = error
@@ -154,8 +184,10 @@ mod tests {
             reason_code: reason.map(str::to_owned),
             details: None,
             cause: None,
+            code_attempts: None,
         };
-        let sync = |reason| translator.failure_message(methods::GROUP_KICK, &held(reason));
+        let sync =
+            |reason| translator.failure_message(methods::MLS_GROUP_MEMBER_BAN, &held(reason));
         assert_eq!(sync(Some("head_check_pending")), key::GROUP_SYNC_PENDING);
         assert_eq!(sync(Some("head_or_removal_floor_mismatch")), key::GROUP_HANDOVER_STALE);
         assert_eq!(sync(Some("directory_unavailable")), key::GROUP_NOT_READY);
@@ -165,7 +197,7 @@ mod tests {
         assert!(!held(None).is_retryable() && !held(None).is_connection_lost());
         let group = BusError::daemon("GroupStateCapacity", "RemovalFences");
         assert_eq!(
-            translator.failure_message(methods::GROUP_ADD_MEMBER, &group),
+            translator.failure_message(methods::MLS_GROUP_MEMBER_REMOVE, &group),
             key::GROUP_STATE_CAPACITY
         );
     }

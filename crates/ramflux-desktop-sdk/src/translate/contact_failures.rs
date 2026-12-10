@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Sylvode LLC
 
-//! Why adding, verifying or registering an identity failed, from the
+//! Why adding or registering an identity failed, from the
 //! daemon's typed `reason_code` (never from its message text).
 //!
 //! | `reason_code` | key |
@@ -32,13 +32,12 @@ use crate::bus::BusError;
 pub const ROOT_REPLACEMENT_REQUIRED: &str = "root_replacement_confirmation_required";
 
 /// Methods whose refusals carry contact reason codes.
-const CONTACT_METHODS: [&str; 6] = [
+const CONTACT_METHODS: [&str; 5] = [
     methods::CONTACT_ADD,
     methods::CONTACT_CARD_IMPORT,
     methods::CONTACT_CARD_EXPORT,
     methods::CONTACT_ACCEPT,
-    methods::SAFETY_VERIFY,
-    methods::ACCOUNT_CREATE,
+    methods::CUSTODY_BEGIN,
 ];
 
 /// The key of a typed contact or registration reason.
@@ -143,6 +142,7 @@ mod tests {
             reason_code: reason.map(str::to_owned),
             details: details.map(Box::new),
             cause: None,
+            code_attempts: None,
         }
     }
 
@@ -160,7 +160,7 @@ mod tests {
             assert_eq!(t.failure_message(add, &refused(Some(reason), None)), expected);
         }
         let taken = refused(Some("device_id_taken"), None);
-        assert_eq!(t.failure_message(methods::ACCOUNT_CREATE, &taken), key::DEVICE_ID_TAKEN);
+        assert_eq!(t.failure_message(methods::CUSTODY_BEGIN, &taken), key::DEVICE_ID_TAKEN);
         let untyped = refused(None, None);
         assert_eq!(t.failure_message(add, &untyped), "refused");
         let unavailable = BusError::daemon("Unavailable", "contact lookup unavailable: dns");

@@ -63,7 +63,6 @@ pub struct Account {
     pub links: Vec<Value>,
     pub conversations: BTreeMap<String, Conversation>,
     pub objects: Vec<Value>,
-    pub verified: BTreeSet<String>,
 }
 
 impl Account {
@@ -132,8 +131,6 @@ pub struct World {
     groups: BTreeMap<String, Group>,
     clock: u64,
     publishers: Publishers,
-    /// Every delivery receipt asked for: conversation and message.
-    pub receipts_asked: Vec<(String, String)>,
 }
 
 /// The contact card of `account` (the fake's own format).
@@ -164,7 +161,6 @@ impl World {
             publishers: Publishers::default(),
             groups: BTreeMap::new(),
             clock: 1_790_000_100,
-            receipts_asked: Vec::new(),
         }
     }
 
@@ -215,16 +211,9 @@ impl World {
                     if group.members.iter().any(|(_, principal)| principal == &account.principal) {
                         publisher.publish(
                             &account.id,
-                            "group.changed",
+                            "group.event",
                             json!({"group_id":group_id, "conversation_id":group.conversation}),
                         );
-                        if !group.messages.is_empty() {
-                            publisher.publish(
-                                &account.id,
-                                "group.message.received",
-                                json!({"group_id":group_id, "conversation_id":group.conversation}),
-                            );
-                        }
                     }
                 }
             }
@@ -301,7 +290,8 @@ impl World {
         let open = daemon.accounts.iter().filter(|a| a.open).count();
         Some(Reply::Ok(match method {
             "daemon.status" => {
-                json!({ "accounts": open, "socket_path": "fake", "born_v3_creation": true })
+                json!({ "accounts": open, "socket_path": "fake", "born_v3_creation": true,
+                        "schema_generation": 1 })
             }
             "account.create" if body.get("node_id").is_none() => {
                 daemon.ceremony = Some((text(body, "display_name"), 0));
@@ -329,8 +319,11 @@ impl World {
             }
             "account.list" => {
                 let active = daemon.accounts.iter().find(|a| a.open).map(|a| a.id.clone());
-                let ids: Vec<&str> =
-                    daemon.accounts.iter().filter(|a| a.open).map(|a| a.id.as_str()).collect();
+                let rows: Vec<Value> = daemon
+                    .accounts
+                    .iter()
+                    .map(|a| json!({ "id": a.id, "display_name": a.label, "locked": !a.open }))
+                    .collect();
                 let details: Vec<Value> = daemon
                     .accounts
                     .iter()
@@ -343,7 +336,7 @@ impl World {
                         })
                     })
                     .collect();
-                json!({ "active_account_id": active, "accounts": ids, "account_details": details })
+                json!({ "active_account_id": active, "accounts": rows, "account_details": details })
             }
             "account.create" => {
                 let account = Account {
@@ -358,7 +351,6 @@ impl World {
                     links: Vec::new(),
                     conversations: BTreeMap::new(),
                     objects: Vec::new(),
-                    verified: BTreeSet::new(),
                 };
                 let answer = rows::opened(&account);
                 daemon.accounts.push(account);
@@ -410,7 +402,6 @@ impl World {
                     links: Vec::new(),
                     conversations: BTreeMap::new(),
                     objects: Vec::new(),
-                    verified: BTreeSet::new(),
                 };
                 let id = account.id.clone();
                 daemon.accounts.push(account);
@@ -540,65 +531,43 @@ impl World {
                 self.groups.insert(gid.clone(), group);
                 json!({ "group_id": gid, "group_epoch": 1, "members": [me.device] })
             }
-            "group.member.add" => {
-                let device = text(body, "member_id");
-                let principal = self.by_device(&device).map(|a| a.principal.clone());
-                let (Some(group), Some(principal)) =
-                    (self.groups.get_mut(&text(body, "group_id")), principal)
-                else {
-                    return Reply::Error("ValidationFailed", "unknown group or member".to_owned());
-                };
-                group.members.push((device, principal));
-                json!({ "added": true })
-            }
-            "group.send" | "group.receive" => {
+            "group.send" => {
                 self.clock += 1;
                 let at = self.clock;
                 let Some(group) = self.groups.get_mut(&text(body, "group_id")) else {
                     return Reply::Error("ValidationFailed", "unknown group".to_owned());
                 };
-                // Each daemon records the name its own group calls carry.
-                group.titles.insert(me.principal.clone(), body["title"].clone());
-                if method == "group.send" {
-                    let message = text(body, "message_id");
-                    group.messages.push((
-                        message.clone(),
-                        me.device.clone(),
-                        decoded(body["plaintext_body_base64"].as_str().unwrap_or_default()),
-                        at,
-                    ));
-                    json!({ "message_id": message })
-                } else {
-                    let messages: Vec<Value> = group
-                        .messages
-                        .iter()
-                        .map(|(m, sender, text, at)| rows::message(m, sender, text, *at, false))
-                        .collect();
-                    // The daemon decrypts what it received for this member.
-                    let decrypted: Vec<Value> = group
-                        .messages
-                        .iter()
-                        .filter(|(_, sender, _, _)| sender != &me.device)
-                        .map(|(m, _, text, _)| json!({ "message_id": m, "body_utf8": text }))
-                        .collect();
-                    json!({ "messages": messages, "decrypted_messages": decrypted })
-                }
-            }
-            "contact.verify" => {
-                let commitment = text(body, "contact_identity_commitment");
-                self.account(side, id).expect("account").verified.insert(commitment);
-                json!({})
+                let message = text(body, "message_id");
+                group.messages.push((
+                    message.clone(),
+                    me.device.clone(),
+                    decoded(body["plaintext_body_base64"].as_str().unwrap_or_default()),
+                    at,
+                ));
+                json!({ "message_id": message })
             }
             "message.submit" => return self.submit(side, id, body),
             "message.receive" => self.receive(side, id, &text(body, "conversation_id")),
-            "message.receipt.delivered" => return self.receipt_delivered(body),
-            "message.list" => {
-                let messages = me
-                    .conversations
-                    .get(&text(body, "conversation_id"))
-                    .map(|c| c.messages.clone())
-                    .unwrap_or_default();
-                json!({ "messages": messages })
+            // The read model of a direct or group conversation.
+            "message.read" => {
+                let conversation = text(body, "conversation_id");
+                let records: Vec<Value> = match me.conversations.get(&conversation) {
+                    Some(direct) => direct.messages.clone(),
+                    None => self
+                        .groups
+                        .values()
+                        .find(|g| g.conversation == conversation)
+                        .map(|g| {
+                            g.messages
+                                .iter()
+                                .map(|(m, sender, text, at)| {
+                                    rows::message(m, sender, text, *at, false)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                };
+                ramflux_desktop_test::fake_read_model::page(&conversation, &records, &me.device)
             }
             _ => json!({}),
         })
@@ -675,47 +644,40 @@ impl World {
                 .messages
                 .push(rows::message(
                     &held.envelope,
-                    // A received row names its sender by principal.
-                    &held.from.principal,
+                    // The read model names the author device.
+                    &held.from.device,
                     &held.text,
                     held.at,
                     false,
                 ));
-            // Like the daemon, receiving sends no delivery receipt: the
-            // recipient's client asks for one (`message.receipt.delivered`).
             decrypted.push(json!({ "message_id": held.envelope, "body_utf8": held.text }));
+            // Like the core, the delivery receipt is sent by the daemon itself:
+            // the sender's copy becomes delivered, with no client request.
+            self.mark_delivered(
+                &held.from.device,
+                &held.from.target,
+                &held.conversation,
+                &held.envelope,
+            );
         }
         json!({ "entries": [], "decrypted_messages": decrypted })
     }
 
-    /// `message.receipt.delivered` from the recipient: the receipt goes to
-    /// the sender's device (`recipient_device_id` at `target_delivery_id`),
-    /// whose copy of the message (named by its envelope id) becomes
-    /// delivered. Every receipt asked for is counted.
-    pub fn receipt_delivered(&mut self, body: &Value) -> Reply {
-        let (conversation, message) = (text(body, "conversation_id"), text(body, "message_id"));
-        let (device, target) =
-            (text(body, "recipient_device_id"), text(body, "target_delivery_id"));
-        if conversation.is_empty()
-            || message.is_empty()
-            || text(body, "receiver_device_id").is_empty()
-        {
-            return Reply::Error("ValidationFailed", "missing field".to_owned());
-        }
-        self.receipts_asked.push((conversation.clone(), message.clone()));
+    /// The receipt the daemon sends on delivery: the sender's copy of the
+    /// message (named by its envelope id) becomes delivered.
+    fn mark_delivered(&mut self, device: &str, target: &str, conversation: &str, message: &str) {
         let sender = self
             .daemons
             .iter_mut()
             .flat_map(|d| d.accounts.iter_mut())
             .find(|a| a.device == device && a.target == target);
-        let Some(copy) = sender.and_then(|a| a.conversations.get_mut(&conversation)) else {
-            return Reply::Error("ValidationFailed", "unknown receipt recipient".to_owned());
+        let Some(copy) = sender.and_then(|a| a.conversations.get_mut(conversation)) else {
+            return;
         };
         for stored in &mut copy.messages {
-            if stored["message_id"] == message.as_str() {
+            if stored["message_id"] == message {
                 stored["receipts"] = json!([{ "state": "delivered" }]);
             }
         }
-        Reply::Ok(json!({ "conversation_id": conversation, "scope": "local_projection" }))
     }
 }

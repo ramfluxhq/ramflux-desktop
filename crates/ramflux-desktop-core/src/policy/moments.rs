@@ -2,16 +2,16 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! Policy for decisions taken inside moments: surface actions, approvals,
-//! reveals, conflicts, contact requests, safety and handoffs.
+//! reveals, conflicts, contact requests and handoffs.
 
 use serde_json::json;
 
 use super::{Decision, IntentError, Policy};
-use crate::conformance::SurfaceHash;
 use crate::ids::{GrantId, MomentId};
 use crate::intent::{IntentKind, methods};
-use crate::model::{Grant, GrantState, Lifecycle, MomentKind, Risk, SafetyState, StepState};
+use crate::model::{Grant, GrantState, Lifecycle, MomentKind, Risk, StepState};
 use crate::store::SurfaceState;
+use crate::surface_hash::SurfaceHash;
 
 /// Decides moment-area kinds; `None` for kinds of other areas.
 pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decision, IntentError>> {
@@ -65,6 +65,30 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }),
         IntentKind::Deny { grant_id } => open_grant(p, grant_id)
             .map(|_| Decision::Call(methods::GRANT_DENY, json!({ "grant_id": grant_id }))),
+        IntentKind::RevokeGrant { grant_id } => p
+            .store
+            .grant(grant_id)
+            .ok_or_else(|| IntentError::UnknownGrant(grant_id.clone()))
+            .and_then(|grant| {
+                if grant.state != GrantState::Approved {
+                    return Err(IntentError::GrantNotApproved(grant_id.clone()));
+                }
+                Ok(p.gated(Risk::High, methods::GRANT_REVOKE, json!({ "grant_id": grant_id })))
+            }),
+        IntentKind::RevokeStandingApproval { approval_id } => p
+            .store
+            .standing_approval(approval_id)
+            .ok_or_else(|| IntentError::UnknownStandingApproval(approval_id.clone()))
+            .and_then(|approval| {
+                if approval.revoked {
+                    return Err(IntentError::StandingAlreadyRevoked(approval_id.clone()));
+                }
+                Ok(p.gated(
+                    Risk::High,
+                    methods::STANDING_REVOKE,
+                    json!({ "approval_id": approval_id }),
+                ))
+            }),
         IntentKind::Reveal { moment_id } => p.moment(moment_id).and_then(|moment| {
             let MomentKind::PrivacyReveal(payload) = &moment.kind else {
                 return Err(wrong_kind(moment_id, "PrivacyReveal"));
@@ -102,21 +126,6 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 needs_me(moment_id, moment.lifecycle)?;
                 let method = if accept { methods::CONTACT_ACCEPT } else { methods::CONTACT_REJECT };
                 Ok(Decision::Call(method, json!({ "moment_id": moment_id, "from": payload.from })))
-            })
-        }
-        IntentKind::VerifySafetyNumber { participant_id } => {
-            p.human_only("verify a safety number").and_then(|()| {
-                let participant = p
-                    .store
-                    .participant(participant_id)
-                    .ok_or_else(|| IntentError::UnknownParticipant(participant_id.clone()))?;
-                if participant.safety == SafetyState::Verified {
-                    return Err(IntentError::AlreadyVerified(participant_id.clone()));
-                }
-                Ok(Decision::Call(
-                    methods::SAFETY_VERIFY,
-                    json!({ "participant_id": participant_id }),
-                ))
             })
         }
         IntentKind::AcceptHandoff { moment_id } | IntentKind::DeclineHandoff { moment_id } => {
@@ -176,12 +185,6 @@ fn surface_action(
     let record = p.store.surface(moment_id).ok_or_else(|| wrong_kind(moment_id, "AgentSurface"))?;
     match record.state {
         SurfaceState::Closed => return Err(IntentError::SurfaceClosed(moment_id.clone())),
-        SurfaceState::Conflict { .. } => {
-            return Err(IntentError::SurfaceConflict(moment_id.clone()));
-        }
-        SurfaceState::OverLimit(_) => {
-            return Err(IntentError::SurfaceOverLimit(moment_id.clone()));
-        }
         SurfaceState::OutOfSync => return Err(IntentError::SurfaceOutOfSync(moment_id.clone())),
         SurfaceState::Open => {}
     }

@@ -34,7 +34,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ramflux_desktop_core::{ContextId, DomainEvent, Effect, MomentId, SchemaGate, SourceStatus};
+use ramflux_desktop_core::{
+    AgentCreationState, ContextId, DomainEvent, Effect, MomentId, SchemaGate, SourceStatus,
+};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -48,13 +50,11 @@ use crate::bus::BusError;
 use crate::bus::client::BusClient;
 use crate::bus::jobs::{JobLink, JobStreamed};
 use crate::bus::stream::Streamed;
-use crate::bus::subscription::Pushed;
 use crate::capabilities;
 use crate::config::SdkConfig;
 use crate::cursor::CursorStore;
 use crate::pins::PinStore;
 use crate::plan::fetch::{Fetch, Paged};
-use crate::receipts::Receipts;
 use crate::translate::{Scope, Translator};
 
 /// What the bridge forwards to a scope.
@@ -65,6 +65,8 @@ pub(crate) enum ScopeCommand {
     Focus(Option<ContextId>),
     /// A view needs these messages' bodies again.
     Bodies(Vec<MomentId>),
+    /// A view reached the oldest message shown of a context.
+    Older(ContextId),
     /// An object fetch failed, through the media test seam.
     #[cfg(feature = "test-support")]
     MediaFailed(String, crate::bus::BusError),
@@ -77,10 +79,15 @@ pub(crate) enum ScopeCommand {
     /// Reports what the gate holds (tests).
     #[cfg(feature = "test-support")]
     GateProbe(std::sync::mpsc::Sender<GateProbe>),
-    /// The media engine needs a call's media session.
-    CallMedia(
+    /// The audio driver needs a call's PCM transport pipe.
+    CallTransport(
         ramflux_desktop_core::CallId,
-        crate::completion::CompletionSender<super::MediaAnswer>,
+        crate::completion::CompletionSender<super::TransportAnswer>,
+    ),
+    /// The video driver needs a call's H.264 AVCC video transport pipe.
+    CallVideoTransport(
+        ramflux_desktop_core::CallId,
+        crate::completion::CompletionSender<super::VideoTransportAnswer>,
     ),
     /// Daemon scope only: whether an account scope is attached (its own
     /// link follows the backup jobs then, so the daemon scope's closes).
@@ -101,8 +108,6 @@ pub struct GateProbe {
     pub queued: usize,
     /// Cached message plaintexts in the translator.
     pub plaintext: usize,
-    /// Delivery receipts waiting to be sent.
-    pub receipts: usize,
 }
 
 /// Where a scope's ceremonies hand the recovery phrase and count it.
@@ -157,16 +162,23 @@ pub(super) enum Internal {
     EffectDone {
         method: String,
         body: Value,
+        /// The account the request's header named, if it named one.
+        named: Option<ramflux_desktop_core::AccountId>,
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
+        /// The attended gate a configure held; released once the answer is handled.
+        code_arm: Option<crate::bus::attended::ArmGuard>,
     },
-    /// A delivery receipt's answer: its key and whether it was sent.
-    ReceiptDone {
-        key: String,
-        sent: bool,
+    /// A read mark completed (or was refused by the daemon).
+    ReadDone {
+        context: ContextId,
+        message_id: String,
+        result: Result<(), BusError>,
     },
     /// What a creation or recovery step came to.
     Custody(super::custody::Outcome),
+    /// What a running attachment job reported.
+    Media(super::media::Note),
 }
 
 impl Internal {
@@ -177,7 +189,7 @@ impl Internal {
             | Self::SchemaAnswer { stamp, .. }
             | Self::FetchedAt { stamp, .. } => Some(*stamp),
             // Not reads: an attach wake (guarded by `attach_pending`), the
-            // epoch marker, and answers to sends, effects, receipts and
+            // epoch marker, and answers to sends, effects and
             // custody ceremonies, each keyed by its own record. Reads that
             // an effect asks for are spawned when it is handled, under the
             // stamp then current.
@@ -185,8 +197,9 @@ impl Internal {
             | Self::EpochStart
             | Self::SendDone { .. }
             | Self::EffectDone { .. }
-            | Self::ReceiptDone { .. }
-            | Self::Custody(_) => None,
+            | Self::ReadDone { .. }
+            | Self::Custody(_)
+            | Self::Media(_) => None,
         }
     }
 }
@@ -206,25 +219,36 @@ pub(super) struct Task {
     pub(super) client: BusClient,
     pub(super) translator: Translator,
     pub(super) pins: PinStore,
+    /// The agent creations in flight (also kept in the settings file), by
+    /// request id.
+    creations: BTreeMap<String, ramflux_desktop_core::AgentCreation>,
+    /// The persisted creations were handed to the store.
+    creations_restored: bool,
     pub(super) outbox: crate::completion::CompletionSender<Delivery>,
     pub(super) internal: mpsc::UnboundedSender<Internal>,
     pub(super) streamed: mpsc::UnboundedSender<Streamed>,
     pub(super) cursors: CursorStore,
     pub(super) sync: SyncState,
-    /// Legacy push translation retained for compatibility tests; no production
-    /// sender starts it. Remove with the legacy subscription API in a follow-up.
-    pub(super) push_task: Option<tokio::task::AbortHandle>,
     pub(super) link: Link,
     pub(super) daemon_refresh: Option<mpsc::UnboundedSender<super::DaemonNotice>>,
     /// Per-fetch bounded recovery and cancellable reads.
     pub(super) read_recovery: super::read_recovery::ReadRecovery,
     snapshot_task: Option<tokio::task::AbortHandle>,
+    /// The username claim running in this scope (aborted with the scope or
+    /// the account's lock: its state is cleared with it).
+    pub(super) claim_job: Option<tokio::task::AbortHandle>,
+    /// The `@name` lookup still running, if any (aborted with the claim).
+    pub(super) resolve_job: Option<tokio::task::AbortHandle>,
     /// The schema gate of this connection (account scopes).
     pub(super) gate: Gate,
     /// What the store was last told of the gate.
     gate_told: (SchemaGate, Option<i64>),
     /// When a failed status read is repeated.
     gate_retry_at: Option<Instant>,
+    /// When the app lock is read again on the bridge's own account.
+    pub(super) app_lock_watch: super::app_lock::AppLockWatch,
+    /// The account code the window was asked for, and the configure it serves.
+    pub(super) app_lock_code: super::app_lock::AppLockCode,
     /// The request-connection generation the current epoch's status was
     /// read on; a newer generation starts a new epoch.
     gate_connection: Option<u64>,
@@ -233,6 +257,11 @@ pub(super) struct Task {
     pending_markers: u32,
     /// Snapshot batches of this epoch still in flight.
     batch_pending: u32,
+    /// The creation requests whose `agent.operation.get` is in flight: a
+    /// new read of one waits for the answer to the previous one.
+    pub(super) operations_in_flight: super::effects::ReadsInFlight,
+    /// The card runtime calls: one at a time, in the order the user made them.
+    pub(super) card_calls: super::effects::CardCalls,
     /// Numbers the current read attempt: every cancellation (a new epoch, a
     /// retry in the same epoch, a lost link) starts a new one, and a batch
     /// completion of an earlier attempt is dropped before any bookkeeping,
@@ -259,13 +288,10 @@ pub(super) struct Task {
     pub(super) listings_sent: Arc<AtomicU64>,
     /// The number of the listing last applied, per list.
     pub(super) listing_applied: BTreeMap<Paged, u64>,
-    /// Delivery receipts of received direct messages (account scope).
-    pub(super) receipts: Option<Receipts>,
     /// Authenticated renames shown in conversations (account scope).
     pub(super) renames: Option<crate::renames::RenameStore>,
     /// Which person's account custodies each AI participant this desktop
     /// made (remembered across restarts).
-    pub(super) custodians: crate::custodians::CustodianStore,
     /// The daemon answered `call.list` (it has the call API, and calls are
     /// not turned off in the settings; until then the call methods are
     /// declared unsupported), whether it refused `contact.requests.list`
@@ -274,6 +300,10 @@ pub(super) struct Task {
     /// the backup methods are declared unsupported). Only an unknown method
     /// says an API is missing; other refusals are read failures.
     pub(super) found: capabilities::Found,
+    /// The daemon refused `account.backup.jobs` with `CapabilityDenied` on
+    /// this scope (for example, a secondary device); skip re-polling backup
+    /// jobs on subsequent snapshots and resyncs.
+    pub(super) backup_denied: bool,
     /// The attended connection with the daemon-level job stream; the job
     /// requests are sent on it.
     pub(super) job_link: JobLink,
@@ -291,12 +321,36 @@ pub(super) struct Task {
     /// The request connection reported down and has not reported live since.
     pub(super) transport_disconnected: bool,
     pub(super) ceremonies: Ceremonies,
+    /// Stop flags for live `call.transport.*` PCM pumps on this scope.
+    pub(super) call_transports:
+        BTreeMap<ramflux_desktop_core::CallId, Arc<std::sync::atomic::AtomicBool>>,
+    /// Stop flags for live `call.transport.video_*` pumps on this scope.
+    pub(super) call_video_transports:
+        BTreeMap<ramflux_desktop_core::CallId, Arc<std::sync::atomic::AtomicBool>>,
+    /// The running attachment jobs.
+    pub(super) media_jobs: super::media::MediaJobs,
+}
+
+/// Whether a `Fetch::BackupJobs` refusal means the daemon lacks the backup job
+/// API or permanently denies it for this scope (e.g. a secondary or non-human
+/// account).
+fn is_backup_unsupported(error: &BusError) -> bool {
+    error.is_unknown_method()
+        || matches!(
+            error,
+            BusError::Daemon { code, message, reason_code, .. }
+                if code == "CapabilityDenied"
+                    || reason_code.as_deref() == Some("daemon_scope_jobs_only")
+                    || message.contains("daemon_scope_jobs_only")
+        )
 }
 
 /// Sends one read; a listing's first page gets the next listing number
-/// just before it is sent.
+/// just before it is sent. `Fetch::BackupJobs` travels on the attended
+/// [`JobLink`] because core `authorize_backup` requires `attended_frontend: true`.
 async fn read(
     client: &BusClient,
+    job_link: &JobLink,
     fetch: Fetch,
     account: Option<&str>,
     sent: &AtomicU64,
@@ -308,7 +362,11 @@ async fn read(
     } else {
         matches!(fetch, Fetch::Page(_, None)).then(|| sent.fetch_add(1, Ordering::SeqCst))
     };
-    let result = client.call(&request).await;
+    let result = if matches!(fetch, Fetch::BackupJobs) {
+        job_link.call(&request).await
+    } else {
+        client.call(&request).await
+    };
     (fetch, number, result)
 }
 
@@ -316,7 +374,8 @@ async fn read(
 pub(super) struct Inbox {
     pub(super) internal: mpsc::UnboundedReceiver<Internal>,
     pub(super) connection_states: mpsc::UnboundedReceiver<crate::bus::client::ConnectionState>,
-    pub(super) pushed: mpsc::UnboundedReceiver<Pushed>,
+    pub(super) lock_events: mpsc::UnboundedReceiver<crate::bus::client::AppLockEvent>,
+    pub(super) code_requests: mpsc::UnboundedReceiver<crate::bus::attended::CodeRequest>,
     pub(super) streamed: mpsc::UnboundedReceiver<Streamed>,
     pub(super) jobs: mpsc::UnboundedReceiver<JobStreamed>,
 }
@@ -331,9 +390,8 @@ pub(super) fn build(
     let outbox = outbox.into();
     let (internal, internal_rx) = mpsc::unbounded_channel();
     let (connection_states, connection_rx) = mpsc::unbounded_channel();
-    // Legacy push is intentionally dormant: no sender/task is retained.
-    // Account event streams own delivery; remove this compatibility branch in a follow-up.
-    let (_pushed, pushed_rx) = mpsc::unbounded_channel();
+    let (lock_events, lock_events_rx) = mpsc::unbounded_channel();
+    let (code_requests, code_requests_rx) = mpsc::unbounded_channel();
     let (streamed, streamed_rx) = mpsc::unbounded_channel();
     let (jobs_out, jobs_rx) = mpsc::unbounded_channel::<JobStreamed>();
     let socket = config.socket_path.to_string_lossy().into_owned();
@@ -344,6 +402,8 @@ pub(super) fn build(
         config.connect_timeout,
         config.deadlines,
         Some(connection_states),
+        Some(lock_events),
+        Some(crate::bus::attended::CodeGate::new(code_requests)),
     );
     let job_link = JobLink::new(
         config.socket_path.clone(),
@@ -355,12 +415,12 @@ pub(super) fn build(
     let pins = PinStore::new(config.settings_path.clone());
     let mut translator = Translator::new(scope.clone(), socket.clone());
     translator.set_inline_thumbnails(config.inline_thumbnails);
+    if let Some(account) = scope.account() {
+        translator.set_media_folder(super::media::media_folder(&config, account.as_str()));
+    }
     if let Some(recorded) = scope.account().and_then(|account| pins.load(account)) {
         translator.set_pins(recorded);
     }
-    let receipts = scope.account().map(|account| {
-        Receipts::new(config.settings_path.clone(), socket.clone(), account.clone())
-    });
     let renames = scope.account().map(|account| {
         crate::renames::RenameStore::new(
             config.settings_path.clone(),
@@ -371,8 +431,6 @@ pub(super) fn build(
     if let Some(renames) = &renames {
         translator.restore_renames(renames.records());
     }
-    let custodians = crate::custodians::CustodianStore::new(config.settings_path.clone(), socket);
-    translator.restore_custodians(custodians.links());
     let gate = Gate::new(scope.account().is_some(), config.schema_support);
     if gate.enabled() {
         // Fail closed from the start: before any connection has been checked
@@ -383,9 +441,13 @@ pub(super) fn build(
         gate,
         gate_told: (SchemaGate::Open, None),
         gate_retry_at: None,
+        app_lock_watch: super::app_lock::AppLockWatch::default(),
+        app_lock_code: super::app_lock::AppLockCode::default(),
         gate_connection: None,
         pending_markers: 0,
         batch_pending: 0,
+        operations_in_flight: super::effects::ReadsInFlight::default(),
+        card_calls: super::effects::CardCalls::default(),
         read_attempt: 0,
         recovered_generation: 0,
         #[cfg(any(test, feature = "test-support"))]
@@ -394,6 +456,14 @@ pub(super) fn build(
         #[cfg(any(test, feature = "test-support"))]
         guard_violations: 0,
         translator,
+        creations: scope
+            .account()
+            .map(|account| pins.creations(account))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|creation| (creation.request_id.clone(), creation))
+            .collect(),
+        creations_restored: false,
         pins,
         config,
         scope,
@@ -403,35 +473,39 @@ pub(super) fn build(
         streamed,
         cursors,
         sync: SyncState::new(cursor),
-        push_task: None,
         link: Link::Attaching,
         daemon_refresh: None,
         read_recovery: super::read_recovery::ReadRecovery::default(),
         snapshot_task: None,
+        claim_job: None,
+        resolve_job: None,
         reconnect_at: start,
         alive: true,
         listings_sent: Arc::new(AtomicU64::new(0)),
         listing_applied: BTreeMap::new(),
-        receipts,
         renames,
-        custodians,
         found: capabilities::Found::default(),
+        backup_denied: false,
         job_link,
         jobs: super::jobs::Jobs::Closed,
         jobs_open_at: None,
         accounts_live: false,
         custody: super::custody::Custody::new(),
+        media_jobs: super::media::MediaJobs::default(),
         sends: BTreeMap::new(),
         networking_revision: 0,
         transport_disconnected: false,
         ceremonies,
+        call_transports: BTreeMap::new(),
+        call_video_transports: BTreeMap::new(),
     };
     (
         task,
         Inbox {
             internal: internal_rx,
             connection_states: connection_rx,
-            pushed: pushed_rx,
+            lock_events: lock_events_rx,
+            code_requests: code_requests_rx,
             streamed: streamed_rx,
             jobs: jobs_rx,
         },
@@ -449,10 +523,16 @@ pub(crate) async fn run(
 ) {
     let (mut task, inbox) = build(config, scope, outbox, ceremonies);
     task.daemon_refresh = Some(daemon_refresh);
+    // The account session opened: the daemon session lists the accounts
+    // again (it may have listed them before this account was open).
+    if task.scope.account().is_some() {
+        task.refresh_daemon();
+    }
     let Inbox {
         internal: mut internal_rx,
         connection_states: mut connection_rx,
-        pushed: mut pushed_rx,
+        lock_events: mut lock_events_rx,
+        code_requests: mut code_requests_rx,
         streamed: mut streamed_rx,
         jobs: mut jobs_rx,
     } = inbox;
@@ -469,7 +549,10 @@ pub(crate) async fn run(
             },
             Some(internal) = internal_rx.recv() => task.internal(internal),
             Some(status) = connection_rx.recv() => task.connection_changed(status),
-            Some(pushed) = pushed_rx.recv() => task.on_pushed(pushed),
+            Some(event) = lock_events_rx.recv() => {
+                task.app_lock_changed(event.account.as_deref(), &event.body);
+            }
+            Some(request) = code_requests_rx.recv() => task.code_requested(request),
             Some(jobs) = jobs_rx.recv() => task.on_jobs(jobs),
             Some(streamed) = streamed_rx.recv() => {
                 task.on_streamed(streamed);
@@ -483,14 +566,36 @@ pub(crate) async fn run(
             () = tokio::time::sleep_until(wake) => task.tick(),
         }
     }
+    // A delivery that failed (the source is gone) ends the loop above before
+    // the commands the source sent last may have been read, or even
+    // forwarded: the bridge forwards them in order, before the detach that
+    // closes this channel. The card disposes among them are still sent;
+    // everything else is dropped with the scope.
+    while let Some(command) = commands.recv().await {
+        if let ScopeCommand::Effect(effect) = command
+            && effect.method() == Some(ramflux_desktop_core::methods::CARD_SESSION_DISPOSE)
+        {
+            task.effect(*effect);
+        }
+    }
+    // The account's card sessions released just before the source went
+    // away are still disposed.
+    task.flush_card_disposes();
 }
 
 impl Drop for Task {
     fn drop(&mut self) {
+        // The account's scope ends: its media jobs stop with it.
+        self.close_media();
         self.cancel_reads();
+        // The claim job is not left running past its account's scope, and
+        // the username state it showed is cleared with the scope.
+        self.cancel_username_claim();
+        if let Some(account) = self.scope.account().cloned() {
+            self.emit(crate::translate::username::account_cleared(&account));
+        }
         self.save_cursor(true);
         self.sync.stop();
-        self.stop_push_subscription();
     }
 }
 
@@ -510,6 +615,14 @@ impl Task {
         if let Some(id) = self.scope.account() {
             events.extend(Self::networking_failures(&events, id));
         }
+        for event in &events {
+            if let DomainEvent::CallUpserted(call) = event
+                && call.state.is_ended()
+            {
+                self.stop_call_transport(&call.id);
+            }
+        }
+        self.persist_creations(&events);
         let any = !events.is_empty();
         let at = now();
         for event in events {
@@ -582,9 +695,6 @@ impl Task {
         // epoch's: its completions are dropped untranslated.
         self.pending_markers += 1;
         let _ = self.internal.send(Internal::EpochStart);
-        if let Some(receipts) = &mut self.receipts {
-            receipts.drop_pending();
-        }
         self.gate_changed();
         self.spawn_schema_status(epoch);
     }
@@ -665,9 +775,6 @@ impl Task {
         }
         if was_open && !told.0.is_open() {
             self.translator.drop_message_state();
-            if let Some(receipts) = &mut self.receipts {
-                receipts.drop_pending();
-            }
         } else if !was_open && told.0.is_open() {
             self.flush_gate();
         }
@@ -759,6 +866,7 @@ impl Task {
         let far =
             self.next_send_due().unwrap_or_else(|| Instant::now() + Duration::from_secs(3_600));
         let far = self.gate_retry_at.map_or(far, |at| far.min(at));
+        let far = self.app_lock_watch.next_due(Instant::now()).map_or(far, |at| far.min(at));
         match self.link {
             Link::Lost => self.reconnect_at.min(far),
             Link::Live => {
@@ -770,9 +878,6 @@ impl Task {
                     wake = wake.min(open_at);
                 }
                 if let Some(due) = self.read_recovery.next_due() {
-                    wake = wake.min(due);
-                }
-                if let Some(due) = self.receipts.as_ref().and_then(Receipts::next_due) {
                     wake = wake.min(due);
                 }
                 wake
@@ -788,9 +893,15 @@ impl Task {
         if !matches!(self.link, Link::Lost | Link::Locked) {
             self.retry_gate(now);
         }
+        let app_lock_due = self.app_lock_watch.take_due(now, crate::clock::since_boot());
         match self.link {
             Link::Lost if now >= self.reconnect_at => self.snapshot(),
             Link::Live => {
+                // Each account's lock is read by the session that observed its
+                // deadline (the daemon session reads any account's lock).
+                if !app_lock_due.is_empty() {
+                    self.request_reads(app_lock_due.into_iter().map(Fetch::AppLock).collect());
+                }
                 if self.sync.open_at.is_some_and(|at| now >= at) {
                     self.open_stream();
                 }
@@ -799,7 +910,7 @@ impl Task {
                 }
                 let retries = self.read_recovery.due(now);
                 self.spawn_reads(retries, false);
-                self.send_receipts();
+                self.send_reads();
             }
             _ => {}
         }
@@ -812,7 +923,7 @@ impl Task {
                 // Jobs are the daemon's: a restore runs with no account open
                 // (the entry page). The answer also says whether the daemon
                 // has the full backup job API.
-                if self.config.backup_api {
+                if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
                     reads.push(Fetch::BackupJobs);
                 }
                 reads
@@ -829,9 +940,11 @@ impl Task {
                 reads.push(Fetch::ContactRequests);
                 // Jobs come back with every snapshot too; the answer also
                 // says whether the daemon has the full backup job API.
-                if self.config.backup_api {
+                if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
                     reads.push(Fetch::BackupJobs);
                 }
+                // Reconcile unfinished prepare sends on reconnect/unlock.
+                reads.push(Fetch::PendingSends);
                 reads
             }
         }
@@ -987,6 +1100,7 @@ impl Task {
         let stamp = self.stamp();
         self.batch_pending += 1;
         let client = self.client.clone();
+        let job_link = self.job_link.clone();
         let account = self.account();
         let internal = self.internal.clone();
         let sent = self.listings_sent.clone();
@@ -994,9 +1108,13 @@ impl Task {
         let task = tokio::spawn(async move {
             let mut set = JoinSet::new();
             for (index, fetch) in reads.into_iter().enumerate() {
-                let (client, account, sent) = (client.clone(), account.clone(), sent.clone());
+                let (client, job_link, account, sent) =
+                    (client.clone(), job_link.clone(), account.clone(), sent.clone());
                 set.spawn(async move {
-                    (index, read(&client, fetch, account.as_deref(), &sent, revision).await)
+                    (
+                        index,
+                        read(&client, &job_link, fetch, account.as_deref(), &sent, revision).await,
+                    )
                 });
             }
             let mut results = Vec::new();
@@ -1014,21 +1132,16 @@ impl Task {
         self.snapshot_task = Some(handle);
     }
 
-    /// Stops the push subscription (the stream took over, or the scope
-    /// ends).
-    pub(super) fn stop_push_subscription(&mut self) {
-        if let Some(task) = self.push_task.take() {
-            task.abort();
-        }
-    }
-
     pub(super) fn lost(&mut self) {
         self.cancel_reads();
+        self.drop_card_calls();
         if self.link != Link::Lost {
             self.emit(vec![DomainEvent::SourceStatusChanged(SourceStatus::Disconnected)]);
         }
         self.link = Link::Lost;
-        self.stop_push_subscription();
+        // The daemon went away (it drained the account's sends): the media
+        // engine stops until the account's stream opens again.
+        self.close_media();
         self.sync.stop();
         if self.sync.mode == ramflux_desktop_core::SyncMode::Stream {
             self.sync.mode = ramflux_desktop_core::SyncMode::Connecting;
@@ -1039,13 +1152,59 @@ impl Task {
 
     pub(super) fn locked(&mut self) {
         self.sends.clear();
+        self.close_media();
         self.cancel_reads();
+        self.cancel_username_claim();
         self.gate_retry_at = None;
+        self.app_lock_watch.clear();
         self.link = Link::Locked;
-        self.stop_push_subscription();
         self.sync.stop();
         self.save_cursor(true);
         let events = self.translator.own_account_locked();
+        self.emit(events);
+        if let Some(account) = self.scope.account().cloned() {
+            self.emit(crate::translate::username::account_cleared(&account));
+        }
+    }
+
+    /// Aborts the username claim and lookup jobs still running, if any.
+    /// Their answers would otherwise land after the account was locked or its
+    /// scope ended.
+    pub(super) fn cancel_username_claim(&mut self) {
+        for job in [self.claim_job.take(), self.resolve_job.take()].into_iter().flatten() {
+            job.abort();
+        }
+    }
+
+    /// Keeps the agent creations in flight in the settings file: one starts
+    /// when its request is sent and ends with its terminal state.
+    fn persist_creations(&mut self, events: &[DomainEvent]) {
+        let Some(account) = self.scope.account().cloned() else { return };
+        let mut changed = false;
+        for event in events {
+            let DomainEvent::AgentCreationUpdated(creation) = event else { continue };
+            if creation.state.is_terminal() || creation.state == AgentCreationState::Draft {
+                changed |= self.creations.remove(&creation.request_id).is_some();
+            } else if self.creations.get(&creation.request_id) != Some(creation) {
+                self.creations.insert(creation.request_id.clone(), creation.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            let held: Vec<_> = self.creations.values().cloned().collect();
+            self.pins.save_creations(&account, &held);
+        }
+    }
+
+    /// Hands the creations the last run left in flight to the store, once,
+    /// so the polling of those that wait for the phone resumes.
+    fn restore_creations(&mut self) {
+        if self.creations_restored {
+            return;
+        }
+        self.creations_restored = true;
+        let events: Vec<DomainEvent> =
+            self.creations.values().cloned().map(DomainEvent::AgentCreationUpdated).collect();
         self.emit(events);
     }
 
@@ -1110,13 +1269,15 @@ impl Task {
             if gate::is_message_read(&fetch) && !self.gate.pipeline_clear() {
                 self.guard_violations += 1;
             }
-            let (client, account) = (self.client.clone(), self.account());
+            let (client, job_link, account) =
+                (self.client.clone(), self.job_link.clone(), self.account());
             let (internal, sent) = (self.internal.clone(), self.listings_sent.clone());
             let key = fetch.clone();
             let revision = self.networking_revision;
             let stamp = self.stamp();
             let task = tokio::spawn(async move {
-                let read = read(&client, fetch, account.as_deref(), &sent, revision).await;
+                let read =
+                    read(&client, &job_link, fetch, account.as_deref(), &sent, revision).await;
                 let _ = internal.send(Internal::FetchedAt { stamp, read });
             });
             self.read_recovery.running.insert(key, task.abort_handle());
@@ -1210,15 +1371,21 @@ impl Task {
                 self.read_ended(&fetch, finished);
                 self.rerun_fetch(&fetch);
             }
-            Internal::EffectDone { method, body, result, refresh } => {
-                self.on_effect_done(&method, &body, result, refresh);
+            Internal::EffectDone { method, body, named, result, refresh, code_arm } => {
+                self.on_effect_done(&method, &body, named.as_ref(), result, refresh);
+                // The configure's record is reset: the gate is free for the next one.
+                drop(code_arm);
             }
-            Internal::ReceiptDone { key, sent } => {
-                if let Some(receipts) = &mut self.receipts {
-                    receipts.answered(&key, sent, Instant::now());
+            Internal::ReadDone { context, message_id, result } => match result {
+                Ok(()) => {
+                    self.spawn_fetches(vec![Fetch::first(Paged::Conversations)]);
                 }
-            }
+                Err(error) => {
+                    self.translator.read_failed(&context, &message_id, &error);
+                }
+            },
             Internal::Custody(outcome) => self.on_custody(outcome),
+            Internal::Media(note) => self.on_media(note),
         }
         if !matches!(self.link, Link::Locked | Link::Lost) {
             let slots = MAX_READS.saturating_sub(self.read_recovery.running.len());
@@ -1226,31 +1393,26 @@ impl Task {
                 (0..slots).filter_map(|_| self.read_recovery.pop_queued()).collect();
             self.spawn_reads(queued, false);
         }
-        self.send_receipts();
+        self.send_reads();
     }
 
-    /// Queues the received direct messages listed since the last call and
-    /// sends the delivery receipts that are due, each on its own: nothing
-    /// waits for them, and a failed one is retried later (see
-    /// [`crate::receipts`]).
-    fn send_receipts(&mut self) {
-        let listed = self.translator.take_delivered();
-        let (Some(receipts), Some(account)) = (&mut self.receipts, self.scope.account()) else {
-            return;
-        };
-        let now = Instant::now();
-        receipts.observe(listed, now);
-        if self.link != Link::Live || !self.gate.is_open() {
-            return;
-        }
-        for delivered in receipts.due(now) {
-            let request = delivered.request(account.as_str());
-            let (client, internal, key) =
-                (self.client.clone(), self.internal.clone(), delivered.key());
-            tokio::spawn(async move {
-                let sent = client.call(&request).await.is_ok();
-                let _ = internal.send(Internal::ReceiptDone { key, sent });
-            });
+    /// Sends the read marks that are due: the conversation shown is marked
+    /// read through its newest peer message (see
+    /// [`crate::translate::Translator::take_reads`]). Nothing waits for it.
+    fn send_reads(&mut self) {
+        if self.link == Link::Live && self.gate.is_open() {
+            for request in self.translator.take_reads() {
+                let context = request.body["conversation_id"]
+                    .as_str()
+                    .map(ContextId::new)
+                    .unwrap_or_else(|| ContextId::new(""));
+                let message_id = request.body["message_id"].as_str().unwrap_or_default().to_owned();
+                let (client, internal) = (self.client.clone(), self.internal.clone());
+                tokio::spawn(async move {
+                    let result = client.call(&request).await.map(|_| ());
+                    let _ = internal.send(Internal::ReadDone { context, message_id, result });
+                });
+            }
         }
     }
 
@@ -1299,6 +1461,7 @@ impl Task {
         }
         // Every list is known now, so pins come back in their saved order.
         self.restore_pins();
+        self.restore_creations();
         if self.link == Link::Live {
             self.live_after_snapshot();
         }
@@ -1352,7 +1515,83 @@ impl Task {
     }
 
     /// Translates one read; returns whether it produced events.
-    fn on_read(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {
+    pub(super) fn on_read(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {
+        // A change cursor the daemon refuses (pruned, or ahead of its
+        // journal) is dropped and the newest page read again; an older page
+        // that failed may be asked for again.
+        if let (Fetch::MessageChanges(context, _), Err(BusError::Daemon { .. })) = (fetch, &result)
+        {
+            self.translator.forget_read_cursor(context);
+            self.spawn_fetches(vec![Fetch::Messages(context.clone())]);
+            return false;
+        }
+        if let (Fetch::MessagesBefore(context, _), Err(_)) = (fetch, &result) {
+            self.translator.older_failed(context);
+        }
+        // A daemon without a provisioned username directory refuses the
+        // status: that is the honest state of the feature, not an error of
+        // the moment (no status-strip failure, no retry).
+        // A status asked for one operation that the directory no longer
+        // knows as the current one is asked again for the current state.
+        if let (Fetch::UsernameStatus(Some(_)), Err(BusError::Daemon { .. })) = (fetch, &result) {
+            self.read_recovery.succeeded(fetch);
+            self.spawn_fetches(vec![Fetch::UsernameStatus(None)]);
+            return false;
+        }
+        if let (Fetch::UsernameStatus(_), Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            // The typed code only: the daemon's message is not for a label.
+            let reason = match error {
+                BusError::Daemon { reason_code: Some(code), .. } => code.clone(),
+                BusError::Daemon { code, .. } => code.clone(),
+                BusError::Transport(_) | BusError::Timeout => "unreachable".to_owned(),
+            };
+            return self.emit(crate::translate::account::username_unavailable(reason));
+        }
+        // A daemon without a provisioned username directory refuses
+        // `account.reach.get`; hide the reach switch quietly without noise.
+        if let (Fetch::AccountReach, Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            return self.emit(vec![DomainEvent::AccountReachUpdated(None)]);
+        }
+        // A daemon that does not expose `call.settings.get` leaves the relay
+        // switch quietly off/disabled without surfacing a read-recovery banner.
+        if let (Fetch::CallSettings, Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            return self.emit(vec![DomainEvent::CallAlwaysRelayUpdated(None)]);
+        }
+        // The daemon refuses an account's reads while its app lock holds the
+        // account closed: the lock screen takes over, and nothing is retried
+        // or reported as a failure.
+        if let Err(BusError::Daemon { code, .. }) = &result
+            && code == "app_locked"
+        {
+            let account = self.account().map(ramflux_desktop_core::AccountId::new);
+            self.app_lock_refused(account);
+            return false;
+        }
+        // An app lock state that cannot be read stays closed (the account
+        // code opens it), not open.
+        if let (Fetch::AppLock(id), Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.app_lock_watch.unreadable(id, self.config.reconnect_backoff, Instant::now());
+            let events = self.translator.app_lock_unreadable(id);
+            return self.emit(events);
+        }
+        if let (Fetch::AppLock(id), Ok(body)) = (fetch, &result) {
+            // What the read says, and when it came: the show gate for
+            // notifications trusts an open lock only while this vouches.
+            let report =
+                self.app_lock_watch.observe(id, body, Instant::now(), crate::clock::since_boot());
+            self.emit(vec![DomainEvent::AppLockReported { account_id: id.clone(), report }]);
+        }
         // An account made by an older development build cannot be opened:
         // nothing is retried and nothing is written to it.
         if let Err(BusError::Daemon { code, .. }) = &result
@@ -1364,14 +1603,10 @@ impl Task {
             return false;
         }
         if let Err(error) = &result
-            // Network receives retain their refusal handling; bounded local-read
-            // recovery must not turn a refused pull into a failed user effect.
-            && !matches!(fetch, Fetch::GroupReceive { .. })
             && !error.is_connection_lost()
             && !error.is_unknown_method()
             && !(matches!(fetch, Fetch::BackupJobs)
-                && (!error.is_retryable()
-                    || matches!(error, BusError::Daemon { code, .. } if code == "CapabilityDenied")))
+                && (!error.is_retryable() || is_backup_unsupported(error)))
             && !(matches!(fetch, Fetch::AccountStatus(_))
                 && matches!(error, BusError::Daemon { message, .. } if message.contains("account not open")))
         {
@@ -1396,7 +1631,13 @@ impl Task {
             return self.emit(vec![DomainEvent::EffectFailed(failure)]);
         }
         self.read_recovery.succeeded(fetch);
-        self.on_read_inner(fetch, result)
+        let handled = self.on_read_inner(fetch, result);
+        // A stream the daemon closed for good on this account's lock opens
+        // afresh once its lock reads open again (after the account code).
+        if let Fetch::AppLock(id) = fetch {
+            self.resubscribe_after_unlock(id);
+        }
+        handled
     }
 
     fn on_read_inner(&mut self, fetch: &Fetch, result: Result<Value, BusError>) -> bool {
@@ -1418,9 +1659,15 @@ impl Task {
         if matches!(fetch, Fetch::DaemonStatus)
             && let Ok(status) = &result
         {
-            // Only the daemon's own word offers creation with a phrase.
+            // Only the daemon's own word offers creation with a phrase and
+            // local-bus 1:1 video transport.
             let offered = status["born_v3_creation"].as_bool() == Some(true);
-            self.found_now(capabilities::Found { born_v3: offered, ..self.found });
+            let video_transport = status["call_video_transport"].as_bool() == Some(true);
+            self.found_now(capabilities::Found {
+                born_v3: offered,
+                call_video_transport: video_transport,
+                ..self.found
+            });
             // Once this epoch's status is known, a later one that differs
             // re-evaluates the gate (never before: an answer of an older
             // connection could otherwise open it).
@@ -1430,13 +1677,18 @@ impl Task {
         }
         if matches!(fetch, Fetch::BackupJobs) {
             // Only a method the daemon does not know says the API is
-            // missing (a daemon refusing backups to a non-human account
-            // too); any other refusal is a read failure.
+            // missing (a daemon refusing backups to a non-human or secondary
+            // account too); any other refusal is a read failure.
             match &result {
-                Ok(_) => self.backup_answered(true),
-                Err(error @ BusError::Daemon { code, .. })
-                    if error.is_unknown_method() || code == "CapabilityDenied" =>
-                {
+                Ok(_) => {
+                    self.backup_denied = false;
+                    self.backup_answered(true);
+                }
+                Err(error) if is_backup_unsupported(error) => {
+                    if matches!(error, BusError::Daemon { code, .. } if code == "CapabilityDenied")
+                    {
+                        self.backup_denied = true;
+                    }
                     self.backup_answered(false);
                 }
                 Err(_) => {}
@@ -1454,6 +1706,9 @@ impl Task {
                 let translated = self.translator.fetched(fetch, &value, now());
                 self.spawn_fetches(translated.follow);
                 let emitted = self.emit(translated.events);
+                if let Fetch::SendStatus(operation_id) = fetch {
+                    self.media_send_status(operation_id, &value);
+                }
                 // A surface answer to a task step, now with its receipt.
                 for body in self.translator.take_task_resolutions() {
                     self.effect(ramflux_desktop_core::Effect::Call {
@@ -1472,40 +1727,21 @@ impl Task {
                     && self.scope.account().is_some()
                     && message.contains("account not open") =>
             {
+                // The daemon's listing may predate the account's state.
+                self.refresh_daemon();
                 self.locked();
                 true
+            }
+            Err(error) if matches!(fetch, Fetch::AgentList) => {
+                // Report roster load failure so the UI leaves the loading state.
+                let refusal = crate::translate::agents::refusal_of(&error);
+                self.emit(vec![DomainEvent::AgentRosterStateChanged(
+                    ramflux_desktop_core::AgentRosterState::Failed(refusal),
+                )])
             }
             // A refused read (for example a receive while the node is
             // unreachable) changes nothing; a later event or action can retry.
             Err(_) => false,
-        }
-    }
-
-    fn on_pushed(&mut self, pushed: Pushed) {
-        match pushed {
-            Pushed::Opened => {
-                self.refresh_daemon();
-                if let Some(id) = self.scope.account().cloned() {
-                    self.spawn_fetches(vec![Fetch::AccountStatus(id)]);
-                }
-            }
-            Pushed::Event { topic, body } if topic == "account.networking.changed" => {
-                self.networking_event(&body);
-            }
-            Pushed::Event { topic, body }
-                if crate::translate::contact_requests::TOPICS.contains(&topic.as_str()) =>
-            {
-                let translated = self.translator.contact_request_event(&topic, &body);
-                self.spawn_fetches(translated.follow);
-                self.emit(translated.events);
-            }
-            Pushed::Event { topic, body } => {
-                let events = self.translator.pushed(&topic, &body, now());
-                self.emit(events);
-            }
-            Pushed::Lost(_) => {
-                self.push_task = None;
-            }
         }
     }
 
@@ -1520,30 +1756,75 @@ impl Task {
         }
     }
 
-    /// Reads a call's media session for the engine. Its secrets go
-    /// straight to the source that asked: never to the translator, an
-    /// event or a log.
-    fn call_media(
-        &self,
+    /// Stops and removes the active PCM and video transport pumps for `call_id`, if any.
+    pub(super) fn stop_call_transport(&mut self, call_id: &ramflux_desktop_core::CallId) {
+        if let Some(stop) = self.call_transports.remove(call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if let Some(stop) = self.call_video_transports.remove(call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Stops all active PCM and video transport pumps on this scope (lock, detach, drop).
+    pub(super) fn stop_all_call_transports(&mut self) {
+        for (_, stop) in std::mem::take(&mut self.call_transports) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        for (_, stop) in std::mem::take(&mut self.call_video_transports) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Opens a live H.264 AVCC video transport pipe (`call.transport.video_*`) for an active call.
+    fn call_video_transport(
+        &mut self,
         call_id: ramflux_desktop_core::CallId,
-        reply: crate::completion::CompletionSender<super::MediaAnswer>,
+        reply: crate::completion::CompletionSender<super::VideoTransportAnswer>,
     ) {
-        let account = match self.account() {
-            Some(account) if self.found.calls => account,
-            _ => {
-                let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
-                return;
-            }
+        let Some(account) = self.account() else {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
         };
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            let request = crate::plan::call::media_session(&account, call_id.as_str());
-            let answer = match client.call(&request).await {
-                Ok(answer) => crate::translate::calls::call_media(&call_id, answer),
-                Err(error) => Err(error.message()),
-            };
-            let _ = reply.send((call_id, answer));
-        });
+        if !self.found.calls {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
+        }
+        if !self.found.call_video_transport {
+            let _ =
+                reply.send((call_id, Err(capabilities::reason::CALL_VIDEO_TRANSPORT.to_owned())));
+            return;
+        }
+        if let Some(stop) = self.call_video_transports.remove(&call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let (transport, stop) =
+            super::call_video_transport::spawn(self.client.clone(), account, call_id.clone());
+        self.call_video_transports.insert(call_id.clone(), stop);
+        let _ = reply.send((call_id, Ok(transport)));
+    }
+
+    /// Opens a live PCM transport pipe (`call.transport.*`) for an active call.
+    fn call_transport(
+        &mut self,
+        call_id: ramflux_desktop_core::CallId,
+        reply: crate::completion::CompletionSender<super::TransportAnswer>,
+    ) {
+        let Some(account) = self.account() else {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
+        };
+        if !self.found.calls {
+            let _ = reply.send((call_id, Err(capabilities::reason::CALLS.to_owned())));
+            return;
+        }
+        if let Some(stop) = self.call_transports.remove(&call_id) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let (transport, stop) =
+            super::call_transport::spawn(self.client.clone(), account, call_id.clone());
+        self.call_transports.insert(call_id.clone(), stop);
+        let _ = reply.send((call_id, Ok(transport)));
     }
 
     fn command(&mut self, command: ScopeCommand) {
@@ -1560,11 +1841,19 @@ impl Task {
                     self.request_reads(reads);
                 }
                 self.translator.set_focus(context);
+                self.send_reads();
             }
             ScopeCommand::Effect(effect) => self.effect(*effect),
             ScopeCommand::Bodies(moments) => {
                 let reads = self.translator.request_bodies(&moments);
                 self.spawn_fetches(reads);
+            }
+            ScopeCommand::Older(context) => {
+                if self.link == Link::Live
+                    && let Some(read) = self.translator.older_read(&context)
+                {
+                    self.spawn_fetches(vec![read]);
+                }
             }
             #[cfg(feature = "test-support")]
             ScopeCommand::MediaFailed(object_id, failure) => {
@@ -1593,10 +1882,12 @@ impl Task {
                     gate: self.gate.verdict(),
                     queued: self.gate.queued(),
                     plaintext: self.translator.plaintext_len(),
-                    receipts: self.receipts.as_ref().map_or(0, Receipts::pending_len),
                 });
             }
-            ScopeCommand::CallMedia(call_id, reply) => self.call_media(call_id, reply),
+            ScopeCommand::CallTransport(call_id, reply) => self.call_transport(call_id, reply),
+            ScopeCommand::CallVideoTransport(call_id, reply) => {
+                self.call_video_transport(call_id, reply)
+            }
             ScopeCommand::AccountsLive(live) => self.accounts_live(live),
             ScopeCommand::RefreshDaemon => self.refresh_daemon(),
             ScopeCommand::ConnectionStatus(status) => self.connection_status(status),
@@ -1619,6 +1910,10 @@ mod networking_tests;
 #[cfg(test)]
 #[path = "idle_tests.rs"]
 mod idle_tests;
+
+#[cfg(test)]
+#[path = "app_lock_tests.rs"]
+mod app_lock_tests;
 
 #[cfg(test)]
 #[path = "gate_tests.rs"]

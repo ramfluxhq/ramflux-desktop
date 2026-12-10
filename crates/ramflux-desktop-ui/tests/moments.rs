@@ -36,112 +36,6 @@ fn message_rows_show_tombstones_attachments_and_send_into_the_context(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn agent_surface_streams_in_place_then_offers_its_action(cx: &mut TestAppContext) {
-    let (handle, shell) = open(cx, "s02_daily");
-    advance(cx, 750);
-    show_context(cx, handle, &shell, "c-orbit");
-    assert!(exists_in(cx, handle, "moment-m-orbit-a", "surface-streaming"), "streaming is shown");
-    let text = |cx: &mut TestAppContext| {
-        with_store(cx, &shell, |s| {
-            match s.moment(&MomentId::new("m-orbit-a")).map(|m| m.kind.clone()) {
-                Some(MomentKind::AgentSurface(p)) => {
-                    p.blocks[0].data["text"].as_str().unwrap_or_default().to_owned()
-                }
-                _ => String::new(),
-            }
-        })
-    };
-    let partial = text(cx);
-    assert_eq!(partial, "Three decisions were made: ");
-    advance(cx, 200);
-    assert!(text(cx).len() > partial.len(), "appended text renders incrementally");
-    assert!(exists_in(cx, handle, "moment-m-orbit-a", "block-b-answer"));
-    advance(cx, 500);
-    assert!(!exists_in(cx, handle, "moment-m-orbit-a", "surface-streaming"), "streaming ended");
-    click_in(cx, handle, "moment-m-orbit-a", "action-copy");
-    let body = last_body(cx, &shell, methods::SURFACE_ACTION);
-    assert_eq!(body["moment_id"], "m-orbit-a");
-    assert_eq!(body["action_id"], "copy");
-}
-
-#[gpui_kit::test]
-fn the_block_catalog_collapses_in_place_and_disabled_actions_send_nothing(cx: &mut TestAppContext) {
-    let (handle, shell) = open(cx, "s02_daily");
-    advance(cx, 3_000);
-    show_context(cx, handle, &shell, "c-orbit");
-    let scope = "moment-m-orbit-digest";
-    assert!(exists_in(cx, handle, scope, "block-b-hours"), "metric");
-    assert!(!exists_in(cx, handle, scope, "block-b-file"), "collapsed after four blocks");
-    click_in(cx, handle, scope, "surface-disclosure");
-    assert!(effects(cx, &shell).is_empty(), "expanding is view-local");
-    for block in [
-        "b-done",
-        "b-budget",
-        "b-progress",
-        "b-log",
-        "b-warn",
-        "b-err",
-        "b-ok",
-        "b-file",
-        "b-actions",
-    ] {
-        assert!(exists_in(cx, handle, scope, &format!("block-{block}")), "{block} renders");
-    }
-    click_in(cx, handle, scope, "action-archive");
-    assert!(effects(cx, &shell).is_empty(), "a disabled action sends nothing");
-    click_in(cx, handle, scope, "action-open-report");
-    assert_eq!(last_body(cx, &shell, methods::SURFACE_ACTION)["action_id"], "open-report");
-    advance(cx, 300);
-    assert!(exists_in(cx, handle, scope, "block-b-opened"), "the response patches the surface");
-}
-
-#[gpui_kit::test]
-fn unknown_blocks_render_the_fallback_and_failed_transfers_retry(cx: &mut TestAppContext) {
-    let (handle, shell) = open(cx, "s08_failures");
-    advance(cx, 4_000);
-    show_context(cx, handle, &shell, "c-orbit");
-    assert!(
-        exists_in(cx, handle, "moment-m-chart", "block-fallback"),
-        "unknown kind -> fallback block"
-    );
-    assert!(rows(cx, &shell).contains(&"m-fallback".to_owned()), "fallback moment row");
-    show_context(cx, handle, &shell, "c-lena");
-    assert!(rows(cx, &shell).contains(&"m-lost".to_owned()), "system rows");
-    click_in(cx, handle, "moment-m-upload", "object-retry");
-    assert_eq!(last_body(cx, &shell, methods::OBJECT_RETRY)["object_id"], "o-photos");
-    advance(cx, 1_500);
-    assert_eq!(lifecycle(cx, &shell, "m-upload-retry"), Some(Lifecycle::Done));
-}
-
-#[gpui_kit::test]
-fn surface_forms_add_their_values_to_the_action(cx: &mut TestAppContext) {
-    let (handle, shell) = open(cx, "s03_intervention");
-    advance(cx, 1_000);
-    let scope = "moment-m-window";
-    click_in(cx, handle, scope, "option-sun-0400");
-    assert!(effects(cx, &shell).is_empty(), "choosing an option is view-local");
-    type_into(cx, handle, "field-note", "Restart after backups");
-    click_in(cx, handle, scope, "action-schedule");
-    let body = last_body(cx, &shell, methods::SURFACE_ACTION);
-    assert_eq!(body["values"]["window"], "sun-0400", "the moment level added the selection");
-    assert_eq!(body["values"]["note"], "Restart after backups");
-    advance(cx, 300);
-    assert!(exists_in(cx, handle, scope, "block-b-scheduled"));
-}
-
-#[gpui_kit::test]
-fn approval_blocks_decide_their_grant(cx: &mut TestAppContext) {
-    let (handle, shell) = open(cx, "s03_intervention");
-    advance(cx, 1_000);
-    in_window(cx, handle, |window, cx| {
-        gpui_kit::test::TestWindowExt::within(window, "block-b-notice").click("approve", cx)
-    });
-    let body = last_body(cx, &shell, methods::GRANT_APPROVE);
-    assert_eq!(body["grant_id"], "g-notice", "the block's own grant, medium risk: no confirmation");
-    assert!(!strip_open(cx, &shell));
-}
-
-#[gpui_kit::test]
 fn object_transfers_pull_preview_and_save(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 3_000);
@@ -166,18 +60,86 @@ fn object_transfers_pull_preview_and_save(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn safety_changes_stay_sticky_until_verified(cx: &mut TestAppContext) {
+fn an_identity_change_waits_for_a_review_and_one_accept(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s04_safety");
     advance(cx, 1_000);
-    show_context(cx, handle, &shell, "c-mira");
-    assert!(exists(cx, handle, "safety-banner-p-mira"), "the context header carries the banner");
+    show_context(cx, handle, &shell, "c-chen");
+    assert!(exists(cx, handle, "identity-banner-p-chen"), "the context header carries the banner");
+    assert!(exists(cx, handle, "moment-identity:changed:p-chen:A2"), "and a service line");
     advance(cx, 5_000);
-    assert!(exists(cx, handle, "safety-banner-p-mira"), "still there");
-    click_in(cx, handle, "moment-m-key", "verify-safety");
-    assert_eq!(last_body(cx, &shell, methods::SAFETY_VERIFY)["participant_id"], "p-mira");
-    advance(cx, 200);
-    assert!(!exists(cx, handle, "safety-banner-p-mira"), "verified: the banner goes");
-    assert_eq!(lifecycle(cx, &shell, "m-key"), Some(Lifecycle::Done));
+    assert!(exists(cx, handle, "identity-banner-p-chen"), "nothing dismisses or accepts it");
+    assert!(!exists(cx, handle, "identity-sheet-text"));
+    click(cx, handle, "banner-review-p-chen");
+    assert!(exists(cx, handle, "identity-sheet-text"), "Review opens the sheet");
+    assert!(
+        !bodies(cx, &shell).iter().any(|(m, _)| m == methods::IDENTITY_ACCEPT_CHANGE),
+        "opening accepts nothing"
+    );
+    click(cx, handle, "identity-sheet-accept");
+    let body = last_body(cx, &shell, methods::IDENTITY_ACCEPT_CHANGE);
+    assert_eq!(
+        (body["participant_id"].as_str(), body["new_anchor"].as_str()),
+        (Some("p-chen"), Some("A2"))
+    );
+    advance(cx, 500);
+    assert!(!exists(cx, handle, "identity-banner-p-chen"), "accepted: the banner goes");
+    assert!(!exists(cx, handle, "identity-sheet-text"), "and the sheet closes");
+    assert!(exists(cx, handle, "moment-identity:accepted:p-chen:A2"));
+}
+
+#[gpui_kit::test]
+fn a_late_already_handled_reply_leaves_the_newer_change_reviewable(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use ramflux_desktop_core::{AcceptFailure, DomainEvent, ParticipantId};
+    let (handle, shell) = open(cx, "s04_safety");
+    advance(cx, 1_000);
+    show_context(cx, handle, &shell, "c-chen");
+    click(cx, handle, "banner-review-p-chen");
+    click(cx, handle, "identity-sheet-accept");
+    // A3 arrives before the reply to the A2 call, which says it was handled.
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| {
+        store.update(cx, |h, _| {
+            let mock = h.mock_mut().expect("a mock source");
+            mock.inject(
+                0,
+                DomainEvent::IdentityChanged {
+                    participant: ParticipantId::new("p-chen"),
+                    username: None,
+                    previous_anchor: "A2".to_owned(),
+                    new_anchor: "A3".to_owned(),
+                    ai_flag: false,
+                },
+            );
+            mock.inject(
+                0,
+                DomainEvent::IdentityAcceptFailed {
+                    participant: ParticipantId::new("p-chen"),
+                    reason: AcceptFailure::AlreadyHandled,
+                    attempted_anchor: Some("A2".to_owned()),
+                },
+            );
+        });
+    });
+    advance(cx, 100);
+    let pending = with_store(cx, &shell, |s| {
+        s.participant(&ParticipantId::new("p-chen"))
+            .and_then(|p| p.pending_change.as_ref())
+            .map(|c| c.new_anchor.clone())
+    });
+    assert_eq!(pending.as_deref(), Some("A3"), "the newer change stays pending");
+    assert!(exists(cx, handle, "identity-sheet-note"), "the sheet says it changed again");
+    assert_ne!(
+        in_window(cx, handle, |window, _| window.find("identity-sheet-accept").disabled()),
+        Some(true),
+        "Accept is enabled for the newer anchor"
+    );
+    click(cx, handle, "identity-sheet-accept");
+    assert_eq!(
+        last_body(cx, &shell, methods::IDENTITY_ACCEPT_CHANGE)["new_anchor"],
+        "A3",
+        "the user's new click names the newer anchor"
+    );
 }
 
 #[gpui_kit::test]
@@ -196,7 +158,14 @@ fn task_progress_runs_through_needs_me_to_done(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s06_in_progress");
     advance(cx, 200);
     let workspace = workspace(cx, &shell);
-    click(cx, handle, "composer-mode");
+    assert!(!exists(cx, handle, "composer-mode"), "agent DM uses clean message composer");
+    let ws = workspace.clone();
+    in_window(cx, handle, move |window, cx| {
+        ws.update(cx, |w, cx| {
+            w.ask_agent(ramflux_desktop_core::ParticipantId::new("p-orbit"), window, cx)
+        });
+    });
+    cx.run_until_parked();
     let mode = cx.update(|cx| workspace.read(cx).composer().read(cx).mode());
     assert_eq!(mode, ComposerMode::Task);
     type_into(cx, handle, "composer-input", "Book a train to Lyon on Friday morning");

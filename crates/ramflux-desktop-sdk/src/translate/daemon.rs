@@ -109,17 +109,20 @@ pub(crate) fn node_from_profile(profile: &Value, default: Option<&str>, confirme
     let fingerprint = (!key.is_empty()).then(|| {
         ramflux_protocol::hash_hex(ramflux_protocol::CLIENT_DISCOVERY_DOMAIN, key.as_bytes())
     });
-    // The daemon has four pin sources; the desktop three. An operator pin
-    // is configured out of band like a shipped one.
+    // The daemon's four pin sources: the built-in list, an invitation, the
+    // operator's key and trust on first use.
     let pin_source = match text(profile, "pin_source") {
         "invitation" => PinSource::Invite,
         "tofu" => PinSource::Manual,
+        "operator" => PinSource::Operator,
         _ => PinSource::Bootstrap,
     };
     Node {
         id: NodeId::new(id),
         endpoints,
         fingerprint,
+        public_key: (!key.is_empty()).then(|| key.to_owned()),
+        discovery_url: field(profile, "discovery_url"),
         pin_source,
         health: NodeHealth::Unknown,
         capabilities: list(profile, "client_capabilities")
@@ -129,6 +132,9 @@ pub(crate) fn node_from_profile(profile: &Value, default: Option<&str>, confirme
             .collect(),
         expires_at: super::seconds(&profile["expires_at"]),
         confirmed,
+        key_changed: list(profile, "safety_warnings")
+            .iter()
+            .any(|w| w.as_str() == Some("key_changed")),
         builtin: profile["builtin"].as_bool().unwrap_or(false),
         enabled: profile["enabled"].as_bool().unwrap_or(true),
         is_default: default == Some(id),
@@ -205,12 +211,18 @@ impl Translator {
         self.nodes.values().find(|n| n.is_default).map(|n| n.id.as_str())
     }
 
-    /// `account.list`: open accounts in `accounts`, and every indexed
-    /// account (locked ones too) in `account_details` with its declared
-    /// label and kind.
+    /// `account.list`: one picker row `{id, display_name, locked}` per
+    /// account in `accounts` (locked ones too; a row the app lock holds is
+    /// redacted to `{id, locked: true}`), and every account in
+    /// `account_details` with its state, declared label and kind. An account
+    /// is open only when its row says `locked: false`.
     pub(super) fn account_list(&mut self, value: &Value) -> Translated {
-        let open: Vec<AccountId> =
-            list(value, "accounts").iter().filter_map(Value::as_str).map(AccountId::new).collect();
+        let open: Vec<AccountId> = list(value, "accounts")
+            .iter()
+            .filter(|row| row["locked"].as_bool() == Some(false))
+            .filter_map(|row| field(row, "id"))
+            .map(AccountId::new)
+            .collect();
         let mut out = Translated::default();
         let locked_elsewhere: Vec<AccountId> = self
             .accounts
@@ -230,20 +242,34 @@ impl Translator {
                 } else {
                     LockState::Locked
                 };
-            if let Some(label) = field(detail, "label") {
+            // The account's own display name names it (core falls back to
+            // the label itself); the bare label only when no name is listed.
+            if let Some(label) = field(detail, "display_name")
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| field(detail, "label"))
+            {
                 account.label = label;
             }
             if let Some(kind) = account_kind(detail) {
                 account.kind = kind;
             }
             apply_networking(&mut account, detail);
-            let agent = account.kind == ramflux_desktop_core::AccountKind::HeadlessAi;
-            out.events.extend(self.put_account(account));
-            if agent {
-                out.events.extend(self.custodian_listed(&id, detail));
+            // A row the app lock holds is listed without its name; a request
+            // that names the account reads it, once per account (a name is kept).
+            if app_lock_redacted(detail)
+                && account.label == id.as_str()
+                && self.names_asked.insert(id.clone())
+            {
+                out.follow.push(Fetch::AccountName(id.clone()));
             }
+            out.events.extend(self.put_account(account));
+            // The app lock is read for every listed account, open or held
+            // closed: the daemon's store is where the lock screen is decided.
+            out.follow.push(Fetch::AppLock(id.clone()));
         }
         for id in open {
+            // Held closed again later, it is asked again.
+            self.names_asked.remove(&id);
             let unknown = self.accounts.get(&id).is_none_or(|a| a.node_id.is_none());
             out.events.extend(self.set_lock(&id, LockState::Unlocked));
             if unknown {
@@ -251,6 +277,25 @@ impl Translator {
             }
         }
         out
+    }
+
+    /// `account.list` asked as `id`: only that account's display name is
+    /// read from it. Everything else in it is the plain list's to report.
+    pub(super) fn account_name(&mut self, id: &AccountId, value: &Value) -> Vec<DomainEvent> {
+        let named = |rows: &[Value]| {
+            rows.iter()
+                .find(|row| field(row, "id").as_deref() == Some(id.as_str()))
+                .and_then(|row| field(row, "display_name"))
+                .filter(|name| !name.trim().is_empty())
+        };
+        let Some(name) =
+            named(list(value, "account_details")).or_else(|| named(list(value, "accounts")))
+        else {
+            return Vec::new();
+        };
+        let Some(mut account) = self.accounts.get(id).cloned() else { return Vec::new() };
+        account.label = name;
+        self.put_account(account)
     }
 
     /// The account record as known so far. The id stands in for a label the
@@ -306,5 +351,77 @@ impl Translator {
                 detail: relay_status.to_owned(),
             },
         }
+    }
+}
+
+/// Whether an `account.list` row is one the app lock holds closed, which
+/// the daemon lists with its lock state only (`engaged` marks it).
+fn app_lock_redacted(row: &Value) -> bool {
+    row.get("engaged").is_some() && field(row, "display_name").is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::translate::Scope;
+    use serde_json::json;
+
+    /// `account.list` as core answers it: a picker row per account (the app
+    /// lock's redacted row too) and the detail rows.
+    fn listing(main_open: bool) -> Value {
+        let main = if main_open { "unlocked" } else { "locked" };
+        json!({
+            "active_account_id": if main_open { json!("acct-main") } else { Value::Null },
+            "accounts": [
+                {"id": "acct-held", "locked": true},
+                {"id": "acct-main", "display_name": "Main", "locked": !main_open},
+                {"id": "acct-work", "display_name": "Work", "locked": true},
+            ],
+            "account_details": [
+                {"id": "acct-held", "state": "locked", "locked": true},
+                {"id": "acct-main", "label": "Main", "display_name": "Main", "kind": "human",
+                 "state": main, "locked": !main_open},
+                {"id": "acct-work", "label": "Work", "display_name": "Work", "kind": "human",
+                 "state": "locked", "locked": true},
+            ],
+        })
+    }
+
+    fn updates(out: &Translated) -> Vec<(String, LockState)> {
+        out.events
+            .iter()
+            .filter_map(|event| match event {
+                DomainEvent::AccountUpdated(a) => Some((a.id.to_string(), a.lock_state)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_account_list_reads_open_accounts_from_the_picker_rows() {
+        let mut t = Translator::new(Scope::Daemon, "test.sock");
+        let first = t.fetched(&Fetch::AccountList, &listing(true), Timestamp(1));
+        assert_eq!(
+            updates(&first),
+            vec![
+                ("acct-held".to_owned(), LockState::Locked),
+                ("acct-main".to_owned(), LockState::Unlocked),
+                ("acct-work".to_owned(), LockState::Locked),
+            ]
+        );
+        // Only the open account's status is read; the locked ones answer
+        // "account not open".
+        let status: Vec<&Fetch> =
+            first.follow.iter().filter(|f| matches!(f, Fetch::AccountStatus(_))).collect();
+        assert_eq!(status, vec![&Fetch::AccountStatus(AccountId::new("acct-main"))]);
+
+        // The same listing again changes nothing: an open account is never
+        // reported locked and then unlocked on a refresh.
+        let again = t.fetched(&Fetch::AccountList, &listing(true), Timestamp(2));
+        assert_eq!(updates(&again), Vec::new());
+
+        // Locked by another client: the next listing locks it.
+        let locked = t.fetched(&Fetch::AccountList, &listing(false), Timestamp(3));
+        assert_eq!(updates(&locked), vec![("acct-main".to_owned(), LockState::Locked)]);
     }
 }

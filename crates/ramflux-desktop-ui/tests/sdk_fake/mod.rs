@@ -6,7 +6,7 @@
 //! recording what the desktop submits:
 //!
 //! - `principal-bo`: accepted, verified, routable, no direct conversation;
-//! - `principal-cy`: accepted, verification stale (`verification_stale`);
+//! - `principal-cy`: accepted;
 //! - `principal-dee`: accepted, a device with a target but no verified key;
 //! - `principal-zed`: accepted, not listed by the identity directory.
 //!
@@ -17,8 +17,7 @@
 //!
 //! A successful `message.submit` adds its conversation (and attachment) to
 //! the directories, as the daemon records them; `fail_submit` makes it fail.
-//! Agent surfaces are held on the protocol's state machine (`surfaces`),
-//! voice calls by the call fake (`calls`), full backup and restore jobs by
+//! Voice calls are held by the call fake (`calls`), full backup and restore jobs by
 //! the backup fake (`backup`).
 //!
 //! With `tasks` set, the daemon also holds conversation tasks (on the
@@ -27,7 +26,6 @@
 
 #![allow(dead_code)]
 
-pub mod author;
 pub mod schema;
 
 use std::collections::BTreeMap;
@@ -77,9 +75,13 @@ pub fn frames() -> BTreeMap<String, Value> {
     serde_json::from_str(text).expect("fixture json")
 }
 
-/// Shell options on the SDK source at `path`, following events.
+/// Shell options on the SDK source at `path`, following events, with the
+/// desktop state (settings, media) in a folder of the test's own.
 pub fn options(path: &std::path::Path) -> ShellOptions {
+    let state = path.with_extension("state");
+    let _ = std::fs::create_dir_all(&state);
     let config = SdkConfig {
+        settings_path: Some(state.join("settings.json")),
         deadlines: ramflux_desktop_sdk::Deadlines::uniform(Duration::from_secs(3)),
         reconnect_backoff: Duration::from_millis(150),
         ..SdkConfig::new(path)
@@ -103,6 +105,9 @@ pub struct State {
     pub messages: BTreeMap<String, Vec<Value>>,
     /// Object rows added by submissions.
     pub objects: Vec<Value>,
+    /// Prepared media the daemon holds (`attachment.prepare.*`), by prepare
+    /// id: the file name, the bytes accepted so far and the finished flag.
+    pub prepares: BTreeMap<String, Prepared>,
     /// Make the next submissions fail with this message.
     pub fail_submit: Option<String>,
     /// Make the next submissions fail with this error object (JSON, as the
@@ -112,8 +117,6 @@ pub struct State {
     pub submit_delay: Duration,
     /// While set, submissions wait to answer (the test releases them).
     pub submit_held: Arc<AtomicBool>,
-    /// Agent surfaces the daemon holds.
-    pub surfaces: Arc<ramflux_desktop_test::fake_surfaces::FakeSurfaces>,
     /// Conversation tasks the daemon holds.
     pub tasks: Option<ramflux_desktop_test::fake_tasks::FakeTasks>,
     /// Pending approvals listed instead of the fixture's, when any.
@@ -141,13 +144,13 @@ pub struct State {
     /// set (a roster or signed name changed by sync).
     pub groups: Option<Vec<Value>>,
     /// While set, group changes (`group.member.*`, `group.role.set`,
-    /// `group.name.set`) are refused `transfer_requires_sync` with this
+    /// `group.settings.set`) are refused `transfer_requires_sync` with this
     /// `reason_code`, as the daemon does while an ownership transfer holds
     /// the group's head (product `check_group_transfer_lease`).
     pub group_refusal: Option<&'static str>,
-    /// Principals whose manual verification went stale
-    /// (`safety_state: verification_stale`).
-    pub stale: Vec<String>,
+    /// Principals whose identity change waits for the user
+    /// (`contact.verification.status` answers `changed` for them).
+    pub changed: Vec<String>,
     /// More accepted contacts, each with one routable device (listed by
     /// `contact.list` and the identity directory).
     pub extra_peers: Vec<String>,
@@ -163,6 +166,14 @@ pub struct State {
     pub schema: Arc<schema::Schema>,
     /// The daemon has no default node until `node.set_default` sets one.
     pub no_default: bool,
+}
+
+/// One prepared attachment the fake daemon holds.
+#[derive(Default, Clone)]
+pub struct Prepared {
+    pub name: String,
+    pub received: u64,
+    pub finished: bool,
 }
 
 /// A gate a test closes to hold answers back and opens to let them go.
@@ -216,7 +227,6 @@ fn identities(all: &BTreeMap<String, Value>) -> Value {
         "devices": [{ "id": "device-dee", "device_id": "device-dee", "label": null,
                       "last_seen": null, "verified_at": null,
                       "target_delivery_id": "target-dee", "signing_public_key": null }],
-        "safety_state": "unverified", "safety_number": null, "safety_number_available": false,
     }));
     frame
 }
@@ -257,6 +267,85 @@ fn submitted(state: &mut State, body: &Value) -> Reply {
         }));
     }
     Reply::Ok(json!({ "message_id": message }))
+}
+
+fn unknown_prepare(id: &str) -> Reply {
+    Reply::Error("ValidationFailed", format!("unknown prepare_id {id:?}"))
+}
+
+/// The prepared-media path: `attachment.enable`, `attachment.prepare.*` and
+/// the `conversation.send` that names a finished prepare. A send honours
+/// `submit_delay`, `submit_held` and the submit failures like `message.submit`.
+fn prepared_media(state: &Shared, method: &str, body: &Value) -> Option<Reply> {
+    match method {
+        "attachment.enable" => Some(Reply::Ok(json!({ "enabled": true }))),
+        "attachment.prepare.begin" => {
+            let mut state = state.lock().expect("state");
+            let id = format!("prep-{}", state.prepares.len() + 1);
+            let name = body["file_name"].as_str().unwrap_or_default().to_owned();
+            state.prepares.insert(id.clone(), Prepared { name, ..Prepared::default() });
+            Some(Reply::Ok(json!({
+                "prepare_id": id, "generation": 1, "state": "accepting",
+                "accepted_through": 0, "max_chunk": 524_288,
+            })))
+        }
+        "attachment.prepare.chunk" => {
+            let id = body["prepare_id"].as_str().unwrap_or_default();
+            let bytes = ramflux_protocol::decode_base64url(
+                body["data_base64"].as_str().unwrap_or_default(),
+            )
+            .map_or(0, |b| b.len() as u64);
+            let mut state = state.lock().expect("state");
+            let Some(held) = state.prepares.get_mut(id) else {
+                return Some(unknown_prepare(id));
+            };
+            held.received += bytes;
+            Some(Reply::Ok(json!({ "accepted_through": held.received })))
+        }
+        "attachment.prepare.finish" => {
+            let id = body["prepare_id"].as_str().unwrap_or_default();
+            let mut state = state.lock().expect("state");
+            let Some(held) = state.prepares.get_mut(id) else {
+                return Some(unknown_prepare(id));
+            };
+            held.finished = true;
+            Some(Reply::Ok(json!({ "state": "finished" })))
+        }
+        "attachment.prepare.cancel" => Some(Reply::Ok(json!({}))),
+        "conversation.send" => {
+            let (delay, held) = {
+                let state = state.lock().expect("state");
+                (state.submit_delay, state.submit_held.clone())
+            };
+            std::thread::sleep(delay);
+            while held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut state = state.lock().expect("state");
+            if let Some(frame) = state.fail_submit_frame.clone() {
+                return Some(Reply::ErrorFrame(frame));
+            }
+            if let Some(message) = state.fail_submit.clone() {
+                return Some(Reply::Error("ValidationFailed", message));
+            }
+            let conversation = body["conversation_id"].as_str().unwrap_or_default().to_owned();
+            let message = format!("msg-prepared-{}", state.objects.len() + 1);
+            for prepare in body["prepares"].as_array().into_iter().flatten() {
+                let id = prepare["prepare_id"].as_str().unwrap_or_default();
+                let Some(held) = state.prepares.get(id).cloned() else { continue };
+                state.objects.push(json!({
+                    "id": format!("obj-{id}"), "size": held.received,
+                    "transfer_state": "available", "name": held.name,
+                    "direction": "outgoing", "conversation_id": conversation,
+                    "message_id": message, "transfer": null,
+                }));
+            }
+            Some(Reply::Ok(json!({
+                "message_id": message, "delivery_state": "submitted", "deliveries": [],
+            })))
+        }
+        _ => None,
+    }
 }
 
 /// The approvals the test listed, and the grant flow's decisions on them.
@@ -324,10 +413,9 @@ pub fn start_with_custody(
     let fake = FakeBus::start_with(
         &path,
         move |method, account, body| {
-            let (surfaces, tasks, calls, requests, backup, account_jobs, account_reads, schema) = {
+            let (tasks, calls, requests, backup, account_jobs, account_reads, schema) = {
                 let state = state.lock().expect("state");
                 (
-                    state.surfaces.clone(),
                     state.tasks.clone(),
                     state.calls.clone(),
                     state.requests.clone(),
@@ -347,7 +435,7 @@ pub fn start_with_custody(
                 account_jobs.pass();
             }
             if (method.starts_with("group.member.")
-                || matches!(method, "group.role.set" | "group.name.set"))
+                || matches!(method, "group.role.set" | "group.settings.set"))
                 && let Some(reason_code) = state.lock().expect("state").group_refusal
             {
                 return Reply::Refused {
@@ -363,9 +451,6 @@ pub fn start_with_custody(
             if let Some(reply) = backup.handle(method, account, body) {
                 return reply;
             }
-            if let Some(reply) = surfaces.handle(method, body) {
-                return reply;
-            }
             if let Some(reply) = calls.handle(method, account, body) {
                 return reply;
             }
@@ -373,6 +458,9 @@ pub fn start_with_custody(
                 return reply;
             }
             if let Some(reply) = approvals(&state, tasks.as_ref(), method, body) {
+                return reply;
+            }
+            if let Some(reply) = prepared_media(&state, method, body) {
                 return reply;
             }
             if method == "message.submit" {
@@ -396,6 +484,17 @@ pub fn start_with_custody(
             let state = state.lock().expect("state");
             let fixture = || all.get(method).cloned().unwrap_or(json!({}));
             Reply::Ok(match method {
+                "contact.verification.status" => {
+                    let contact = body["contact_identity_commitment"]
+                        .as_str()
+                        .or_else(|| body["contact"].as_str())
+                        .unwrap_or_default();
+                    let changed = state
+                        .changed
+                        .iter()
+                        .any(|p| p == contact || p.replacen("principal-", "cm-", 1) == contact);
+                    json!({ "verification_state": if changed { "changed" } else { "unverified" } })
+                }
                 "contact.list" => {
                     let mut listed = contacts();
                     for (ix, peer) in state.extra_peers.iter().enumerate() {
@@ -429,17 +528,12 @@ pub fn start_with_custody(
                                       "label": null, "last_seen": null, "verified_at": 1_790_000_000,
                                       "target_delivery_id": format!("target-{peer}"),
                                       "signing_public_key": format!("key-{peer}") }],
-                        "safety_state": "unverified", "safety_number": null,
-                        "safety_number_available": false,
                     }));
                     }
                     for row in frame["identities"].as_array_mut().expect("rows") {
                         let principal = row["principal_id"].as_str().unwrap_or_default().to_owned();
                         if let Some(name) = state.names.get(&principal) {
                             row["display_name"] = json!(name);
-                        }
-                        if state.stale.contains(&principal) {
-                            row["safety_state"] = json!("verification_stale");
                         }
                         if state.profiles.get(&principal).is_some()
                             && let (Value::Object(row), Value::Object(fields)) =
@@ -457,6 +551,27 @@ pub fn start_with_custody(
                     Some(groups) => json!({ "groups": groups, "next_cursor": null }),
                     None => fixture(),
                 },
+                "group.members" => json!({
+                    "rows": [
+                        {
+                            "anchor": "principal-me",
+                            "display": "Me",
+                            "role": "owner",
+                            "ai_flag": false,
+                            "devices": 1,
+                            "is_me": true
+                        },
+                        {
+                            "anchor": "principal-bo",
+                            "display": "Orbit",
+                            "role": "member",
+                            "ai_flag": true,
+                            "devices": 1,
+                            "is_me": false
+                        }
+                    ],
+                    "cursor": null
+                }),
                 "conversation.directory" => {
                     let mut frame = fixture();
                     let rows = frame["conversations"].as_array_mut().expect("rows");
@@ -492,29 +607,24 @@ pub fn start_with_custody(
                         .extend(state.objects.iter().cloned());
                     frame
                 }
-                "message.list" => {
+                // The read model of a conversation: the fixture's rows of
+                // `dm-ana`, then what submissions and tasks added (newest
+                // first).
+                "message.read" => {
                     let conversation = body["conversation_id"].as_str().unwrap_or_default();
                     let mut frame = fixture();
+                    frame["conversation_id"] = json!(conversation);
                     if conversation != "dm-ana" {
                         frame["messages"] = json!([]);
                     }
-                    let extra = state.messages.get(conversation).cloned().unwrap_or_default();
-                    frame["messages"].as_array_mut().expect("rows").extend(extra);
+                    let mut extra = state.messages.get(conversation).cloned().unwrap_or_default();
                     if let Some(tasks) = &tasks {
-                        frame["messages"]
-                            .as_array_mut()
-                            .expect("rows")
-                            .extend(tasks.messages(conversation));
+                        extra.extend(tasks.messages(conversation));
                     }
-                    frame
-                }
-                // A group's task messages come with its receive, as the
-                // daemon lists them.
-                "group.receive" => {
-                    let conversation = body["conversation_id"].as_str().unwrap_or_default();
-                    let mut frame = fixture();
-                    if let Some(tasks) = &tasks {
-                        frame["messages"] = json!(tasks.messages(conversation));
+                    let rows = frame["messages"].as_array_mut().expect("rows");
+                    for record in extra {
+                        let row = ramflux_desktop_test::fake_read_model::row(&record, "device-me");
+                        rows.insert(0, row);
                     }
                     frame
                 }

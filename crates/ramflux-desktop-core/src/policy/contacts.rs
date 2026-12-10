@@ -20,6 +20,20 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             check_add_contact(p.store, participant_id.as_str())?;
             Ok(Decision::Call(methods::CONTACT_ADD, json!({ "participant_id": participant_id })))
         }),
+        IntentKind::AddContactByUsername { name } => p.human_only("add a contact").and_then(|()| {
+            let name = name.trim().trim_start_matches('@').trim();
+            if name.is_empty() {
+                return Err(IntentError::Empty("username"));
+            }
+            Ok(Decision::Call(methods::USERNAME_CONTACT_ADD, json!({ "name": name })))
+        }),
+        IntentKind::ResolveUsername { name } => p.human_only("look up a username").and_then(|()| {
+            let name = name.trim().trim_start_matches('@').trim();
+            if name.is_empty() {
+                return Err(IntentError::Empty("username"));
+            }
+            Ok(Decision::Call(methods::USERNAME_RESOLVE, json!({ "name": name })))
+        }),
         IntentKind::AddContactCard { card, replace_provisional_root } => {
             p.human_only("add a contact").and_then(|()| {
                 let card = check_add_contact_card(card)?;
@@ -68,6 +82,50 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                     methods::CONTACT_REQUESTS_POLICY,
                     json!({ "contact_requests": value }),
                 )
+            })
+        }
+        IntentKind::SetAccountReach { mode } => {
+            p.human_only("change messaging reach setting").map(|()| {
+                let expected_revision = p.store.account_reach().map_or(0, |r| r.revision);
+                Decision::Call(
+                    methods::ACCOUNT_REACH_SET,
+                    json!({
+                        "mode": mode.wire(),
+                        "expected_revision": expected_revision,
+                    }),
+                )
+            })
+        }
+        IntentKind::StartOpenConversation { name, text } => {
+            p.human_only("send a message by username").and_then(|()| {
+                let name = name.trim().trim_start_matches('@').trim();
+                if name.is_empty() {
+                    return Err(IntentError::Empty("username"));
+                }
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err(IntentError::Empty("message"));
+                }
+                Ok(Decision::Call(
+                    methods::CONVERSATION_OPEN_START,
+                    json!({ "name": format!("@{name}"), "text": text }),
+                ))
+            })
+        }
+        IntentKind::ReplyContactRequest { request_id, text } => {
+            p.human_only("reply to a contact request").and_then(|()| {
+                let request_id = request_id.trim();
+                if request_id.is_empty() {
+                    return Err(IntentError::Empty("request_id"));
+                }
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err(IntentError::Empty("message"));
+                }
+                Ok(Decision::Call(
+                    methods::CONTACT_REQUESTS_REPLY,
+                    json!({ "request_id": request_id, "text": text }),
+                ))
             })
         }
         IntentKind::ClearRequestFloors => {

@@ -119,18 +119,9 @@ fn native_selection_and_message_menu_copy_literal_text_without_mutating(cx: &mut
     in_window(cx, handle, |w, _| {
         assert!(
             !w.find_all_by_label("Edit message").is_empty(),
-            "owned message menu must name the unavailable command"
+            "an owned message's menu offers Edit"
         );
     });
-    in_window(cx, handle, |w, cx| {
-        let center = w.find_by_label("Edit message").bounds().center();
-        w.pointer_down(center, gpui_kit::MouseButton::Left, cx);
-        w.pointer_up(center, gpui_kit::MouseButton::Left, cx);
-    });
-    assert!(
-        has_label(cx, handle, "Edit message"),
-        "a disabled mutation must leave its menu open without activation"
-    );
     in_window(cx, handle, |w, cx| w.press("escape", cx));
     assert!(
         in_window(cx, handle, |w, _| w.within("moment-x-03").find("message-menu").focused()
@@ -353,8 +344,7 @@ fn drafts_are_isolated_between_contexts_and_erased_on_lock(cx: &mut TestAppConte
         "private Lena draft",
         "returning must restore the correct draft"
     );
-    in_window(cx, handle, |w, cx| w.press("secondary-,", cx));
-    click(cx, handle, "settings-lock");
+    lock_active_account(cx, handle, &shell);
     advance(cx, 500);
     assert!(
         cx.update(|cx| composer.read(cx).input().read(cx).value().is_empty()),
@@ -444,6 +434,7 @@ fn selection_cache_is_viewport_bounded_and_append_touches_one_row(cx: &mut TestA
         scenario.timeline.push((
             if ix == HISTORY_SIZE { 2000 } else { 0 },
             DomainEvent::MomentAdded(Box::new(Moment {
+                journal: None,
                 id: MomentId::new(format!("bulk-{ix:05}")),
                 context_id: ContextId::new("bulk"),
                 origin: ParticipantId::new("p-lena"),

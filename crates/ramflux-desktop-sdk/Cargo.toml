@@ -17,8 +17,22 @@ bus-trace = []
 test-support = ["tokio/test-util"]
 
 [dependencies]
+# Canonical standard base64 for `profile.avatar.set` / `contact.avatar.get`.
+base64 = "0.22"
+# `clock`: the local time in the generated name of a re-encoded picture.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# Re-encoding pictures and making thumbnails; every package is already in the
+# lock file through GPUI.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 parking_lot.workspace = true
 ramflux-crypto.workspace = true
+# SHA-256 for account-scoped avatar cache keys (never interpolate writer_epoch).
+sha2 = "0.10"
+unicode-general-category.workspace = true
+# The current process user id and a clock that keeps running during sleep,
+# through safe wrappers (no `unsafe` here).
+rustix = { version = "1", default-features = false, features = ["process", "time"] }
+ramflux-prx-client.workspace = true
 ramflux-protocol.workspace = true
 ramflux-desktop-core.workspace = true
 ramflux-sdk.workspace = true
@@ -32,6 +46,8 @@ zeroize.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 ramflux-desktop-test = { workspace = true, features = ["fake-bus", "live-daemon", "v1-fixtures"] }
+# Enables the gate's own test-support items for `-p ramflux-desktop-sdk` runs.
+ramflux-desktop-sdk = { path = ".", features = ["test-support"] }
 
 # Its own binary is the stand-in daemon it starts (see the file), so it has
 # its own `main` instead of the libtest harness.

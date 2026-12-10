@@ -3,20 +3,16 @@
 
 //! The translator's view of call rows and media sessions: each sequence
 //! number is reported once, a row for a conversation not listed yet waits
-//! for the listing it asks for, a malformed row is dropped, `call.list` and
-//! the call records of `message.list` are the same rows, the daemon's end
+//! for the listing it asks for, a malformed row is dropped, the daemon's end
 //! reasons are read as such, and a media session is read with its secrets
 //! wiped from the answer.
 
 mod common;
 
 use common::*;
-use ramflux_desktop_core::{
-    AccountId, CallEndReason, CallId, CallState, ContextId, DomainEvent, Timestamp,
-};
+use ramflux_desktop_core::{AccountId, CallEndReason, CallState, DomainEvent, Timestamp};
 use ramflux_desktop_sdk::plan::fetch::{Fetch, Paged};
 use ramflux_desktop_sdk::translate::Translator;
-use ramflux_desktop_sdk::translate::calls::call_media;
 use serde_json::{Value, json};
 
 fn translator() -> Translator {
@@ -113,7 +109,7 @@ fn malformed_rows_are_dropped() {
 }
 
 #[test]
-fn listed_calls_and_call_records_are_the_same_rows() {
+fn listed_calls_are_call_rows() {
     let mut translator = translator();
     let listed = translator.fetched(
         &Fetch::Calls,
@@ -121,18 +117,6 @@ fn listed_calls_and_call_records_are_the_same_rows() {
         Timestamp(0),
     );
     assert_eq!(calls(&listed.events), [(CallState::IncomingRinging, 2)]);
-    let mut ended = row("dm-ana", "ended", 3);
-    ended["end_reason"] = json!("missed");
-    ended["ended_at"] = json!(1_790_000_045);
-    let messages = json!({ "messages": [{
-        "id": "call-1", "message_id": "call-1", "conversation_id": "dm-ana", "kind": "call",
-        "created_at": 1_790_000_000, "call": ended, "duration_seconds": null, "missed": true,
-    }] });
-    let read =
-        translator.fetched(&Fetch::Messages(ContextId::new("dm-ana")), &messages, Timestamp(0));
-    assert_eq!(calls(&read.events), [(CallState::Ended(CallEndReason::Missed), 3)]);
-    // Never a message moment of its own.
-    assert!(!read.events.iter().any(|e| matches!(e, DomainEvent::MomentAdded(_))));
 }
 
 #[test]
@@ -159,54 +143,71 @@ fn the_daemons_end_reasons_are_read_as_such() {
 }
 
 #[test]
-fn a_media_session_is_read_and_its_secrets_wiped() {
-    let key = |byte: u8| ramflux_protocol::encode_base64url([byte; 32]);
-    let answer = json!({
-        "relay": {
-            "endpoint": "relay.example:3478",
-            "token": key(9),
-            "lease_id": ramflux_protocol::encode_base64url([4_u8; 16]),
-            "side": 1,
-            "rebind_key": key(3),
-        },
-        "sframe": {
-            "cipher_suite": 5,
-            "send": { "kid": 1, "base_key": key(1) },
-            "receive": { "kid": 0, "base_key": key(2) },
-        },
-    });
-    let media = call_media(&CallId::new("call-1"), answer.clone()).expect("session");
-    assert_eq!(media.endpoint, "relay.example:3478");
-    assert_eq!(&media.token[..], [9; 32]);
-    assert_eq!((media.suite, media.send.kid(), media.receive.kid()), (5, 1, 0));
-    assert_eq!(media.send.base_key(), [1; 32]);
-    let rebind = media.rebind.as_ref().expect("rebind credential");
-    assert_eq!((rebind.lease_id, rebind.side, &rebind.key[..]), ([4; 16], 1, &[3; 32][..]));
-    let printed = format!("{media:?}");
-    assert!(!printed.contains(&key(1)) && !printed.contains(&key(3)), "{printed}");
-    let broken = |path: [&str; 2], value: Value| {
-        let mut a = answer.clone();
-        a[path[0]][path[1]] = value;
-        a
-    };
-    for broken in [
-        broken(["relay", "endpoint"], json!("")),
-        broken(["relay", "lease_id"], json!(ramflux_protocol::encode_base64url([4_u8; 8]))),
-        broken(["relay", "side"], json!(2)),
-        broken(["relay", "rebind_key"], json!(ramflux_protocol::encode_base64url([3_u8; 16]))),
-        broken(["relay", "rebind_key"], Value::Null),
-        broken(["sframe", "cipher_suite"], json!(70_000)),
-        {
-            let mut a = answer.clone();
-            a["sframe"]["send"]["base_key"] = json!("!!");
-            a
-        },
-        {
-            let mut a = answer.clone();
-            a["sframe"]["receive"]["kid"] = Value::Null;
-            a
-        },
-    ] {
-        assert_eq!(call_media(&CallId::new("call-1"), broken).unwrap_err(), "backend.call.media");
-    }
+fn call_changed_video_fields_default_false_and_enforce_iron_camera_rule() {
+    let mut translator = translator();
+
+    // Absent video fields default to false (forward-compatible with bd16a383d).
+    let plain = translator.call_row(&row("dm-ana", "outgoing_ringing", 1));
+    let DomainEvent::CallUpserted(call) = &plain.events[0] else { unreachable!() };
+    assert!(!call.video_negotiated);
+    assert!(!call.local_video_enabled);
+    assert!(!call.peer_video_enabled);
+
+    // Active video call where peer has video enabled, local does not:
+    // peer_video_enabled: true MUST NEVER flip local_video_enabled to true.
+    let mut active_peer_only = row("dm-ana", "active", 2);
+    active_peer_only["video_negotiated"] = json!(true);
+    active_peer_only["local_video_enabled"] = json!(false);
+    active_peer_only["peer_video_enabled"] = json!(true);
+    let translated = translator.call_row(&active_peer_only);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert!(call.video_negotiated);
+    assert!(!call.local_video_enabled, "peer video must never activate local camera");
+    assert!(call.peer_video_enabled);
+
+    // Active video call where local explicitly opted in: both can be true.
+    let mut active_both = row("dm-ana", "active", 3);
+    active_both["video_negotiated"] = json!(true);
+    active_both["local_video_enabled"] = json!(true);
+    active_both["peer_video_enabled"] = json!(true);
+    let translated = translator.call_row(&active_both);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert!(call.video_negotiated);
+    assert!(call.local_video_enabled);
+    assert!(call.peer_video_enabled);
+
+    // Ended call clears both video flags.
+    let mut ended = row("dm-ana", "ended", 4);
+    ended["end_reason"] = json!("completed");
+    ended["video_negotiated"] = json!(true);
+    ended["local_video_enabled"] = json!(true);
+    ended["peer_video_enabled"] = json!(true);
+    let translated = translator.call_row(&ended);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert!(!call.local_video_enabled);
+    assert!(!call.peer_video_enabled);
+}
+
+#[test]
+fn call_settings_and_relay_unavailable_translation() {
+    use ramflux_desktop_core::CallFailureReason;
+
+    assert_eq!(
+        ramflux_desktop_sdk::translate::calls::call_settings(&json!({ "always_relay": true })),
+        vec![DomainEvent::CallAlwaysRelayUpdated(Some(true))]
+    );
+    assert_eq!(
+        ramflux_desktop_sdk::translate::calls::call_settings(&json!({ "always_relay": false })),
+        vec![DomainEvent::CallAlwaysRelayUpdated(Some(false))]
+    );
+    assert!(ramflux_desktop_sdk::translate::calls::call_settings(&json!({})).is_empty());
+
+    let mut translator = translator();
+    let mut failed = row("dm-ana", "ended", 1);
+    failed["end_reason"] = json!("failed");
+    failed["failure_reason"] = json!("relay_unavailable");
+    let translated = translator.call_row(&failed);
+    let DomainEvent::CallUpserted(call) = &translated.events[0] else { unreachable!() };
+    assert_eq!(call.state, CallState::Ended(CallEndReason::Failed));
+    assert_eq!(call.failure_reason, Some(CallFailureReason::RelayUnavailable));
 }

@@ -10,29 +10,30 @@
 //!
 //! - `conversation`: messages, context settings and objects.
 //! - `tasks`: asking an AI participant, confirming its proposal, cancelling.
-//! - `moments`: surface actions, approvals and inline moment decisions.
-//! - `governance`: membership, roles and grant revocation.
+//! - `moments`: surface actions, approvals, grant revocation and inline moment decisions.
 //! - `contacts`: adding contacts and acting on contact links.
 //! - `start`: starting a direct conversation with a contact.
-//! - `groups`: creating and renaming a group.
+//! - `mls_group`: MLS groups: joining, creating, invites, posts and leaving.
 //! - `calls`: placing, answering, declining and hanging up voice calls.
 //! - `accounts`: entry (accounts, devices, nodes) and settings.
 //! - `backup`: full backup and restore.
 //! - `ceremony`: account creation with a recovery phrase.
-//! - `agents`: AI participants an owner custodies: creation and the export
-//!   of their credentials.
+//! - `agents`: named agents: creation (approved on the owner's phone), persona,
+//!   access, jobs, approvals and the PRX runtime on this computer.
 //! - `recovery`: recovering an account from its recovery phrase.
 
 mod accounts;
 mod agents;
+mod avatar;
 mod backup;
 mod calls;
+mod cards;
 mod ceremony;
 mod contacts;
 mod conversation;
 mod error;
-mod governance;
-mod groups;
+mod identity;
+mod mls_group;
 mod moments;
 mod recovery;
 mod start;
@@ -45,13 +46,12 @@ use crate::intent::{Effect, Intent, IntentKind, SecretInput};
 use crate::model::{Actor, Context, Moment, ParticipantKind, Risk};
 use crate::store::Store;
 
-pub use agents::{check_agent_custodian, check_agent_export};
+pub use accounts::DEVICE_LABEL_MAX_BYTES;
+pub use agents::check_agent_custodian;
 pub use calls::{call_peer, check_start_call};
 pub use contacts::{check_add_contact, check_add_contact_card, contact_action_current};
 pub use error::IntentError;
-pub use groups::{
-    GroupProblem, MAX_GROUP_MEMBERS, MAX_GROUP_TITLE_LEN, check_create_group, check_group_title,
-};
+pub use mls_group::{INVITE_TTLS, INVITE_USES};
 pub use start::check_start_conversation;
 
 /// What an area decided about one intent.
@@ -62,6 +62,9 @@ pub(crate) enum Decision {
     SecretCall(&'static str, Value),
     /// The intent (calling `method`) needs the attended human's confirmation first.
     Confirm(&'static str),
+    /// The source does this itself, in process (no bus call). The intent's
+    /// secrets are attached to the effect.
+    Local(Effect),
 }
 
 /// What every area needs to decide.
@@ -115,7 +118,7 @@ impl Policy<'_> {
 /// follow the same rules. Agents may never unlock, create, activate or
 /// restore an account, rotate its passphrase, export a backup, back up or
 /// restore in full, create an account with a recovery phrase, sync or revoke
-/// devices, confirm a node, verify a safety number, answer a handoff, add a
+/// devices, confirm a node, accept an identity change, answer a handoff, add a
 /// contact, share the contact card, start a conversation, or create a group. Grants whose expiry is at or before `now` cannot be approved or
 /// denied.
 ///
@@ -140,28 +143,6 @@ pub fn handle_intent(
         is_agent: !matches!(intent.proposed_by, Actor::Human),
         human_confirmed: intent.confirmed_by.is_some(),
     };
-    let decision = conversation::decide(&policy, &intent.kind)
-        .or_else(|| tasks::decide(&policy, &intent.kind))
-        .or_else(|| moments::decide(&policy, &intent.kind))
-        .or_else(|| governance::decide(&policy, &intent.kind))
-        .or_else(|| contacts::decide(&policy, &intent.kind))
-        .or_else(|| start::decide(&policy, &intent.kind))
-        .or_else(|| groups::decide(&policy, &intent.kind))
-        .or_else(|| calls::decide(&policy, &intent.kind))
-        .or_else(|| accounts::decide(&policy, &intent.kind))
-        .or_else(|| backup::decide(&policy, &intent.kind))
-        .or_else(|| ceremony::decide(&policy, &intent.kind))
-        .or_else(|| agents::decide(&policy, &intent.kind))
-        .or_else(|| recovery::decide(&policy, &intent.kind))
-        .unwrap_or_else(|| unreachable!("every intent kind belongs to one area"))?;
-    let method = match &decision {
-        Decision::Call(method, _) | Decision::SecretCall(method, _) | Decision::Confirm(method) => {
-            *method
-        }
-    };
-    if let Some(reason) = store.unsupported_reason(method) {
-        return Err(IntentError::UnsupportedByBackend { method, reason: reason.to_owned() });
-    }
     let stamp = |mut body: Value| {
         if let Value::Object(map) = &mut body {
             map.insert("proposed_by".to_owned(), proposed_by.clone());
@@ -169,6 +150,37 @@ pub fn handle_intent(
         }
         body
     };
+    // Card intents may answer with several bus calls (pool steps first).
+    if let Some(effects) = cards::handle(&policy, &intent.kind, &stamp) {
+        return effects;
+    }
+    let decision = conversation::decide(&policy, &intent.kind)
+        .or_else(|| tasks::decide(&policy, &intent.kind))
+        .or_else(|| moments::decide(&policy, &intent.kind))
+        .or_else(|| contacts::decide(&policy, &intent.kind))
+        .or_else(|| identity::decide(&policy, &intent.kind))
+        .or_else(|| start::decide(&policy, &intent.kind))
+        .or_else(|| mls_group::decide(&policy, &intent.kind))
+        .or_else(|| calls::decide(&policy, &intent.kind))
+        .or_else(|| avatar::decide(&policy, &intent.kind))
+        .or_else(|| accounts::decide(&policy, &intent.kind))
+        .or_else(|| backup::decide(&policy, &intent.kind))
+        .or_else(|| ceremony::decide(&policy, &intent.kind))
+        .or_else(|| agents::decide(&policy, &intent.kind))
+        .or_else(|| recovery::decide(&policy, &intent.kind))
+        .unwrap_or_else(|| unreachable!("every intent kind belongs to one area"))?;
+    if let Decision::Local(effect) = decision {
+        return Ok(vec![attach_runtime_key(effect, intent.kind)]);
+    }
+    let method = match &decision {
+        Decision::Call(method, _) | Decision::SecretCall(method, _) | Decision::Confirm(method) => {
+            *method
+        }
+        Decision::Local(_) => unreachable!("local decisions returned above"),
+    };
+    if let Some(reason) = store.unsupported_reason(method) {
+        return Err(IntentError::UnsupportedByBackend { method, reason: reason.to_owned() });
+    }
     Ok(vec![match decision {
         Decision::Call(method, body) => {
             Effect::Call { method: method.to_owned(), body: stamp(body) }
@@ -179,26 +191,36 @@ pub fn handle_intent(
             secrets: take_secrets(intent.kind),
         },
         Decision::Confirm(_) => Effect::RequireConfirmation { intent: Box::new(intent) },
+        Decision::Local(_) => unreachable!("local decisions returned above"),
     }])
+}
+
+/// Moves the provider key of a runtime install into its effect. The key
+/// never leaves the intent otherwise.
+fn attach_runtime_key(mut effect: Effect, kind: IntentKind) -> Effect {
+    if let (Effect::AgentRuntime { key: slot, .. }, IntentKind::AgentRuntime { key, .. }) =
+        (&mut effect, kind)
+    {
+        *slot = key;
+    }
+    effect
 }
 
 /// Moves the secrets out of a secret-carrying intent, in method order.
 fn take_secrets(kind: IntentKind) -> Vec<SecretInput> {
     match kind {
         IntentKind::Unlock { secret, .. }
-        | IntentKind::CreateAccount { secret, .. }
-        | IntentKind::RestoreBackup { secret, .. }
-        | IntentKind::ExportBackup { secret, .. }
         | IntentKind::CreateBackup { secret, .. }
-        | IntentKind::VerifyRestore { secret, .. } => vec![secret],
+        | IntentKind::VerifyRestore { secret, .. }
+        | IntentKind::ClaimUsername { secret, .. }
+        | IntentKind::AnswerAppLockCode { secret, .. } => vec![secret],
+        IntentKind::InstallRestore { code, .. } if !code.is_empty() => vec![code],
         IntentKind::ConfirmCeremony { words, passphrase } => {
             let mut secrets = words;
             secrets.push(passphrase);
             secrets
         }
-        IntentKind::ConfirmAgentCeremony { words } => words,
         IntentKind::ConfirmRecovery { phrase, passphrase, .. } => vec![phrase, passphrase],
-        IntentKind::ActivateDevice { code, .. } => vec![code],
         IntentKind::RotatePassphrase { current, next, .. } => vec![current, next],
         _ => Vec::new(),
     }

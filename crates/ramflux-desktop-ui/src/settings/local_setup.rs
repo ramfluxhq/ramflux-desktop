@@ -12,15 +12,16 @@
 //! application starts; program and data folder apply to the next start of
 //! a local daemon.
 
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, SharedString, Window, div};
 use ramflux_desktop_core::SourceStatus;
@@ -103,13 +104,13 @@ impl LaunchInputs {
 }
 
 fn label(key: &str) -> impl IntoElement {
-    div().text_sm().child(tr(key))
+    div().text_size(text_secondary()).child(tr(key))
 }
 
 fn muted(id: &'static str, text: SharedString, cx: &App) -> AnyElement {
     div()
         .id(id)
-        .text_xs()
+        .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .test_support()
@@ -127,7 +128,7 @@ fn path_field(
         Button::new(button_id)
             .small()
             .design_secondary_compact()
-            .label(tr("settings.launch.browse"))
+            .design_label(tr("settings.launch.browse"))
             .on_click(move |_, window, cx| {
                 let input = input.clone();
                 let fill = move |path: String, window: &mut Window, cx: &mut App| {
@@ -142,11 +143,11 @@ fn path_field(
             })
     });
     v_flex()
-        .gap_1()
+        .gap(space(1.))
         .child(label(key))
         .child(
             h_flex()
-                .gap_2()
+                .gap(space(2.))
                 .child(div().flex_1().min_w_0().child(Input::new(input).id(id).aria_label(tr(key))))
                 .children(browse),
         )
@@ -166,7 +167,7 @@ fn setup_group(context: &SectionContext, inputs: &LaunchInputs, cx: &App) -> Set
         SettingItem::render(move |_, _, cx: &mut App| {
             let launcher = launcher.clone();
             v_flex()
-                .gap_1()
+                .gap(space(1.))
                 .child(
                     Switch::new("launch-source")
                         .label(tr("settings.launch.use_daemon"))
@@ -195,7 +196,7 @@ fn setup_group(context: &SectionContext, inputs: &LaunchInputs, cx: &App) -> Set
                 Some(Err(error)) => Some(
                     div()
                         .id("launch-save-error")
-                        .text_xs()
+                        .text_size(text_caption())
                         .text_color(cx.theme().danger)
                         .child(tr_args("settings.launch.save_failed", &[("error", error)]))
                         .test_support()
@@ -205,7 +206,7 @@ fn setup_group(context: &SectionContext, inputs: &LaunchInputs, cx: &App) -> Set
             };
             let launcher = launcher.clone();
             v_flex()
-                .gap_3()
+                .gap(space(3.))
                 .child(path_field("launch-socket", "settings.launch.socket", &inputs.socket, None))
                 .child(path_field(
                     "launch-binary",
@@ -221,13 +222,13 @@ fn setup_group(context: &SectionContext, inputs: &LaunchInputs, cx: &App) -> Set
                 ))
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap(space(3.))
                         .items_center()
                         .child(
                             Button::new("launch-save")
                                 .small()
-                                .primary()
-                                .label(tr("settings.launch.save"))
+                                .design_primary(cx)
+                                .design_label(tr("settings.launch.save"))
                                 .on_click(move |_, _, cx| {
                                     let current = launcher.read(cx).settings().clone();
                                     let next = inputs.read(&current, cx);
@@ -279,17 +280,23 @@ fn daemon_group(context: &SectionContext, cx: &App) -> SettingGroup {
     let can_stop = launcher.can_stop(cx);
     let item = SettingItem::render(move |_, _, cx: &mut App| {
         v_flex()
-            .gap_2()
-            .child(div().id("launch-daemon-status").text_sm().child(status.clone()).test_support())
+            .gap(space(2.))
+            .child(
+                div()
+                    .id("launch-daemon-status")
+                    .text_size(text_secondary())
+                    .child(status.clone())
+                    .test_support(),
+            )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(
                         Button::new("launch-daemon-start")
                             .small()
                             .design_secondary(cx)
-                            .label(tr("entry.daemon.start"))
-                            .disabled(!can_start)
+                            .design_label(tr("entry.daemon.start"))
+                            .design_disabled(!can_start, cx)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(StartLocalDaemon), cx);
                             }),
@@ -299,7 +306,7 @@ fn daemon_group(context: &SectionContext, cx: &App) -> SettingGroup {
                             Button::new("launch-daemon-stop")
                                 .small()
                                 .design_secondary(cx)
-                                .label(tr("settings.launch.stop"))
+                                .design_label(tr("settings.launch.stop"))
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(StopLocalDaemon), cx);
                                 }),

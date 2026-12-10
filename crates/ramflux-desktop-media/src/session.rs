@@ -7,10 +7,8 @@
 //! rebind credential, see [`crate::rebind`]), and the SFrame keys of both
 //! directions.
 //!
-//! The daemon hands this out once per call (`call.media.session`): keys
-//! never leave the end-to-end encrypted channel the daemon received them
-//! on and the engine's memory; they are wiped when dropped and never
-//! printed.
+//! Standalone session configuration for the local loopback media engine tests:
+//! keys are wiped when dropped and never printed.
 //!
 //! Each SFrame base key starts exactly once, at counter zero (RFC 9605
 //! §4.4.3: a nonce is the salt XOR the counter, so a second sender on the

@@ -2,18 +2,53 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! View-local state of the conversation field's rows (rule R4): which rows
-//! are expanded, surface form fields, conflict compare states. Nothing here
-//! reaches the store; it is dropped when the field shows another context.
+//! are expanded, card text field drafts and card presentation, conflict
+//! compare states. Nothing here reaches the store; it is dropped when the
+//! field shows another context.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext as _, Entity, Window};
-use ramflux_desktop_core::{BlockId, BlockKind, JsonValue, MomentId, MomentKind};
+use ramflux_desktop_core::{CardNode, JsonValue, MomentId, MomentKind};
 
+use crate::moments::card::{FieldInput, Inputs, Local};
 use crate::moments::{MomentRow, RowState};
+
+/// One text field's sync: the node key, the held value and whether a
+/// refusal or a discarded draft forces the reset.
+struct FieldSync<'a> {
+    key: &'a str,
+    tree_value: &'a str,
+    forced: bool,
+}
+
+/// Brings a text field's draft to the held value of its node. The draft
+/// follows the tree only while it shows what the desktop last sent or synced
+/// for the field: typing the user has not sent is kept. A forced sync resets
+/// the draft regardless.
+fn sync_field(
+    entity: &FieldInput,
+    sync: FieldSync<'_>,
+    local: &crate::moments::card::Local,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let FieldSync { key, tree_value, forced } = sync;
+    let typed = entity.value(cx);
+    let mut state = local.borrow_mut();
+    let changed = state.synced.get(key).map(String::as_str) != Some(tree_value);
+    let shown = state.sent.get(key).or_else(|| state.synced.get(key)).cloned();
+    let untouched = shown.as_deref().is_none_or(|shown| shown == typed);
+    if forced || (changed && untouched) {
+        if typed != tree_value {
+            entity.set_value(tree_value.to_owned(), window, cx);
+        }
+        state.sent.remove(key);
+        state.synced.insert(key.to_owned(), tree_value.to_owned());
+    }
+}
 
 /// Per-row view-local state. Cloning is cheap (shared maps of handles),
 /// so the row renderer gets a snapshot per frame.
@@ -21,10 +56,11 @@ use crate::moments::{MomentRow, RowState};
 pub struct ViewState {
     expanded: BTreeSet<MomentId>,
     pub(super) selection: super::selection::Cache,
-    fields: BTreeMap<MomentId, Rc<BTreeMap<BlockId, String>>>,
-    inputs: BTreeMap<MomentId, Rc<BTreeMap<BlockId, Entity<InputState>>>>,
+    /// Text field drafts of each card, by node key.
+    inputs: BTreeMap<MomentId, Inputs>,
+    /// Tabs, modal and list presentation of each card.
+    locals: BTreeMap<MomentId, Local>,
     diffs: BTreeMap<MomentId, Entity<DiffState>>,
-    review_again: BTreeSet<MomentId>,
 }
 
 impl ViewState {
@@ -38,52 +74,18 @@ impl ViewState {
         if expanded { self.expanded.insert(id.clone()) } else { self.expanded.remove(id) }
     }
 
-    /// Shows or clears the "review again" notice of a surface; returns
-    /// whether it changed.
-    pub fn set_review_again(&mut self, id: &MomentId, on: bool) -> bool {
-        if on { self.review_again.insert(id.clone()) } else { self.review_again.remove(id) }
-    }
-
-    /// Drops every "review again" notice.
-    pub fn clear_reviews(&mut self) {
-        self.review_again.clear();
-    }
-
-    /// Whether a surface shows the "review again" notice.
-    pub fn is_review_again(&self, id: &MomentId) -> bool {
-        self.review_again.contains(id)
-    }
-
-    /// Records a select block's value; returns whether it changed.
-    pub fn set_field(&mut self, id: &MomentId, block: &BlockId, value: String) -> bool {
-        let mut fields = self.fields.get(id).map_or_else(BTreeMap::new, |f| (**f).clone());
-        if fields.get(block) == Some(&value) {
-            return false;
-        }
-        fields.insert(block.clone(), value);
-        self.fields.insert(id.clone(), Rc::new(fields));
-        true
-    }
-
     /// The state handed to a row renderer.
-    pub fn row_state(
-        &self,
-        id: &MomentId,
-        highlighted: bool,
-        ask_call: crate::identity::AskCall,
-    ) -> RowState {
+    pub fn row_state(&self, id: &MomentId, highlighted: bool) -> RowState {
         RowState {
             expanded: self.expanded.contains(id),
             joined: false,
             menu_focus: self.selection.focus(id),
             message_text: self.selection.text(id).cloned(),
             highlighted,
-            fields: self.fields.get(id).cloned().unwrap_or_default(),
-            inputs: self.inputs.get(id).cloned().unwrap_or_default(),
+            card_inputs: self.inputs.get(id).cloned().unwrap_or_default(),
+            card_local: self.locals.get(id).cloned().unwrap_or_default(),
             diff: self.diffs.get(id).cloned(),
             focus: None,
-            review_again: self.review_again.contains(id),
-            ask_call,
         }
     }
 
@@ -95,8 +97,9 @@ impl ViewState {
         self.selection.text(id)
     }
 
-    /// Creates the retained states rows need: a text input per surface input
-    /// block and a compare view per conflict with lines.
+    /// Creates the retained states rows need: a text input per card text
+    /// field (holding the runtime's value at first), the card's local
+    /// presentation, and a compare view per conflict with lines.
     pub fn ensure<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a MomentRow>,
@@ -106,30 +109,65 @@ impl ViewState {
         for row in rows {
             let id = &row.moment.id;
             match &row.moment.kind {
-                MomentKind::AgentSurface(surface) => {
-                    let wanted: Vec<&BlockId> = surface
-                        .blocks
-                        .iter()
-                        .filter(|b| b.kind == BlockKind::Input)
-                        .map(|b| &b.id)
-                        .collect();
+                MomentKind::AgentSurface(_) => {
+                    let local = self.locals.entry(id.clone()).or_default().clone();
+                    let record = row.card.as_ref().and_then(|c| c.record.as_ref());
+                    let fields: Vec<&CardNode> = record
+                        .and_then(|r| r.tree.as_ref())
+                        .map(|tree| {
+                            tree.nodes()
+                                .filter(|n| n.kind == "TextField" || n.kind == "DateTimeInput")
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let current = self.inputs.get(id).cloned().unwrap_or_default();
-                    if wanted.iter().all(|b| current.contains_key(*b)) {
-                        continue;
-                    }
-                    let mut inputs = (*current).clone();
-                    for block in surface.blocks.iter().filter(|b| b.kind == BlockKind::Input) {
-                        let placeholder = block
-                            .data
-                            .get("placeholder")
+                    // A refused change or a discarded draft resets every field
+                    // to the held value, once per tree version.
+                    let tree_version =
+                        record.and_then(|r| r.tree.as_ref()).map(|t| t.tree_version());
+                    let forced = record.is_some_and(|r| r.refusal.is_some() || r.draft_discarded)
+                        && tree_version.is_some()
+                        && local.borrow().reset_at != tree_version;
+                    // Keep the entity of each field still shown; drop the rest.
+                    let mut inputs = BTreeMap::new();
+                    for node in fields {
+                        let tree_value = node
+                            .attrs
+                            .get("value")
                             .and_then(JsonValue::as_str)
                             .unwrap_or_default()
                             .to_owned();
-                        inputs.entry(block.id.clone()).or_insert_with(|| {
-                            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
-                        });
+                        let wants_multi = node.kind == "TextField"
+                            && node.attrs.get("variant").and_then(JsonValue::as_str)
+                                == Some("longText");
+                        let entity = match current.get(&node.key).cloned() {
+                            Some(entity) if entity.is_multi() == wants_multi => entity,
+                            _ => {
+                                let entity =
+                                    FieldInput::for_node(node, tree_value.clone(), window, cx);
+                                let mut state = local.borrow_mut();
+                                state.sent.remove(&node.key);
+                                state.synced.insert(node.key.clone(), tree_value.clone());
+                                entity
+                            }
+                        };
+                        sync_field(
+                            &entity,
+                            FieldSync { key: &node.key, tree_value: &tree_value, forced },
+                            &local,
+                            window,
+                            cx,
+                        );
+                        inputs.insert(node.key.clone(), entity);
                     }
-                    self.inputs.insert(id.clone(), Rc::new(inputs));
+                    if forced {
+                        local.borrow_mut().reset_at = tree_version;
+                    }
+                    if inputs.len() != current.len()
+                        || inputs.keys().any(|k| !current.contains_key(k))
+                    {
+                        self.inputs.insert(id.clone(), Rc::new(inputs));
+                    }
                 }
                 MomentKind::Conflict(conflict) if !self.diffs.contains_key(id) => {
                     if conflict.local.lines.is_empty() && conflict.remote.lines.is_empty() {
@@ -151,33 +189,5 @@ impl ViewState {
                 _ => {}
             }
         }
-    }
-
-    /// The values a surface's inputs and selects hold, keyed by each block's
-    /// `name`, for the moment level to add to an `ActionInvoked` event (B3).
-    pub fn values(&self, row: &MomentRow, cx: &App) -> JsonValue {
-        let MomentKind::AgentSurface(surface) = &row.moment.kind else {
-            return JsonValue::Null;
-        };
-        let id = &row.moment.id;
-        let fields = self.fields.get(id);
-        let inputs = self.inputs.get(id);
-        let mut values = serde_json::Map::new();
-        for block in &surface.blocks {
-            let Some(name) = block.data.get("name").and_then(JsonValue::as_str) else { continue };
-            let value = match block.kind {
-                BlockKind::Select => fields.and_then(|f| f.get(&block.id).cloned()).or_else(|| {
-                    block.data.get("value").and_then(JsonValue::as_str).map(str::to_owned)
-                }),
-                BlockKind::Input => inputs
-                    .and_then(|i| i.get(&block.id))
-                    .map(|input| input.read(cx).value().to_string()),
-                _ => None,
-            };
-            if let Some(value) = value {
-                values.insert(name.to_owned(), JsonValue::String(value));
-            }
-        }
-        if values.is_empty() { JsonValue::Null } else { JsonValue::Object(values) }
     }
 }

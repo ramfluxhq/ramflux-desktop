@@ -12,6 +12,7 @@
 //! (one moment, one place) and this moment collapses to a one-line
 //! reference ([`task_reference`]) that brings the task step into view.
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionList;
@@ -23,6 +24,7 @@ use ramflux_desktop_core::{
     UiEventKind,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, forward_icon, h_flex};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 /// Block id of the reference to the owning task step.
 pub const TASK_REFERENCE_BLOCK: &str = "task-reference";
@@ -108,46 +110,40 @@ impl RenderOnce for InterventionBody {
         let expanded = self.expanded;
         let failed = self.grant.as_ref().is_some_and(|g| g.failure.is_some());
         v_flex()
-            .gap_2()
-            .p_3()
+            .gap(space(2.))
+            .p(space(3.))
             .border_1()
             .border_color(if open || failed { risk_color } else { cx.theme().border })
             .rounded(cx.theme().radius_lg)
             .bg(cx.theme().group_box)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(space(2.))
                     .items_start()
                     .child(Icon::new(IconName::TriangleAlert).small().text_color(risk_color))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_1()
+                            .gap(space(1.))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(text_secondary())
                                     .text_color(cx.theme().foreground)
                                     .child(self.payload.summary.clone()),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_xs()
-                                    .child(div().text_color(risk_color).child(i18n::tr_args(
-                                        "moment.intervention.risk",
-                                        &[("risk", &i18n::risk(self.payload.risk))],
-                                    )))
-                                    .when_some(self.grant.as_ref(), |row, grant| {
-                                        row.child(
-                                            div()
-                                                .font_family(cx.theme().mono_font_family.clone())
-                                                .text_color(cx.theme().muted_foreground)
-                                                .text_ltr()
-                                                .child(i18n::bidi::ltr(&grant.scope)),
-                                        )
-                                    }),
-                            ),
+                            // No risk badge (D-7): the request in plain
+                            // words carries the weight; the scope stays.
+                            .when_some(self.grant.as_ref(), |col, grant| {
+                                col.child(
+                                    div()
+                                        .text_size(text_caption())
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_color(cx.theme().muted_foreground)
+                                        .text_ltr()
+                                        .child(i18n::bidi::ltr(&grant.scope)),
+                                )
+                            }),
                     )
                     .child(
                         Button::new("details")
@@ -193,7 +189,7 @@ fn details(grant: Option<&Grant>, risk: Risk) -> impl IntoElement {
 }
 
 /// The host-drawn decision: Deny then Allow in the RF approval controls.
-/// The trusted facts it binds stay visible in the header (risk, scope) and
+/// The trusted facts it binds stay visible in the header (the scope) and
 /// in full in the details disclosure, so the card keeps its height in the
 /// conversation. Allowing a high-risk grant opens the host's confirm strip
 /// first; nothing here authorizes on its own.
@@ -208,12 +204,14 @@ fn decision(sink: EventSink, risk: Risk, cx: &App) -> impl IntoElement {
         "moment.intervention.approve"
     });
     div().id("approval-controls").test_support().child(catalog::approval_controls(
-        Button::new("deny").outline().small().label(tr("moment.intervention.deny")).on_click(
-            move |_, window, cx| {
+        Button::new("deny")
+            .design_secondary(cx)
+            .small()
+            .design_label(tr("moment.intervention.deny"))
+            .on_click(move |_, window, cx| {
                 sink.emit(UiEventKind::DenyPressed, window, cx);
-            },
-        ),
-        Button::new("approve").primary().small().label(approve_label).on_click(
+            }),
+        Button::new("approve").design_primary(cx).small().design_label(approve_label).on_click(
             move |_, window, cx| {
                 approve_sink.emit(UiEventKind::ApprovePressed, window, cx);
             },
@@ -233,7 +231,7 @@ fn resolution(grant: Option<&Grant>, lifecycle: Lifecycle, cx: &App) -> impl Int
             _ => "moment.intervention.closed",
         },
     };
-    div().text_xs().text_color(cx.theme().muted_foreground).child(tr(key))
+    div().text_size(text_caption()).text_color(cx.theme().muted_foreground).child(tr(key))
 }
 
 /// Who proposed the request and, once decided with a confirmation, that the
@@ -244,8 +242,8 @@ fn audit_line(proposer: &SharedString, audit: Option<&AuditEntry>, cx: &App) -> 
     });
     h_flex()
         .id("intervention-audit")
-        .gap_2()
-        .text_xs()
+        .gap(space(2.))
+        .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
         .child(tr_args("moment.intervention.proposed_by", &[("name", proposer)]))
         .when_some(confirmed, |row, confirmed| row.child(confirmed))
@@ -263,8 +261,8 @@ pub fn task_reference(owner: Option<&OwningStep>, sink: &EventSink, cx: &App) ->
     let target = owner.moment_id.clone();
     h_flex()
         .id("intervention-task-reference")
-        .gap_2()
-        .text_xs()
+        .gap(space(2.))
+        .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(IconName::LayoutDashboard).xsmall())
         .child(div().flex_1().min_w_0().truncate().child(tr_args(

@@ -90,7 +90,7 @@ pub fn reopen<H: Host, D: DemoDaemon>(
     demo.sides[1].desk = Some(Desk::open(demo.host, demo.sides[1].tag, options));
     demo.wait(1, limits.answer, "the reopened desktop", |desk, host| {
         let page = desk.page(host);
-        page == Page::Workspace || matches!(page, Page::Entry(_))
+        page == Page::Workspace || matches!(page, Page::Entry(_) | Page::Lock)
     })?;
     if demo.sides[1].desk()?.page(demo.host) != Page::Workspace {
         let locked =
@@ -123,9 +123,15 @@ pub fn reopen<H: Host, D: DemoDaemon>(
         all.extend(texts.into_iter().map(|t| (group.clone(), t)));
     }
     let wanted = all.clone();
-    demo.wait(1, limits.answer, "every message after the restart", |desk, host| {
+    let shown = demo.wait(1, limits.answer, "every message after the restart", |desk, host| {
         desk.store(host, |s| wanted.iter().all(|(c, t)| copies(s, c, t) >= 1))
-    })?;
+    });
+    if let Err(error) = shown {
+        let missing = demo.read(1, |s| {
+            all.iter().filter(|(c, t)| copies(s, c, t) == 0).cloned().collect::<Vec<_>>()
+        })?;
+        return Err(format!("{error}; not shown: {missing:?}"));
+    }
     // Give a late replay time to add a duplicate, then count.
     let settle = std::time::Instant::now();
     while settle.elapsed() < std::time::Duration::from_secs(3) {

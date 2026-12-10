@@ -155,6 +155,7 @@ mod tests {
         }
         let message = |id: &str, context: &str, text: &str| {
             DomainEvent::MomentAdded(Box::new(Moment {
+                journal: None,
                 id: MomentId::new(id),
                 context_id: ContextId::new(context),
                 origin: ParticipantId::new("peer"),

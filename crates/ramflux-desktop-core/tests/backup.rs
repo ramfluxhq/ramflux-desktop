@@ -241,7 +241,10 @@ fn starting_a_job_carries_the_passphrase_as_a_secret_one_job_at_a_time() {
 fn only_a_verified_restore_installs_and_cancelling_ends_before_installing() {
     let mut feed = feed();
     let id = BackupJobId::new("j-1");
-    let install = || IntentKind::InstallRestore { job_id: BackupJobId::new("j-1") };
+    let install = || IntentKind::InstallRestore {
+        job_id: BackupJobId::new("j-1"),
+        code: SecretInput::new(""),
+    };
     let cancel = || IntentKind::CancelBackupJob { job_id: BackupJobId::new("j-1") };
     assert_eq!(
         decide(&feed.store, install()).unwrap_err(),
@@ -270,8 +273,34 @@ fn only_a_verified_restore_installs_and_cancelling_ends_before_installing() {
             1,
         ))),
     );
-    let install_backup = IntentKind::InstallRestore { job_id: BackupJobId::new("j-2") };
+    let install_backup =
+        IntentKind::InstallRestore { job_id: BackupJobId::new("j-2"), code: SecretInput::new("") };
     assert!(matches!(decide(&feed.store, install_backup), Err(IntentError::BackupJobPhase(_))));
+}
+
+#[test]
+fn a_fresh_install_carries_a_six_digit_local_code_as_a_secret_a_merge_none() {
+    let mut feed = feed();
+    feed.ok(2, restore(BackupPhase::Verified, 1));
+    let with = |code: &str| IntentKind::InstallRestore {
+        job_id: BackupJobId::new("j-1"),
+        code: SecretInput::new(code),
+    };
+    for bad in ["12345", "1234567", "12345a", "111111", "123456", "654321"] {
+        assert_eq!(decide(&feed.store, with(bad)).unwrap_err(), IntentError::InvalidLocalCode);
+    }
+    let effects = decide(&feed.store, with("483926")).unwrap();
+    let Effect::SecretCall { method, body, secrets } = &effects[0] else {
+        panic!("a secret call");
+    };
+    assert_eq!(method, methods::RESTORE_INSTALL);
+    assert_eq!(body["job_id"], "j-1");
+    assert!(!body.to_string().contains("483926"), "the code never rides in the body");
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].expose(), "483926");
+    // A merge sends none.
+    let effects = decide(&feed.store, with("")).unwrap();
+    assert!(matches!(effects[0], Effect::Call { .. }));
 }
 
 #[test]
@@ -293,7 +322,7 @@ fn agents_never_back_up_or_restore() {
     for kind in [
         create("/b/x", "pw"),
         IntentKind::VerifyRestore { path: "/b/x".into(), secret: SecretInput::new("pw") },
-        IntentKind::InstallRestore { job_id: BackupJobId::new("j-1") },
+        IntentKind::InstallRestore { job_id: BackupJobId::new("j-1"), code: SecretInput::new("") },
         IntentKind::CancelBackupJob { job_id: BackupJobId::new("j-1") },
     ] {
         assert!(matches!(agent(kind), Err(IntentError::AgentForbidden(_))));
@@ -320,4 +349,343 @@ fn a_backend_without_the_job_api_refuses_every_backup_intent() {
         decide(&feed.store, create("/b/x", "pw")),
         Err(IntentError::UnsupportedByBackend { method: "backup.create", .. })
     ));
+}
+
+fn install_of(job: &str, code: &str) -> IntentKind {
+    IntentKind::InstallRestore { job_id: BackupJobId::new(job), code: SecretInput::new(code) }
+}
+
+#[test]
+fn a_marked_restore_is_never_installed_again_by_any_store_sharing_the_mark() {
+    let marks = InstallMarks::in_memory();
+    let mut first = feed();
+    first.store.share_install_marks(marks.clone());
+    first.ok(2, restore(BackupPhase::Verified, 1));
+    // Another store of the process (an account session beside the daemon's).
+    let mut second = feed();
+    second.store.share_install_marks(marks.clone());
+    second.ok(2, restore(BackupPhase::Verified, 1));
+    assert!(decide(&second.store, install_of("j-1", "483926")).is_ok());
+    marks.mark(&BackupJobId::new("j-1"));
+    let id = BackupJobId::new("j-1");
+    for store in [&first.store, &second.store] {
+        for code in ["", "483926", "582947"] {
+            assert_eq!(
+                decide(store, install_of("j-1", code)).unwrap_err(),
+                IntentError::InstallOutcomeUnknown(id.clone()),
+                "code {code:?}"
+            );
+        }
+    }
+    // Another job is not held.
+    second.ok(
+        3,
+        DomainEvent::BackupJobUpdated(Box::new(job(
+            "j-2",
+            BackupJobKind::Restore,
+            BackupPhase::Verified,
+            1,
+        ))),
+    );
+    assert!(decide(&second.store, install_of("j-2", "483926")).is_ok());
+}
+
+#[test]
+fn the_mark_ends_when_the_job_reads_installing_done_failed_or_cancelled_not_otherwise() {
+    for end in
+        [BackupPhase::Installing, BackupPhase::Done, BackupPhase::Failed, BackupPhase::Cancelled]
+    {
+        let mut feed = feed();
+        feed.store.share_install_marks(InstallMarks::in_memory());
+        feed.ok(2, restore(BackupPhase::Verified, 1));
+        let id = BackupJobId::new("j-1");
+        feed.store.install_marks().mark(&id);
+        // A listing that shows nothing of the job, or the same checked
+        // state again, ends nothing.
+        feed.ok(
+            3,
+            DomainEvent::BackupJobUpdated(Box::new(job(
+                "j-9",
+                BackupJobKind::Restore,
+                BackupPhase::Verifying,
+                1,
+            ))),
+        );
+        assert!(feed.store.install_marks().is_marked(&id), "{end:?}: unrelated update");
+        if end == BackupPhase::Done {
+            // A list read after a restart shows it done at first sight.
+            let mut late = Feed::new();
+            late.store.share_install_marks(feed.store.install_marks().clone());
+            late.ok(1, restore(end, 3));
+        } else {
+            feed.ok(4, restore(end, 2));
+        }
+        assert!(!feed.store.install_marks().is_marked(&id), "{end:?} ends the mark");
+    }
+}
+
+#[test]
+fn a_mark_loaded_from_the_state_file_refuses_in_a_new_store() {
+    let dir = std::env::temp_dir().join(format!("rf-marks-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join(INSTALL_MARKS_FILE);
+    InstallMarks::persistent(path.clone()).mark(&BackupJobId::new("j-1"));
+    // A restart: a new process state, a new store, the mark read from disk.
+    let mut after = feed();
+    after.store.share_install_marks(InstallMarks::persistent(path.clone()));
+    after.ok(2, restore(BackupPhase::Verified, 1));
+    assert_eq!(
+        decide(&after.store, install_of("j-1", "483926")).unwrap_err(),
+        IntentError::InstallOutcomeUnknown(BackupJobId::new("j-1"))
+    );
+    // Discarding (the job ends cancelled) clears the file too.
+    after.ok(3, restore(BackupPhase::Cancelled, 2));
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_lost_jobs_are_both_held_and_end_independently() {
+    let mut feed = feed();
+    feed.store.share_install_marks(InstallMarks::in_memory());
+    for (seq, id) in [(2, "j-1"), (3, "j-2")] {
+        feed.ok(
+            seq,
+            DomainEvent::BackupJobUpdated(Box::new(job(
+                id,
+                BackupJobKind::Restore,
+                BackupPhase::Verified,
+                1,
+            ))),
+        );
+        feed.store.install_marks().mark(&BackupJobId::new(id));
+    }
+    for id in ["j-1", "j-2"] {
+        assert!(decide(&feed.store, install_of(id, "483926")).is_err(), "{id} is held");
+    }
+    // Job 2 moves on; job 1 stays held.
+    feed.ok(
+        4,
+        DomainEvent::BackupJobUpdated(Box::new(job(
+            "j-2",
+            BackupJobKind::Restore,
+            BackupPhase::Installing,
+            2,
+        ))),
+    );
+    assert!(feed.store.install_marks().is_marked(&BackupJobId::new("j-1")));
+    assert!(!feed.store.install_marks().is_marked(&BackupJobId::new("j-2")));
+    assert_eq!(
+        decide(&feed.store, install_of("j-1", "")).unwrap_err(),
+        IntentError::InstallOutcomeUnknown(BackupJobId::new("j-1"))
+    );
+}
+
+#[test]
+fn a_full_set_refuses_new_installs_and_drops_no_mark() {
+    let mut feed = feed();
+    let marks = InstallMarks::in_memory();
+    feed.store.share_install_marks(marks.clone());
+    feed.ok(2, restore(BackupPhase::Verified, 1));
+    for n in 0..MAX_INSTALL_MARKS {
+        marks.mark(&BackupJobId::new(format!("lost-{n}")));
+    }
+    assert_eq!(
+        decide(&feed.store, install_of("j-1", "483926")).unwrap_err(),
+        IntentError::TooManyUnknownInstalls
+    );
+    for n in 0..MAX_INSTALL_MARKS {
+        assert!(marks.is_marked(&BackupJobId::new(format!("lost-{n}"))));
+    }
+    marks.clear(&BackupJobId::new("lost-0"));
+    assert!(decide(&feed.store, install_of("j-1", "483926")).is_ok());
+}
+
+fn install_effect(store: &Store, job: &str, code: &str) -> Effect {
+    decide(store, install_of(job, code)).expect("allowed").remove(0)
+}
+
+fn install_failed(code: FailureCode) -> DomainEvent {
+    DomainEvent::EffectFailed(EffectFailure {
+        method: methods::RESTORE_INSTALL.to_owned(),
+        code,
+        message: "backend.backup.restore_setup_required".to_owned(),
+    })
+}
+
+#[test]
+fn an_install_is_marked_on_disk_before_it_is_sent_and_never_sent_twice() {
+    let dir = std::env::temp_dir().join(format!("rf-marks-send-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join(INSTALL_MARKS_FILE);
+    let mut first = feed();
+    first.store.share_install_marks(InstallMarks::persistent(path.clone()));
+    first.ok(2, restore(BackupPhase::Verified, 1));
+    let effect = install_effect(&first.store, "j-1", "483926");
+    let id = BackupJobId::new("j-1");
+    assert!(!first.store.install_marks().is_marked(&id), "deciding marks nothing");
+    first.store.before_send(&effect);
+    let text = std::fs::read_to_string(&path).expect("on disk before the send");
+    assert!(text.contains("\"j-1\""), "{text}");
+    assert!(first.store.install_in_flight(&id), "pending, not yet lost");
+    // Waiting for the answer, a second install is refused, with any code.
+    for code in ["", "483926", "582947"] {
+        assert_eq!(
+            decide(&first.store, install_of("j-1", code)).unwrap_err(),
+            IntentError::InstallOutcomeUnknown(id.clone())
+        );
+    }
+    // The window goes away mid-install (session switch, close, quit): a
+    // new store over the state file refuses it too.
+    let mut after = feed();
+    after.store.share_install_marks(InstallMarks::persistent(path.clone()));
+    after.ok(2, restore(BackupPhase::Verified, 1));
+    assert!(!after.store.install_in_flight(&id), "the new session sent nothing");
+    assert_eq!(
+        decide(&after.store, install_of("j-1", "")).unwrap_err(),
+        IntentError::InstallOutcomeUnknown(id.clone())
+    );
+    // Other effects mark nothing.
+    let cancel = decide(&after.store, IntentKind::CancelBackupJob { job_id: id.clone() })
+        .expect("cancel")
+        .remove(0);
+    after.store.before_send(&cancel);
+    assert!(!after.store.install_in_flight(&id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_reply_or_timeout_keeps_the_mark_and_a_refusal_ends_it() {
+    for (code, ends) in [
+        (FailureCode::Transport, false),
+        (FailureCode::Timeout, false),
+        (FailureCode::Daemon("restore_setup_required".to_owned()), true),
+        (FailureCode::UnsupportedByBackend, true),
+    ] {
+        let mut feed = feed();
+        feed.store.share_install_marks(InstallMarks::in_memory());
+        feed.ok(2, restore(BackupPhase::Verified, 1));
+        let id = BackupJobId::new("j-1");
+        feed.store.before_send(&install_effect(&feed.store, "j-1", "483926"));
+        feed.ok(3, install_failed(code.clone()));
+        assert!(!feed.store.install_in_flight(&id), "{code:?}: answered");
+        assert_eq!(feed.store.install_marks().is_marked(&id), !ends, "{code:?}");
+        assert_eq!(decide(&feed.store, install_of("j-1", "483926")).is_ok(), ends, "{code:?}");
+    }
+}
+
+#[test]
+fn a_refusal_ends_nothing_when_two_installs_wait_for_their_answers() {
+    let mut feed = feed();
+    feed.store.share_install_marks(InstallMarks::in_memory());
+    feed.ok(2, restore(BackupPhase::Verified, 1));
+    feed.ok(
+        3,
+        DomainEvent::BackupJobUpdated(Box::new(job(
+            "j-2",
+            BackupJobKind::Restore,
+            BackupPhase::Verified,
+            1,
+        ))),
+    );
+    feed.store.before_send(&install_effect(&feed.store, "j-1", "483926"));
+    feed.store.before_send(&install_effect(&feed.store, "j-2", "483926"));
+    // The answer names no job: it cannot say which one started nothing.
+    feed.ok(4, install_failed(FailureCode::Daemon("restore_setup_required".to_owned())));
+    for id in ["j-1", "j-2"] {
+        let id = BackupJobId::new(id);
+        assert!(feed.store.install_marks().is_marked(&id), "{id:?}");
+        assert!(!feed.store.install_in_flight(&id), "{id:?} now reads unknown, not pending");
+    }
+    // A row is positive evidence for its own job only.
+    feed.ok(
+        5,
+        DomainEvent::BackupJobUpdated(Box::new(job(
+            "j-2",
+            BackupJobKind::Restore,
+            BackupPhase::Installing,
+            2,
+        ))),
+    );
+    assert!(feed.store.install_marks().is_marked(&BackupJobId::new("j-1")));
+    assert!(!feed.store.install_marks().is_marked(&BackupJobId::new("j-2")));
+}
+
+#[test]
+fn a_successful_answer_ends_the_mark_through_its_job_row() {
+    let mut feed = feed();
+    feed.store.share_install_marks(InstallMarks::in_memory());
+    feed.ok(2, restore(BackupPhase::Verified, 1));
+    let id = BackupJobId::new("j-1");
+    feed.store.before_send(&install_effect(&feed.store, "j-1", "483926"));
+    // The bridge emits the answer's job row, then the success.
+    feed.ok(3, restore(BackupPhase::Installing, 2));
+    feed.ok(4, DomainEvent::EffectSucceeded { method: methods::RESTORE_INSTALL.to_owned() });
+    assert!(!feed.store.install_marks().is_marked(&id));
+    assert!(!feed.store.install_in_flight(&id));
+}
+
+fn adding_restore(account: &str, merge: bool) -> DomainEvent {
+    let mut job = job("j-1", BackupJobKind::Restore, BackupPhase::Verified, 1);
+    job.preview = Some(RestorePreview {
+        account_id: AccountId::new(account),
+        account_label: None,
+        created_at: Timestamp(900),
+        counts: BackupCounts::default(),
+        file_bytes: 1,
+        merge,
+        attachments: AttachmentCheck::default(),
+    });
+    DomainEvent::BackupJobUpdated(Box::new(job))
+}
+
+fn other_account(id: &str) -> Account {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "label": "Restored", "lock_state": "Locked",
+    }))
+    .expect("account")
+}
+
+#[test]
+fn the_restored_account_found_on_the_device_ends_the_mark_of_the_restore_that_adds_it() {
+    let mut adding = feed();
+    adding.store.share_install_marks(InstallMarks::in_memory());
+    adding.ok(2, adding_restore("acct-new", false));
+    let id = BackupJobId::new("j-1");
+    adding.store.before_send(&install_effect(&adding.store, "j-1", "483926"));
+    // Another account showing up proves nothing about this restore.
+    adding.ok(3, DomainEvent::AccountUpdated(other_account("acct-other")));
+    assert!(adding.store.install_marks().is_marked(&id));
+    // The account the restore adds is here: the install committed.
+    adding.ok(4, DomainEvent::AccountUpdated(other_account("acct-new")));
+    assert!(!adding.store.install_marks().is_marked(&id));
+
+    // Seen the other way round after a restart: the account is listed
+    // first, then the job row (still read as checked) arrives.
+    let marks = InstallMarks::in_memory();
+    marks.mark(&id);
+    let mut late = Feed::new();
+    late.store.share_install_marks(marks.clone());
+    late.ok(1, DomainEvent::AccountUpdated(other_account("acct-new")));
+    late.ok(2, adding_restore("acct-new", false));
+    assert!(!marks.is_marked(&id));
+
+    // A merge into an account already here proves nothing.
+    let marks = InstallMarks::in_memory();
+    marks.mark(&id);
+    let mut merge = feed();
+    merge.store.share_install_marks(marks.clone());
+    merge.ok(2, adding_restore("acct-main", true));
+    merge.ok(3, DomainEvent::AccountUpdated(account()));
+    assert!(marks.is_marked(&id), "a merge keeps its mark");
+}
+
+#[test]
+fn a_mark_set_before_the_send_ends_thirty_five_minutes_later() {
+    let marks = InstallMarks::in_memory();
+    let id = BackupJobId::new("j-1");
+    marks.mark_at(&id, 10_000);
+    assert!(marks.is_marked_at(&id, 10_000 + 30 * 60), "core's window alone is not enough");
+    assert!(marks.is_marked_at(&id, 10_000 + 35 * 60 - 1));
+    assert!(!marks.is_marked_at(&id, 10_000 + 35 * 60));
 }

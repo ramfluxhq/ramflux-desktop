@@ -4,15 +4,13 @@
 //! Voice call effects (CALL-01 §6): `call.invite {conversation_id}` and
 //! `call.answer` / `call.reject` / `call.hangup {call_id}`. Each answers
 //! with the call row, which the translator reports at once; later changes
-//! arrive as `call.changed` events. Nothing is read back afterwards.
-//!
-//! The media session (`call.media.session`) is not an effect: the media
-//! engine asks for it through the source, and its keys never reach the
-//! translator (see [`crate::bridge`]).
+//! arrive as `call.changed` events. Live audio flows through the daemon's
+//! `call.transport.*` local bus methods while the call is `active`.
 
 use ramflux_desktop_core::methods;
 use serde_json::{Value, json};
 
+use super::fetch::Fetch;
 use super::{Plan, call, refuse_invalid, text};
 use crate::bus::BusRequest;
 
@@ -27,25 +25,60 @@ pub fn call_effect(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             if conversation.is_empty() {
                 return refuse_invalid("a call needs a conversation");
             }
-            call(BusRequest::new(
-                acct,
-                API,
-                "call.invite",
-                json!({ "conversation_id": conversation }),
-            ))
+            let video = body.get("video").and_then(Value::as_bool).unwrap_or(false);
+            let params = if video {
+                json!({ "conversation_id": conversation, "video": true })
+            } else {
+                json!({ "conversation_id": conversation })
+            };
+            call(BusRequest::new(acct, API, "call.invite", params))
         }
-        methods::CALL_ANSWER | methods::CALL_REJECT | methods::CALL_HANGUP => {
+        methods::CALL_ANSWER => {
+            let call_id = text(body, "call_id");
+            if call_id.is_empty() {
+                return refuse_invalid("no call named");
+            }
+            let video = body.get("video").and_then(Value::as_bool).unwrap_or(false);
+            let params = if video {
+                json!({ "call_id": call_id, "video": true })
+            } else {
+                json!({ "call_id": call_id })
+            };
+            call(BusRequest::new(acct, API, "call.answer", params))
+        }
+        methods::CALL_REJECT | methods::CALL_HANGUP => {
             let call_id = text(body, "call_id");
             if call_id.is_empty() {
                 return refuse_invalid("no call named");
             }
             call(BusRequest::new(acct, API, method, json!({ "call_id": call_id })))
         }
+        methods::CALL_SET_VIDEO => {
+            let call_id = text(body, "call_id");
+            if call_id.is_empty() {
+                return refuse_invalid("no call named");
+            }
+            let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+                return refuse_invalid("video state missing");
+            };
+            call(crate::bridge::call_video_transport::build_set_video_request(
+                acct, call_id, enabled,
+            ))
+        }
+        methods::CALL_SETTINGS_SET => {
+            let Some(always_relay) = body.get("always_relay").and_then(Value::as_bool) else {
+                return refuse_invalid("always_relay setting missing");
+            };
+            Plan::Call {
+                request: BusRequest::new(
+                    acct,
+                    API,
+                    "call.settings.set",
+                    json!({ "always_relay": always_relay }),
+                ),
+                refresh: vec![Fetch::CallSettings],
+            }
+        }
         _ => refuse_invalid("no daemon counterpart"),
     }
-}
-
-/// The media session request of `call_id`.
-pub fn media_session(acct: &str, call_id: &str) -> BusRequest {
-    BusRequest::new(Some(acct), API, "call.media.session", json!({ "call_id": call_id }))
 }

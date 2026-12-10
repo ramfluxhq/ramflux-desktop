@@ -45,6 +45,17 @@ fn the_identity_popover_switches_accounts_and_the_palette_has_a_visible_entry(
     for id in ["identity-palette", "identity-theme", "identity-settings"] {
         assert!(!exists(cx, handle, id), "{id}: the popover is identity only (board B01)");
     }
+    // One lock concept (D-6, lead decision 10.12): the only manual lock is
+    // "Lock now" in Settings › App lock; the popover offers no session lock.
+    assert!(!exists(cx, handle, "identity-lock"), "no lock in the identity popover");
+    // Accounts are named by their display name, never by their id.
+    let spoken = in_window(cx, handle, |window, _| {
+        ["identity-a-personal", "identity-a-work"]
+            .map(|id| window.find(id).label().map(str::to_owned).unwrap_or_default())
+    });
+    for label in spoken {
+        assert!(!label.is_empty() && !label.contains("a-personal") && !label.contains("a-work"));
+    }
     click(cx, handle, "identity-switch-a-work");
     let store = store_handle(cx, &shell);
     assert_eq!(
@@ -80,7 +91,7 @@ fn the_people_table_opens_a_profile_by_pointer_and_by_keyboard(cx: &mut TestAppC
     navigate(cx, handle, &shell, WorkspaceRoute::Contacts);
     assert!(exists(cx, handle, "contacts-people"), "the people table before a choice");
     click(cx, handle, "contacts-view-p-lena");
-    assert!(exists(cx, handle, "contact-safety-number"), "View profile opens the profile");
+    assert!(exists(cx, handle, "contact-encryption"), "View profile opens the profile");
     click(cx, handle, "contacts-people-entry");
     assert!(exists(cx, handle, "contacts-people"), "People returns to the table");
     // The search field's cursor moves over the table; Enter opens the row.
@@ -89,7 +100,7 @@ fn the_people_table_opens_a_profile_by_pointer_and_by_keyboard(cx: &mut TestAppC
         window.press("down", cx);
         window.press("enter", cx);
     });
-    assert!(exists(cx, handle, "contact-safety-number"), "Enter opens the row under the cursor");
+    assert!(exists(cx, handle, "contact-encryption"), "Enter opens the row under the cursor");
 }
 
 #[gpui_kit::test]
@@ -97,7 +108,7 @@ fn the_dock_panel_switches_tools_by_its_tabs_and_closes(cx: &mut TestAppContext)
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 3_000);
-    show_context(cx, handle, &shell, "c-team");
+    show_context(cx, handle, &shell, "c-lena");
     click(cx, handle, "rail-objects");
     let open = |cx: &mut TestAppContext| {
         let w = workspace(cx, &shell);
@@ -106,9 +117,9 @@ fn the_dock_panel_switches_tools_by_its_tabs_and_closes(cx: &mut TestAppContext)
     assert_eq!(open(cx), Some(DockTool::Objects));
     assert!(exists(cx, handle, "dock-panel-objects"));
     assert!(exists(cx, handle, "dock-rail"), "the header keeps its tools (board H01)");
-    click(cx, handle, "dock-tab-members");
-    assert_eq!(open(cx), Some(DockTool::Members), "a tab switches the tool");
-    click(cx, handle, "dock-close-members");
+    click(cx, handle, "dock-tab-contacts");
+    assert_eq!(open(cx), Some(DockTool::Contacts), "a tab switches the tool");
+    click(cx, handle, "dock-close-contacts");
     assert_eq!(open(cx), None, "Close closes the dock");
     // Boards 03/06/07: a section page has no tools; they belong to a
     // conversation (ruling b).
@@ -194,10 +205,14 @@ fn the_agents_section_opens_the_private_conversation_with_its_profile(cx: &mut T
         },
         Some(ramflux_desktop_core::ContextId::new("c-orbit"))
     );
-    assert!(exists(cx, handle, "conversation-agent-profile"), "View profile in the header");
-    assert!(exists(cx, handle, "composer-receiver"), "the composer names the receiver");
-    click(cx, handle, "conversation-agent-profile");
-    assert!(cx.update(|cx| shell.read(cx).is_settings_open()), "View profile opens its page");
+    // One profile entry: the rail's Profile, no second button in the header.
+    assert!(!exists(cx, handle, "conversation-agent-profile"));
+    // Agent DM uses the clean message composer directly (no task-vs-message split)
+    // and hides Voice/Video Call buttons.
+    assert!(!exists(cx, handle, "composer-receiver"));
+    assert!(!exists(cx, handle, "composer-mode"));
+    assert!(!exists(cx, handle, "conversation-call"));
+    assert!(!exists(cx, handle, "conversation-video-call"));
 }
 
 #[gpui_kit::test]

@@ -8,8 +8,7 @@
 //! the root as a secret) or is marked view-only: the MCP and A2I lists are
 //! read-only by design, and appearance is a local preference.
 //!
-//! - [`account`]: lock, passphrase rotation, backup export (with its own
-//!   passphrase).
+//! - [`account`]: lock, passphrase rotation.
 //! - [`backup`]: full backup and full restore, with progress, the review
 //!   of a checked backup, and the final counts.
 //! - [`agents`]: AI participants the open account custodies: creating one,
@@ -22,19 +21,24 @@
 //!   (local preference).
 //! - [`local_setup`]: source, socket, daemon program and data folder, the
 //!   local daemon, version and log locations (local preference).
+//! - [`notifications`]: how much a system notification shows (local
+//!   preference).
 //! - [`appearance`]: theme and language (local preference).
 
-mod account;
+pub(crate) mod account;
 pub mod agents;
 pub mod appearance;
 pub mod backup;
 pub(crate) mod design;
+pub mod device_approval;
+pub mod device_pairing;
 pub mod devices;
 pub mod diagnostics;
 mod errors;
 pub mod integrations;
 pub mod local_setup;
 pub mod nodes;
+pub mod notifications;
 pub(crate) mod presentation;
 pub mod sync;
 
@@ -48,11 +52,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Subscription,
-    Window, div,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render,
+    SharedString, Subscription, Window, div,
 };
-use ramflux_desktop_core::Scope;
+use ramflux_desktop_core::{AccountId, Scope};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{space, text_caption};
 
 use crate::actions::{CloseSettings, SETTINGS_CONTEXT};
 use crate::app::{StoreEvent, StoreHandle};
@@ -64,35 +69,38 @@ use crate::root::{ConfirmHost, IntentRoot, RootEvent};
 /// A settings section, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SettingsSection {
-    /// Account.
+    /// Account (profile, privacy, app lock, recovery).
     Account,
-    /// Full backup and restore.
-    Backup,
-    /// AI participants the open account custodies.
-    Agents,
+    /// Appearance and language.
+    Appearance,
+    /// Notifications.
+    Notifications,
     /// Devices.
     Devices,
+    /// Full backup and restore.
+    Backup,
     /// Nodes.
     Nodes,
+    /// AI participants the open account custodies.
+    Agents,
     /// MCP and A2I.
     Integrations,
     /// Diagnostics.
     Diagnostics,
-    /// Appearance.
-    Appearance,
 }
 
 impl SettingsSection {
     /// Every section in sidebar order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Account,
-        Self::Backup,
-        Self::Agents,
+        Self::Appearance,
+        Self::Notifications,
         Self::Devices,
+        Self::Backup,
         Self::Nodes,
+        Self::Agents,
         Self::Integrations,
         Self::Diagnostics,
-        Self::Appearance,
     ];
 
     /// Stable key, used for scopes and element ids.
@@ -105,6 +113,7 @@ impl SettingsSection {
             Self::Nodes => "nodes",
             Self::Integrations => "integrations",
             Self::Diagnostics => "diagnostics",
+            Self::Notifications => "notifications",
             Self::Appearance => "appearance",
         }
     }
@@ -142,9 +151,26 @@ pub struct SettingsPage {
     agents: Entity<agents::AgentsPanel>,
     launch_inputs: local_setup::LaunchInputs,
     section: SettingsSection,
+    /// The typed inputs of the account section belong to this scope (the
+    /// account and whether it is unlocked); a change of it clears them.
+    secrets_scope: Option<(Option<AccountId>, bool)>,
+    /// The typed inputs are cleared on the next render.
+    window: AnyWindowHandle,
     opened: usize,
     errors: errors::ErrorScope,
     focus_handle: FocusHandle,
+    /// The web device waiting for the owner's approval (dialog open).
+    link_request: Option<device_approval::LinkRequest>,
+    /// Tracked by the approval dialog's focus trap.
+    dialog_focus: FocusHandle,
+    /// Native inviter device-pairing ceremony modal state (`PAIR-01`).
+    pairing: device_pairing::InviterPhase,
+    /// Tracked by the native pairing modal's focus trap.
+    pairing_focus: FocusHandle,
+    /// Async poll/call task for the active inviter pairing ceremony.
+    pairing_task: Option<gpui_kit::Task<()>>,
+    /// Monotonic counter for pairing operation/mutation ids.
+    pairing_nonce: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,6 +192,15 @@ impl SettingsPage {
         let mut subscriptions = vec![
             cx.subscribe(&store, |this, store, event: &StoreEvent, cx| match event {
                 StoreEvent::Changed(changes) => {
+                    // Switching account or locking it clears what was typed
+                    // for it (a claim's phrase never outlives its account).
+                    let scope = account::input_scope(&this.context, cx);
+                    if this.secrets_scope.as_ref() != Some(&scope) {
+                        this.secrets_scope = Some(scope);
+                        this.clear_secrets(cx);
+                        this.teardown_device_pairing(cx);
+                        cx.notify();
+                    }
                     let handle = store.read(cx);
                     let account = handle.active_account().cloned();
                     this.errors.observe(account.as_ref(), changes, handle.store());
@@ -195,19 +230,82 @@ impl SettingsPage {
             crate::i18n::localized_input(key, window, cx, |input| input.masked(true))
         };
         let inputs = account::AccountInputs {
+            refresh_cooldown: std::rc::Rc::default(),
+            username_configured: ramflux_desktop_sdk::username_center::current().is_some(),
             current: masked("settings.account.current", window, cx),
             next: masked("settings.account.next", window, cx),
-            backup: masked("settings.account.backup_passphrase", window, cx),
+            repeat: masked("settings.account.repeat", window, cx),
+            username: crate::i18n::localized_input(
+                "settings.account.username_name",
+                window,
+                cx,
+                |input| input,
+            ),
+            username_phrase: masked("settings.account.username_phrase", window, cx),
+            app_lock_code: masked("settings.app_lock.code", window, cx),
+            code_clock: std::rc::Rc::default(),
+            code_ticking: std::rc::Rc::default(),
+            avatar_confirm_remove: std::rc::Rc::default(),
+            avatar_busy: std::rc::Rc::default(),
+            username_copied: std::rc::Rc::default(),
         };
-        // The export control enables once a backup passphrase is typed.
-        subscriptions.push(cx.subscribe(&inputs.backup, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
+        // The account code sheet is dismissed when the window loses focus.
+        let (dismiss_store, dismiss_root, dismiss_code) =
+            (store.clone(), root.clone(), inputs.app_lock_code.clone());
+        subscriptions.push(cx.observe_window_activation(window, move |_, window, cx| {
+            account::dismiss_app_lock_codes(
+                &dismiss_store,
+                &dismiss_root,
+                &dismiss_code,
+                window,
+                cx,
+            );
         }));
+        // No sheet left: whatever was typed into it is cleared.
+        let clear_code = inputs.app_lock_code.clone();
+        subscriptions.push(cx.subscribe_in(
+            &store,
+            window,
+            move |_, store, event: &StoreEvent, window, cx| {
+                // The sheets live in the daemon session's store, where the configure runs.
+                if matches!(event, StoreEvent::Changed(_))
+                    && store.read(cx).entry_store().app_lock_sheets().next().is_none()
+                {
+                    account::clear_code(&clear_code, window, cx);
+                }
+            },
+        ));
+        // Pressing Enter in the app lock code sheet submits the typed code.
+        let (submit_store, submit_root, submit_code) =
+            (store.clone(), root.clone(), inputs.app_lock_code.clone());
+        subscriptions.push(cx.subscribe_in(
+            &inputs.app_lock_code,
+            window,
+            move |_, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    account::submit_app_lock_code(
+                        &submit_store,
+                        &submit_root,
+                        &submit_code,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        ));
+        // The mismatch line and the button follow what is typed.
+        for input in [&inputs.next, &inputs.repeat] {
+            subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        }
         let backup = cx.new(|cx| backup::BackupPanel::new(store.clone(), root.clone(), window, cx));
         subscriptions.push(cx.observe(&backup, |_, _, cx| cx.notify()));
-        let agents = cx.new(|cx| agents::AgentsPanel::new(store.clone(), root.clone(), window, cx));
+        let agents = cx.new(|cx| {
+            agents::AgentsPanel::new(store.clone(), root.clone(), launcher.clone(), window, cx)
+        });
         subscriptions.push(cx.observe(&agents, |_, _, cx| cx.notify()));
         let sink = IntentRoot::sink(&root).scoped(Scope::Panel("settings".into()));
         Self {
@@ -217,9 +315,17 @@ impl SettingsPage {
             agents,
             launch_inputs,
             section: SettingsSection::Account,
+            secrets_scope: None,
+            window: window.window_handle(),
             opened: 0,
             errors: errors::ErrorScope::default(),
             focus_handle: cx.focus_handle(),
+            link_request: None,
+            dialog_focus: cx.focus_handle(),
+            pairing: device_pairing::InviterPhase::Idle,
+            pairing_focus: cx.focus_handle(),
+            pairing_task: None,
+            pairing_nonce: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -229,6 +335,8 @@ impl SettingsPage {
         if self.section != section {
             self.context.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         }
+        // Every open, and every section change, starts with empty inputs.
+        self.clear_secrets(cx);
         self.section = section;
         self.opened += 1;
         // Showing a section starts its error banner afresh for the rendered
@@ -241,6 +349,258 @@ impl SettingsPage {
         if !waiting {
             self.errors.clear(account.as_ref(), section, handle.store());
         }
+        if section == SettingsSection::Agents {
+            self.agents.update(cx, |panel, cx| panel.on_open(cx));
+        }
+        cx.notify();
+    }
+
+    /// Empties every typed secret as soon as the window is free to be
+    /// updated, whether or not anything renders afterwards, and refuses every
+    /// account code prompt still open (its sheet is no longer in front of the
+    /// user who started it).
+    fn clear_secrets(&self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let window = self.window;
+        cx.defer(move |cx| {
+            let _ = window.update(cx, move |_, window, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    account::clear_inputs(&page.inputs, window, cx);
+                    account::refuse_app_lock_codes(
+                        &page.context.store,
+                        &page.context.root,
+                        &page.inputs.app_lock_code,
+                        window,
+                        cx,
+                    );
+                    page.backup.update(cx, |panel, cx| panel.clear_inputs(window, cx));
+                });
+            });
+        });
+    }
+
+    /// The overlay closed: nothing typed in it stays in memory.
+    pub fn closed(&mut self, cx: &mut Context<Self>) {
+        self.clear_secrets(cx);
+        self.teardown_device_pairing(cx);
+    }
+
+    /// Dismisses the current section's top error banner until a newer failure arrives.
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        let handle = self.context.store.read(cx);
+        let account = handle.active_account().cloned();
+        self.errors.clear(account.as_ref(), self.section, handle.store());
+        cx.notify();
+    }
+
+    /// Starts the native inviter device-pairing ceremony (`PAIR-01` I1–I9).
+    pub fn start_device_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = account::active_account(&self.context, cx) else { return };
+        self.teardown_device_pairing(cx);
+        self.pairing = device_pairing::InviterPhase::Preparing;
+        window.focus(&self.pairing_focus, cx);
+        self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+        let op_id = format!("desk-pair-begin-{}-{}", now_unix_secs(), self.pairing_nonce);
+        let req = ramflux_desktop_sdk::plan::pairing::begin_request(account.id.as_str(), op_id);
+        let Some(begin_call) = self.context.store.read(cx).call_pairing(req) else {
+            cx.notify();
+            return;
+        };
+        let account_id = account.id.to_string();
+        let store = self.context.store.clone();
+        self.pairing_task = Some(cx.spawn_in(window, async move |page, cx| {
+            let answer = await_pairing_call(begin_call, cx).await;
+            let mut op_for_poll: Option<String> = None;
+            let keep_polling = page
+                .update(cx, |page, cx| match answer {
+                    Ok(val) => {
+                        let parsed =
+                            ramflux_desktop_sdk::plan::pairing::PairingLocalResult::parse(&val);
+                        let poll = !matches!(
+                            parsed.phase.as_str(),
+                            "completed" | "expired" | "cancelled" | "rejected"
+                        ) && parsed.error_code.is_none();
+                        op_for_poll = parsed.operation_id.clone();
+                        page.pairing.apply_result(parsed);
+                        cx.notify();
+                        poll
+                    }
+                    Err(err) => {
+                        let code = pairing_bus_error_code(&err);
+                        let key = device_pairing::refusal_message_key(code, true);
+                        page.pairing = device_pairing::InviterPhase::Refused {
+                            message_key: key,
+                            allow_new_code: code == "Expired",
+                        };
+                        cx.notify();
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !keep_polling {
+                return;
+            }
+            let mut ticks: u8 = 0;
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                ticks = ticks.wrapping_add(1);
+                let still_open = page
+                    .update(cx, |page, cx| {
+                        let open = page.pairing.is_open()
+                            && !matches!(
+                                page.pairing,
+                                device_pairing::InviterPhase::Completed { .. }
+                                    | device_pairing::InviterPhase::Refused { .. }
+                            );
+                        if open {
+                            cx.notify();
+                        }
+                        open
+                    })
+                    .unwrap_or(false);
+                if !still_open {
+                    break;
+                }
+                if !ticks.is_multiple_of(2) {
+                    continue;
+                }
+                let req = ramflux_desktop_sdk::plan::pairing::status_request(
+                    &account_id,
+                    op_for_poll.as_deref(),
+                );
+                let maybe_call = store.read_with(cx, |s, _| s.call_pairing(req));
+                let Some(call) = maybe_call else { break };
+                let polled = await_pairing_call(call, cx).await;
+                let cont = page
+                    .update(cx, |page, cx| {
+                        if !page.pairing.is_open() {
+                            return false;
+                        }
+                        match polled {
+                            Ok(val) => {
+                                let parsed =
+                                    ramflux_desktop_sdk::plan::pairing::PairingLocalResult::parse(
+                                        &val,
+                                    );
+                                if parsed.operation_id.is_some() {
+                                    op_for_poll = parsed.operation_id.clone();
+                                }
+                                let terminal = matches!(
+                                    parsed.phase.as_str(),
+                                    "completed" | "expired" | "cancelled" | "rejected"
+                                ) || parsed
+                                    .error_code
+                                    .as_deref()
+                                    .is_some_and(|c| c != "PublicationPending");
+                                page.pairing.apply_result(parsed);
+                                cx.notify();
+                                !terminal
+                            }
+                            Err(_) => true,
+                        }
+                    })
+                    .unwrap_or(false);
+                if !cont {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Tears down any open inviter pairing modal, dropping secrets and cancelling
+    /// an active daemon ceremony if one was in progress.
+    pub fn teardown_device_pairing(&mut self, cx: &mut Context<Self>) {
+        self.pairing_task = None;
+        let op = self.pairing.teardown();
+        if let Some(op_id) = op
+            && let Some(account) = account::active_account(&self.context, cx)
+        {
+            self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+            let mutation_id =
+                format!("desk-pair-cancel-{}-{}", now_unix_secs(), self.pairing_nonce);
+            let req = ramflux_desktop_sdk::plan::pairing::cancel_request(
+                account.id.as_str(),
+                mutation_id,
+                Some(&op_id),
+            );
+            let _ = self.context.store.read(cx).call_pairing(req);
+        }
+        cx.notify();
+    }
+
+    fn copy_pairing_code(&self, cx: &mut App) {
+        if let Some(code) = self.pairing.link_code() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.expose().to_owned()));
+        }
+    }
+
+    fn confirm_pairing_sas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let device_pairing::InviterPhase::VerifySymbols {
+            operation_id,
+            generation,
+            transcript_hash,
+            ..
+        } = &self.pairing
+        else {
+            return;
+        };
+        let Some(account) = account::active_account(&self.context, cx) else { return };
+        let (op_id, generation, th) = (operation_id.clone(), *generation, transcript_hash.clone());
+        self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+        let mutation_id = format!("desk-pair-confirm-{}-{}", now_unix_secs(), self.pairing_nonce);
+        let req = ramflux_desktop_sdk::plan::pairing::confirm_request(
+            account.id.as_str(),
+            mutation_id,
+            &op_id,
+            generation,
+            &th,
+            true,
+        );
+        if let Some(call) = self.context.store.read(cx).call_pairing(req) {
+            window
+                .spawn(cx, async move |cx| {
+                    let _ = await_pairing_call_window(call, cx).await;
+                })
+                .detach();
+        }
+        self.pairing = device_pairing::InviterPhase::WaitingPeer { operation_id: op_id };
+        cx.notify();
+    }
+
+    fn approve_pairing_proposal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let device_pairing::InviterPhase::ReviewProposal {
+            operation_id,
+            generation,
+            proposal_hash,
+            ..
+        } = &self.pairing
+        else {
+            return;
+        };
+        let Some(account) = account::active_account(&self.context, cx) else { return };
+        let (op_id, generation, ph) = (operation_id.clone(), *generation, proposal_hash.clone());
+        self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
+        let mutation_id = format!("desk-pair-approve-{}-{}", now_unix_secs(), self.pairing_nonce);
+        let req = ramflux_desktop_sdk::plan::pairing::approve_request(
+            account.id.as_str(),
+            mutation_id,
+            &op_id,
+            generation,
+            &ph,
+            true,
+        );
+        if let Some(call) = self.context.store.read(cx).call_pairing(req) {
+            window
+                .spawn(cx, async move |cx| {
+                    let _ = await_pairing_call_window(call, cx).await;
+                })
+                .detach();
+        }
+        self.pairing = device_pairing::InviterPhase::Finishing {
+            operation_id: op_id,
+            phase: "prepared".to_owned(),
+        };
         cx.notify();
     }
 
@@ -262,8 +622,8 @@ impl SettingsPage {
     }
 
     /// The masked inputs of passphrase rotation.
-    pub fn rotate_inputs(&self) -> [&Entity<InputState>; 2] {
-        [&self.inputs.current, &self.inputs.next]
+    pub fn rotate_inputs(&self) -> [&Entity<InputState>; 3] {
+        [&self.inputs.current, &self.inputs.next, &self.inputs.repeat]
     }
 
     /// The backup section's panel.
@@ -276,23 +636,47 @@ impl SettingsPage {
         &self.agents
     }
 
-    /// The masked backup passphrase input.
-    pub fn backup_input(&self) -> &Entity<InputState> {
-        &self.inputs.backup
+    /// Opens the dialog that asks to approve linking a web device.
+    pub fn show_link_request(
+        &mut self,
+        request: device_approval::LinkRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.link_request = Some(request);
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    /// The web device whose linking waits for approval, if any.
+    pub fn link_request(&self) -> Option<&device_approval::LinkRequest> {
+        self.link_request.as_ref()
+    }
+
+    /// Closes the approval dialog (Reject).
+    pub fn close_link_request(&mut self, cx: &mut Context<Self>) {
+        if self.link_request.take().is_some() {
+            cx.notify();
+        }
     }
 }
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let context = &self.context;
+        let link_page = cx.weak_entity();
+        let on_link_device = move |window: &mut Window, cx: &mut App| {
+            link_page.update(cx, |page, cx| page.start_device_pairing(window, cx)).ok();
+        };
         let page = match self.section {
             SettingsSection::Account => account::page(context, &self.inputs, cx),
             SettingsSection::Backup => backup::page(&self.backup, cx),
             SettingsSection::Agents => agents::page(&self.agents),
-            SettingsSection::Devices => devices::page(context, &self.errors, cx),
+            SettingsSection::Devices => devices::page(context, &self.errors, on_link_device, cx),
             SettingsSection::Nodes => nodes::page(context, cx),
             SettingsSection::Integrations => integrations::page(context, cx),
             SettingsSection::Diagnostics => diagnostics::page(context, &self.launch_inputs, cx),
+            SettingsSection::Notifications => notifications::page(cx),
             SettingsSection::Appearance => appearance::page(cx),
         };
         let root = context.root.read(cx);
@@ -336,20 +720,20 @@ impl Render for SettingsPage {
             .id("settings-navigation")
             .test_support()
             .flex()
-            .gap_1()
-            .when(compact, |nav| nav.flex_row_start().flex_wrap().p_2().border_b_1())
+            .gap(space(1.))
+            .when(compact, |nav| nav.flex_row_start().flex_wrap().p(space(2.)).border_b_1())
             .when(!compact, |nav| {
                 nav.flex_col()
                     .w(gpui_kit::rems(ramflux_desktop_navigation::theme::SECTION_REM))
-                    .px_3()
+                    .px(space(3.))
                     .pt(gpui_kit::rems(24.0 / 15.0))
                     .border_end_1()
                     .child(
                         div()
                             .id("settings-title")
                             .flex()
-                            .px_2()
-                            .pb_3()
+                            .px(space(2.))
+                            .pb(space(3.))
                             .text_size(gpui_kit::rems(palette.size_page / 15.0))
                             .font_semibold()
                             .child(tr("settings.title")),
@@ -372,7 +756,7 @@ impl Render for SettingsPage {
                             button
                                 .w_full()
                                 .justify_row_start()
-                                .px_3()
+                                .px(space(3.))
                                 .h(gpui_kit::rems(40.0 / 15.0))
                                 .rounded(gpui_kit::px(palette.radius_sm))
                                 .text_size(gpui_kit::rems(palette.size_body / 15.0))
@@ -406,11 +790,18 @@ impl Render for SettingsPage {
             .bg(cx.theme().background)
             .when(offline, |page| page.child(presentation::offline(cx)))
             .when_some(failure, |page, reason| {
-                page.child(presentation::notice(
-                    "settings-last-error",
-                    tr("settings_ui.last_error"),
-                    reason,
-                    ramflux_desktop_navigation::generated::catalog::StateKind::Error,
+                let this = cx.weak_entity();
+                page.child(presentation::dismissible_notice(
+                    presentation::NoticeSpec {
+                        id: "settings-last-error".into(),
+                        title: tr("settings_ui.last_error"),
+                        description: reason,
+                        kind: ramflux_desktop_navigation::generated::catalog::StateKind::Error,
+                    },
+                    "settings-last-error-dismiss",
+                    move |_, cx| {
+                        this.update(cx, |page, cx| page.dismiss_error(cx)).ok();
+                    },
                     cx,
                 ))
             })
@@ -437,22 +828,16 @@ impl Render for SettingsPage {
                                     .id("settings-header")
                                     .test_support()
                                     .w_full()
-                                    // The generated page header (88 px, 32 px
+                                    // The design's page header (88 px, 32 px
                                     // inset, rule) with the board's 24 px title.
-                                    .child(
-                                        ramflux_desktop_navigation::generated::catalog::page_header_content(
-                                            ramflux_desktop_navigation::generated::catalog::RowContent::new(
-                                                "settings-page".into(),
-                                                page_title(self.section),
-                                                SharedString::default(),
-                                            )
-                                            .title_size(palette.size_page)
-                                            .title_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .trailing(close),
-                                            false,
-                                            palette,
-                                        ),
-                                    ),
+                                    .child(crate::page_header::page_header(
+                                        page_title(self.section),
+                                        ramflux_desktop_navigation::scale::style::page(),
+                                        SharedString::default(),
+                                        None,
+                                        close,
+                                        palette,
+                                    )),
                             )
                             .child(
                                 div()
@@ -495,6 +880,52 @@ impl Render for SettingsPage {
                     ),
             )
             .children(strip.map(|strip| div().flex_shrink_0().child(strip)))
+            .children(self.link_request.as_ref().map(|request| {
+                let this = cx.weak_entity();
+                device_approval::dialog(
+                    request,
+                    &self.dialog_focus,
+                    move |_, cx| {
+                        this.update(cx, |page, cx| page.close_link_request(cx)).ok();
+                    },
+                    cx,
+                )
+            }))
+            .children({
+                let cancel_page = cx.weak_entity();
+                let copy_page = cx.weak_entity();
+                let confirm_page = cx.weak_entity();
+                let approve_page = cx.weak_entity();
+                device_pairing::render_inviter_modal(
+                    &self.pairing,
+                    device_pairing::PairingModalView {
+                        window_focused: window.is_window_active(),
+                        now_secs: now_unix_secs(),
+                    },
+                    self.pairing_focus.clone(),
+                    device_pairing::PairingModalActions {
+                        on_cancel: std::rc::Rc::new(move |_, cx| {
+                            cancel_page
+                                .update(cx, |page, cx| page.teardown_device_pairing(cx))
+                                .ok();
+                        }),
+                        on_copy_code: std::rc::Rc::new(move |_, cx| {
+                            copy_page.update(cx, |page, cx| page.copy_pairing_code(cx)).ok();
+                        }),
+                        on_confirm_sas: std::rc::Rc::new(move |window, cx| {
+                            confirm_page
+                                .update(cx, |page, cx| page.confirm_pairing_sas(window, cx))
+                                .ok();
+                        }),
+                        on_approve: std::rc::Rc::new(move |window, cx| {
+                            approve_page
+                                .update(cx, |page, cx| page.approve_pairing_proposal(window, cx))
+                                .ok();
+                        }),
+                    },
+                    cx,
+                )
+            })
             // An overlay over the whole window: Tab stays inside it. The trap
             // tracks the page's focus handle and keeps the "settings" id.
             .focus_trap("settings", &self.focus_handle)
@@ -517,5 +948,40 @@ pub(crate) fn note(key: &str, cx: &App) -> gpui_kit::AnyElement {
 
 /// A muted note line of already translated text.
 pub(crate) fn note_text(text: SharedString, cx: &App) -> gpui_kit::AnyElement {
-    div().text_xs().text_color(cx.theme().muted_foreground).child(text).into_any_element()
+    div()
+        .text_size(text_caption())
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn pairing_bus_error_code(error: &ramflux_desktop_sdk::bus::BusError) -> &str {
+    match error {
+        ramflux_desktop_sdk::bus::BusError::Daemon { reason_code: Some(code), .. } => code.as_str(),
+        ramflux_desktop_sdk::bus::BusError::Daemon { code, .. } => code.as_str(),
+        _ => "Generic",
+    }
+}
+
+async fn await_pairing_call(
+    call: ramflux_desktop_sdk::PairingCall,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Result<serde_json::Value, ramflux_desktop_sdk::bus::BusError> {
+    loop {
+        if let Some(answer) = call.poll() {
+            return answer;
+        }
+        cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
+    }
+}
+
+async fn await_pairing_call_window(
+    call: ramflux_desktop_sdk::PairingCall,
+    cx: &mut gpui_kit::AsyncWindowContext,
+) -> Result<serde_json::Value, ramflux_desktop_sdk::bus::BusError> {
+    await_pairing_call(call, cx).await
 }

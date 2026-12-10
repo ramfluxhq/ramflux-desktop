@@ -3,28 +3,25 @@
 
 //! Conversations and groups as contexts, their pins and settings.
 //!
-//! A context is a conversation of `conversation.directory`. Its kind,
-//! title, participants (principals), unread count, mute and disappearing
-//! timer are the row's; a null title shows the conversation id. A group
-//! conversation names its group (`group_id`); that group's row in
-//! `group.list` gives the epoch, the roles (by member device, shown on the
-//! member's principal when all its devices agree) and the member routes.
-//! A member whose principal the daemon does not know is shown by its device
-//! id. A group with no linked conversation has no context: nothing is
-//! derived from its id. A row without a classification and without a group
-//! is a direct conversation (the daemon classifies every group
-//! conversation it links). Archived and hidden conversations are not shown.
+//! A context is a conversation of `conversation.directory`, or an MLS group
+//! of `group.list` (see `mls_group`: its context id is the group id). Its
+//! kind, title, participants (principals), unread count, mute and
+//! disappearing timer are the row's; a null title shows the conversation
+//! id. A group conversation names its group (`group_id`); this account's
+//! role in it (`my_role`) is shown on its own participant. A row without a
+//! classification and without a group is a direct conversation. Archived
+//! and hidden conversations are not shown.
 
 use std::collections::BTreeMap;
 
 use ramflux_desktop_core::{
-    Context, ContextId, ContextKind, DomainEvent, MomentId, ParticipantId, Role, Timestamp, methods,
+    Context, ContextId, ContextKind, ContextPreview, DomainEvent, MomentId, ParticipantId, Role,
+    Timestamp,
 };
 use serde_json::Value;
 
 use super::{Translated, Translator, text};
 use crate::directory::{Conversation, Group, field};
-use crate::plan::fetch::Fetch;
 
 /// Moment id of a stored message.
 pub(crate) fn message_moment_id(context: &ContextId, message: &str) -> MomentId {
@@ -61,57 +58,56 @@ impl Translator {
     }
 
     /// A complete `group.list`.
-    pub(super) fn groups(&mut self, rows: &[Value], now: Timestamp) -> Vec<DomainEvent> {
-        let before = std::mem::take(&mut self.directory.groups);
+    pub(super) fn groups(&mut self, rows: &[Value], _now: Timestamp) -> Vec<DomainEvent> {
         self.directory.groups = rows
             .iter()
             .filter_map(|row| Some((field(row, "group_id").or_else(|| field(row, "id"))?, row)))
             .map(|(id, row)| (id, Group::from_row(row)))
             .collect();
+        self.index_conversations();
         let mut events = self.rebuild_contexts().events;
-        let baseline = std::mem::replace(&mut self.groups_listed, true);
-        events.extend(self.group_sync_moments(baseline.then_some(&before), now));
+        let mls_rows: Vec<_> = rows.iter().filter_map(super::mls_group::summary).collect();
+        if !mls_rows.is_empty() {
+            events.push(DomainEvent::MlsGroupsListed {
+                rows: mls_rows,
+                cursor: None,
+                first_page: true,
+            });
+        }
         events
     }
 
     /// A complete `conversation.directory`.
     pub(super) fn conversations(&mut self, rows: &[Value]) -> Translated {
-        self.directory.conversations = rows
-            .iter()
-            .filter_map(|row| {
-                Some((ContextId::new(field(row, "id")?), Conversation::from_row(row)))
-            })
-            .collect();
         self.conversation_rows = Some(rows.to_vec());
+        self.index_conversations();
         let directory = &self.directory;
         self.renames.retain(|id, title| directory.title_of(id) != Some(title.as_str()));
         self.rebuild_contexts()
     }
 
-    /// Notes a rename on its way, so group calls carry the new name until
-    /// the directory lists it.
-    pub fn rename_sent(&mut self, method: &str, body: &Value) {
-        if method == methods::CONTEXT_RENAME
-            && let Some(title) = body["title"].as_str()
-        {
-            self.renames.insert(ContextId::new(text(body, "context_id")), title.to_owned());
-        }
-    }
-
-    /// Forgets a rename the daemon refused.
-    pub(super) fn rename_failed(&mut self, body: &Value) {
-        self.renames.remove(&ContextId::new(text(body, "context_id")));
+    /// The directory's conversations: the directory rows and the listed
+    /// MLS groups.
+    fn index_conversations(&mut self) {
+        let rows = self.conversation_rows.iter().flatten().chain(self.group_rows.iter());
+        self.directory.conversations = rows
+            .filter_map(|row| {
+                Some((ContextId::new(field(row, "id")?), Conversation::from_row(row)))
+            })
+            .collect();
     }
 
     /// Contexts from the latest conversation rows and groups; removes the
     /// ones no longer listed.
     fn rebuild_contexts(&mut self) -> Translated {
         let mut out = Translated::default();
-        let Some(rows) = self.conversation_rows.clone() else { return out };
+        let Some(mut rows) = self.conversation_rows.clone() else { return out };
+        rows.extend(self.group_rows.iter().cloned());
         let mut listed = Vec::new();
         for row in &rows {
             let Some(id) = field(row, "id").map(ContextId::new) else { continue };
-            if row["archived"].as_bool().unwrap_or(false)
+            if self.left.contains(&id)
+                || row["archived"].as_bool().unwrap_or(false)
                 || row["hidden"].as_bool().unwrap_or(false)
             {
                 continue;
@@ -125,7 +121,7 @@ impl Translator {
             if kind != ContextKind::Group
                 && (self.pins.contains(&id) || self.focus.as_ref() == Some(&id))
             {
-                out.follow.push(Fetch::Messages(id.clone()));
+                out.follow.push(self.message_read(&id));
             }
             listed.push(id);
         }
@@ -158,8 +154,26 @@ impl Translator {
             .as_array()
             .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
+        // A direct row names its peer (`peer_principal_id`) since the
+        // read model resolves the route's commitment.
+        if kind == ContextKind::Direct
+            && let Some(peer) = field(row, "peer_principal_id")
+            && !participants.contains(&peer)
+        {
+            participants.push(peer);
+        }
         let group = conversation.group_id.as_ref().and_then(|g| self.directory.groups.get(g));
         let mut roles = BTreeMap::new();
+        // An MLS group names this account's role only (`my_role`).
+        if let (Some(group_id), Some(me)) =
+            (&conversation.group_id, self.directory.self_principal.as_deref())
+            && let Some(mine) = self.group_roles.get(group_id).and_then(|r| role(r))
+        {
+            if !participants.iter().any(|p| p == me) {
+                participants.push(me.to_owned());
+            }
+            roles.insert(ParticipantId::new(me), mine);
+        }
         if let Some(group) = group {
             let mut by_member: BTreeMap<String, Vec<Option<Role>>> = BTreeMap::new();
             for member in &group.members {
@@ -179,11 +193,25 @@ impl Translator {
             }
         }
         let known = self.contexts.get(id);
+        let preview = match row["preview"]["kind"].as_str() {
+            Some("text") => Some(ContextPreview::Text(text(&row["preview"], "text").to_owned())),
+            Some("attachment") => Some(ContextPreview::Attachment),
+            Some("system") => Some(ContextPreview::Activity),
+            Some(_) => Some(ContextPreview::Unsupported),
+            None => None,
+        };
         let context = Context {
+            preview,
             last_activity: conversation.last_activity,
             id: id.clone(),
             kind,
-            title: field(row, "title").unwrap_or_else(|| id.to_string()),
+            // The SDK names a direct conversation after its peer
+            // (`peer_display_name`) when no title was kept.
+            title: field(row, "title")
+                .or_else(|| {
+                    (kind == ContextKind::Direct).then(|| field(row, "peer_display_name")).flatten()
+                })
+                .unwrap_or_else(|| id.to_string()),
             participants: participants.iter().map(|p| ParticipantId::new(p.as_str())).collect(),
             // Pins are restored in pin order once the lists are known.
             pinned: known.is_some_and(|c| c.pinned),

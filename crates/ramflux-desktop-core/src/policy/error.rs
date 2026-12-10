@@ -28,6 +28,9 @@ pub enum IntentError {
     /// Grant not in the store.
     #[error("unknown grant {0}")]
     UnknownGrant(GrantId),
+    /// The card changed since the user saw it: review it again first.
+    #[error("the card on {0} changed, review it again")]
+    CardChanged(MomentId),
     /// Task not in the store.
     #[error("unknown task {0}")]
     UnknownTask(TaskId),
@@ -49,6 +52,9 @@ pub enum IntentError {
     /// Text or path is empty.
     #[error("{0} must not be empty")]
     Empty(&'static str),
+    /// The new local code of a restore is not six digits the daemon admits.
+    #[error("the local code is not an acceptable six-digit code")]
+    InvalidLocalCode,
     /// Grant already decided.
     #[error("grant {0} is not pending")]
     GrantNotPending(GrantId),
@@ -148,9 +154,12 @@ pub enum IntentError {
     /// The contact request setting is not known yet; clearing keeps it.
     #[error("the contact request setting is not known yet")]
     ContactRequestSettingUnknown,
-    /// Safety number already verified.
-    #[error("participant {0} is already verified")]
-    AlreadyVerified(ParticipantId),
+    /// The participant has no identity change waiting for a decision.
+    #[error("participant {0} has no identity change to accept")]
+    NoPendingIdentityChange(ParticipantId),
+    /// The identity changed again since the sheet was rendered.
+    #[error("the identity of {0} changed again; review it again")]
+    IdentityChangedAgain(ParticipantId),
     /// Governance on a direct context.
     #[error("context {0} is not a group or space")]
     NotAGroup(ContextId),
@@ -187,6 +196,12 @@ pub enum IntentError {
     /// The confirmed pin source differs from the discovery.
     #[error("node {0} was discovered with a different pin source")]
     PinMismatch(NodeId),
+    /// A node found over plain http is pinned only with its operator's key.
+    #[error("node {0} was found over plain http: only an operator key can pin it")]
+    HttpNeedsOperatorKey(NodeId),
+    /// The operator key does not equal the node's discovered key.
+    #[error("the operator key does not match node {0}")]
+    OperatorKeyMismatch(NodeId),
     /// An account is bound to the node.
     #[error("node {0} has a bound account")]
     NodeBound(NodeId),
@@ -196,6 +211,14 @@ pub enum IntentError {
     /// The device is already revoked.
     #[error("device {0} is already revoked")]
     DeviceRevoked(DeviceId),
+    #[error("a device name is at most {max} bytes")]
+    DeviceLabelTooLong {
+        /// The limit, in UTF-8 bytes.
+        max: usize,
+    },
+    /// An app lock timeout outside the daemon's range (0 through 86 400 000 ms).
+    #[error("app lock timeout {0} ms is out of range")]
+    AppLockTimeout(u64),
     /// The backend behind the source cannot perform the method.
     #[error("{method} is not available on this backend: {reason}")]
     UnsupportedByBackend {
@@ -214,9 +237,6 @@ pub enum IntentError {
     /// daemon holds none of their verified devices).
     #[error("{0} is not reachable yet")]
     NotReachable(ParticipantId),
-    /// The new group's name or member list cannot be used.
-    #[error("group is not usable: {0:?}")]
-    InvalidGroup(super::GroupProblem),
     /// The contact link is not in a state that allows the intent.
     #[error("contact {participant} is {link:?}")]
     ContactLinkState {
@@ -228,11 +248,10 @@ pub enum IntentError {
     /// A new conversation would reuse the id of a known context.
     #[error("context {0} already exists")]
     ContextExists(ContextId),
-    /// The participant's key changed or forked and is not verified again;
-    /// a new conversation, group or call waits until the user checks the
-    /// safety number. A stale verification is never this refusal.
-    #[error("the safety number of {0} must be verified again first")]
-    SafetyUnresolved(ParticipantId),
+    /// The participant's identity changed and the user has not accepted the
+    /// change; a new conversation, group or call waits until they review it.
+    #[error("the new identity of {0} must be reviewed first")]
+    IdentityUnresolved(ParticipantId),
     /// A conversation with this account's own identity.
     #[error("{0} is this account")]
     SelfParticipant(ParticipantId),
@@ -263,6 +282,15 @@ pub enum IntentError {
     /// has ended, installing a backup).
     #[error("backup job {0} cannot do this in its current phase")]
     BackupJobPhase(BackupJobId),
+    /// The install request of this restore got no answer, so whether it
+    /// started is unknown: it is never sent again (only discarding the job
+    /// and checking the backup again is left).
+    #[error("whether restore {0} started is unknown; it is not installed again")]
+    InstallOutcomeUnknown(BackupJobId),
+    /// Too many restores of unknown install outcome are held: no other
+    /// install starts until one of them ends or is discarded.
+    #[error("too many restores of unknown outcome are held; discard one first")]
+    TooManyUnknownInstalls,
     /// The daemon does not offer account creation with a recovery phrase.
     #[error("account creation with a recovery phrase is not offered")]
     CeremonyNotOffered,
@@ -272,12 +300,41 @@ pub enum IntentError {
     /// The confirmation needs exactly three words, none empty.
     #[error("confirming needs exactly three words")]
     CeremonyWords,
-    /// The account cannot custody an AI participant.
-    #[error("this account cannot be the custodian of an AI participant: {0:?}")]
+    /// The account cannot own an agent (see [`crate::AgentCustodyProblem`]).
+    #[error("this account cannot own an agent: {0:?}")]
     AgentCustody(crate::model::AgentCustodyProblem),
-    /// The credentials of the AI participant cannot be exported now.
-    #[error("the AI participant's credentials cannot be exported: {0:?}")]
-    AgentExport(crate::model::AgentExportRefusal),
+    /// The agent cannot be changed here: this build offers it only as a
+    /// typed unavailable reason (see [`crate::AgentUnavailable`]).
+    #[error("this agent action is not available: {0:?}")]
+    AgentUnavailable(crate::model::AgentUnavailable),
+    /// The agent is not in the roster the desktop holds.
+    #[error("unknown agent {0}")]
+    AgentRecordUnknown(String),
+    /// The agent approval is not waiting for an answer (unknown, or
+    /// already decided).
+    #[error("agent approval {0} is not waiting for an answer")]
+    AgentApprovalUnknown(String),
+    /// The agent approval has expired.
+    #[error("agent approval {0} has expired")]
+    AgentApprovalExpired(String),
+    /// The account answering is not the owner of the agent the approval names.
+    #[error("agent approval {0} belongs to another account")]
+    AgentApprovalOwner(String),
+    /// The account named as the owner is not the active account.
+    #[error("the owner is not the active account")]
+    AgentOwnerNotActive,
+    /// The agent is retired (state X): it is read only.
+    #[error("agent {0} is retired")]
+    AgentRecordRetired(String),
+    /// The agent's record has no base to send back (read it again first).
+    #[error("agent {0} has no base; read it again")]
+    AgentRecordBase(String),
+    /// The access policy is not one the daemon accepts.
+    #[error("the agent access policy is invalid")]
+    AgentAccessInvalid,
+    /// The agent's persona or configuration is missing a required field.
+    #[error("the agent {0} is missing a required field")]
+    AgentFieldMissing(&'static str),
     /// The recovery is not in a phase this intent applies to (or none runs).
     #[error("the recovery cannot do this now")]
     RecoveryPhase,
@@ -287,7 +344,83 @@ pub enum IntentError {
     /// The recovery phrase must be 24 recovery words.
     #[error("a recovery phrase has 24 recovery words")]
     RecoveryWords,
+    /// An account can be removed from the lock page only while its app lock
+    /// is closed with the code attempts used up.
+    #[error("the account cannot be removed from this device now")]
+    RemoveNotOffered,
     /// Only a person's account has a recovery phrase.
     #[error("only a person's account can be recovered with a phrase")]
     RecoveryNotForKind,
+    /// The account is locked: MLS groups take no call.
+    #[error("the account is locked")]
+    MlsLocked,
+    /// No such MLS group is known.
+    #[error("unknown group")]
+    MlsGroupUnknown,
+    /// The group takes no posts and no refresh from this account.
+    #[error("this group is read only")]
+    MlsReadOnly,
+    /// The link failed the local check.
+    #[error("the invite link is not valid")]
+    MlsLinkInvalid,
+    /// A join call is in flight for this account.
+    #[error("a join is in flight")]
+    MlsJoinBusy,
+    /// The join attempt is not the next one.
+    #[error("the join attempt is not the next one")]
+    MlsJoinAttempt,
+    /// The group name is blank or too long.
+    #[error("the group name must be 1 to 64 characters")]
+    MlsNameInvalid,
+    /// The text is blank, or has too many mentions.
+    #[error("the post is empty or has too many mentions")]
+    MlsPostInvalid,
+    /// The bubble to retry is not one that was not sent.
+    #[error("there is no unsent post to retry")]
+    MlsNothingToRetry,
+    /// The group was refreshed less than five seconds ago.
+    #[error("the group was refreshed just now")]
+    MlsRefreshCoalesced,
+    /// The read position is there already.
+    #[error("the group is read up to there already")]
+    MlsAlreadyRead,
+    /// Only an own post that is in the log can be deleted.
+    #[error("only an own post in the log can be deleted")]
+    MlsNotOwnPost,
+    /// The daily limit of the group is used up: no send until it resets.
+    #[error("the daily limit is used up")]
+    MlsRateLocked,
+    /// The invite settings are not offered.
+    #[error("the invite settings are not valid")]
+    MlsInviteInvalid,
+    /// The role of this account does not allow the action.
+    #[error("this role cannot do that in the group")]
+    MlsNotAllowed,
+    /// Another admin action holds the group.
+    #[error("another change is in progress in the group")]
+    MlsAdminBusy,
+    /// Group commits are paced until later.
+    #[error("group changes are paced until later")]
+    MlsPaced,
+    /// The same call is in flight already.
+    #[error("that call is in flight already")]
+    MlsInFlight,
+    /// The group does not need approval.
+    #[error("the group does not need approval")]
+    MlsApprovalOff,
+    /// The change to undo is not the head commit.
+    #[error("only the latest change can be undone")]
+    MlsVoidTarget,
+    /// The setting is not valid or is not a change.
+    #[error("the setting is not valid or does not change")]
+    MlsSettingInvalid,
+    /// The member or request is not one the loaded lists show.
+    #[error("the target is not in the loaded list")]
+    MlsTargetUnknown,
+    /// Catch-up is not running, so there is nothing to skip.
+    #[error("catch-up is not running")]
+    MlsNotCatchingUp,
+    /// The device has to rejoin, so a catch-up cannot be skipped.
+    #[error("this device has to rejoin the group")]
+    MlsRejoining,
 }

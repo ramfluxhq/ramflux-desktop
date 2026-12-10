@@ -61,7 +61,7 @@ pub const RESTORED_TOPIC: &str = "account.restored";
 
 /// The typed error codes of a job and the reasons a job request is refused
 /// with (`reason_code`), each with its locale key.
-pub const ERROR_KEYS: [(&str, &str); 18] = [
+pub const ERROR_KEYS: [(&str, &str); 22] = [
     ("wrong_passphrase", "backend.backup.wrong_passphrase"),
     ("tampered", "backend.backup.tampered"),
     ("truncated", "backend.backup.truncated"),
@@ -80,6 +80,11 @@ pub const ERROR_KEYS: [(&str, &str); 18] = [
     ("account_locked", "backend.backup.account_locked"),
     ("unknown_job", "backend.backup.unknown_job"),
     ("invalid_job_phase", "backend.backup.invalid_job_phase"),
+    ("restore_setup_required", "backend.backup.restore_setup_required"),
+    // Real core answers these install errors with the error code alone.
+    ("CustodySetupInvalid", "backend.backup.custody_setup_invalid"),
+    ("not_six_digits", "backend.backup.not_six_digits"),
+    ("trivial_code", "backend.backup.trivial_code"),
 ];
 
 fn kind(row: &Value) -> Option<BackupJobKind> {
@@ -463,6 +468,15 @@ mod tests {
                 refusal_message(reason).as_deref(),
                 Some(format!("backend.backup.{reason}").as_str())
             );
+        }
+        // The install errors real core answers with the error code alone.
+        for (code, key) in [
+            ("restore_setup_required", "backend.backup.restore_setup_required"),
+            ("CustodySetupInvalid", "backend.backup.custody_setup_invalid"),
+            ("not_six_digits", "backend.backup.not_six_digits"),
+            ("trivial_code", "backend.backup.trivial_code"),
+        ] {
+            assert_eq!(refusal_message(code).as_deref(), Some(key));
         }
     }
 

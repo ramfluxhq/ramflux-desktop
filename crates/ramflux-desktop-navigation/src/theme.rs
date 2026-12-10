@@ -162,7 +162,9 @@ pub fn palette_from_tokens(mode: ThemeMode, set: &Value) -> Result<RFTheme, Stri
     let mut palette = if mode.is_dark() { RFTheme::dark() } else { RFTheme::light() };
     overlay!(palette, set;
         colors: accent = "accent", agent_av = "agent-av", avatar_person = "avatar-person",
-            badge = "badge", bg = "bg", control = "control", danger = "danger",
+            badge = "badge", bg = "bg", chart_1 = "chart-1", chart_2 = "chart-2",
+            chart_3 = "chart-3", chart_4 = "chart-4", chart_5 = "chart-5", chart_6 = "chart-6",
+            control = "control", danger = "danger",
             danger_bg = "danger-bg", focus = "focus", incoming = "incoming",
             incoming_meta = "incoming-meta", incoming_quote = "incoming-quote", input = "input",
             input_border = "input-border", line = "line", line_nav = "line-nav",

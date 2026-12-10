@@ -7,6 +7,7 @@
 //! sample here fails to compile or fails the coverage assertion.
 
 mod common;
+mod mls_samples;
 
 use std::collections::BTreeSet;
 
@@ -17,15 +18,27 @@ use serde_json::json;
 fn domain_event_name(event: &DomainEvent) -> &'static str {
     match event {
         DomainEvent::AccountUpdated(_) => "AccountUpdated",
+        DomainEvent::EffectSucceeded { .. } => "EffectSucceeded",
+        DomainEvent::MomentRemoved { .. } => "MomentRemoved",
+        DomainEvent::UsernameStatusUpdated(_) => "UsernameStatusUpdated",
+        DomainEvent::UsernameLookupUpdated { .. } => "UsernameLookupUpdated",
+        DomainEvent::UsernameClaimUpdated { .. } => "UsernameClaimUpdated",
+        DomainEvent::UsernameClaimSettled { .. } => "UsernameClaimSettled",
         DomainEvent::NodeUpserted(_) => "NodeUpserted",
         DomainEvent::NodeHealthChanged { .. } => "NodeHealthChanged",
         DomainEvent::ParticipantUpserted(_) => "ParticipantUpserted",
+        DomainEvent::IdentityChanged { .. } => "IdentityChanged",
+        DomainEvent::IdentityStateRead { .. } => "IdentityStateRead",
+        DomainEvent::IdentityAccepted { .. } => "IdentityAccepted",
+        DomainEvent::IdentityAcceptFailed { .. } => "IdentityAcceptFailed",
+        DomainEvent::ConversationSecurityRead { .. } => "ConversationSecurityRead",
+        DomainEvent::SendBlockedByIdentity { .. } => "SendBlockedByIdentity",
         DomainEvent::ContextUpserted(_) => "ContextUpserted",
         DomainEvent::ContextRemoved { .. } => "ContextRemoved",
         DomainEvent::MomentAdded(_) => "MomentAdded",
         DomainEvent::MomentUpdated { .. } => "MomentUpdated",
-        DomainEvent::SurfacePatched { .. } => "SurfacePatched",
         DomainEvent::Surface(_) => "Surface",
+        DomainEvent::Card(_) => "Card",
         DomainEvent::ObjectUpserted(_) => "ObjectUpserted",
         DomainEvent::GrantRequested(_) => "GrantRequested",
         DomainEvent::GrantResolved { .. } => "GrantResolved",
@@ -36,8 +49,17 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::TaskAnswered { .. } => "TaskAnswered",
         DomainEvent::TaskRemoved { .. } => "TaskRemoved",
         DomainEvent::SourceStatusChanged(_) => "SourceStatusChanged",
+        DomainEvent::JournalSnapshot { .. } => "JournalSnapshot",
+        DomainEvent::MessageAnnounced { .. } => "MessageAnnounced",
         DomainEvent::ContextSettingsChanged { .. } => "ContextSettingsChanged",
         DomainEvent::AccountLockChanged { .. } => "AccountLockChanged",
+        DomainEvent::AppLockChanged { .. } => "AppLockChanged",
+        DomainEvent::AppLockCodeSheet { .. } => "AppLockCodeSheet",
+        DomainEvent::AppLockCodeRefused { .. } => "AppLockCodeRefused",
+        DomainEvent::AppLockLifecycleAnswered { .. } => "AppLockLifecycleAnswered",
+        DomainEvent::AppLockReported { .. } => "AppLockReported",
+        DomainEvent::PendingSendsReplaced(_) => "PendingSendsReplaced",
+        DomainEvent::PendingSendStatusUpdated { .. } => "PendingSendStatusUpdated",
         DomainEvent::NodeSettingsChanged { .. } => "NodeSettingsChanged",
         DomainEvent::NodeProbed { .. } => "NodeProbed",
         DomainEvent::NodeRemoved { .. } => "NodeRemoved",
@@ -64,11 +86,57 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::BackupJobUpdated(_) => "BackupJobUpdated",
         DomainEvent::CeremonyUpdated(_) => "CeremonyUpdated",
         DomainEvent::RecoveryUpdated(_) => "RecoveryUpdated",
-        DomainEvent::CustodianKnown { .. } => "CustodianKnown",
-        DomainEvent::AgentExportUpdated(_) => "AgentExportUpdated",
+        DomainEvent::AccountRemoved { .. } => "AccountRemoved",
+        DomainEvent::AgentsListed { .. } => "AgentsListed",
+        DomainEvent::AgentRecordUpdated(_) => "AgentRecordUpdated",
+        DomainEvent::AgentRosterStateChanged(_) => "AgentRosterStateChanged",
+        DomainEvent::AgentCreationUpdated(_) => "AgentCreationUpdated",
+        DomainEvent::AgentCatalogLoaded(_) => "AgentCatalogLoaded",
+        DomainEvent::AgentSettingsChanged { .. } => "AgentSettingsChanged",
+        DomainEvent::AgentHostUpdated(_) => "AgentHostUpdated",
+        DomainEvent::AgentCursorReset => "AgentCursorReset",
+        DomainEvent::AgentJobsUpdated { .. } => "AgentJobsUpdated",
+        DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
+        DomainEvent::MlsStarted(_) => "MlsStarted",
+        DomainEvent::MlsGroupsListed { .. } => "MlsGroupsListed",
+        DomainEvent::MlsFailed { .. } => "MlsFailed",
+        DomainEvent::MlsGroupInfoRead { .. } => "MlsGroupInfoRead",
+        DomainEvent::MlsMembersPage { .. } => "MlsMembersPage",
+        DomainEvent::MlsHistoryPage { .. } => "MlsHistoryPage",
+        DomainEvent::MlsGroupEvent { .. } => "MlsGroupEvent",
+        DomainEvent::MlsCreated { .. } => "MlsCreated",
+        DomainEvent::MlsCreateFailed { .. } => "MlsCreateFailed",
+        DomainEvent::MlsInviteCreated { .. } => "MlsInviteCreated",
+        DomainEvent::MlsInvitesListed { .. } => "MlsInvitesListed",
+        DomainEvent::MlsInviteRevoked { .. } => "MlsInviteRevoked",
+        DomainEvent::MlsJoinOutcome { .. } => "MlsJoinOutcome",
+        DomainEvent::MlsJoinPendingListed { .. } => "MlsJoinPendingListed",
+        DomainEvent::MlsSendOutcome { .. } => "MlsSendOutcome",
+        DomainEvent::MlsDeleteOutcome { .. } => "MlsDeleteOutcome",
+        DomainEvent::MlsLeft { .. } => "MlsLeft",
+        DomainEvent::MlsRefreshed { .. } => "MlsRefreshed",
+        DomainEvent::MlsMarkedRead { .. } => "MlsMarkedRead",
+        DomainEvent::MlsUnavailable { .. } => "MlsUnavailable",
+        DomainEvent::MlsRequestsPage { .. } => "MlsRequestsPage",
+        DomainEvent::MlsAdminOutcome { .. } => "MlsAdminOutcome",
+        DomainEvent::MlsDeclineOutcome { .. } => "MlsDeclineOutcome",
+        DomainEvent::MlsPushOutcome { .. } => "MlsPushOutcome",
+        DomainEvent::MlsSkipOutcome { .. } => "MlsSkipOutcome",
+        DomainEvent::MlsJoinCancelled { .. } => "MlsJoinCancelled",
+        DomainEvent::MlsBansPage { .. } => "MlsBansPage",
+        DomainEvent::MlsAvatarOutcome { .. } => "MlsAvatarOutcome",
+        DomainEvent::MlsEditOutcome { .. } => "MlsEditOutcome",
+        DomainEvent::MlsReactOutcome { .. } => "MlsReactOutcome",
+        DomainEvent::AgentGroupOutcome { .. } => "AgentGroupOutcome",
+        DomainEvent::OwnAvatarUpdated(_) => "OwnAvatarUpdated",
+        DomainEvent::OwnAvatarFailed { .. } => "OwnAvatarFailed",
+        DomainEvent::ContactAvatarUpdated(_) => "ContactAvatarUpdated",
+        DomainEvent::ContactAvatarEvicted { .. } => "ContactAvatarEvicted",
+        DomainEvent::AccountReachUpdated(_) => "AccountReachUpdated",
+        DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 50;
+const DOMAIN_EVENT_VARIANTS: usize = 112;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -76,8 +144,8 @@ fn moment_kind_name(kind: &MomentKind) -> &'static str {
         MomentKind::AgentSurface(_) => "AgentSurface",
         MomentKind::ObjectTransfer(_) => "ObjectTransfer",
         MomentKind::Intervention(_) => "Intervention",
-        MomentKind::SafetyChange(_) => "SafetyChange",
-        MomentKind::Governance(_) => "Governance",
+        MomentKind::IdentityChange(_) => "IdentityChange",
+        MomentKind::SecurityNotice(_) => "SecurityNotice",
         MomentKind::ContactRequest(_) => "ContactRequest",
         MomentKind::TaskProgress(_) => "TaskProgress",
         MomentKind::Conflict(_) => "Conflict",
@@ -88,7 +156,7 @@ fn moment_kind_name(kind: &MomentKind) -> &'static str {
         MomentKind::TaskEvent(_) => "TaskEvent",
         MomentKind::Call(_) => "Call",
         MomentKind::NameChange(_) => "NameChange",
-        MomentKind::GroupRename(_) => "GroupRename",
+        MomentKind::MlsService(_) => "MlsService",
     }
 }
 const MOMENT_KIND_VARIANTS: usize = 17;
@@ -96,31 +164,52 @@ const MOMENT_KIND_VARIANTS: usize = 17;
 fn intent_kind_name(kind: &IntentKind) -> &'static str {
     match kind {
         IntentKind::RetryMessage { .. } => "RetryMessage",
+        IntentKind::RetryHistoryErase { .. } => "RetryHistoryErase",
         IntentKind::SendMessage { .. } => "SendMessage",
+        IntentKind::ReplyMessage { .. } => "ReplyMessage",
+        IntentKind::EditMessage { .. } => "EditMessage",
+        IntentKind::DeleteMessage { .. } => "DeleteMessage",
+        IntentKind::AddContactByUsername { .. } => "AddContactByUsername",
+        IntentKind::ResolveUsername { .. } => "ResolveUsername",
+        IntentKind::UsernameStatusRefresh { .. } => "UsernameStatusRefresh",
         IntentKind::StartConversation { .. } => "StartConversation",
         IntentKind::AttachObject { .. } => "AttachObject",
+        IntentKind::AttachMedia { .. } => "AttachMedia",
         IntentKind::SurfaceAction { .. } => "SurfaceAction",
         IntentKind::RequestSurfaceUpdate { .. } => "RequestSurfaceUpdate",
+        IntentKind::CardOpen { .. } => "CardOpen",
+        IntentKind::CardPresent { .. } => "CardPresent",
+        IntentKind::CardInteract { .. } => "CardInteract",
+        IntentKind::CardSlotAnswer { .. } => "CardSlotAnswer",
+        IntentKind::CardSubmit { .. } => "CardSubmit",
+        IntentKind::CardApprove { .. } => "CardApprove",
+        IntentKind::CardLoadImage { .. } => "CardLoadImage",
+        IntentKind::CardRefresh { .. } => "CardRefresh",
+        IntentKind::CardSuspend { .. } => "CardSuspend",
+        IntentKind::CardDispose { .. } => "CardDispose",
+        IntentKind::CardSuspendAll => "CardSuspendAll",
+        IntentKind::CardResumeAll => "CardResumeAll",
+        IntentKind::CardRetainVisible { .. } => "CardRetainVisible",
         IntentKind::Approve { .. } => "Approve",
         IntentKind::Deny { .. } => "Deny",
         IntentKind::Reveal { .. } => "Reveal",
         IntentKind::ResolveConflict { .. } => "ResolveConflict",
         IntentKind::StartTask { .. } => "StartTask",
         IntentKind::CancelTask { .. } => "CancelTask",
+        IntentKind::StopAgentTurn { .. } => "StopAgentTurn",
         IntentKind::RetryTaskDecision { .. } => "RetryTaskDecision",
         IntentKind::AcceptTaskProposal { .. } => "AcceptTaskProposal",
         IntentKind::PinContext { .. } => "PinContext",
         IntentKind::UnpinContext { .. } => "UnpinContext",
         IntentKind::AcceptContact { .. } => "AcceptContact",
         IntentKind::RejectContact { .. } => "RejectContact",
-        IntentKind::VerifySafetyNumber { .. } => "VerifySafetyNumber",
+        IntentKind::AcceptIdentityChange { .. } => "AcceptIdentityChange",
+        IntentKind::ReadIdentityState { .. } => "ReadIdentityState",
+        IntentKind::ReadConversationSecurity { .. } => "ReadConversationSecurity",
         IntentKind::AddContact { .. } => "AddContact",
         IntentKind::AddContactCard { .. } => "AddContactCard",
         IntentKind::ExportContactCard => "ExportContactCard",
-        IntentKind::CreateGroup { .. } => "CreateGroup",
-        IntentKind::RenameContext { .. } => "RenameContext",
         IntentKind::Contact { .. } => "Contact",
-        IntentKind::Governance { .. } => "Governance",
         IntentKind::AcceptHandoff { .. } => "AcceptHandoff",
         IntentKind::DeclineHandoff { .. } => "DeclineHandoff",
         IntentKind::MuteContext { .. } => "MuteContext",
@@ -128,18 +217,28 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::PullObject { .. } => "PullObject",
         IntentKind::SaveObject { .. } => "SaveObject",
         IntentKind::RetryTransfer { .. } => "RetryTransfer",
+        IntentKind::CancelTransfer { .. } => "CancelTransfer",
+        IntentKind::RemoveTransferLocally { .. } => "RemoveTransferLocally",
+        IntentKind::PauseTransfer { .. } => "PauseTransfer",
+        IntentKind::ResumeTransfer { .. } => "ResumeTransfer",
+        IntentKind::OpenObject { .. } => "OpenObject",
         IntentKind::RevokeGrant { .. } => "RevokeGrant",
         IntentKind::RevokeStandingApproval { .. } => "RevokeStandingApproval",
         IntentKind::AddNode { .. } => "AddNode",
         IntentKind::ConfirmNode { .. } => "ConfirmNode",
         IntentKind::LockAccount { .. } => "LockAccount",
         IntentKind::RevokeDevice { .. } => "RevokeDevice",
+        IntentKind::RenameDevice { .. } => "RenameDevice",
         IntentKind::SyncDevices { .. } => "SyncDevices",
         IntentKind::ProbeNode { .. } => "ProbeNode",
         IntentKind::RemoveNode { .. } => "RemoveNode",
         IntentKind::SetDefaultNode { .. } => "SetDefaultNode",
         IntentKind::SetNodeEnabled { .. } => "SetNodeEnabled",
         IntentKind::ExportDiagnostics { .. } => "ExportDiagnostics",
+        IntentKind::AnswerAppLockCode { .. } => "AnswerAppLockCode",
+        IntentKind::ConfigureAppLock { .. } => "ConfigureAppLock",
+        IntentKind::LockAppNow { .. } => "LockAppNow",
+        IntentKind::AppLockLifecycle { .. } => "AppLockLifecycle",
         IntentKind::StartCall { .. } => "StartCall",
         IntentKind::AnswerContactRequest { .. } => "AnswerContactRequest",
         IntentKind::SetContactRequestPolicy { .. } => "SetContactRequestPolicy",
@@ -147,46 +246,116 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AnswerCall { .. } => "AnswerCall",
         IntentKind::RejectCall { .. } => "RejectCall",
         IntentKind::HangUpCall { .. } => "HangUpCall",
-        IntentKind::InstallRestore { .. } => "InstallRestore",
+        IntentKind::SetCallVideo { .. } => "SetCallVideo",
         IntentKind::CancelBackupJob { .. } => "CancelBackupJob",
         IntentKind::BeginCeremony { .. } => "BeginCeremony",
         IntentKind::ShowRecoveryPhrase => "ShowRecoveryPhrase",
         IntentKind::HideRecoveryPhrase => "HideRecoveryPhrase",
         IntentKind::CancelCeremony => "CancelCeremony",
-        IntentKind::BeginAgentCeremony { .. } => "BeginAgentCeremony",
-        IntentKind::ExportAgentCredentials { .. } => "ExportAgentCredentials",
+        IntentKind::AgentCreate { .. } => "AgentCreate",
+        IntentKind::AgentOperationRefresh { .. } => "AgentOperationRefresh",
+        IntentKind::AgentPersonaEdit { .. } => "AgentPersonaEdit",
+        IntentKind::AgentAccessSet { .. } => "AgentAccessSet",
+        IntentKind::AgentDelete { .. } => "AgentDelete",
+        IntentKind::AgentJob { .. } => "AgentJob",
+        IntentKind::AgentJobsRefresh { .. } => "AgentJobsRefresh",
+        IntentKind::AgentWatchRefresh => "AgentWatchRefresh",
+        IntentKind::AgentCatalogRefresh => "AgentCatalogRefresh",
+        IntentKind::AgentRead { .. } => "AgentRead",
+        IntentKind::AgentUpdate { .. } => "AgentUpdate",
+        IntentKind::AgentSwitch { .. } => "AgentSwitch",
+        IntentKind::AgentApprovalDecide { .. } => "AgentApprovalDecide",
+        IntentKind::AgentRuntime { .. } => "AgentRuntime",
         IntentKind::BeginRecovery { .. } => "BeginRecovery",
+        IntentKind::RemoveLocalAccount { .. } => "RemoveLocalAccount",
         IntentKind::CancelRecovery => "CancelRecovery",
         IntentKind::Unlock { .. }
-        | IntentKind::CreateAccount { .. }
-        | IntentKind::ActivateDevice { .. }
-        | IntentKind::RestoreBackup { .. }
-        | IntentKind::ExportBackup { .. }
         | IntentKind::CreateBackup { .. }
         | IntentKind::VerifyRestore { .. }
         | IntentKind::ConfirmCeremony { .. }
-        | IntentKind::ConfirmAgentCeremony { .. }
         | IntentKind::ConfirmRecovery { .. }
-        | IntentKind::RotatePassphrase { .. } => "secret",
+        | IntentKind::RotatePassphrase { .. }
+        | IntentKind::InstallRestore { .. }
+        | IntentKind::ClaimUsername { .. } => "secret",
+        IntentKind::MlsGroupList { .. } => "MlsGroupList",
+        IntentKind::MlsGroupInfo { .. } => "MlsGroupInfo",
+        IntentKind::MlsGroupMembers { .. } => "MlsGroupMembers",
+        IntentKind::MlsGroupHistory { .. } => "MlsGroupHistory",
+        IntentKind::MlsGroupRefresh { .. } => "MlsGroupRefresh",
+        IntentKind::MlsGroupMarkRead { .. } => "MlsGroupMarkRead",
+        IntentKind::MlsGroupCreate { .. } => "MlsGroupCreate",
+        IntentKind::MlsInviteCreate { .. } => "MlsInviteCreate",
+        IntentKind::MlsInviteList { .. } => "MlsInviteList",
+        IntentKind::MlsInviteRevoke { .. } => "MlsInviteRevoke",
+        IntentKind::MlsGroupJoin { .. } => "MlsGroupJoin",
+        IntentKind::MlsGroupSend { .. } => "MlsGroupSend",
+        IntentKind::MlsGroupDelete { .. } => "MlsGroupDelete",
+        IntentKind::MlsGroupLeave { .. } => "MlsGroupLeave",
+        IntentKind::MlsRequestsList { .. } => "MlsRequestsList",
+        IntentKind::MlsRequestApprove { .. } => "MlsRequestApprove",
+        IntentKind::MlsRequestDecline { .. } => "MlsRequestDecline",
+        IntentKind::MlsRoleSet { .. } => "MlsRoleSet",
+        IntentKind::MlsMemberRemove { .. } => "MlsMemberRemove",
+        IntentKind::MlsMemberBan { .. } => "MlsMemberBan",
+        IntentKind::MlsSettingsSet { .. } => "MlsSettingsSet",
+        IntentKind::MlsPushSet { .. } => "MlsPushSet",
+        IntentKind::MlsCatchUpSkip { .. } => "MlsCatchUpSkip",
+        IntentKind::MlsVoid { .. } => "MlsVoid",
+        IntentKind::MlsJoinPending => "MlsJoinPending",
+        IntentKind::MlsJoinCancel { .. } => "MlsJoinCancel",
+        IntentKind::MlsMemberUnban { .. } => "MlsMemberUnban",
+        IntentKind::MlsOwnerTransfer { .. } => "MlsOwnerTransfer",
+        IntentKind::MlsDissolve { .. } => "MlsDissolve",
+        IntentKind::MlsAvatarGet { .. } => "MlsAvatarGet",
+        IntentKind::MlsAvatarSet { .. } => "MlsAvatarSet",
+        IntentKind::MlsAvatarClear { .. } => "MlsAvatarClear",
+        IntentKind::MlsBansList { .. } => "MlsBansList",
+        IntentKind::MlsMessageEdit { .. } => "MlsMessageEdit",
+        IntentKind::MlsMessageReact { .. } => "MlsMessageReact",
+        IntentKind::AgentGroupJoin { .. } => "AgentGroupJoin",
+        IntentKind::AgentGroupLeave { .. } => "AgentGroupLeave",
+        IntentKind::LoadOwnAvatar => "LoadOwnAvatar",
+        IntentKind::SetOwnAvatar { .. } => "SetOwnAvatar",
+        IntentKind::RemoveOwnAvatar => "RemoveOwnAvatar",
+        IntentKind::LoadContactAvatar { .. } => "LoadContactAvatar",
+        IntentKind::SetAccountReach { .. } => "SetAccountReach",
+        IntentKind::StartOpenConversation { .. } => "StartOpenConversation",
+        IntentKind::ReplyContactRequest { .. } => "ReplyContactRequest",
+        IntentKind::SetCallAlwaysRelay { .. } => "SetCallAlwaysRelay",
     }
 }
-/// Serializable intent variants (all but the eleven secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 62;
+/// Serializable intent variants (all but the eight secret-carrying kinds).
+const SERIALIZABLE_INTENT_VARIANTS: usize = 148;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
         UiEventKind::CopyMessagePressed => "CopyMessagePressed",
         UiEventKind::RetryMessagePressed => "RetryMessagePressed",
+        UiEventKind::RetryHistoryErasePressed => "RetryHistoryErasePressed",
         UiEventKind::SubmitMessage { .. } => "SubmitMessage",
+        UiEventKind::ReplyPressed => "ReplyPressed",
+        UiEventKind::EditPressed => "EditPressed",
+        UiEventKind::DeleteForMePressed => "DeleteForMePressed",
+        UiEventKind::DeleteForEveryonePressed => "DeleteForEveryonePressed",
+        UiEventKind::SubmitReply { .. } => "SubmitReply",
+        UiEventKind::SubmitEdit { .. } => "SubmitEdit",
+        UiEventKind::AddContactByUsernameRequested { .. } => "AddContactByUsernameRequested",
+        UiEventKind::ResolveUsernameRequested { .. } => "ResolveUsernameRequested",
+        UiEventKind::UsernameStatusRefreshRequested { .. } => "UsernameStatusRefreshRequested",
         UiEventKind::StartConversationRequested { .. } => "StartConversationRequested",
         UiEventKind::AttachFile { .. } => "AttachFile",
+        UiEventKind::AttachMedia { .. } => "AttachMedia",
         UiEventKind::ActionInvoked { .. } => "ActionInvoked",
         UiEventKind::SurfaceUpdateRequested => "SurfaceUpdateRequested",
+        UiEventKind::CardInteracted { .. } => "CardInteracted",
+        UiEventKind::CardSlotAnswered { .. } => "CardSlotAnswered",
+        UiEventKind::CardSubmitRetried => "CardSubmitRetried",
         UiEventKind::ApprovePressed => "ApprovePressed",
         UiEventKind::DenyPressed => "DenyPressed",
         UiEventKind::RevealPressed => "RevealPressed",
         UiEventKind::ConflictResolved { .. } => "ConflictResolved",
         UiEventKind::TaskRequested { .. } => "TaskRequested",
+        UiEventKind::AgentTurnStopRequested { .. } => "AgentTurnStopRequested",
         UiEventKind::CancelPressed => "CancelPressed",
         UiEventKind::RetryDecisionPressed => "RetryDecisionPressed",
         UiEventKind::ProposalAccepted => "ProposalAccepted",
@@ -195,38 +364,92 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::ExpandToggled { .. } => "ExpandToggled",
         UiEventKind::MuteToggled { .. } => "MuteToggled",
         UiEventKind::DisappearingChosen { .. } => "DisappearingChosen",
-        UiEventKind::VerifySafetyPressed { .. } => "VerifySafetyPressed",
+        UiEventKind::ReviewIdentityPressed { .. } => "ReviewIdentityPressed",
+        UiEventKind::AcceptIdentityPressed { .. } => "AcceptIdentityPressed",
         UiEventKind::AddContactRequested { .. } => "AddContactRequested",
         UiEventKind::AddContactCardRequested { .. } => "AddContactCardRequested",
         UiEventKind::ShareContactCardRequested => "ShareContactCardRequested",
-        UiEventKind::CreateGroupRequested { .. } => "CreateGroupRequested",
-        UiEventKind::RenameRequested { .. } => "RenameRequested",
         UiEventKind::ContactActionPressed { .. } => "ContactActionPressed",
         UiEventKind::HandoffAnswered { .. } => "HandoffAnswered",
         UiEventKind::ObjectActionPressed { .. } => "ObjectActionPressed",
-        UiEventKind::GovernanceRequested { .. } => "GovernanceRequested",
         UiEventKind::RevokeGrantPressed { .. } => "RevokeGrantPressed",
         UiEventKind::RevokeStandingPressed { .. } => "RevokeStandingPressed",
+        UiEventKind::AgentApprovalPressed { .. } => "AgentApprovalPressed",
         UiEventKind::AddNodeRequested { .. } => "AddNodeRequested",
         UiEventKind::ConfirmNodePressed { .. } => "ConfirmNodePressed",
         UiEventKind::NodeActionPressed { .. } => "NodeActionPressed",
-        UiEventKind::LockPressed { .. } => "LockPressed",
+        UiEventKind::AppLockConfigureRequested { .. } => "AppLockConfigureRequested",
+        UiEventKind::AppLockNowPressed { .. } => "AppLockNowPressed",
         UiEventKind::RevokeDevicePressed { .. } => "RevokeDevicePressed",
+        UiEventKind::RenameDevicePressed { .. } => "RenameDevicePressed",
         UiEventKind::DeviceSyncRequested { .. } => "DeviceSyncRequested",
         UiEventKind::DiagnosticsExportRequested { .. } => "DiagnosticsExportRequested",
         UiEventKind::FieldChanged { .. } => "FieldChanged",
         UiEventKind::FocusMomentRequested { .. } => "FocusMomentRequested",
-        UiEventKind::CallStartRequested => "CallStartRequested",
+        UiEventKind::CallStartRequested { .. } => "CallStartRequested",
         UiEventKind::ContactRequestAnswered { .. } => "ContactRequestAnswered",
         UiEventKind::ContactRequestPolicySwitched { .. } => "ContactRequestPolicySwitched",
         UiEventKind::ClearRequestFloorsPressed => "ClearRequestFloorsPressed",
         UiEventKind::CallAnswered { .. } => "CallAnswered",
         UiEventKind::CallHangUpPressed { .. } => "CallHangUpPressed",
+        UiEventKind::CallVideoToggled { .. } => "CallVideoToggled",
+        UiEventKind::MlsListRequested { .. } => "MlsListRequested",
+        UiEventKind::MlsInfoRequested { .. } => "MlsInfoRequested",
+        UiEventKind::MlsMembersRequested { .. } => "MlsMembersRequested",
+        UiEventKind::MlsHistoryRequested { .. } => "MlsHistoryRequested",
+        UiEventKind::MlsRefreshPressed { .. } => "MlsRefreshPressed",
+        UiEventKind::MlsMarkReadRequested { .. } => "MlsMarkReadRequested",
+        UiEventKind::MlsCreatePressed { .. } => "MlsCreatePressed",
+        UiEventKind::MlsInviteCreatePressed { .. } => "MlsInviteCreatePressed",
+        UiEventKind::MlsInviteListRequested { .. } => "MlsInviteListRequested",
+        UiEventKind::MlsInviteRevokePressed { .. } => "MlsInviteRevokePressed",
+        UiEventKind::MlsJoinPressed { .. } => "MlsJoinPressed",
+        UiEventKind::MlsRetryPressed { .. } => "MlsRetryPressed",
+        UiEventKind::MlsDeletePressed { .. } => "MlsDeletePressed",
+        UiEventKind::MlsLeavePressed { .. } => "MlsLeavePressed",
+        UiEventKind::MlsRequestsRequested { .. } => "MlsRequestsRequested",
+        UiEventKind::MlsApprovePressed { .. } => "MlsApprovePressed",
+        UiEventKind::MlsDeclinePressed { .. } => "MlsDeclinePressed",
+        UiEventKind::MlsRolePressed { .. } => "MlsRolePressed",
+        UiEventKind::MlsRemovePressed { .. } => "MlsRemovePressed",
+        UiEventKind::MlsBanPressed { .. } => "MlsBanPressed",
+        UiEventKind::MlsSettingsPressed { .. } => "MlsSettingsPressed",
+        UiEventKind::MlsPushPressed { .. } => "MlsPushPressed",
+        UiEventKind::MlsSkipPressed { .. } => "MlsSkipPressed",
+        UiEventKind::MlsVoidPressed { .. } => "MlsVoidPressed",
+        UiEventKind::MlsJoinPendingRequested => "MlsJoinPendingRequested",
+        UiEventKind::MlsPanelRequested { .. } => "MlsPanelRequested",
+        UiEventKind::MlsJoinCancelPressed { .. } => "MlsJoinCancelPressed",
+        UiEventKind::MlsMemberUnbanPressed { .. } => "MlsMemberUnbanPressed",
+        UiEventKind::MlsOwnerTransferPressed { .. } => "MlsOwnerTransferPressed",
+        UiEventKind::MlsDissolvePressed { .. } => "MlsDissolvePressed",
+        UiEventKind::MlsAvatarGetRequested { .. } => "MlsAvatarGetRequested",
+        UiEventKind::MlsAvatarSetPressed { .. } => "MlsAvatarSetPressed",
+        UiEventKind::MlsAvatarClearPressed { .. } => "MlsAvatarClearPressed",
+        UiEventKind::MlsBansRequested { .. } => "MlsBansRequested",
+        UiEventKind::MlsMessageEditSubmitted { .. } => "MlsMessageEditSubmitted",
+        UiEventKind::MlsMessageReactPressed { .. } => "MlsMessageReactPressed",
+        UiEventKind::AgentGroupJoinPressed { .. } => "AgentGroupJoinPressed",
+        UiEventKind::AgentGroupLeavePressed { .. } => "AgentGroupLeavePressed",
+        UiEventKind::OwnAvatarLoadRequested => "OwnAvatarLoadRequested",
+        UiEventKind::OwnAvatarSetRequested { .. } => "OwnAvatarSetRequested",
+        UiEventKind::OwnAvatarRemoveRequested => "OwnAvatarRemoveRequested",
+        UiEventKind::ContactAvatarLoadRequested { .. } => "ContactAvatarLoadRequested",
+        UiEventKind::AccountReachSwitched { .. } => "AccountReachSwitched",
+        UiEventKind::StartOpenConversationSubmitted { .. } => "StartOpenConversationSubmitted",
+        UiEventKind::ReplyContactRequestSubmitted { .. } => "ReplyContactRequestSubmitted",
+        UiEventKind::CallAlwaysRelaySwitched { .. } => "CallAlwaysRelaySwitched",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 47;
+const UI_EVENT_KIND_VARIANTS: usize = 110;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
+    let mut all = all_moment_kinds_base();
+    all.extend(vec![MomentKind::MlsService(mls_group::MlsServiceLine::Floor)]);
+    all
+}
+
+fn all_moment_kinds_base() -> Vec<MomentKind> {
     vec![
         message("hello"),
         surface("s-1"),
@@ -236,15 +459,13 @@ fn all_moment_kinds() -> Vec<MomentKind> {
             risk: Risk::High,
             summary: "Run a shell command".to_owned(),
         }),
-        MomentKind::SafetyChange(SafetyChangePayload {
+        MomentKind::IdentityChange(IdentityChangePayload {
             participant_id: ParticipantId::new("p-1"),
-            change: SafetyChangeKind::KeyChanged,
+            change: IdentityChangeKind::Changed,
         }),
-        MomentKind::Governance(GovernancePayload {
-            action: GovernanceAction::RoleChanged,
-            target: ParticipantId::new("p-2"),
-            role: Some(Role::Admin),
-            unattributed: false,
+        MomentKind::SecurityNotice(SecurityNoticePayload {
+            warning: SecurityWarning::ForkRecovered,
+            epoch: 4,
         }),
         MomentKind::ContactRequest(ContactRequestPayload {
             from: ParticipantId::new("p-3"),
@@ -287,10 +508,6 @@ fn all_moment_kinds() -> Vec<MomentKind> {
             actor_kind_verified: true,
             actor_kind: Some(PeerKind::HeadlessAi),
         }),
-        MomentKind::GroupRename(GroupRenamePayload {
-            old_name: "Checklist".to_owned(),
-            new_name: "Reviewed checklist".to_owned(),
-        }),
         MomentKind::Call(CallPayload { call_id: CallId::new("k-1") }),
         MomentKind::NameChange(NameChangePayload {
             participant_id: ParticipantId::new("p-kai"),
@@ -301,6 +518,24 @@ fn all_moment_kinds() -> Vec<MomentKind> {
 }
 
 fn all_domain_events() -> Vec<DomainEvent> {
+    let mut all = all_domain_events_base();
+    all.extend(mls_samples::events());
+    all.extend([
+        DomainEvent::OwnAvatarUpdated(OwnAvatarState::default()),
+        DomainEvent::OwnAvatarFailed { error: "avatar.error.conflict".to_owned() },
+        DomainEvent::ContactAvatarUpdated(ContactAvatarState {
+            contact: ParticipantId::new("p-1"),
+            revision: AvatarRevision::default(),
+            has_avatar: false,
+            availability: "none".to_owned(),
+            local_path: None,
+        }),
+        DomainEvent::ContactAvatarEvicted { contact: ParticipantId::new("p-1") },
+    ]);
+    all
+}
+
+fn all_domain_events_base() -> Vec<DomainEvent> {
     let mut events = vec![
         DomainEvent::AccountUpdated(Account {
             id: AccountId::new("a-1"),
@@ -322,6 +557,9 @@ fn all_domain_events() -> Vec<DomainEvent> {
             id: NodeId::new("n-1"),
             endpoints: vec!["quic://node.example.test:7443".to_owned()],
             fingerprint: Some("SHA256:0011".to_owned()),
+            public_key: None,
+            key_changed: false,
+            discovery_url: None,
             pin_source: PinSource::Invite,
             health: NodeHealth::Healthy,
             capabilities: vec!["relay".to_owned()],
@@ -337,6 +575,41 @@ fn all_domain_events() -> Vec<DomainEvent> {
             health: NodeHealth::Degraded,
         },
         DomainEvent::ParticipantUpserted(participant("p-1", ParticipantKind::Agent, "Orbit", true)),
+        DomainEvent::IdentityChanged {
+            participant: ParticipantId::new("p-1"),
+            username: Some("orbit".to_owned()),
+            previous_anchor: "A1".to_owned(),
+            new_anchor: "A2".to_owned(),
+            ai_flag: true,
+        },
+        DomainEvent::IdentityStateRead {
+            participant: ParticipantId::new("p-1"),
+            state: IdentityState::Verified,
+        },
+        DomainEvent::IdentityAccepted {
+            participant: ParticipantId::new("p-1"),
+            new_anchor: Some("A2".to_owned()),
+        },
+        DomainEvent::IdentityAcceptFailed {
+            participant: ParticipantId::new("p-1"),
+            reason: AcceptFailure::ChangedAgain,
+            attempted_anchor: Some("A2".to_owned()),
+        },
+        DomainEvent::ConversationSecurityRead {
+            context: ContextId::new("c-1"),
+            security: ConversationSecurity {
+                state: SecurityState::ReEstablished,
+                epoch: 4,
+                peer_devices: 2,
+                any_ai: false,
+                warning: Some(SecurityWarning::ForkRecovered),
+            },
+        },
+        DomainEvent::SendBlockedByIdentity {
+            context: ContextId::new("c-1"),
+            participant: ParticipantId::new("p-1"),
+            moment: Some(MomentId::new("m-1")),
+        },
         DomainEvent::ContextUpserted(context("c-1", true)),
         DomainEvent::ContextRemoved { context_id: ContextId::new("c-9") },
         DomainEvent::MomentUpdated {
@@ -344,32 +617,14 @@ fn all_domain_events() -> Vec<DomainEvent> {
             lifecycle: Some(Lifecycle::Done),
             kind: Some(message("edited")),
         },
-        DomainEvent::SurfacePatched {
-            moment_id: MomentId::new("m-2"),
+        DomainEvent::Card(CardEvent::Refused {
             surface_id: SurfaceId::new("s-1"),
-            ops: vec![
-                SurfaceOp::AppendBlocks(vec![Block::new(
-                    BlockId::new("b-2"),
-                    BlockKind::Progress,
-                    json!({ "value": 0.5 }),
-                )]),
-                SurfaceOp::ReplaceBlock(Block {
-                    redacted: true,
-                    version: 2,
-                    ..Block::new(
-                        BlockId::new("b-1"),
-                        BlockKind::Markdown,
-                        json!({ "text": "# Title" }),
-                    )
-                }),
-                SurfaceOp::ReplaceBlocks(Vec::new()),
-                SurfaceOp::AppendText { block_id: BlockId::new("b-1"), text: " more".into() },
-                SurfaceOp::SetActions(Vec::new()),
-                SurfaceOp::SetStreaming(false),
-            ],
-            base_hash: Some(SurfaceHash::new("sha256:abc")),
-        },
+            reason: "card_session_refused".into(),
+        }),
         DomainEvent::ObjectUpserted(Object {
+            mime: None,
+            local_path: None,
+            playable: false,
             id: ObjectId::new("o-1"),
             name: Some("report.pdf".to_owned()),
             size: Some(2048),
@@ -460,49 +715,6 @@ fn all_domain_events() -> Vec<DomainEvent> {
             },
         },
         DomainEvent::TaskRemoved { task_id: TaskId::new("t-2") },
-        DomainEvent::Surface(SurfaceEvent::Create {
-            moment_id: MomentId::new("m-s"),
-            context_id: ContextId::new("c-1"),
-            origin: ParticipantId::new("p-1"),
-            surface_id: SurfaceId::new("s-1"),
-            version: 1,
-            blocks: vec![Block::new("b-1", BlockKind::Text, json!({ "text": "" }))],
-            actions: vec![SurfaceAction {
-                id: "go".into(),
-                label: "Go".into(),
-                risk: Risk::High,
-                disabled_reason: None,
-            }],
-            fallback_text: "A reply".into(),
-            hash: Some(SurfaceHash::new("Qh1")),
-        }),
-        DomainEvent::Surface(SurfaceEvent::Patch {
-            surface_id: SurfaceId::new("s-1"),
-            version: 2,
-            base_hash: SurfaceHash::new("sha256:abc"),
-            ops: vec![
-                SurfacePatchOp::ReplaceBlock {
-                    block: Block::new("b-1", BlockKind::Text, json!({ "text": "x" })),
-                },
-                SurfacePatchOp::InsertBlock {
-                    index: 0,
-                    block: Block::new("b-0", BlockKind::Heading, json!({ "text": "H" })),
-                },
-                SurfacePatchOp::RemoveBlock { block_id: BlockId::new("b-0") },
-                SurfacePatchOp::SetActions { actions: Vec::new() },
-                SurfacePatchOp::SetFallback { fallback_text: "Done".into() },
-            ],
-            hash: None,
-        }),
-        DomainEvent::Surface(SurfaceEvent::StreamAppend {
-            surface_id: SurfaceId::new("s-1"),
-            version: 3,
-            block_id: BlockId::new("b-1"),
-            text_delta: "more".into(),
-            is_final: true,
-            hash: Some(SurfaceHash::new("Qh3")),
-        }),
-        DomainEvent::Surface(SurfaceEvent::Close { surface_id: SurfaceId::new("s-1"), version: 4 }),
         DomainEvent::Surface(SurfaceEvent::Snapshot(Box::new(SurfaceSnapshot {
             moment_id: MomentId::new("m-s"),
             context_id: ContextId::new("c-1"),
@@ -511,13 +723,10 @@ fn all_domain_events() -> Vec<DomainEvent> {
             surface_id: SurfaceId::new("s-1"),
             version: 7,
             hash: SurfaceHash::new("Qh7"),
-            blocks: vec![Block::new("b-1", BlockKind::Text, json!({ "text": "x" }))],
             actions: Vec::new(),
             fallback_text: "A reply".into(),
             closed: false,
             out_of_sync: true,
-            open_streams: vec![BlockId::new("b-1")],
-            final_streams: vec![BlockId::new("b-2")],
             order: Some(OrderKey { hlc: 7, author: "a/d".into(), device_sequence: 2 }),
         }))),
         DomainEvent::Surface(SurfaceEvent::ActionRefused {
@@ -534,6 +743,8 @@ fn all_domain_events() -> Vec<DomainEvent> {
         }),
         DomainEvent::Surface(SurfaceEvent::Removed { surface_id: SurfaceId::new("s-1") }),
         DomainEvent::SourceStatusChanged(SourceStatus::Locked),
+        DomainEvent::JournalSnapshot { sequence: 4417 },
+        DomainEvent::MessageAnnounced { moment_id: MomentId::new("m-1"), sequence: 4418 },
         DomainEvent::ContextSettingsChanged {
             context_id: ContextId::new("c-1"),
             pinned: None,
@@ -543,6 +754,53 @@ fn all_domain_events() -> Vec<DomainEvent> {
         DomainEvent::AccountLockChanged {
             account_id: AccountId::new("a-1"),
             lock_state: LockState::Locked,
+        },
+        DomainEvent::AppLockChanged {
+            account_id: AccountId::new("a-1"),
+            lock: AppLock {
+                enabled: true,
+                timeout_ms: 60_000,
+                state: AppLockState::Locked,
+                reason: Some("timeout".into()),
+                generation: 3,
+                armed: false,
+                code_retry_after_ms: None,
+                code_attempts_exhausted: false,
+                code_attempts_left: Some(7),
+                engaged: Some(true),
+            },
+        },
+        DomainEvent::AppLockLifecycleAnswered {
+            account_id: AccountId::new("a-1"),
+            phase: ramflux_desktop_core::AppLockPhase::Foreground,
+        },
+        DomainEvent::AppLockReported {
+            account_id: AccountId::new("a-1"),
+            report: LockReport {
+                unlocked: true,
+                enabled: true,
+                armed: true,
+                remaining_ms: 300_000,
+                at: Some(std::time::Duration::from_millis(1_000_250)),
+            },
+        },
+        DomainEvent::PendingSendsReplaced(vec![PendingSend {
+            operation_id: "op-1".into(),
+            client_message_id: "cm-1".into(),
+            context_id: ContextId::new("c-1"),
+            group_id: None,
+            phase: "preparing".into(),
+            drain_paused: false,
+            live: false,
+            expires_at: 1_700_000_000,
+            delivered: None,
+            message_id: None,
+        }]),
+        DomainEvent::PendingSendStatusUpdated {
+            operation_id: "op-1".into(),
+            phase: "completed".into(),
+            delivered: Some(true),
+            message_id: Some("msg-1".into()),
         },
         DomainEvent::NodeSettingsChanged {
             node_id: NodeId::new("n-1"),
@@ -562,6 +820,8 @@ fn all_domain_events() -> Vec<DomainEvent> {
             id: DeviceId::new("dev-1"),
             account_id: AccountId::new("a-1"),
             label: "Laptop".to_owned(),
+            platform: None,
+            linked_at: None,
             this_device: true,
             revoked: false,
             last_seen: Some(Timestamp(4)),
@@ -597,6 +857,7 @@ fn all_domain_events() -> Vec<DomainEvent> {
         DomainEvent::CapabilitiesUpdated(Capabilities {
             unsupported: [("task.start".to_owned(), "K3".to_owned())].into_iter().collect(),
             born_v3_creation: true,
+            call_video_transport: true,
         }),
         DomainEvent::CeremonyUpdated(Ceremony {
             phase: CeremonyPhase::Challenged { positions: [3, 11, 20] },
@@ -645,15 +906,54 @@ fn all_domain_events() -> Vec<DomainEvent> {
             ceremony_id: String::new(),
             expires_at: Timestamp(0),
         }),
-        DomainEvent::CustodianKnown {
-            agent: AccountId::new("a-bot"),
-            custodian: AccountId::new("a-1"),
-        },
-        DomainEvent::AgentExportUpdated(AgentExport {
-            account_id: AccountId::new("a-bot"),
-            path: "/Users/a/bot.bundle".to_owned(),
-            phase: AgentExportPhase::Refused(AgentExportRefusal::FileExists),
+        DomainEvent::AccountRemoved { account_id: AccountId::new("a-1") },
+        DomainEvent::AgentsListed { records: vec![sample_agent()], journal_cursor: "c-1".into() },
+        DomainEvent::AgentRecordUpdated(Box::new(sample_agent())),
+        DomainEvent::AgentRosterStateChanged(AgentRosterState::Offline),
+        DomainEvent::AgentCursorReset,
+        DomainEvent::AgentCreationUpdated(sample_creation()),
+        DomainEvent::AgentCatalogLoaded(AgentCatalog {
+            prx_version: "1.0".into(),
+            revision: "c-1".into(),
+            models: vec![CatalogModel {
+                provider: "anthropic".into(),
+                model: "model-x".into(),
+                credentials_ready: true,
+            }],
+            tools: vec![CatalogTool { name: "file_read".into(), read_only: true }],
+            default_autonomy: "full".into(),
+            reserved_names: vec!["main".into()],
         }),
+        DomainEvent::AgentSettingsChanged {
+            agent_anchor: "agent-anchor".into(),
+            settings: AgentSettings::default(),
+        },
+        DomainEvent::AgentHostUpdated(AgentHostStatus {
+            state: AgentHostState::Running,
+            prx_version: Some("0.1.0".into()),
+            refusal: None,
+            state_dir: Some("/state/prx".into()),
+            applied: true,
+            nonce: 1,
+            changes_runtime: false,
+        }),
+        DomainEvent::AgentJobsUpdated {
+            agent: "agent-anchor".into(),
+            jobs: vec![AgentJob {
+                id: "job-1".into(),
+                kind: AgentJobKind::Cron,
+                creator_agent: None,
+            }],
+        },
+        DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+            approval_id: "ap-1".into(),
+            conversation_id: "conv-1".into(),
+            status: "pending".into(),
+            agent: "agent-1".into(),
+            tool: "shell".into(),
+            preview: "ls".into(),
+            expires_at: Some(1_900_000_000),
+        }]),
         DomainEvent::DaemonInfoUpdated(DaemonInfo {
             socket_path: "/tmp/rfd.sock".to_owned(),
             open_accounts: 1,
@@ -667,6 +967,9 @@ fn all_domain_events() -> Vec<DomainEvent> {
             unrouted: Some(1),
         }),
         DomainEvent::ListingsLoaded(Listing::ALL.to_vec()),
+        DomainEvent::EffectSucceeded { method: "node.add".to_owned() },
+        DomainEvent::MomentRemoved { moment_id: MomentId::new("m-1") },
+        DomainEvent::UsernameStatusUpdated(UsernameStatus::Unavailable("refused".to_owned())),
         DomainEvent::OwnContactCardUpdated(ContactCard {
             text: "card-text".to_owned(),
             link: Some("ramflux:contact/card".to_owned()),
@@ -696,6 +999,10 @@ fn all_domain_events() -> Vec<DomainEvent> {
             started_at: Timestamp(10),
             answered_at: None,
             ended_at: Some(Timestamp(45_010)),
+            failure_reason: Some(CallFailureReason::RelayUnavailable),
+            video_negotiated: true,
+            local_video_enabled: false,
+            peer_video_enabled: true,
             order: Some(OrderKey { hlc: 9, author: "a/d".into(), device_sequence: 3 }),
         }),
         DomainEvent::ContactRequestsListed(vec![contact_request()]),
@@ -705,6 +1012,11 @@ fn all_domain_events() -> Vec<DomainEvent> {
             ..contact_request()
         }),
         DomainEvent::ContactRequestPolicyUpdated(RequestPolicy::AutoAccept),
+        DomainEvent::AccountReachUpdated(Some(ramflux_desktop_core::AccountReachState {
+            mode: ramflux_desktop_core::AccountReachMode::Open,
+            revision: 2,
+        })),
+        DomainEvent::CallAlwaysRelayUpdated(Some(true)),
         DomainEvent::ContactRequestFloorsUpdated(ramflux_desktop_core::RequestFloors {
             retained: 4096,
             clearable: 12,
@@ -770,14 +1082,83 @@ fn contact_request() -> ContactRequest {
         direction: RequestDirection::Incoming,
         state: RequestState::Pending,
         note: Some("from the meetup".to_owned()),
-        safety_number: Some("12345 67890".to_owned()),
         held_messages: 2,
         preview: Some("hi there".to_owned()),
         expires_at: Some(Timestamp(604_800_000)),
     }
 }
 
+fn sample_persona() -> AgentPersona {
+    AgentPersona {
+        name: "Research helper".into(),
+        avatar: "preset:spark:teal".into(),
+        responsibility: "Reads papers".into(),
+    }
+}
+
+fn sample_request() -> AgentCreateRequest {
+    AgentCreateRequest {
+        persona: sample_persona(),
+        config: AgentConfig {
+            provider: "anthropic".into(),
+            model: "model-x".into(),
+            autonomy: "full".into(),
+            tools: AgentTools::None,
+            prompt: None,
+            max_concurrent_turns: 1,
+            max_cost_per_day_cents: 100,
+        },
+        access: AgentAccess::owner_only(),
+    }
+}
+
+fn sample_agent() -> AgentRecord {
+    AgentRecord {
+        agent_anchor: "agent-anchor".into(),
+        custodian_anchor: "a-1".into(),
+        persona: sample_persona(),
+        lifecycle: AgentLifecycle::Active,
+        access: AgentAccess::owner_only(),
+        role: "named".into(),
+        base: serde_json::json!({"id": "base-1"}),
+        runtime_name: "a_name".into(),
+        settings: Some(AgentSettings {
+            provider: "anthropic".into(),
+            model: "model-x".into(),
+            autonomy: "full".into(),
+            prompt: None,
+            tools: vec!["*".into()],
+            enabled: true,
+            max_concurrent_turns: Some(2),
+            max_cost_per_day_cents: None,
+            revision: Some("r-1".into()),
+        }),
+    }
+}
+
+fn sample_creation() -> AgentCreation {
+    AgentCreation {
+        request_id: "req-1".into(),
+        request_hash: "hash-1".into(),
+        state: AgentCreationState::Failed(AgentRefusal::PrxSpawn),
+        agent_anchor: None,
+        expires_at: None,
+    }
+}
+
 fn all_intent_kinds() -> Vec<IntentKind> {
+    let mut all = all_intent_kinds_base();
+    all.extend(mls_samples::intents());
+    all.extend([
+        IntentKind::LoadOwnAvatar,
+        IntentKind::SetOwnAvatar { source_path: "/tmp/a.png".to_owned() },
+        IntentKind::RemoveOwnAvatar,
+        IntentKind::LoadContactAvatar { contact: ParticipantId::new("p-1") },
+    ]);
+    all
+}
+
+fn all_intent_kinds_base() -> Vec<IntentKind> {
     vec![
         IntentKind::AnswerContactRequest {
             request_id: "rq-1".to_owned(),
@@ -786,7 +1167,14 @@ fn all_intent_kinds() -> Vec<IntentKind> {
         IntentKind::SetContactRequestPolicy { policy: RequestPolicy::Manual },
         IntentKind::ClearRequestFloors,
         IntentKind::RetryMessage { moment_id: MomentId::new("m-1") },
+        IntentKind::RetryHistoryErase { moment_id: MomentId::new("m-1") },
         IntentKind::SendMessage { context_id: ContextId::new("c-1"), text: "hi".into() },
+        IntentKind::ReplyMessage { moment_id: MomentId::new("m-1"), text: "re".into() },
+        IntentKind::EditMessage { moment_id: MomentId::new("m-1"), text: "ed".into() },
+        IntentKind::DeleteMessage { moment_id: MomentId::new("m-1"), scope: DeleteScope::Everyone },
+        IntentKind::AddContactByUsername { name: "ana".into() },
+        IntentKind::ResolveUsername { name: "@ana".into() },
+        IntentKind::UsernameStatusRefresh { operation_id: Some("op-1".into()) },
         IntentKind::StartConversation {
             context_id: ContextId::new("c-new"),
             participant_id: ParticipantId::new("p-ana"),
@@ -805,6 +1193,60 @@ fn all_intent_kinds() -> Vec<IntentKind> {
             moment_id: MomentId::new("m-1"),
             surface_id: SurfaceId::new("s-1"),
         },
+        IntentKind::CardOpen {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+            locale: "en".into(),
+            dark: false,
+        },
+        IntentKind::CardInteract {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+            key: "field".into(),
+            event: CardInput::Input { value: json!("text") },
+            seen: CardSeen::default(),
+        },
+        IntentKind::CardSlotAnswer {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+            slot_id: "[link,link-1]".into(),
+            outcome: CardSlotOutcome::Cancel,
+            seen: CardSeen::default(),
+        },
+        IntentKind::CardSuspendAll,
+        IntentKind::CardResumeAll,
+        IntentKind::CardPresent {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+            locale: "ar".into(),
+            dark: true,
+        },
+        IntentKind::CardSubmit {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+        },
+        IntentKind::CardApprove {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+        },
+        IntentKind::CardLoadImage {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+            slot_id: "[image,k-1]".into(),
+        },
+        IntentKind::CardRefresh {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+        },
+        IntentKind::CardSuspend {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+        },
+        IntentKind::CardDispose {
+            moment_id: MomentId::new("m-1"),
+            surface_id: SurfaceId::new("s-1"),
+        },
+        IntentKind::CardRetainVisible { surface_ids: BTreeSet::from([SurfaceId::new("s-1")]) },
         IntentKind::Approve { grant_id: GrantId::new("g-1") },
         IntentKind::Deny { grant_id: GrantId::new("g-1") },
         IntentKind::Reveal { moment_id: MomentId::new("m-1") },
@@ -819,34 +1261,31 @@ fn all_intent_kinds() -> Vec<IntentKind> {
         },
         IntentKind::AcceptTaskProposal { task_id: TaskId::new("t-1") },
         IntentKind::CancelTask { task_id: TaskId::new("t-1") },
+        IntentKind::StopAgentTurn {
+            context_id: ContextId::new("c-1"),
+            agent_account_id: "p-orbit".into(),
+            turn_id: Some("turn-1".into()),
+        },
         IntentKind::RetryTaskDecision { task_id: TaskId::new("t-1") },
         IntentKind::PinContext { context_id: ContextId::new("c-1") },
         IntentKind::UnpinContext { context_id: ContextId::new("c-1") },
         IntentKind::AcceptContact { moment_id: MomentId::new("m-1") },
         IntentKind::RejectContact { moment_id: MomentId::new("m-1") },
-        IntentKind::VerifySafetyNumber { participant_id: ParticipantId::new("p-1") },
+        IntentKind::AcceptIdentityChange {
+            participant_id: ParticipantId::new("p-1"),
+            new_anchor: "A2".to_owned(),
+        },
+        IntentKind::ReadIdentityState { participant_id: ParticipantId::new("p-1") },
+        IntentKind::ReadConversationSecurity { context_id: ContextId::new("c-1") },
         IntentKind::AddContact { participant_id: ParticipantId::new("principal-ana") },
         IntentKind::AddContactCard {
             card: "ramflux:contact/card".to_owned(),
             replace_provisional_root: Some("root-old".to_owned()),
         },
         IntentKind::ExportContactCard,
-        IntentKind::CreateGroup {
-            context_id: ContextId::new("g-new"),
-            title: "Team".to_owned(),
-            members: vec![ParticipantId::new("p-1")],
-        },
-        IntentKind::RenameContext { context_id: ContextId::new("g-1"), title: "Crew".to_owned() },
         IntentKind::Contact {
             participant_id: ParticipantId::new("p-1"),
             action: ContactAction::Remove,
-        },
-        IntentKind::Governance {
-            context_id: ContextId::new("c-1"),
-            op: GovernanceOp::SetRole {
-                participant_id: ParticipantId::new("p-1"),
-                role: Role::Admin,
-            },
         },
         IntentKind::AcceptHandoff { moment_id: MomentId::new("m-1") },
         IntentKind::DeclineHandoff { moment_id: MomentId::new("m-1") },
@@ -855,53 +1294,157 @@ fn all_intent_kinds() -> Vec<IntentKind> {
         IntentKind::PullObject { object_id: ObjectId::new("o-1") },
         IntentKind::SaveObject { object_id: ObjectId::new("o-1"), path: "/tmp/o".into() },
         IntentKind::RetryTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::PauseTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::ResumeTransfer { object_id: ObjectId::new("o-1") },
+        IntentKind::OpenObject { object_id: ObjectId::new("o-1") },
+        IntentKind::AttachMedia {
+            context_id: ContextId::new("c-1"),
+            paths: vec!["/tmp/a.jpg".into(), "/tmp/b.gif".into()],
+            caption: "two".into(),
+        },
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
-        IntentKind::ConfirmNode { node_id: NodeId::new("n-1"), pin_source: PinSource::Manual },
+        IntentKind::ConfirmNode {
+            node_id: NodeId::new("n-1"),
+            pin_source: PinSource::Manual,
+            operator_key: None,
+        },
         IntentKind::LockAccount { account_id: AccountId::new("a-1") },
         IntentKind::RevokeDevice { device_id: DeviceId::new("dev-2") },
+        IntentKind::RenameDevice { device_id: DeviceId::new("dev-2"), label: "Laptop".into() },
         IntentKind::SyncDevices { direction: SyncDirection::Export, path: "/tmp/s".into() },
         IntentKind::ProbeNode { node_id: NodeId::new("n-1") },
         IntentKind::RemoveNode { node_id: NodeId::new("n-1") },
         IntentKind::SetDefaultNode { node_id: NodeId::new("n-1") },
         IntentKind::SetNodeEnabled { node_id: NodeId::new("n-1"), enabled: false },
         IntentKind::ExportDiagnostics { path: "/tmp/d".into() },
-        IntentKind::StartCall { context_id: "c-1".into() },
-        IntentKind::AnswerCall { call_id: "k-1".into() },
+        IntentKind::ConfigureAppLock {
+            account_id: AccountId::new("a-1"),
+            enabled: true,
+            timeout_ms: 60_000,
+        },
+        IntentKind::LockAppNow { account_id: AccountId::new("a-1") },
+        IntentKind::AppLockLifecycle {
+            account_id: AccountId::new("a-1"),
+            phase: AppLockPhase::Background,
+        },
+        IntentKind::StartCall { context_id: "c-1".into(), video: true },
+        IntentKind::SetAccountReach { mode: ramflux_desktop_core::AccountReachMode::Open },
+        IntentKind::StartOpenConversation { name: "@ana".into(), text: "hi".into() },
+        IntentKind::ReplyContactRequest { request_id: "rq-1".into(), text: "hello".into() },
+        IntentKind::SetCallAlwaysRelay { always_relay: true },
+        IntentKind::AnswerCall { call_id: "k-1".into(), video: true },
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
-        IntentKind::InstallRestore { job_id: "j-1".into() },
+        IntentKind::SetCallVideo { call_id: "k-1".into(), enabled: true },
         IntentKind::CancelBackupJob { job_id: "j-1".into() },
         IntentKind::BeginCeremony { label: "Alex".into() },
         IntentKind::ShowRecoveryPhrase,
         IntentKind::HideRecoveryPhrase,
         IntentKind::CancelCeremony,
-        IntentKind::BeginAgentCeremony {
-            label: "Ledger".into(),
-            custodian_id: AccountId::new("a-1"),
-        },
-        IntentKind::ExportAgentCredentials {
+        IntentKind::AgentCreate { owner_id: AccountId::new("a-1"), request: sample_request() },
+        IntentKind::AgentOperationRefresh { request_id: "req-1".into() },
+        IntentKind::AgentJobsRefresh { agent: "agent-anchor".into() },
+        IntentKind::AgentWatchRefresh,
+        IntentKind::AgentCatalogRefresh,
+        IntentKind::AgentRead { agent: "agent-anchor".into() },
+        IntentKind::AgentUpdate {
             owner_id: AccountId::new("a-1"),
-            account_id: AccountId::new("a-bot"),
-            path: "/Users/a/bot.bundle".into(),
+            agent: "agent-anchor".into(),
+            revision: Some("r-1".into()),
+            change: AgentChange {
+                provider: Some("anthropic".into()),
+                model: Some("model-x".into()),
+                autonomy: Some("supervised".into()),
+                prompt: PromptChange::Reset,
+                tools: Some(vec!["file_read".into()]),
+                limits: LimitsChange::Set {
+                    max_concurrent_turns: Some(2),
+                    max_cost_per_day_cents: None,
+                },
+            },
+            confirm_high_risk: false,
+        },
+        IntentKind::AgentSwitch {
+            owner_id: AccountId::new("a-1"),
+            agent: "agent-anchor".into(),
+            revision: Some("r-1".into()),
+            enabled: false,
+        },
+        IntentKind::AgentPersonaEdit { agent: "agent-anchor".into(), persona: sample_persona() },
+        IntentKind::AgentAccessSet {
+            agent: "agent-anchor".into(),
+            access: AgentAccess::owner_only(),
+        },
+        IntentKind::AgentDelete { agent: "agent-anchor".into() },
+        IntentKind::AgentJob {
+            owner_id: AccountId::new("a-1"),
+            agent: "agent-anchor".into(),
+            kind: AgentJobKind::XinTask,
+            id: "job-1".into(),
+            action: AgentJobAction::Pause,
+        },
+        IntentKind::AgentApprovalDecide {
+            owner_id: AccountId::new("a-1"),
+            approval_id: "ap-1".into(),
+            approved: true,
+        },
+        IntentKind::AgentRuntime {
+            action: AgentRuntimeAction::Install,
+            provider: "anthropic".into(),
+            model: "model-x".into(),
+            key: Some(SecretInput::new("sk-test")),
+            nonce: 1,
+            confirmed_path: Some("/usr/local/bin/prx".into()),
         },
         IntentKind::BeginRecovery { account_id: AccountId::new("a-1") },
+        IntentKind::RemoveLocalAccount { account: AccountId::new("a-1") },
         IntentKind::CancelRecovery,
     ]
 }
 
 fn all_ui_event_kinds() -> Vec<UiEventKind> {
+    let mut all = all_ui_event_kinds_base();
+    all.extend(mls_samples::ui_events());
+    all.extend([
+        UiEventKind::OwnAvatarLoadRequested,
+        UiEventKind::OwnAvatarSetRequested { source_path: "/tmp/a.png".to_owned() },
+        UiEventKind::OwnAvatarRemoveRequested,
+        UiEventKind::ContactAvatarLoadRequested { contact: ParticipantId::new("p-1") },
+    ]);
+    all
+}
+
+fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
     vec![
         UiEventKind::RetryMessagePressed,
+        UiEventKind::RetryHistoryErasePressed,
         UiEventKind::CopyMessagePressed,
         UiEventKind::SubmitMessage { text: "hi".into() },
+        UiEventKind::ReplyPressed,
+        UiEventKind::EditPressed,
+        UiEventKind::DeleteForMePressed,
+        UiEventKind::DeleteForEveryonePressed,
+        UiEventKind::SubmitReply { target: MomentId::new("m-1"), text: "re".into() },
+        UiEventKind::SubmitEdit { target: MomentId::new("m-1"), text: "ed".into() },
+        UiEventKind::AddContactByUsernameRequested { name: "@ana".into() },
+        UiEventKind::ResolveUsernameRequested { name: "@ana".into() },
+        UiEventKind::UsernameStatusRefreshRequested { operation_id: Some("op-1".into()) },
+        UiEventKind::AccountReachSwitched { open: true },
+        UiEventKind::CallAlwaysRelaySwitched { always_relay: true },
+        UiEventKind::StartOpenConversationSubmitted { name: "ana".into(), text: "hi".into() },
+        UiEventKind::ReplyContactRequestSubmitted {
+            request_id: "rq-1".into(),
+            text: "hello".into(),
+        },
         UiEventKind::StartConversationRequested {
             context_id: ContextId::new("c-new"),
             participant_id: ParticipantId::new("p-ana"),
             text: "hi".into(),
         },
         UiEventKind::AttachFile { path: "/tmp/a.txt".into() },
+        UiEventKind::AttachMedia { paths: vec!["/tmp/a.jpg".into()], caption: String::new() },
         UiEventKind::ActionInvoked {
             action_id: "run".into(),
             values: json!(null),
@@ -909,6 +1452,17 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             version: 2,
         },
         UiEventKind::SurfaceUpdateRequested,
+        UiEventKind::CardInteracted {
+            key: "field".into(),
+            event: CardInput::Activate,
+            seen: CardSeen::default(),
+        },
+        UiEventKind::CardSlotAnswered {
+            slot_id: "[approval,root]".into(),
+            outcome: CardSlotOutcome::Deny,
+            seen: CardSeen::default(),
+        },
+        UiEventKind::CardSubmitRetried,
         UiEventKind::ApprovePressed,
         UiEventKind::DenyPressed,
         UiEventKind::RevealPressed,
@@ -916,6 +1470,10 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
         UiEventKind::TaskRequested {
             assignee: ParticipantId::new("p-orbit"),
             text: "Summarize".into(),
+        },
+        UiEventKind::AgentTurnStopRequested {
+            agent_account_id: "p-orbit".into(),
+            turn_id: Some("turn-1".into()),
         },
         UiEventKind::ProposalAccepted,
         UiEventKind::CancelPressed,
@@ -925,19 +1483,17 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
         UiEventKind::ExpandToggled { expanded: true },
         UiEventKind::MuteToggled { muted: true },
         UiEventKind::DisappearingChosen { seconds: None },
-        UiEventKind::VerifySafetyPressed { participant_id: ParticipantId::new("p-1") },
+        UiEventKind::ReviewIdentityPressed { participant_id: ParticipantId::new("p-1") },
+        UiEventKind::AcceptIdentityPressed {
+            participant_id: ParticipantId::new("p-1"),
+            new_anchor: "A2".to_owned(),
+        },
         UiEventKind::AddContactRequested { participant_id: ParticipantId::new("principal-ana") },
         UiEventKind::AddContactCardRequested {
             card: "ramflux:contact/card".to_owned(),
             replace_provisional_root: None,
         },
         UiEventKind::ShareContactCardRequested,
-        UiEventKind::CreateGroupRequested {
-            context_id: ContextId::new("g-new"),
-            title: "Team".to_owned(),
-            members: vec![ParticipantId::new("p-1")],
-        },
-        UiEventKind::RenameRequested { title: "Crew".to_owned() },
         UiEventKind::ContactActionPressed {
             participant_id: ParticipantId::new("p-1"),
             action: ContactAction::Block,
@@ -947,35 +1503,59 @@ fn all_ui_event_kinds() -> Vec<UiEventKind> {
             object_id: ObjectId::new("o-1"),
             action: ObjectAction::Save { path: "/tmp/o".into() },
         },
-        UiEventKind::GovernanceRequested {
-            op: GovernanceOp::Kick { participant_id: ParticipantId::new("p-2") },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Pause,
+        },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Resume,
+        },
+        UiEventKind::ObjectActionPressed {
+            object_id: ObjectId::new("o-1"),
+            action: ObjectAction::Open,
         },
         UiEventKind::RevokeGrantPressed { grant_id: GrantId::new("g-1") },
         UiEventKind::RevokeStandingPressed { approval_id: StandingApprovalId::new("sa-1") },
+        UiEventKind::AgentApprovalPressed {
+            owner_id: AccountId::new("a-1"),
+            approval_id: "ap-1".to_owned(),
+            approved: true,
+        },
         UiEventKind::AddNodeRequested { url: "https://node.example.test".into() },
-        UiEventKind::ConfirmNodePressed { node_id: NodeId::new("n-1") },
+        UiEventKind::ConfirmNodePressed { node_id: NodeId::new("n-1"), operator_key: None },
         UiEventKind::NodeActionPressed {
             node_id: NodeId::new("n-1"),
             action: NodeAction::SetEnabled(false),
         },
-        UiEventKind::LockPressed { account_id: AccountId::new("a-1") },
+        UiEventKind::AppLockConfigureRequested {
+            account_id: AccountId::new("a-1"),
+            enabled: false,
+            timeout_ms: 0,
+        },
+        UiEventKind::AppLockNowPressed { account_id: AccountId::new("a-1") },
         UiEventKind::RevokeDevicePressed { device_id: DeviceId::new("dev-2") },
+        UiEventKind::RenameDevicePressed {
+            device_id: DeviceId::new("dev-2"),
+            label: "Laptop".into(),
+        },
         UiEventKind::DeviceSyncRequested {
-            direction: SyncDirection::Import,
+            direction: SyncDirection::Export,
             path: "/tmp/s".into(),
         },
         UiEventKind::DiagnosticsExportRequested { path: "/tmp/d".into() },
         UiEventKind::FieldChanged { value: "x".into() },
         UiEventKind::FocusMomentRequested { moment_id: "m-1".into() },
-        UiEventKind::CallStartRequested,
+        UiEventKind::CallStartRequested { video: true },
         UiEventKind::ContactRequestAnswered {
             request_id: "rq-1".to_owned(),
             answer: RequestAnswer::Decline,
         },
         UiEventKind::ContactRequestPolicySwitched { auto_accept: true },
         UiEventKind::ClearRequestFloorsPressed,
-        UiEventKind::CallAnswered { call_id: "k-1".into(), accept: false },
+        UiEventKind::CallAnswered { call_id: "k-1".into(), accept: false, video: false },
         UiEventKind::CallHangUpPressed { call_id: "k-1".into() },
+        UiEventKind::CallVideoToggled { call_id: "k-1".into(), enabled: true },
     ]
 }
 
@@ -1030,23 +1610,6 @@ fn secret_intents_refuse_to_serialize() {
     let secret = || SecretInput::new("correct horse");
     let kinds = [
         IntentKind::Unlock { account_id: AccountId::new("a-1"), secret: secret() },
-        IntentKind::CreateAccount {
-            kind: AccountKind::HumanInteractive,
-            label: "Me".into(),
-            node_id: NodeId::new("n-1"),
-            secret: secret(),
-        },
-        IntentKind::ActivateDevice {
-            node_id: NodeId::new("n-1"),
-            device_label: "Laptop".into(),
-            code: secret(),
-        },
-        IntentKind::RestoreBackup { path: "/tmp/b".into(), secret: secret() },
-        IntentKind::ExportBackup {
-            account_id: AccountId::new("a-1"),
-            path: "/tmp/b".into(),
-            secret: secret(),
-        },
         IntentKind::RotatePassphrase {
             account_id: AccountId::new("a-1"),
             current: secret(),
@@ -1059,6 +1622,12 @@ fn secret_intents_refuse_to_serialize() {
             allow_missing_attachments: false,
         },
         IntentKind::VerifyRestore { path: "/tmp/b".into(), secret: secret() },
+        IntentKind::InstallRestore { job_id: "j-1".into(), code: secret() },
+        IntentKind::ClaimUsername {
+            account_id: AccountId::new("a-1"),
+            name: "ana".into(),
+            secret: secret(),
+        },
     ];
     for kind in kinds {
         assert_eq!(intent_kind_name(&kind), "secret");
@@ -1069,11 +1638,11 @@ fn secret_intents_refuse_to_serialize() {
         "Unlock",
         "CreateAccount",
         "ActivateDevice",
-        "RestoreBackup",
-        "ExportBackup",
         "RotatePassphrase",
         "CreateBackup",
         "VerifyRestore",
+        "InstallRestore",
+        "ClaimUsername",
     ] {
         let text = format!(r#"{{"{name}":{{"account_id":"a-1"}}}}"#);
         assert!(serde_json::from_str::<IntentKind>(&text).is_err(), "{name} must not deserialize");
@@ -1094,53 +1663,5 @@ fn every_ui_event_kind_round_trips_with_scope_path() {
         let text = serde_json::to_string(&event).expect("serialize ui event");
         let back: UiEvent = serde_json::from_str(&text).expect("deserialize ui event");
         assert_eq!(back, event);
-    }
-}
-
-#[test]
-fn unknown_block_kind_deserializes_to_unsupported() {
-    let block: Block = serde_json::from_value(json!({
-        "id": "b-x",
-        "kind": "HolographicChart",
-        "data": { "series": [1, 2, 3] }
-    }))
-    .expect("unknown block kind must not fail");
-    assert_eq!(block.kind, BlockKind::Unsupported);
-    assert_eq!(block.version, DEFAULT_BLOCK_VERSION);
-    assert!(!block.redacted);
-    assert_eq!(block.data["series"][2], 3);
-
-    let known: BlockKind = serde_json::from_str("\"Approval\"").expect("known kind");
-    assert_eq!(known, BlockKind::Approval);
-}
-
-#[test]
-fn every_catalog_block_kind_round_trips() {
-    let catalog = [
-        BlockKind::Text,
-        BlockKind::Markdown,
-        BlockKind::Heading,
-        BlockKind::KeyValue,
-        BlockKind::Metric,
-        BlockKind::List,
-        BlockKind::TableFallback,
-        BlockKind::Form,
-        BlockKind::Input,
-        BlockKind::Select,
-        BlockKind::Progress,
-        BlockKind::LogStream,
-        BlockKind::Warning,
-        BlockKind::Error,
-        BlockKind::Success,
-        BlockKind::Approval,
-        BlockKind::ActionGroup,
-        BlockKind::FilePreview,
-        BlockKind::Fallback,
-        BlockKind::Unsupported,
-    ];
-    for kind in catalog {
-        let text = serde_json::to_string(&kind).expect("serialize block kind");
-        let back: BlockKind = serde_json::from_str(&text).expect("deserialize block kind");
-        assert_eq!(back, kind);
     }
 }

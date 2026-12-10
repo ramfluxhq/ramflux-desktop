@@ -16,10 +16,12 @@
 //! - `call.hangup {call_id}` → `ended`: `completed` once answered,
 //!   `cancelled` by the caller before, `missed` by a ringing callee.
 //! - `call.list {}` → `{calls: [rows]}`, newest first.
-//! - `call.media.session {call_id}` → this side's relay endpoint, token,
-//!   lease id, side and rebind key, and both directions' SFrame keys
-//!   (base64url; KID 0 caller to callee, 1 back); only while the call is
-//!   `active`, and only once per call (the keys start once).
+//! - `call.transport.push_pcm {call_id, pcm_b64}` → accepts a 20 ms PCM frame
+//!   while active and returns transport diagnostics;
+//! - `call.transport.take_pcm {call_id}` → returns transport diagnostics and
+//!   optional `pcm_b64`;
+//! - `call.transport.status {call_id}` → transport diagnostics;
+//! - `call.transport.close {call_id}` → closes the transport.
 //!
 //! The call row (also the `call.changed` event body): `call_id`,
 //! `conversation_id`, `peer_id`, `direction` (`outgoing` / `incoming`),
@@ -74,6 +76,9 @@ struct Held {
     ended_at: Option<i64>,
     /// Fake clock when it started ringing.
     rang_at: Duration,
+    video_negotiated: bool,
+    local_video_enabled: bool,
+    peer_video_enabled: bool,
 }
 
 impl Held {
@@ -94,6 +99,9 @@ impl Held {
             "answered_at": self.answered_at,
             "ended_at": self.ended_at,
             "media_generation": 0,
+            "video_negotiated": self.video_negotiated,
+            "local_video_enabled": self.local_video_enabled,
+            "peer_video_enabled": self.peer_video_enabled,
         })
     }
 }
@@ -106,7 +114,7 @@ struct Inner {
     clock: Duration,
     start: i64,
     next: u64,
-    relay: String,
+    _relay: String,
     media_sessions: Vec<String>,
     /// Calls whose media session was handed out (once per call).
     media_taken: std::collections::BTreeSet<String>,
@@ -187,28 +195,10 @@ fn hangup_reason(held: &Held, local: bool) -> &'static str {
     }
 }
 
-fn lease_id(call: &str) -> [u8; 16] {
-    let mut bytes = [0_u8; 16];
-    for (i, b) in format!("lease/{call}").bytes().cycle().take(16).enumerate() {
-        bytes[i] = b ^ (i as u8);
-    }
-    bytes
-}
-
-fn key(call: &str, direction: &str) -> String {
-    // Deterministic per call and direction (a test reads them back); a
-    // real daemon draws them at random (CALL-01 §3).
-    let mut bytes = [0_u8; 32];
-    for (i, b) in format!("{direction}/{call}").bytes().cycle().take(32).enumerate() {
-        bytes[i] = b ^ (i as u8);
-    }
-    ramflux_protocol::encode_base64url(bytes)
-}
-
 impl FakeCalls {
     /// Calls whose media goes to `relay` (`host:port`).
     pub fn new(relay: impl Into<String>) -> Self {
-        let inner = Inner { relay: relay.into(), start: first_call_time(), ..Inner::default() };
+        let inner = Inner { _relay: relay.into(), start: first_call_time(), ..Inner::default() };
         Self {
             inner: Mutex::new(inner),
             publisher: Mutex::new(None),
@@ -285,10 +275,18 @@ impl FakeCalls {
             let mut inner = self.inner();
             match method {
                 "call.invite" => Self::invite(&mut inner, account, body),
-                "call.media.session" => Self::media(&mut inner, account, call_id),
+                "call.transport.status" => Self::transport_status(&mut inner, account, call_id),
+                "call.transport.push_pcm" => {
+                    Self::transport_push_pcm(&mut inner, account, call_id, body)
+                }
+                "call.transport.take_pcm" => Self::transport_take_pcm(&mut inner, account, call_id),
+                "call.transport.close" => Self::transport_close(&mut inner, account, call_id),
+                "call.media.set_video" => {
+                    Self::transport_set_video(&mut inner, account, call_id, body)
+                }
                 "call.list" => (Self::list(&inner, account), Vec::new()),
                 "call.answer" | "call.reject" | "call.hangup" => {
-                    Self::local(&mut inner, account, method, call_id)
+                    Self::local(&mut inner, account, method, call_id, body)
                 }
                 _ => (refused("Unsupported", &format!("unsupported method {method}")), Vec::new()),
             }
@@ -306,6 +304,7 @@ impl FakeCalls {
             return (refused("Busy", "another call is under way"), Vec::new());
         }
         let id = inner.fresh_id();
+        let video = body["video"].as_bool().unwrap_or(false);
         let held = Held {
             account: account.to_owned(),
             conversation: conversation.to_owned(),
@@ -318,18 +317,28 @@ impl FakeCalls {
             answered_at: None,
             ended_at: None,
             rang_at: inner.clock,
+            video_negotiated: video,
+            local_video_enabled: false,
+            peer_video_enabled: false,
         };
         let row = held.row(&id);
         inner.calls.insert(id, held);
         (Reply::Ok(row.clone()), vec![(account.to_owned(), row)])
     }
 
-    fn local(inner: &mut Inner, account: &str, method: &str, id: &str) -> (Reply, Vec<Event>) {
+    fn local(
+        inner: &mut Inner,
+        account: &str,
+        method: &str,
+        id: &str,
+        body: &Value,
+    ) -> (Reply, Vec<Event>) {
         let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
             return (refused("NotFound", "call not found"), Vec::new());
         };
         let ringing_here = held.state == "incoming_ringing";
         let reason = hangup_reason(held, true);
+        let answer_video = body["video"].as_bool().unwrap_or(false) && held.video_negotiated;
         let event = match method {
             "call.answer" if ringing_here => inner.set(id, "connecting", None),
             "call.reject" if ringing_here => inner.set(id, "ended", Some("declined")),
@@ -340,40 +349,110 @@ impl FakeCalls {
         let mut events = vec![event];
         if method == "call.answer" {
             // Signaling completes: the caller's ack reached this side.
+            if let Some(held) = inner.calls.get_mut(id) {
+                held.local_video_enabled = answer_video;
+            }
             events.push(inner.set(id, "active", None));
         }
         (reply, events)
     }
 
-    fn media(inner: &mut Inner, account: &str, id: &str) -> (Reply, Vec<Event>) {
+    fn transport_set_video(
+        inner: &mut Inner,
+        account: &str,
+        id: &str,
+        body: &Value,
+    ) -> (Reply, Vec<Event>) {
+        let Some(held) = inner.calls.get_mut(id).filter(|c| c.account == account) else {
+            return (refused("NotFound", "call not found"), Vec::new());
+        };
+        if held.state != "active" || !held.video_negotiated {
+            return (refused("InvalidState", "video not active"), Vec::new());
+        }
+        held.local_video_enabled = body["enabled"].as_bool().unwrap_or(false);
+        held.seq += 1;
+        let row = held.row(id);
+        (Reply::Ok(row.clone()), vec![(held.account.clone(), row)])
+    }
+
+    fn transport_status_body(id: &str, sent: u64, decoded: u64) -> Value {
+        json!({
+            "call_id": id,
+            "connection": "connected",
+            "gathering": "complete",
+            "epoch": 1,
+            "send_kid": 0,
+            "target_bitrate_bps": 32000,
+            "sent": sent,
+            "authenticated": decoded,
+            "decrypted": decoded,
+            "decoded": decoded,
+            "ice": "connected",
+            "ice_rtt_ms": 25,
+            "packets_lost": 0,
+            "auth_failed": 0,
+            "replay_rejected": 0,
+            "unknown_kid": 0,
+            "concealed": 0,
+            "overflow": 0,
+            "last_sent_frame_b64": Value::Null,
+        })
+    }
+
+    fn transport_status(inner: &mut Inner, account: &str, id: &str) -> (Reply, Vec<Event>) {
         let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
             return (refused("NotFound", "call not found"), Vec::new());
         };
-        if held.state != "active" || inner.media_taken.contains(id) {
-            let message =
-                "media session unavailable; start a fresh call before restarting the media engine";
-            return (refused("InvalidState", message), Vec::new());
+        if held.state != "active" {
+            return (refused("LocalBus", "voice transport: call is not active"), Vec::new());
         }
-        let (side, send_kid) = if held.outgoing { (0, 0) } else { (1, 1) };
-        let (send, receive) =
-            if held.outgoing { ("caller", "callee") } else { ("callee", "caller") };
-        let session = json!({
-            "relay": {
-                "endpoint": inner.relay,
-                "token": key(id, &format!("token/{send}")),
-                "lease_id": ramflux_protocol::encode_base64url(lease_id(id)),
-                "side": side,
-                "rebind_key": key(id, &format!("rebind/{send}")),
-            },
-            "sframe": {
-                "cipher_suite": SUITE,
-                "send": { "kid": send_kid, "base_key": key(id, send) },
-                "receive": { "kid": send_kid ^ 1, "base_key": key(id, receive) },
-            },
-        });
         inner.media_sessions.push(id.to_owned());
+        (Reply::Ok(Self::transport_status_body(id, 0, 1)), Vec::new())
+    }
+
+    fn transport_push_pcm(
+        inner: &mut Inner,
+        account: &str,
+        id: &str,
+        body: &Value,
+    ) -> (Reply, Vec<Event>) {
+        let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
+            return (refused("NotFound", "call not found"), Vec::new());
+        };
+        if held.state != "active" {
+            return (refused("LocalBus", "voice transport: call is not active"), Vec::new());
+        }
+        let Some(pcm) = body.get("pcm_b64").and_then(Value::as_str).filter(|s| !s.is_empty())
+        else {
+            return (refused("LocalBus", "voice transport: missing argument"), Vec::new());
+        };
+        let Ok(bytes) = ramflux_protocol::decode_base64url(pcm) else {
+            return (refused("LocalBus", "voice transport: pcm"), Vec::new());
+        };
+        if bytes.len() != 1920 {
+            return (refused("LocalBus", "voice transport: pcm"), Vec::new());
+        }
+        (Reply::Ok(Self::transport_status_body(id, 1, 1)), Vec::new())
+    }
+
+    fn transport_take_pcm(inner: &mut Inner, account: &str, id: &str) -> (Reply, Vec<Event>) {
+        let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
+            return (refused("NotFound", "call not found"), Vec::new());
+        };
+        if held.state != "active" {
+            return (refused("LocalBus", "voice transport: call is not active"), Vec::new());
+        }
+        let mut status = Self::transport_status_body(id, 1, 1);
+        status["pcm_b64"] = Value::Null;
+        (Reply::Ok(status), Vec::new())
+    }
+
+    fn transport_close(inner: &mut Inner, account: &str, id: &str) -> (Reply, Vec<Event>) {
+        if !inner.calls.get(id).is_some_and(|c| c.account == account) {
+            return (refused("NotFound", "call not found"), Vec::new());
+        }
         inner.media_taken.insert(id.to_owned());
-        (Reply::Ok(session), Vec::new())
+        (Reply::Ok(json!({ "call_id": id, "closed": true })), Vec::new())
     }
 
     fn list(inner: &Inner, account: &str) -> Reply {
@@ -388,6 +467,26 @@ impl FakeCalls {
     /// call under way the daemon answers the peer busy: the call is
     /// recorded here as ended (`busy`), a missed call. Returns the call id.
     pub fn incoming(&self, account: &str, conversation: &str) -> String {
+        self.incoming_with_video(account, conversation, false, false)
+    }
+
+    /// The peer of `conversation` places an incoming video call to `account`.
+    pub fn incoming_video(
+        &self,
+        account: &str,
+        conversation: &str,
+        peer_video_enabled: bool,
+    ) -> String {
+        self.incoming_with_video(account, conversation, true, peer_video_enabled)
+    }
+
+    fn incoming_with_video(
+        &self,
+        account: &str,
+        conversation: &str,
+        video_negotiated: bool,
+        peer_video_enabled: bool,
+    ) -> String {
         let (id, events) = {
             let mut inner = self.inner();
             let peer = inner.conversations.get(conversation).cloned().unwrap_or_default();
@@ -406,6 +505,9 @@ impl FakeCalls {
                 answered_at: None,
                 ended_at: busy.then_some(now),
                 rang_at: inner.clock,
+                video_negotiated,
+                local_video_enabled: false,
+                peer_video_enabled: !busy && peer_video_enabled,
             };
             let row = held.row(&id);
             inner.calls.insert(id.clone(), held);
@@ -413,6 +515,21 @@ impl FakeCalls {
         };
         self.publish(events);
         id
+    }
+
+    /// Toggles the peer's video stream on a live call and publishes `call.changed`.
+    pub fn set_peer_video(&self, id: &str, enabled: bool) {
+        let events = {
+            let mut inner = self.inner();
+            if let Some(held) = inner.calls.get_mut(id) {
+                held.peer_video_enabled = enabled;
+                held.seq += 1;
+                vec![(held.account.clone(), held.row(id))]
+            } else {
+                Vec::new()
+            }
+        };
+        self.publish(events);
     }
 
     fn peer(&self, id: &str, allowed: &[&str], state: &'static str, reason: Option<&'static str>) {
@@ -524,16 +641,21 @@ mod tests {
             Some(Reply::Error("Busy", _))
         ));
         calls.peer_answers(&id);
-        let media = json!({ "call_id": id });
-        let session = ok(calls.handle("call.media.session", Some("a"), &media));
-        assert_eq!(session["sframe"]["cipher_suite"], 5);
-        assert_eq!(session["sframe"]["send"]["kid"], 0);
-        assert_eq!(session["relay"]["side"], 0);
-        // Once per call: the keys start once.
-        assert!(matches!(
-            calls.handle("call.media.session", Some("a"), &media),
-            Some(Reply::Error("InvalidState", _))
+        let status =
+            ok(calls.handle("call.transport.status", Some("a"), &json!({ "call_id": id })));
+        assert_eq!(status["connection"], "connected");
+        let silence = ramflux_protocol::encode_base64url([0_u8; 1920]);
+        let pushed = ok(calls.handle(
+            "call.transport.push_pcm",
+            Some("a"),
+            &json!({ "call_id": id, "pcm_b64": silence }),
         ));
+        assert_eq!(pushed["sent"], 1);
+        let taken =
+            ok(calls.handle("call.transport.take_pcm", Some("a"), &json!({ "call_id": id })));
+        assert!(taken["pcm_b64"].is_null());
+        let closed = ok(calls.handle("call.transport.close", Some("a"), &json!({ "call_id": id })));
+        assert_eq!(closed["closed"], true);
         let listed = ok(calls.handle("call.list", Some("a"), &json!({})));
         assert_eq!(listed["calls"][0]["state"], "active");
         let hung = ok(calls.handle("call.hangup", Some("a"), &json!({ "call_id": id })));

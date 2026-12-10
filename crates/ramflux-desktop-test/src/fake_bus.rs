@@ -73,6 +73,10 @@ pub enum Reply {
     /// An error frame whose `error` object is exactly this JSON (a frame
     /// written out by hand, as the daemon puts it on the wire).
     ErrorFrame(Value),
+    /// An error frame whose `error` object is the first JSON and whose
+    /// `body` is the second: the refusal body core puts on the frame (the
+    /// attempt counters of a wrong account code).
+    ErrorWithBody(Value, Value),
     /// Wait, then answer.
     Slow(Duration, Value),
     /// Apply (the receipt records this answer), then close the connection
@@ -518,6 +522,20 @@ impl FakeBus {
         }
     }
 
+    /// Pushes an event frame for `account` to every open connection, as the
+    /// daemon does with an app lock change (it reaches each connection
+    /// attached to the account, subscribed or not).
+    pub fn push_to_connections(&self, account: &str, topic: &str, body: Value) {
+        let frame = json!({
+            "bus_protocol": "ramflux.local_bus.v1", "frame_id": "frame_evt", "kind": "event",
+            "request_id": "evt", "account_id": account, "sdk_api": "mcp", "method": topic,
+            "body": body, "trace_id": null,
+        });
+        for stream in self.streams.lock().expect("streams").iter_mut() {
+            let _ = write_frame(stream, &frame);
+        }
+    }
+
     /// Whether `account` has a subscription open.
     pub fn subscribed(&self, account: &str) -> bool {
         self.subscribers.lock().expect("subs").iter().any(|(who, _)| who == account)
@@ -655,6 +673,24 @@ fn answer(
             "CapabilityDenied",
             "capability denied: backup jobs require an attended human frontend".to_owned(),
         )
+    } else if method.starts_with("account.app_lock.") {
+        // A fake account's app lock is off (nothing holds it closed) unless
+        // the handler answers with a lock state of its own.
+        shared.applied.fetch_add(1, Ordering::SeqCst);
+        match (shared.handler)(&method, account.as_deref(), &body) {
+            Reply::Ok(state) if state.get("state").is_some() => Reply::Ok(state),
+            // The refusal of a locked account is the handler's to give.
+            Reply::Error("app_locked", message) => Reply::Error("app_locked", message),
+            _ => Reply::Ok(json!({
+                "enabled": false,
+                "timeout_ms": 0,
+                "state": "unlocked",
+                "reason": "authenticated",
+                "remaining_ms": 0,
+                "presence_available": false,
+                "generation": 0,
+            })),
+        }
     } else if shared.custody.handles(&method, account.as_deref(), &body) {
         shared.applied.fetch_add(1, Ordering::SeqCst);
         shared.custody.answer(connection, &method, account.as_deref(), &body)
@@ -673,7 +709,8 @@ fn answer(
         Reply::Ok(json!({ "subscribed": true }))
     } else {
         shared.applied.fetch_add(1, Ordering::SeqCst);
-        let reply = (shared.handler)(&method, account.as_deref(), &body);
+        let reply =
+            changes_from_page(&method, &body, (shared.handler)(&method, account.as_deref(), &body));
         if let (Some(key), Reply::Ok(answer) | Reply::Slow(_, answer) | Reply::Lost(answer)) =
             (&operation_id, &reply)
         {
@@ -729,6 +766,12 @@ fn answer(
             map.insert("body".into(), Value::Null);
             map.insert("error".into(), error);
         }
+        Reply::ErrorWithBody(error, body) => {
+            map.insert("kind".into(), json!("error"));
+            map.insert("ok".into(), json!(false));
+            map.insert("body".into(), body);
+            map.insert("error".into(), error);
+        }
         Reply::Refused { code, message, reason_code, details } => {
             map.insert("kind".into(), json!("error"));
             map.insert("ok".into(), json!(false));
@@ -749,4 +792,25 @@ fn answer(
 /// A unique socket path in the temp dir (kept short for the Unix limit).
 pub fn socket_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rfdt-{name}-{}.sock", std::process::id()))
+}
+
+/// A `message.read` change read (`after_sequence`) answered with a page:
+/// the page's rows as the changes (the fake has no journal, so every row
+/// counts as changed; the reader replaces rows by id).
+fn changes_from_page(method: &str, body: &Value, reply: Reply) -> Reply {
+    let after = body.get("after_sequence").and_then(Value::as_u64);
+    match (method, after, reply) {
+        ("message.read", Some(after), Reply::Ok(page))
+            if page.get("changes").is_none() && page.get("messages").is_some() =>
+        {
+            let mut rows: Vec<Value> = page["messages"].as_array().cloned().unwrap_or_default();
+            rows.reverse();
+            let head = page["snapshot_sequence"].as_u64().unwrap_or(after).max(after);
+            Reply::Ok(json!({
+                "schema": page["schema"], "conversation_id": page["conversation_id"],
+                "changes": rows, "next_after": head, "more": false, "snapshot_sequence": head,
+            }))
+        }
+        (_, _, reply) => reply,
+    }
 }

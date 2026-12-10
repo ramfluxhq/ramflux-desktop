@@ -17,14 +17,10 @@ use ramflux_desktop_sdk::directory::Directory;
 use ramflux_desktop_sdk::plan::fetch::{Fetch, Paged};
 use ramflux_desktop_sdk::plan::{Known, Plan, plan};
 use ramflux_sdk::{
-    LocalBusAccountBackupExportRequest, LocalBusAccountBackupImportRequest,
-    LocalBusAccountCreateRequest, LocalBusAccountPassphraseRotateRequest,
-    LocalBusAccountUnlockRequest, LocalBusConversationDisappearingSetRequest,
-    LocalBusConversationMuteRequest, LocalBusConversationRequest, LocalBusDeviceRevokeRequest,
-    LocalBusGrantRevokeRequest, LocalBusGrantStandingApprovalRevokeRequest,
-    LocalBusGroupMemberBanRequest, LocalBusGroupMemberKickRequest,
-    LocalBusGroupMemberRemoveRequest, LocalBusGroupReceiveRequest, LocalBusGroupRoleSetRequest,
-    LocalBusGroupSendRequest, LocalBusMcpApprovalDecisionRequest, NodePinSource,
+    LocalBusAccountPassphraseRotateRequest, LocalBusAccountUnlockRequest,
+    LocalBusConversationDisappearingSetRequest, LocalBusConversationMuteRequest,
+    LocalBusDeviceRevokeRequest, LocalBusGrantRevokeRequest,
+    LocalBusGrantStandingApprovalRevokeRequest, LocalBusMcpApprovalDecisionRequest, NodePinSource,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -75,7 +71,7 @@ fn planned(effect: Effect) -> Plan {
 
 fn request(effect: Effect) -> BusRequest {
     match planned(effect) {
-        Plan::Call { request, .. } | Plan::Open { request, .. } => request,
+        Plan::Call { request, .. } => request,
         other => panic!("expected a call, got {other:?}"),
     }
 }
@@ -120,31 +116,9 @@ fn mutation<T: DeserializeOwned + Serialize>(effect: Effect) -> T {
 
 #[test]
 fn account_frames_are_the_sdk_account_requests() {
-    let created = keyed(secret(
-        methods::ACCOUNT_CREATE,
-        json!({ "kind": "HumanInteractive", "label": "Me", "node_id": "n-harbor" }),
-        &["pw"],
-    ));
-    let create: LocalBusAccountCreateRequest = parses_with(&created, &["label", "kind"]);
-    let wire = created.wire_body();
-    assert_eq!((wire["label"].as_str(), wire["kind"].as_str()), (Some("Me"), Some("human")));
-    ramflux_desktop_sdk::bus::wipe(wire);
-    assert_eq!(create.node_id.as_deref(), Some("n-harbor"));
-    assert_eq!(create.account_secret, "pw");
-    assert_eq!(create.client_mode, ramflux_sdk::LocalBusClientMode::AttendedCli);
-    assert_ne!(create.root_seed, create.device_seed);
     let unlock: LocalBusAccountUnlockRequest =
         mutation(secret(methods::ACCOUNT_UNLOCK, json!({ "account_id": "acct-x" }), &["pw"]));
     assert_eq!(unlock.passphrase, "pw");
-    let import: LocalBusAccountBackupImportRequest =
-        mutation(secret(methods::ACCOUNT_BACKUP_IMPORT, json!({ "path": "/b" }), &["pw"]));
-    assert_eq!(import.input_path, "/b");
-    let export: LocalBusAccountBackupExportRequest = mutation(secret(
-        methods::ACCOUNT_BACKUP_EXPORT,
-        json!({ "account_id": "acct-main", "path": "/o" }),
-        &["pw"],
-    ));
-    assert_eq!(export.output_path, "/o");
     let rotate: LocalBusAccountPassphraseRotateRequest = mutation(secret(
         methods::ACCOUNT_ROTATE_PASSPHRASE,
         json!({ "account_id": "acct-main" }),
@@ -161,9 +135,19 @@ fn account_frames_are_the_sdk_account_requests() {
 
 #[test]
 fn node_frames_name_the_node_and_a_pin_source_the_sdk_knows() {
-    for (desktop, sdk) in [("Manual", "tofu"), ("Invite", "invitation"), ("Bootstrap", "builtin")] {
-        let confirm =
-            request(call(methods::NODE_CONFIRM, json!({ "node_id": "n", "pin_source": desktop })));
+    for (desktop, sdk) in [
+        ("Manual", "tofu"),
+        ("Invite", "invitation"),
+        ("Bootstrap", "builtin"),
+        ("Operator", "operator"),
+    ] {
+        let confirm = request(call(
+            methods::NODE_CONFIRM,
+            json!({
+                "node_id": "n", "pin_source": desktop,
+                "public_key": "key-aa", "operator_key": "key-aa",
+            }),
+        ));
         let body = confirm.wire_body();
         assert_eq!(body["pin_source"], sdk);
         let _: NodePinSource = serde_json::from_value(body["pin_source"].clone())
@@ -203,51 +187,29 @@ fn grant_conversation_device_and_group_frames_are_the_sdk_requests() {
     assert_eq!(ttl.ttl_secs, 60);
     let _: LocalBusDeviceRevokeRequest =
         mutation(call(methods::DEVICE_REVOKE, json!({ "device_id": "device-x" })));
-    // A group call carries the name this account keeps for the conversation
-    // (the daemon records it from every group call that names one).
+    // A group post names the MLS group the conversation stands for, and
+    // its text.
     let sent =
         keyed(call(methods::SEND_MESSAGE, json!({ "context_id": "thread-team", "text": "hi" })));
-    let send: LocalBusGroupSendRequest = parses_with(&sent, &["title"]);
     assert_eq!(
-        (send.group_id.as_str(), send.conversation_id.as_str(), send.sender_id.as_str()),
-        ("g-team", "thread-team", "device-me"),
-        "the group the conversation names; no group id is a conversation id"
+        (sent.method.as_str(), sent.body.clone()),
+        ("group.send", json!({ "group_id": "g-team", "text": "hi" })),
+        "the group the conversation names; no delivery fields"
     );
-    assert!(
-        send.target_delivery_id.is_none() && send.envelope_id.is_none(),
-        "no delivery override: the daemon resolves every member's route"
-    );
-    let member = json!({ "context_id": "thread-team", "participant_id": "principal-bo" });
-    let kick: LocalBusGroupMemberKickRequest = mutation(call(methods::GROUP_KICK, member.clone()));
-    assert_eq!(
-        (kick.member_id.as_str(), kick.actor_id.as_str()),
-        ("device-bo", "device-me"),
-        "the participant's member device"
-    );
-    let _: LocalBusGroupMemberBanRequest = mutation(call(methods::GROUP_BAN, member.clone()));
-    let _: LocalBusGroupMemberRemoveRequest =
-        mutation(call(methods::GROUP_REMOVE_MEMBER, member.clone()));
-    let mut role = member;
-    role["role"] = json!("Admin");
-    let set: LocalBusGroupRoleSetRequest = mutation(call(methods::GROUP_SET_ROLE, role));
-    assert_eq!(set.role, "admin");
 }
 
 #[test]
 fn reads_and_pulls_are_the_sdk_requests_without_retry_keys() {
     let context = ContextId::new("dm-ana");
-    let group = group_receive().request(Some("acct-main"));
-    let received: LocalBusGroupReceiveRequest = parses_with(&group, &["title"]);
-    assert_eq!(group.wire_body()["title"], "Team");
-    assert_eq!(
-        (received.group_id.as_str(), received.conversation_id.as_str()),
-        ("g-team", "thread-team")
-    );
     let list = Fetch::Messages(context).request(Some("acct-main"));
-    let _: LocalBusConversationRequest = parses(&list);
+    assert_eq!(list.method, "message.read");
+    assert_eq!(
+        list.wire_body(),
+        json!({ "conversation_id": "dm-ana", "read_model": true, "limit": 100 })
+    );
     for fetch in Fetch::account_snapshot(&AccountId::new("acct-main"))
         .into_iter()
-        .chain([receive_of("dm-ana"), group_receive()])
+        .chain([receive_of("dm-ana")])
     {
         assert!(fetch.request(Some("acct-main")).operation_id.is_none(), "{fetch:?}");
     }
@@ -256,7 +218,6 @@ fn reads_and_pulls_are_the_sdk_requests_without_retry_keys() {
         Paged::Identities,
         Paged::Conversations,
         Paged::Groups,
-        Paged::Objects,
         Paged::Approvals,
         Paged::McpServers,
     ] {
@@ -265,14 +226,6 @@ fn reads_and_pulls_are_the_sdk_requests_without_retry_keys() {
         let next = Fetch::Page(paged, Some("c-1".to_owned())).request(Some("acct-main"));
         assert_eq!(next.wire_body(), json!({ "limit": 100, "cursor": "c-1" }));
         assert_eq!(next.account.as_deref(), Some("acct-main"));
-    }
-}
-
-fn group_receive() -> Fetch {
-    Fetch::GroupReceive {
-        context: ContextId::new("thread-team"),
-        group: "g-team".to_owned(),
-        title: Some("Team".to_owned()),
     }
 }
 

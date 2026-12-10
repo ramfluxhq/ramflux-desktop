@@ -10,13 +10,16 @@
 //! The source comes from the flags, then `RAMFLUX_DESKTOP_SOURCE` and
 //! `RAMFLUX_DESKTOP_SOCKET`, then the launch settings saved in Settings ›
 //! Diagnostics, then the build: the bundled scenarios in debug builds, the
-//! local daemon at the reference CLI's socket in release builds. Without the
-//! `demo` feature (release packaging) there are no scenarios: `mock` is
+//! local daemon at the platform's default socket in release builds. Without
+//! the `demo` feature (release packaging) there are no scenarios: `mock` is
 //! refused and the daemon is the only source.
 //!
 //! The desktop attaches to a daemon that is already running. It never
 //! starts one by itself; the entry page offers "Start local daemon".
 //! Application events go to the platform log directory, redacted.
+//!
+//! The window carries the application id `org.ramflux.desktop` (Wayland
+//! `app_id`, X11 `WM_CLASS`), matching the Linux desktop entry.
 
 // Production code: no unwrap, expect, panic or `std::sync` locks (see the
 // workspace `Cargo.toml`); tests may.
@@ -27,7 +30,7 @@
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
-use ramflux_desktop_sdk::local::{AppearanceStore, LaunchStore, app_log, paths};
+use ramflux_desktop_sdk::local::{AppearanceStore, LaunchStore, app_log, identity, paths};
 use ramflux_desktop_ui::Shell;
 use ramflux_desktop_ui::launch::choice::{self, Overrides};
 use ramflux_desktop_ui::launch::version;
@@ -39,12 +42,32 @@ const WINDOW_SIZE: (f32, f32) = (1280., 820.);
 /// The source chosen by flags, then the environment, then the saved
 /// settings, then the build.
 fn source_choice() -> Result<SourceChoice, String> {
-    let flags = Overrides::from_args(std::env::args().skip(1))?;
+    let flags = Overrides::from_args(launch_args())?;
     let env = Overrides {
         source: std::env::var(choice::SOURCE_ENV).ok(),
         socket: std::env::var(choice::SOCKET_ENV).ok(),
     };
     choice::resolve(&flags.or(env), &LaunchStore::default_location().load())
+}
+
+/// The command-line arguments the launch parser reads: the card gallery's
+/// flags are removed (they exist only in test builds).
+fn launch_args() -> Vec<String> {
+    #[cfg(feature = "card-gallery")]
+    {
+        ramflux_desktop_ui::card_gallery::strip_flags(std::env::args().skip(1))
+    }
+    #[cfg(not(feature = "card-gallery"))]
+    {
+        std::env::args().skip(1).collect()
+    }
+}
+
+/// The card gallery's configuration, when its flags were given (test builds only).
+#[cfg(feature = "card-gallery")]
+fn gallery_config() -> Option<ramflux_desktop_ui::card_gallery::GalleryConfig> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    ramflux_desktop_ui::card_gallery::GalleryConfig::from_args(&args)
 }
 
 fn main() {
@@ -82,14 +105,31 @@ fn main() {
                 px(ramflux_desktop_ui::MIN_WINDOW_SIZE.0),
                 px(ramflux_desktop_ui::MIN_WINDOW_SIZE.1),
             )),
+            app_id: Some(identity::APP_ID.to_owned()),
+            // The title compositors, docks and task switchers show (X11
+            // `_NET_WM_NAME`, Wayland `xdg_toplevel.set_title`); Kit's options
+            // leave it unset, which reads "Unnamed Window" on X11 window
+            // managers and an empty title on Wayland.
+            titlebar: Some(TitlebarOptions {
+                title: Some(identity::APP_NAME.into()),
+                ..TitleBar::title_bar_options()
+            }),
             ..TitleBar::window_options()
         };
+        #[cfg(feature = "card-gallery")]
+        if let Some(config) = gallery_config() {
+            ramflux_desktop_ui::card_gallery::open(options, cx, config);
+            return;
+        }
         let opened = open_window(options, cx, move |window, cx| {
             cx.new(|cx| Shell::application(source.clone(), window, cx))
         });
-        if let Err(err) = opened {
-            app_log::warn(&format!("failed to open window: {err}"));
-            cx.quit();
+        match opened {
+            Ok((window, shell)) => ramflux_desktop_ui::notify::install(window, shell, cx),
+            Err(err) => {
+                app_log::warn(&format!("failed to open window: {err}"));
+                cx.quit();
+            }
         }
     });
 }

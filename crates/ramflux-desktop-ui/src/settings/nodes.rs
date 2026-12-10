@@ -7,13 +7,14 @@
 //! is usable), and remove (disabled with a reason while an account is bound).
 
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, SharedString, div};
 use ramflux_desktop_core::{Node, NodeAction, NodeId, ProbeOutcome, UiEventKind};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{design_px, space};
 
 use super::{SectionContext, SettingsSection, note};
 use crate::bubble::EventSink;
@@ -52,7 +53,7 @@ pub fn page(context: &SectionContext, cx: &App) -> SettingPage {
             rows.iter().partition(|row| row.node.is_default);
         v_flex()
             .id("settings-nodes")
-            .gap_6()
+            .gap(space(6.))
             .child(
                 div()
                     .id("settings-nodes-info")
@@ -65,7 +66,7 @@ pub fn page(context: &SectionContext, cx: &App) -> SettingPage {
                         gpui_kit::component::tooltip::Tooltip::new(tr("settings.nodes.description"))
                             .build(window, cx)
                     })
-                    .child(gpui_kit::component::Icon::new(IconName::Info).small()),
+                    .child(gpui_kit::component::Icon::new(IconName::Info).size(design_px(18.0))),
             )
             .children(default.into_iter().map(|row| node_section(row, &sink, None, cx)))
             .when(!others.is_empty(), |list| list.child(node_group(&others, &sink, cx)))
@@ -76,7 +77,7 @@ pub fn page(context: &SectionContext, cx: &App) -> SettingPage {
 
 /// The backup nodes: one section, a row and its actions per node.
 fn node_group(rows: &[&Row], sink: &EventSink, cx: &App) -> AnyElement {
-    let mut section = v_flex().gap_3();
+    let mut section = v_flex().gap(space(3.));
     for row in rows {
         section = section.child(node_section(row, sink, Some(()), cx));
     }
@@ -116,7 +117,7 @@ fn action(
 ) -> Button {
     let sink = sink.clone();
     let node_id = node.clone();
-    Button::new(id).design_secondary(cx).label(label).on_click(move |_, window, cx| {
+    Button::new(id).design_secondary(cx).design_label(label).on_click(move |_, window, cx| {
         sink.emit(UiEventKind::NodeActionPressed { node_id: node_id.clone(), action }, window, cx);
     })
 }
@@ -140,15 +141,12 @@ fn node_section(row: &Row, sink: &EventSink, compact: Option<()>, cx: &App) -> A
         chips.push(tr("node.pending"));
     }
     chips.push(i18n::pin_source(node.pin_source));
-    let chip_row = h_flex().gap_2().children(chips.into_iter().map(|c| super::design::chip(c, cx)));
+    let chip_row =
+        h_flex().gap(space(2.)).children(chips.into_iter().map(|c| super::design::chip(c, cx)));
     let remove = Button::new("node-remove")
-        .ghost()
-        .h(gpui_kit::rems(32.0 / 15.0))
-        .px(gpui_kit::rems(12.0 / 15.0))
-        .bg(palette.danger_bg)
-        .text_color(palette.danger)
-        .label(tr("settings.nodes.remove"))
-        .disabled(row.bound)
+        .design_danger_quiet(cx)
+        .design_label(tr("settings.nodes.remove"))
+        .design_disabled(row.bound, cx)
         .when(row.bound, |b| b.tooltip(tr("settings.nodes.bound")))
         .on_click({
             let sink = sink.clone();
@@ -166,7 +164,7 @@ fn node_section(row: &Row, sink: &EventSink, compact: Option<()>, cx: &App) -> A
         });
     let actions = h_flex()
         .flex_wrap()
-        .gap_2()
+        .gap(space(2.))
         .child(action(
             sink,
             "node-probe",
@@ -211,7 +209,7 @@ fn node_section(row: &Row, sink: &EventSink, compact: Option<()>, cx: &App) -> A
     };
     let body = v_flex()
         .id(domain_id("settings-node", &node.id))
-        .gap_3()
+        .gap(space(3.))
         .w_full()
         .child(chip_row)
         .when(compact.is_none(), |col| {
@@ -219,8 +217,8 @@ fn node_section(row: &Row, sink: &EventSink, compact: Option<()>, cx: &App) -> A
                 tr("settings.nodes.fingerprint"),
                 div()
                     .w_full()
-                    .px_3()
-                    .py_2()
+                    .px(space(3.))
+                    .py(space(2.))
                     .rounded(gpui_kit::rems(palette.radius_input / 15.0))
                     .border_1()
                     .border_color(palette.line_strong)
@@ -248,8 +246,8 @@ fn node_section(row: &Row, sink: &EventSink, compact: Option<()>, cx: &App) -> A
             col.child(
                 v_flex()
                     .id("settings-node-bound")
-                    .gap_1()
-                    .p_4()
+                    .gap(space(1.))
+                    .p(space(4.))
                     .rounded(gpui_kit::rems(palette.radius_md / 15.0))
                     .bg(palette.surface)
                     .child(
@@ -263,7 +261,7 @@ fn node_section(row: &Row, sink: &EventSink, compact: Option<()>, cx: &App) -> A
         });
     match compact {
         Some(()) => v_flex()
-            .gap_2()
+            .gap(space(2.))
             .child(
                 div()
                     .text_size(gpui_kit::rems(palette.size_body / 15.0))

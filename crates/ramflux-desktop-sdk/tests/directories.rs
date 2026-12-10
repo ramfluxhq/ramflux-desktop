@@ -10,12 +10,11 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use ramflux_desktop_core::{
-    AccountId, ContextId, DomainEvent, Effect, FailureCode, GrantId, Lifecycle, Listing, MomentId,
-    ObjectId, Receipt, Source as _, methods,
+    AccountId, ContextId, Effect, FailureCode, GrantId, Lifecycle, Listing, MomentId, Source as _,
+    methods,
 };
 use serde_json::{Value, json};
 
@@ -64,9 +63,7 @@ fn pages_are_followed_by_cursor_and_listed_only_when_complete() {
             && s.context(&ContextId::new("dm-ana")).is_some()
             && s.context(&ContextId::new("thread-team")).is_some()
     });
-    account.until("second identity page", |s, _| {
-        s.participant(&"principal-bo".into()).is_some_and(|p| p.safety_number.is_some())
-    });
+    account.until("second identity page", |s, _| s.participant(&"principal-bo".into()).is_some());
     let seen = fake.seen();
     let cursors: Vec<Option<&str>> = seen
         .iter()
@@ -92,25 +89,6 @@ fn pages_are_followed_by_cursor_and_listed_only_when_complete() {
 }
 
 #[test]
-fn an_oversized_row_fails_the_listing_instead_of_truncating_it() {
-    let path = socket_path("budget");
-    let fake = FakeBus::start(&path, |method, _, _| match method {
-        "object.directory" => Reply::Error(
-            "ValidationFailed",
-            "local bus error: directory row exceeds response budget".to_owned(),
-        ),
-        _ => fixture(method),
-    });
-    let hub = hub(&path);
-    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
-    account.until("contexts", |s, _| s.is_listed(Listing::Contexts));
-    account.settle(300);
-    assert!(!account.store.is_listed(Listing::Objects), "objects are not claimed empty");
-    assert!(account.store.object(&ObjectId::new("attachment:m1:0")).is_none());
-    fake.shutdown();
-}
-
-#[test]
 fn a_group_send_with_unresolved_members_fails_and_names_them() {
     let path = socket_path("routes");
     let fake = FakeBus::start(&path, |method, _, _| {
@@ -129,7 +107,6 @@ fn a_group_send_with_unresolved_members_fails_and_names_them() {
         s.context(&ContextId::new("thread-team")).is_some()
             && s.participant(&"principal-bo".into()).is_some()
     });
-    let before = account.envelopes.len();
     account.source.submit(call(
         methods::SEND_MESSAGE,
         json!({ "context_id": "thread-team", "text": "hello all" }),
@@ -144,45 +121,7 @@ fn a_group_send_with_unresolved_members_fails_and_names_them() {
         "every unreachable member, by name when known"
     );
     let send = fake.seen().into_iter().find(|s| s.method == "group.send").expect("send");
-    assert_eq!(
-        (send.body["group_id"].as_str(), send.body["conversation_id"].as_str()),
-        (Some("g-team"), Some("thread-team"))
-    );
-    assert!(send.body["target_delivery_id"].is_null(), "the daemon resolves every route");
-    // The optimistic row is Sending before the refusal, then terminal Failed.
-    // It must never look accepted or be scheduled as a networking wait.
-    let failed: Vec<_> = account
-        .store
-        .moments()
-        .filter(|m| {
-            m.context_id.as_str() == "thread-team" && account.store.body(&m.id) == Some("hello all")
-        })
-        .collect();
-    assert_eq!(failed.len(), 1, "one optimistic message retains its identity");
-    let failed = failed[0];
-    assert_eq!(failed.lifecycle, Lifecycle::Failed);
-    assert!(account.envelopes[before..].iter().any(|e| matches!(&e.event,
-        DomainEvent::MomentAdded(m) if m.id == failed.id
-            && matches!(&m.kind, ramflux_desktop_core::MomentKind::Message(p) if p.receipt == Receipt::Sending))),
-        "the initial row is Sending, not an accepted message");
-    assert!(matches!(&failed.kind, ramflux_desktop_core::MomentKind::Message(p)
-        if p.receipt == Receipt::Failed { retryable: false }));
-    for event in &account.envelopes[before..] {
-        let payload = match &event.event {
-            DomainEvent::MomentAdded(m) if m.id == failed.id => Some(&m.kind),
-            DomainEvent::MomentUpdated { moment_id, kind, .. } if *moment_id == failed.id => {
-                kind.as_ref()
-            }
-            _ => None,
-        };
-        if let Some(ramflux_desktop_core::MomentKind::Message(p)) = payload {
-            assert!(
-                matches!(p.receipt, Receipt::Sending | Receipt::Failed { retryable: false }),
-                "an unresolved route is never sent or waiting: {:?}",
-                p.receipt
-            );
-        }
-    }
+    assert_eq!(send.body, json!({ "group_id": "g-team", "text": "hello all" }));
     assert_eq!(fake.seen().iter().filter(|s| s.method == "group.send").count(), 1);
     fake.shutdown();
 }
@@ -274,120 +213,30 @@ fn a_direct_message_goes_out_over_the_listed_route() {
 }
 
 #[test]
-fn a_saved_object_is_written_where_chosen_and_its_bytes_go_nowhere_else() {
-    let path = socket_path("save");
-    let fake = FakeBus::start(&path, |method, _, body| match method {
-        "object.get" => Reply::Ok(json!({
-            "object_id": body["object_id"],
-            "plaintext_base64": ramflux_protocol::encode_base64url(b"secret notes"),
-        })),
-        _ => fixture(method),
-    });
-    let dir = std::env::temp_dir().join(format!("rf-save-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
-    let target = dir.join("notes.txt");
-    let hub = hub(&path);
-    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
-    let object = ObjectId::new("attachment:m1:0");
-    account.until("object", |s, _| s.object(&object).is_some());
-    account.source.submit(call(
-        methods::OBJECT_SAVE,
-        json!({ "object_id": "attachment:m1:0", "path": target.to_string_lossy() }),
-    ));
-    account.until("saved", |s, _| s.object(&object).is_some_and(|o| o.saved_to.is_some()));
-    assert_eq!(std::fs::read(&target).expect("written"), b"secret notes");
-    let get = fake.seen().into_iter().find(|s| s.method == "object.get").expect("get");
-    assert!(get.operation_id.is_none(), "no receipt keeps the bytes");
-    assert!(
-        account.envelopes.iter().all(|e| !format!("{:?}", e.event).contains("secret notes")
-            && !format!("{:?}", e.event)
-                .contains(&ramflux_protocol::encode_base64url(b"secret notes"))),
-        "the bytes never become an event"
-    );
-    let _ = std::fs::remove_dir_all(dir);
-    fake.shutdown();
-}
-
-#[test]
-fn adding_a_member_on_several_devices_reports_how_far_it_got() {
-    let path = socket_path("adds");
-    let adds = Arc::new(AtomicUsize::new(0));
-    let counter = adds.clone();
-    let fake = FakeBus::start(&path, move |method, _, _| match method {
-        "group.member.add" if counter.fetch_add(1, Ordering::SeqCst) == 0 => {
-            Reply::Ok(json!({ "group_id": "g-team" }))
+fn accepting_an_identity_change_names_the_anchor_shown_and_reads_the_status_again() {
+    let path = socket_path("accept");
+    let fake = FakeBus::start(&path, move |method, _, body| match method {
+        "contact.trust.accept_change" if body["pending_anchor"] == "A2" => {
+            Reply::Ok(json!({ "accepted": true, "contact": "cm-ana" }))
         }
-        "group.member.add" => {
-            Reply::Error("ValidationFailed", "local bus error: member limit".to_owned())
-        }
-        _ => fixture(method),
-    });
-    let hub = hub(&path);
-    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
-    account.until("identities", |s, _| {
-        s.context(&ContextId::new("thread-team")).is_some()
-            && s.participant(&"principal-cy".into()).is_some()
-    });
-    account.source.submit(call(
-        methods::GROUP_ADD_MEMBER,
-        json!({ "context_id": "thread-team", "participant_id": "principal-cy", "role": "Member" }),
-    ));
-    account.until("failed", |s, _| !s.failures().is_empty());
-    let failure = account.store.failures()[0].clone();
-    let (key, args) = failure.message.split_once(' ').expect("a key with arguments");
-    assert_eq!(key, "backend.failure.partial");
-    assert_eq!(
-        serde_json::from_str::<Value>(args).expect("arguments"),
-        json!({ "done": "1", "total": "2", "reason": "local bus error: member limit" })
-    );
-    let sent: Vec<Value> = fake
-        .seen()
-        .into_iter()
-        .filter(|s| s.method == "group.member.add")
-        .map(|s| s.body)
-        .collect();
-    assert_eq!(sent.len(), 2, "stopped at the failure");
-    assert_eq!(
-        (sent[0]["member_id"].as_str(), sent[1]["member_id"].as_str()),
-        (Some("device-cy-1"), Some("device-cy-2"))
-    );
-    fake.shutdown();
-}
-
-#[test]
-fn verifying_a_contact_reads_the_identity_directory_again() {
-    let path = socket_path("verify");
-    let verified = Arc::new(AtomicUsize::new(0));
-    let flag = verified.clone();
-    let fake = FakeBus::start(&path, move |method, _, _| match method {
-        "contact.verify" => {
-            flag.store(1, Ordering::SeqCst);
-            Reply::Ok(
-                json!({ "contact_identity_commitment": "cm-ana", "verification_state": "verified",
-                "safety_number": "11111 22222" }),
-            )
-        }
-        "identity.directory" if flag.load(Ordering::SeqCst) == 1 => {
-            let mut frame = frames()[method].clone();
-            frame["identities"][0]["safety_state"] = json!("verified");
-            frame["identities"][0]["safety_number"] = json!("11111 22222");
-            Reply::Ok(frame)
-        }
+        "contact.verification.status" => Reply::Ok(json!({ "identity_state": "tofu" })),
         _ => fixture(method),
     });
     let hub = hub(&path);
     let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
     account.until("ana", |s, _| s.participant(&"principal-ana".into()).is_some());
-    account
-        .source
-        .submit(call(methods::SAFETY_VERIFY, json!({ "participant_id": "principal-ana" })));
-    account.until("verified", |s, _| {
-        s.participant(&"principal-ana".into()).is_some_and(|p| {
-            p.safety == ramflux_desktop_core::SafetyState::Verified
-                && p.safety_number.as_deref() == Some("11111 22222")
-        })
+    account.source.submit(call(
+        methods::IDENTITY_ACCEPT_CHANGE,
+        json!({ "participant_id": "principal-ana", "new_anchor": "A2" }),
+    ));
+    account.until("the status read again", |_, _| {
+        fake.seen().iter().any(|s| s.method == "contact.verification.status")
     });
-    let verify = fake.seen().into_iter().find(|s| s.method == "contact.verify").expect("verify");
-    assert_eq!(verify.body, json!({ "contact_identity_commitment": "cm-ana" }));
+    let accept = fake
+        .seen()
+        .into_iter()
+        .find(|s| s.method == "contact.trust.accept_change")
+        .expect("accept_change");
+    assert_eq!(accept.body, json!({ "contact": "cm-ana", "pending_anchor": "A2" }));
     fake.shutdown();
 }

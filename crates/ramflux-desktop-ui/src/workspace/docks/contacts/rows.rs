@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! Rows of the contacts dock: a contact request (from a moment or from an
-//! incoming link), a contact with its safety state and actions, and a
+//! incoming link), a contact with its identity state and actions, and a
 //! blocked participant.
 //!
 //! Every action emits a UI event; the root turns it into an intent. Block
@@ -11,22 +11,20 @@
 //! conversation with the contact, or a draft of a new one; it is disabled,
 //! with the reason, while the contact is not reachable yet.
 //!
-//! A contact row says how far the contact is trusted: its safety state
-//! (unverified until safety numbers are compared; stale once the verified
-//! authority changed, with Verify again), whether this account can reach
-//! it, and what kind of party it is, with how far that is proven (a
+//! A contact row says how far the contact is trusted, as a status the
+//! SDK reports: "Verified", nothing for an identity first seen on this
+//! device, and a warning with Review while an identity change waits for
+//! the user (the identity change sheet accepts it). It also says whether this
+//! account can reach the contact, and what kind of party it is, with how
+//! far that is proven (a
 //! root-signed profile, or only the contact's own claim; see
 //! [`crate::identity`]). A name that looks like another principal's, or
 //! mixes scripts, carries a warning with the principal id beside it. The
 //! row also says where the identity it holds came from: looked up by id
 //! (provisional: anyone could have registered the name first), pinned by
-//! the contact's card, or compared.
-//!
-//! Verify does not mark anything at once: it opens the safety number
-//! comparison in the row, with the number and what to compare it with, and
-//! only "The numbers match" marks the contact verified. Without a number
-//! to compare there is nothing to confirm.
+//! the contact's card, or confirmed.
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -35,10 +33,11 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, SharedString, Window, div};
 use ramflux_desktop_core::{
-    ContactAction, ContactLink, Moment, MomentKind, Participant, ParticipantId, RootSource,
-    SafetyState, Scope, Store, UiEventKind, selectors,
+    ContactAction, ContactLink, IdentityState, Moment, MomentKind, Participant, ParticipantId,
+    RootSource, Scope, Store, UiEventKind, selectors,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args};
@@ -115,7 +114,10 @@ pub fn action_label(action: ContactAction) -> SharedString {
     })
 }
 
-/// A request row with Accept and Reject.
+/// A request card in the Contacts page: who asks with the short id line,
+/// then Block (quiet), Decline, Reply (while the backend has no reply) and
+/// Accept, the primary action, rightmost. Block stops them for good and
+/// goes through the confirmation.
 pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement {
     let (row_id, from, accept, reject): (_, &Participant, AnyElement, AnyElement) = match request {
         Request::Moment(moment, from) => {
@@ -126,12 +128,12 @@ pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement 
             (
                 domain_id("contacts-request", &moment.id),
                 from,
-                answer_button("accept", true)
+                answer_button("accept", true, &from.display, cx)
                     .on_click(move |_, window, cx| {
                         scoped.emit(UiEventKind::ContactAnswered { accept: true }, window, cx);
                     })
                     .into_any_element(),
-                answer_button("reject", false)
+                answer_button("reject", false, &from.display, cx)
                     .on_click(move |_, window, cx| {
                         reject.emit(UiEventKind::ContactAnswered { accept: false }, window, cx);
                     })
@@ -141,49 +143,225 @@ pub fn request_row(request: &Request, sink: &EventSink, cx: &App) -> AnyElement 
         Request::Link(from) => (
             domain_id("contacts-incoming", &from.id),
             from,
-            answer_button("accept", true)
+            answer_button("accept", true, &from.display, cx)
                 .on_click(action_handler(sink, &from.id, ContactAction::Accept))
                 .into_any_element(),
-            answer_button("reject", false)
+            answer_button("reject", false, &from.display, cx)
                 .on_click(action_handler(sink, &from.id, ContactAction::Reject))
                 .into_any_element(),
         ),
     };
+    let name = ramflux_desktop_navigation::row::list_text(&from.display);
+    let block = Button::new("block")
+        .small()
+        .design_quiet(cx)
+        .design_label(tr("dock.contacts.request.block"))
+        .accessibility_label(tr_args("dock.contacts.request.block_for", &[("name", &name)]))
+        .on_click(action_handler(sink, &from.id, ContactAction::Block));
+    request_card(
+        row_id,
+        RequestCard {
+            name,
+            id: from.id.as_str(),
+            participant: Some(from),
+            lines: Vec::new(),
+            actions: vec![block.into_any_element(), reject, accept],
+        },
+        cx,
+    )
+}
+
+/// What a request card shows: who asks, their id, extra lines (the note,
+/// the held messages) and the answers in order.
+pub struct RequestCard<'a> {
+    /// Who asks, as listed.
+    pub name: SharedString,
+    /// Their id, shown only as the short id line.
+    pub id: &'a str,
+    /// The participant record, when the store has one (kind, name warning).
+    pub participant: Option<&'a Participant>,
+    /// Lines under the id (note, held messages), already built.
+    pub lines: Vec<AnyElement>,
+    /// The answers, left to right; the primary one last.
+    pub actions: Vec<AnyElement>,
+}
+
+/// A request card: avatar, name, short id line, the extra lines and the
+/// answers on the row's end.
+pub fn request_card(row_id: gpui_kit::ElementId, card: RequestCard<'_>, cx: &App) -> AnyElement {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let RequestCard { name, id, participant, lines, actions } = card;
+    let marks = participant.map(|p| status_marks("request", p, cx)).unwrap_or_default();
     h_flex()
         .id(row_id)
         .test_support()
-        .gap_2()
-        .px_3()
-        .py_1()
-        .child(Icon::new(IconName::CircleUser).small().text_color(cx.theme().warning))
-        .child(div().flex_1().min_w_0().text_sm().child(from.display.clone()))
-        .child(accept)
-        .child(reject)
+        .gap(space(4.))
+        .p(rem(20.0))
+        .rounded(rem(palette.radius_card))
+        .bg(palette.nav)
+        .child(avatar(
+            ramflux_desktop_navigation::row::initial(&name),
+            ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().text_size(rem(palette.size_body)).child(name))
+                .child(short_id_line("request-short-id", id, cx))
+                .when(!marks.is_empty(), |col| {
+                    col.child(h_flex().flex_wrap().gap_x(space(2.)).children(marks))
+                })
+                .children(lines),
+        )
+        .child(h_flex().flex_none().gap(space(2.)).children(actions))
         .into_any_element()
 }
 
-fn answer_button(id: &'static str, accept: bool) -> Button {
-    let button = Button::new(id).xsmall().label(tr(if accept {
-        "moment.contact.accept"
+fn answer_button(id: &'static str, accept: bool, name: &str, cx: &App) -> Button {
+    let (label, spoken) = if accept {
+        ("dock.contacts.request.accept", "dock.contacts.request.accept_for")
     } else {
-        "moment.contact.reject"
-    }));
-    if accept { button.primary() } else { button.outline() }
+        ("dock.contacts.request.decline", "dock.contacts.request.decline_for")
+    };
+    let button = Button::new(id)
+        .small()
+        .design_label(tr(label))
+        .accessibility_label(tr_args(spoken, &[("name", name)]));
+    if accept { button.design_primary(cx) } else { button.design_secondary(cx) }
 }
 
-/// The actions menu of an accepted contact: Block and Remove.
-fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + use<> {
+/// The design's avatar of a directory row: a circle for a person, a
+/// rounded square for an agent.
+pub fn avatar(
+    initial: SharedString,
+    kind: ramflux_desktop_navigation::generated::catalog::AvatarKind,
+    cx: &App,
+) -> gpui_kit::Div {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let agent = matches!(kind, ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent);
+    div()
+        .flex_none()
+        .size(rem(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(if agent { rem(10.0) } else { rem(palette.radius_full) })
+        .bg(if agent { palette.agent_av } else { palette.avatar_person })
+        .text_color(if agent { palette.on_agent_av } else { palette.on_avatar_person })
+        .font_semibold()
+        .child(initial)
+}
+
+/// The short id line under a name: monospace, secondary colour, in the
+/// account picker's `xxxx xxxx` format. Never the full id, no copy.
+pub fn short_id_line(id: &'static str, principal: &str, cx: &App) -> AnyElement {
+    let short = SharedString::from(crate::ids::short_id(principal));
+    div()
+        .id(id)
+        .aria_label(short.clone())
+        .test_support()
+        .text_size(text_caption())
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_color(cx.theme().muted_foreground)
+        .text_ltr()
+        .child(short)
+        .into_any_element()
+}
+
+/// The quiet marks of a party on the Contacts page, each only when it
+/// says something: a name that could pass for another's (a short word; the
+/// short id line tells the two apart), the kind as far as it is proven, and
+/// the identity state when it is verified or changed. No status when the
+/// identity was pinned automatically.
+pub fn status_marks(prefix: &str, party: &Participant, cx: &App) -> Vec<AnyElement> {
+    let mut marks = Vec::new();
+    let warnings = &party.name_warnings;
+    if warnings.any() {
+        let word = tr(if warnings.confusable_with.is_none() {
+            "identity.name.author_mixed"
+        } else {
+            "identity.name.author_similar"
+        });
+        marks.push(
+            h_flex()
+                .id(SharedString::from(format!("{prefix}-name-warning")))
+                .aria_label(word.clone())
+                .test_support()
+                .gap(space(1.))
+                .text_size(text_caption())
+                .text_color(crate::tone::text(cx.theme().warning, cx))
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child(word)
+                .into_any_element(),
+        );
+    }
+    if let Some(mark) =
+        identity::kind_mark(SharedString::from(format!("{prefix}-kind")), party.kind_claim, cx)
+    {
+        marks.push(mark);
+    }
+    // No badge for an identity first seen on this device.
+    if party.identity != IdentityState::Tofu {
+        let label = i18n::identity_state(party.identity);
+        let color = match party.identity {
+            IdentityState::Verified => cx.theme().success,
+            _ => crate::tone::text(cx.theme().warning, cx),
+        };
+        marks.push(
+            div()
+                .id(SharedString::from(format!("{prefix}-identity")))
+                .role(gpui_kit::Role::Status)
+                .aria_label(label.clone())
+                .test_support()
+                .text_size(text_caption())
+                .text_color(color)
+                .child(label)
+                .into_any_element(),
+        );
+    }
+    marks
+}
+
+fn rem(px: f32) -> gpui_kit::Rems {
+    gpui_kit::rems(px / 15.0)
+}
+
+/// The actions menu of an accepted contact: Block and Remove (both through
+/// the confirmation).
+pub fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + use<> {
     let menu_sink = sink.clone();
     let id = contact.id.clone();
+    let actions_label = tr_args("dock.contacts.actions_for", &[("name", &contact.display)]);
     Button::new("contact-actions")
         .ghost()
-        .xsmall()
+        .small()
         .icon(IconName::Ellipsis)
-        .accessibility_label(tr_args("dock.contacts.actions_for", &[("name", &contact.display)]))
+        .accessibility_label(actions_label.clone())
+        .tooltip(actions_label)
         .dropdown_menu(move |menu, _, _| {
             let item = |action: ContactAction| {
-                PopupMenuItem::new(action_label(action))
-                    .on_click(action_handler(&menu_sink, &id, action))
+                let handler = action_handler(&menu_sink, &id, action);
+                match action {
+                    // The entry point of a destructive action reads as one
+                    // (D-7): Remove in the danger colour, under the separator.
+                    ContactAction::Remove => {
+                        let label = tr("dock.contacts.remove_contact");
+                        PopupMenuItem::element(move |_, cx| {
+                            div()
+                                .id("contact-remove-item")
+                                // The kit gives a custom item no name of its
+                                // own: the label is carried here.
+                                .test_support()
+                                .aria_label(label.clone())
+                                .text_color(cx.theme().danger)
+                                .child(label.clone())
+                        })
+                        .on_click(handler)
+                    }
+                    other => PopupMenuItem::new(action_label(other)).on_click(handler),
+                }
             };
             menu.item(item(ContactAction::Block)).separator().item(item(ContactAction::Remove))
         })
@@ -192,93 +370,73 @@ fn actions_menu(contact: &Participant, sink: &EventSink) -> impl IntoElement + u
 /// A button handler.
 pub type Click = Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App)>;
 
-/// The Verify action of a contact row and its comparison.
-pub struct VerifyHandlers {
-    /// Why verifying is unavailable, if it is.
-    pub reason: Option<SharedString>,
-    /// Whether the comparison is open in this row.
-    pub open: bool,
-    /// Verify pressed: open the comparison.
-    pub start: Click,
-    /// The numbers match: mark verified.
-    pub confirm: Click,
-    /// Cancel pressed.
-    pub cancel: Click,
-}
-
-/// A contact with its safety state, safety number, Verify while unverified
-/// (opening the comparison), Message once accepted, and the actions menu.
+/// A contact with its identity state (a warning and Review while a change
+/// waits), Message once accepted, and the actions menu.
 pub fn contact_row(
     contact: &Participant,
     sink: &EventSink,
-    verify: VerifyHandlers,
     on_message: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
     request: Option<super::requests::Outgoing>,
     cx: &App,
 ) -> AnyElement {
-    let VerifyHandlers { reason: verify_reason, open, start, confirm, cancel } = verify;
     let unreachable = (contact.reachable == Some(false))
         .then(|| tr_args("dock.contacts.unreachable_reason", &[("name", &contact.display)]));
     let message = (contact.link_state() == ContactLink::Accepted).then(|| {
         crate::gate::gated(
             Button::new("message")
                 .xsmall()
-                .outline()
-                .label(tr("dock.contacts.message"))
+                .design_secondary(cx)
+                .design_label(tr("dock.contacts.message"))
                 .accessibility_label(tr_args(
                     "dock.contacts.message_to",
                     &[("name", &contact.display)],
                 ))
                 .on_click(on_message),
             unreachable,
+            cx,
         )
     });
-    let color = match contact.safety {
-        SafetyState::Verified => cx.theme().success,
-        SafetyState::Unverified => cx.theme().muted_foreground,
-        SafetyState::VerificationStale => crate::tone::text(cx.theme().warning, cx),
-        SafetyState::KeyChanged | SafetyState::Forked => cx.theme().danger,
+    let color = match contact.identity {
+        IdentityState::Verified => cx.theme().success,
+        IdentityState::Tofu => cx.theme().muted_foreground,
+        IdentityState::Changed => crate::tone::text(cx.theme().warning, cx),
     };
-    let unverified = contact.safety != SafetyState::Verified;
-    let verify = (unverified && !open).then(|| {
-        crate::gate::gated(
-            Button::new("verify")
-                .xsmall()
-                .outline()
-                .label(identity::verify_label(contact.safety))
-                .accessibility_label(tr_args(
-                    if contact.safety.is_stale() {
-                        "dock.contacts.verify_again_for"
-                    } else {
-                        "dock.contacts.verify_for"
-                    },
-                    &[("name", &contact.display)],
-                ))
-                .on_click(start),
-            verify_reason.clone(),
-        )
+    // No badge for an identity first seen on this device.
+    let status =
+        (contact.identity != IdentityState::Tofu).then(|| i18n::identity_state(contact.identity));
+    let review = contact.identity.is_changed().then(|| {
+        let (sink, participant_id) = (sink.clone(), contact.id.clone());
+        Button::new("contact-review")
+            .xsmall()
+            .design_secondary(cx)
+            .design_label(tr("identity.changed.review"))
+            .on_click(move |_, window, cx| {
+                sink.emit(
+                    UiEventKind::ReviewIdentityPressed { participant_id: participant_id.clone() },
+                    window,
+                    cx,
+                );
+            })
     });
-    let comparison = (unverified && open)
-        .then(|| comparison(contact, confirm, cancel, verify_reason.as_ref(), cx));
     v_flex()
         .id(domain_id("contacts", &contact.id))
         .test_support()
-        .px_3()
-        .py_1()
-        .gap_1()
+        .px(space(3.))
+        .py(space(1.))
+        .gap(space(1.))
         .child(
             h_flex()
-                .gap_2()
+                .gap(space(2.))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_sm()
+                        .text_size(text_secondary())
                         .font_medium()
                         .child(contact.display.clone()),
                 )
-                .children(verify)
+                .children(review)
                 .children(message)
                 .child(actions_menu(contact, sink)),
         )
@@ -287,15 +445,17 @@ pub fn contact_row(
         .child(
             h_flex()
                 .flex_wrap()
-                .gap_x_1()
-                .text_xs()
-                .child(
+                .gap_x(space(1.))
+                .text_size(text_caption())
+                .children(status.map(|status| {
                     div()
-                        .id("contact-safety")
+                        .id("contact-identity")
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(status.clone())
                         .test_support()
                         .text_color(color)
-                        .child(safety_label(contact.safety)),
-                )
+                        .child(status)
+                }))
                 // The kind and how far it is proven, on the trust line (the
                 // name keeps its room).
                 .when_some(
@@ -347,7 +507,7 @@ pub fn contact_row(
             });
             col.child(
                 h_flex()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(
                         div()
                             .id("contact-request")
@@ -355,7 +515,7 @@ pub fn contact_row(
                             .test_support()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(text_caption())
                             .text_color(cx.theme().muted_foreground)
                             .child(request.note),
                     )
@@ -374,21 +534,11 @@ pub fn contact_row(
                     .id("contact-root")
                     .aria_label(label.clone())
                     .test_support()
-                    .text_xs()
+                    .text_size(text_caption())
                     .text_color(color)
                     .child(label),
             )
         })
-        .when_some(contact.safety_number.clone(), |col, number| {
-            col.child(
-                div()
-                    .text_xs()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr_args("dock.contacts.safety_number", &[("number", &number)])),
-            )
-        })
-        .children(comparison)
         .into_any_element()
 }
 
@@ -399,82 +549,6 @@ pub fn root_label(source: RootSource) -> SharedString {
         RootSource::Card => "dock.contacts.root.card",
         RootSource::Verified => "dock.contacts.root.verified",
     })
-}
-
-/// The safety number comparison: what to compare, the number, and "The
-/// numbers match" (only with a number to compare) or Cancel.
-fn comparison(
-    contact: &Participant,
-    confirm: Click,
-    cancel: Click,
-    reason: Option<&SharedString>,
-    cx: &App,
-) -> AnyElement {
-    let name = contact.display.as_str();
-    let number = contact.safety_number.clone();
-    let help = if number.is_some() {
-        tr_args("dock.contacts.verify.compare", &[("name", name)])
-    } else {
-        tr_args("dock.contacts.verify.no_number", &[("name", name)])
-    };
-    let blocked = reason.cloned().or_else(|| {
-        number.is_none().then(|| tr_args("dock.contacts.verify.no_number", &[("name", name)]))
-    });
-    v_flex()
-        .id("contact-verify")
-        .gap_1()
-        .p_2()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .id("contact-verify-help")
-                .role(gpui_kit::Role::Status)
-                .aria_label(help.clone())
-                .test_support()
-                .text_xs()
-                .child(help),
-        )
-        .when_some(number, |col, number| {
-            col.child(
-                div()
-                    .id("contact-verify-number")
-                    .test_support()
-                    .text_sm()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(number),
-            )
-        })
-        .child(
-            h_flex()
-                .gap_2()
-                .child(crate::gate::gated(
-                    Button::new("verify-confirm")
-                        .xsmall()
-                        .primary()
-                        .label(tr("dock.contacts.verify.confirm"))
-                        .on_click(confirm),
-                    blocked,
-                ))
-                .child(
-                    Button::new("verify-cancel")
-                        .xsmall()
-                        .ghost()
-                        .label(tr("dock.contacts.verify.cancel"))
-                        .on_click(cancel),
-                ),
-        )
-        .into_any_element()
-}
-
-/// The safety state as a contact row says it: an unverified contact is
-/// unverified until safety numbers are compared.
-pub fn safety_label(safety: SafetyState) -> SharedString {
-    match safety {
-        SafetyState::Unverified => tr("dock.contacts.unverified"),
-        other => i18n::safety(other),
-    }
 }
 
 /// Reachability, as far as the daemon reported it: "Reachable", "Not
@@ -490,16 +564,16 @@ pub fn blocked_row(contact: &Participant, sink: &EventSink, cx: &App) -> AnyElem
     h_flex()
         .id(domain_id("contacts-blocked", &contact.id))
         .test_support()
-        .gap_2()
-        .px_3()
-        .py_1()
+        .gap(space(2.))
+        .px(space(3.))
+        .py(space(1.))
         .child(Icon::new(IconName::CircleX).small().text_color(cx.theme().muted_foreground))
-        .child(div().flex_1().min_w_0().text_sm().child(contact.display.clone()))
+        .child(div().flex_1().min_w_0().text_size(text_secondary()).child(contact.display.clone()))
         .child(
             Button::new("unblock")
                 .xsmall()
-                .outline()
-                .label(action_label(ContactAction::Unblock))
+                .design_secondary(cx)
+                .design_label(action_label(ContactAction::Unblock))
                 .on_click(action_handler(sink, &contact.id, ContactAction::Unblock)),
         )
         .child(

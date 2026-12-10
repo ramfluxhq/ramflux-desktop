@@ -40,6 +40,8 @@ pub enum PaletteChoice {
     SwitchAccount(AccountId),
     /// Open settings.
     OpenSettings,
+    /// Open a specific settings section.
+    OpenSettingsSection(crate::settings::SettingsSection),
     /// Open a dock tool.
     OpenDock(DockTool),
     /// Open the contacts dock at its add-contact field.
@@ -118,6 +120,7 @@ fn contexts(store: &Store) -> Group {
                 ContextKind::Direct => IconName::User,
                 ContextKind::Group => IconName::Building2,
                 ContextKind::Space => IconName::LayoutDashboard,
+                ContextKind::MlsGroup => IconName::Building2,
             };
             let mut e = entry(
                 selectors::context_title(store, c),
@@ -186,6 +189,15 @@ fn actions(
             e.keywords = vec![format!("@{}", agent.name)];
             entries.push(e);
         }
+        let supported = |method: &str| {
+            store.unsupported_reason(method).is_none()
+                && store
+                    .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                        method,
+                        context.kind,
+                    ))
+                    .is_none()
+        };
         entries.push(entry(
             tr_args(
                 if context.pinned { "palette.unpin" } else { "palette.pin" },
@@ -194,23 +206,27 @@ fn actions(
             if context.pinned { IconName::StarOff } else { IconName::Star },
             PaletteChoice::Pin(id.clone(), !context.pinned),
         ));
-        entries.push(entry(
-            tr_args(
-                if context.muted { "palette.unmute" } else { "palette.mute" },
-                &[("title", &context.title)],
-            ),
-            IconName::Bell,
-            PaletteChoice::Mute(id.clone(), !context.muted),
-        ));
-        for (seconds, _) in TIMERS {
-            if context.disappearing_secs == seconds {
-                continue;
-            }
+        if supported(ramflux_desktop_core::methods::CONTEXT_MUTE) {
             entries.push(entry(
-                tr_args("palette.disappearing", &[("timer", &timer_label(seconds))]),
-                IconName::Undo2,
-                PaletteChoice::Disappearing(id.clone(), seconds),
+                tr_args(
+                    if context.muted { "palette.unmute" } else { "palette.mute" },
+                    &[("title", &context.title)],
+                ),
+                IconName::Bell,
+                PaletteChoice::Mute(id.clone(), !context.muted),
             ));
+        }
+        if supported(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING) {
+            for (seconds, _) in TIMERS {
+                if context.disappearing_secs == seconds {
+                    continue;
+                }
+                entries.push(entry(
+                    tr_args("palette.disappearing", &[("timer", &timer_label(seconds))]),
+                    IconName::Undo2,
+                    PaletteChoice::Disappearing(id.clone(), seconds),
+                ));
+            }
         }
     }
     entries.push(entry(tr("palette.add_contact"), IconName::Plus, PaletteChoice::AddContact));
@@ -230,6 +246,47 @@ fn actions(
         ));
     }
     entries.push(entry(tr("palette.settings"), IconName::Settings, PaletteChoice::OpenSettings));
+    for (section, icon, keywords) in [
+        (
+            crate::settings::SettingsSection::Account,
+            IconName::User,
+            &["account", "privacy", "username", "lock"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Appearance,
+            IconName::Palette,
+            &["appearance", "theme", "language", "dark", "light"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Notifications,
+            IconName::Bell,
+            &["notifications", "alerts"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Devices,
+            IconName::Cpu,
+            &["devices", "pair", "link"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Backup,
+            IconName::HardDrive,
+            &["backup", "restore", "recovery"][..],
+        ),
+        (
+            crate::settings::SettingsSection::Nodes,
+            IconName::Globe,
+            &["nodes", "server", "network"][..],
+        ),
+    ] {
+        let title = tr(&format!("settings.section.{}", section.key()));
+        let mut e = entry(
+            tr_args("palette.settings_section", &[("section", title.as_ref())]),
+            icon,
+            PaletteChoice::OpenSettingsSection(section),
+        );
+        e.keywords = keywords.iter().map(|k| (*k).to_owned()).collect();
+        entries.push(e);
+    }
     entries.push(entry(tr("palette.theme"), IconName::Palette, PaletteChoice::ToggleTheme));
     Group { label: tr("palette.actions"), entries }
 }

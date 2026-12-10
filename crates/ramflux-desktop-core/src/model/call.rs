@@ -3,22 +3,66 @@
 
 //! One-to-one voice calls (CALL-01 §2 and §6).
 //!
-//! The daemon owns a call's signaling and reports each change as the whole
-//! call (`call.changed`), with a per-call sequence number that rises. The
-//! store keeps the call and derives its record in the conversation
-//! timeline (one [`super::MomentKind::Call`] moment per call), so a call is
-//! never shown twice and its record always matches its state.
+//! The daemon owns a call's signaling and WebRTC/ICE/DTLS/SFrame transport and
+//! reports each state change as the whole call (`call.changed`), with a
+//! per-call sequence number that rises. The store keeps the call and derives
+//! its record in the conversation timeline (one [`super::MomentKind::Call`]
+//! moment per call), so a call is never shown twice and its record always
+//! matches its state.
 //!
-//! The media of a call (where to send, the relay token, the SFrame keys)
-//! is not part of the call: it is secret, never enters an event or the
-//! store, and travels from the source to the media engine only
-//! ([`CallMedia`]).
+//! Live audio travels through [`CallTransport`], a PCM pipe between the
+//! desktop audio device and the daemon's `call.transport.*` local bus methods.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
+
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::moment::Lifecycle;
 use crate::ids::{CallId, ContextId, ParticipantId, Timestamp};
+
+/// Samples in one 20 ms 48 kHz mono PCM frame.
+pub const CALL_PCM_SAMPLES: usize = 960;
+
+/// One 20 ms 48 kHz mono signed 16-bit PCM frame.
+pub type PcmFrame = [i16; CALL_PCM_SAMPLES];
+
+/// Maximum H.264 AVCC access unit size accepted by `call.transport.video_submit`
+/// and returned by `call.transport.video_take` (matches `RamfluxV2VideoFrame`).
+pub const CALL_VIDEO_MAX_AU_BYTES: usize = 48_000;
+
+/// Minimum PTS spacing in microseconds between consecutive submitted video frames
+/// (25 ms lower bound; there is no 80 ms upper bound).
+pub const CALL_VIDEO_MIN_PTS_SPACING_US: u64 = 25_000;
+
+/// Maximum valid quarter-turn clockwise rotation value (`0..=3`: 0°, 90°, 180°, 270°).
+pub const CALL_VIDEO_MAX_ROTATION: u16 = 3;
+
+/// Video frame flag indicating an IDR keyframe (`RamfluxV2VideoFrame::flags`).
+pub const CALL_VIDEO_FLAG_IDR: u16 = 1;
+
+/// Video frame flag indicating SPS/PPS configuration data is included
+/// (`RamfluxV2VideoFrame::flags`).
+pub const CALL_VIDEO_FLAG_CONFIG: u16 = 2;
+
+/// Why a failed call failed, as reported by the daemon (`failure_reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallFailureReason {
+    /// Identity authority was unavailable.
+    AuthorityUnavailable,
+    /// Identity authority refused the call.
+    AuthorityRefused,
+    /// Media relay was unavailable.
+    RelayUnavailable,
+    /// Media lease expired.
+    MediaLeaseExpired,
+    /// Daemon restarted during the call.
+    DaemonRestarted,
+    /// Signaling channel was unavailable.
+    SignalingUnavailable,
+}
 
 /// Who placed the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -148,6 +192,19 @@ pub struct Call {
     /// When it ended.
     #[serde(default)]
     pub ended_at: Option<Timestamp>,
+    /// Why a failed call failed, when reported by the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<CallFailureReason>,
+    /// Whether 1:1 video was negotiated for this call (`call.changed.video_negotiated`).
+    #[serde(default)]
+    pub video_negotiated: bool,
+    /// Whether the local camera is enabled (`call.changed.local_video_enabled`).
+    /// Never enabled automatically by peer signaling.
+    #[serde(default)]
+    pub local_video_enabled: bool,
+    /// Whether the peer's video is enabled (`call.changed.peer_video_enabled`).
+    #[serde(default)]
+    pub peer_video_enabled: bool,
     /// Where the call's record sits in the conversation stream (D4), when
     /// the source knows it; it only matters when the call is first reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,84 +247,142 @@ impl Call {
     }
 }
 
-/// One direction's SFrame key: its key id and base key. Wiped on drop,
-/// never printed, never serialized.
-pub struct CallKey {
-    kid: u64,
-    base_key: Zeroizing<Vec<u8>>,
+/// Public transport diagnostics reported by `call.transport.*`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallTransportStats {
+    /// Connection state reported by the daemon (e.g. `"connected"`, `"connecting"`, `"failed"`).
+    pub connection: String,
+    /// Current key epoch.
+    pub epoch: u64,
+    /// Frames sent to the peer.
+    pub sent: u64,
+    /// Frames decoded from the peer.
+    pub decoded: u64,
+    /// ICE round-trip time in milliseconds, when available.
+    pub ice_rtt_ms: Option<u64>,
+    /// Packets lost reported by the peer/transport.
+    pub packets_lost: u64,
+    /// Concealed frames.
+    pub concealed: u64,
+    /// Overflow frames.
+    pub overflow: u64,
+    /// Whether the transport has been closed or failed.
+    pub closed: bool,
 }
 
-impl CallKey {
-    /// A key for `kid`.
-    pub fn new(kid: u64, base_key: Vec<u8>) -> Self {
-        Self { kid, base_key: Zeroizing::new(base_key) }
-    }
-
-    /// The key id.
-    pub fn kid(&self) -> u64 {
-        self.kid
-    }
-
-    /// The base key bytes.
-    pub fn base_key(&self) -> &[u8] {
-        &self.base_key
-    }
-}
-
-impl std::fmt::Debug for CallKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallKey").field("kid", &self.kid).finish_non_exhaustive()
-    }
-}
-
-/// What lets this side move its relay binding to a new address (CALL-01
-/// r2 rebinding): the lease, which side of it this device is, and this
-/// side's private rebind key. Secret like the rest of [`CallMedia`].
-pub struct CallRebind {
-    /// The relay lease id (16 bytes).
-    pub lease_id: [u8; 16],
-    /// This device's side of the lease: 0 the caller, 1 the callee.
-    pub side: u8,
-    /// This side's rebind key (32 bytes, HMAC-SHA256 key). Wiped on drop.
-    pub key: Zeroizing<Vec<u8>>,
-}
-
-impl std::fmt::Debug for CallRebind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallRebind").field("side", &self.side).finish_non_exhaustive()
-    }
-}
-
-/// The media session of a call (`call.media.session`): where to send, this
-/// side's relay allocation token and rebind credential, the SFrame suite
-/// and both directions' keys. Secret: it goes from the source to the media
-/// engine and nowhere else, and the daemon hands it out once per call.
-pub struct CallMedia {
+/// A live PCM pipe to the daemon's voice transport (`call.transport.*`).
+///
+/// The audio device pushes 20 ms 48 kHz mono `i16` frames into `capture_tx`
+/// and reads received peer frames from `playback_rx`. Dropping `CallTransport`
+/// signals the bridge transport pump to stop and invoke `call.transport.close`.
+pub struct CallTransport {
     /// The call.
     pub call_id: CallId,
-    /// The relay allocation, `host:port`.
-    pub endpoint: String,
-    /// The opaque allocation token (empty: a direct endpoint).
-    pub token: Zeroizing<Vec<u8>>,
-    /// The relay rebinding credential (`None`: a direct endpoint).
-    pub rebind: Option<CallRebind>,
-    /// The SFrame cipher suite (IANA id).
-    pub suite: u16,
-    /// This device's sending key.
-    pub send: CallKey,
-    /// The peer's sending key.
-    pub receive: CallKey,
+    /// Outbound 20 ms PCM frames (capture -> `call.transport.push_pcm`).
+    pub capture_tx: SyncSender<PcmFrame>,
+    /// Inbound 20 ms PCM frames (`call.transport.take_pcm` -> playback).
+    pub playback_rx: Receiver<PcmFrame>,
+    /// Latest transport diagnostics updated by the bridge pump.
+    pub stats: Arc<Mutex<CallTransportStats>>,
+    /// Cooperative stop flag; set to `true` on drop to close the transport.
+    pub stop: Arc<AtomicBool>,
 }
 
-impl std::fmt::Debug for CallMedia {
+impl Drop for CallTransport {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for CallTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallMedia")
+        f.debug_struct("CallTransport")
             .field("call_id", &self.call_id)
-            .field("endpoint", &self.endpoint)
-            .field("rebind", &self.rebind)
-            .field("suite", &self.suite)
-            .field("send", &self.send)
-            .field("receive", &self.receive)
+            .field("stats", &*self.stats.lock())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One H.264 AVCC video access unit with `RamfluxV2VideoFrame` metadata.
+///
+/// Raw encoded bytes (`au`) are never printed by [`std::fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct CallVideoFrame {
+    /// Monotonic frame id per track.
+    pub frame_id: u64,
+    /// Capture timestamp in microseconds.
+    pub pts_us: u64,
+    /// Increments when camera or track restarts.
+    pub track_revision: u32,
+    /// Increments when SPS/PPS or resolution changes.
+    pub config_revision: u32,
+    /// Quarter-turn clockwise rotation (`0..=3`).
+    pub rotation: u16,
+    /// Bitmask (`CALL_VIDEO_FLAG_IDR = 1`, `CALL_VIDEO_FLAG_CONFIG = 2`).
+    pub flags: u16,
+    /// H.264 AVCC access unit bytes (max [`CALL_VIDEO_MAX_AU_BYTES`]).
+    pub au: Vec<u8>,
+}
+
+impl std::fmt::Debug for CallVideoFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallVideoFrame")
+            .field("frame_id", &self.frame_id)
+            .field("pts_us", &self.pts_us)
+            .field("track_revision", &self.track_revision)
+            .field("config_revision", &self.config_revision)
+            .field("rotation", &self.rotation)
+            .field("flags", &self.flags)
+            .field("au_len", &self.au.len())
+            .finish()
+    }
+}
+
+/// Public video transport status reported by `call.transport.video_status`
+/// (matching `RamfluxV2VideoStatus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallVideoStatus {
+    /// Target encoder bitrate in bits per second.
+    pub video_target_bps: u32,
+    /// Monotonic peer keyframe request revision.
+    pub keyframe_request_revision: u32,
+    /// Last keyframe request revision acknowledged by the encoder.
+    pub keyframe_ack_revision: u32,
+    /// True when the encoder must emit an immediate IDR+CONFIG frame next.
+    pub keyframe_needed: bool,
+    /// Whether the video transport has been closed or is unavailable.
+    pub closed: bool,
+}
+
+/// A live H.264 AVCC video pipe to the daemon's local-bus video transport
+/// (`call.transport.video_submit`, `video_take`, `video_status`).
+///
+/// Dropping `CallVideoTransport` signals the bridge video pump to stop
+/// immediately without affecting voice transport.
+pub struct CallVideoTransport {
+    /// The call.
+    pub call_id: CallId,
+    /// Outbound encoded H.264 AVCC frames (`call.transport.video_submit`).
+    pub submit_tx: SyncSender<CallVideoFrame>,
+    /// Inbound encoded H.264 AVCC frames (`call.transport.video_take`).
+    pub receive_rx: Receiver<CallVideoFrame>,
+    /// Latest video transport status updated by the bridge pump.
+    pub status: Arc<Mutex<CallVideoStatus>>,
+    /// Cooperative stop flag; set to `true` on drop.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Drop for CallVideoTransport {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for CallVideoTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallVideoTransport")
+            .field("call_id", &self.call_id)
+            .field("status", &*self.status.lock())
             .finish_non_exhaustive()
     }
 }
@@ -314,6 +429,10 @@ mod tests {
             started_at: Timestamp(1_000),
             answered_at: answered.then_some(Timestamp(2_000)),
             ended_at: Some(Timestamp(65_000)),
+            failure_reason: None,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
             order: None,
         }
     }
@@ -344,23 +463,21 @@ mod tests {
     }
 
     #[test]
-    fn media_never_prints_its_secrets() {
-        let media = CallMedia {
+    fn transport_sets_stop_flag_on_drop() {
+        let (capture_tx, _capture_rx) = std::sync::mpsc::sync_channel(4);
+        let (_playback_tx, playback_rx) = std::sync::mpsc::sync_channel(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let transport = CallTransport {
             call_id: CallId::new("c"),
-            endpoint: "relay:3478".to_owned(),
-            token: Zeroizing::new(b"token-bytes".to_vec()),
-            rebind: Some(CallRebind {
-                lease_id: [0x5a; 16],
-                side: 1,
-                key: Zeroizing::new(vec![0xef; 32]),
-            }),
-            suite: 5,
-            send: CallKey::new(1, vec![0xab; 32]),
-            receive: CallKey::new(2, vec![0xcd; 32]),
+            capture_tx,
+            playback_rx,
+            stats: Arc::new(Mutex::new(CallTransportStats::default())),
+            stop: stop.clone(),
         };
-        let printed = format!("{media:?}");
-        assert!(!printed.contains("token-bytes") && !printed.contains("171"), "{printed}");
-        assert!(!printed.contains("239") && !printed.contains("90,"), "{printed}");
-        assert!(printed.contains("kid: 1"));
+        assert!(!stop.load(Ordering::SeqCst));
+        let printed = format!("{transport:?}");
+        assert!(printed.contains("CallTransport"));
+        drop(transport);
+        assert!(stop.load(Ordering::SeqCst));
     }
 }

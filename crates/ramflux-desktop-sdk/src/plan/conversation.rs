@@ -112,7 +112,6 @@ pub(super) fn start(acct: Option<&str>, body: &Value, known: &impl Known) -> Pla
         target,
         text: text(body, "text"),
         federation: None,
-        attachments: Vec::new(),
     });
     match request {
         Ok(mut request) => {
@@ -126,6 +125,15 @@ pub(super) fn start(acct: Option<&str>, body: &Value, known: &impl Known) -> Pla
         }
         Err(error) => refuse_invalid(&error.to_string()),
     }
+}
+
+/// Plans `conversation.security {conversation_id}` for account `acct`.
+pub(super) fn security(acct: Option<&str>, body: &Value) -> Plan {
+    let context = ContextId::new(text(body, "context_id"));
+    if context.as_str().is_empty() {
+        return refuse_invalid("no conversation named");
+    }
+    super::call(Fetch::ConversationSecurity(context).request(acct))
 }
 
 #[cfg(test)]

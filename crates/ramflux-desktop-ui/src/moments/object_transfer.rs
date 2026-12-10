@@ -5,12 +5,14 @@
 //! actions the transfer state allows (pull, preview, save, retry).
 //!
 //! Progress is shown only as far as it is known: a transfer whose source
-//! reports no bytes moved (the daemon sends an attachment in one request)
-//! shows a working indicator and no percentage. A failure reason that is a
-//! locale key is translated.
+//! reports no share yet shows a working indicator and no percentage; a
+//! staging, moving or paused transfer with a known share shows it (a paused
+//! one holds it, with Resume). A failure reason that is a locale key is
+//! translated.
 //!
 //! Preview is view-local (the moment expands in place to show the text
-//! preview the source supplied); pull, save and retry are intents.
+//! preview the source supplied); pull, save, pause, resume, cancel and
+//! retry are intents.
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
@@ -23,6 +25,7 @@ use ramflux_desktop_core::{
     BlockId, Direction, ObjectAction, ObjectTransferPayload, Scope, TransferState, UiEventKind,
 };
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::{RowRefs, RowState};
 use crate::bubble::EventSink;
@@ -42,7 +45,7 @@ pub fn render(
     let Some(object) = refs.objects.get(&payload.object_id).cloned() else {
         return v_flex()
             .id("object-transfer")
-            .text_sm()
+            .text_size(text_secondary())
             .text_color(muted)
             .child(tr_args("moment.object.missing", &[("id", payload.object_id.as_str())]));
     };
@@ -63,15 +66,15 @@ pub fn render(
     };
     let preview_sink = sink.scoped(Scope::Block(BlockId::new("object-preview")));
     let expanded = state.expanded;
-    let mut actions = h_flex().gap_2();
+    let mut actions = h_flex().gap(space(2.));
     match &object.transfer {
         TransferState::Queued if object.direction == Direction::Inbound => {
             actions = actions.child(
                 Button::new("object-pull")
                     .small()
-                    .primary()
+                    .design_primary(cx)
                     .icon(IconName::ArrowDown)
-                    .label(tr("moment.object.pull"))
+                    .design_label(tr("moment.object.pull"))
                     .on_click(emit(ObjectAction::Pull)),
             );
         }
@@ -101,10 +104,55 @@ pub fn render(
                     Button::new("object-save")
                         .small()
                         .design_secondary(cx)
-                        .label(tr("moment.object.save"))
+                        .design_label(tr("moment.object.save"))
                         .on_click(save_with_dialog(&action_sink, &object)),
                 );
             }
+        }
+        TransferState::Transferring { .. } if object.direction == Direction::Outbound => {
+            actions = actions
+                .child(
+                    Button::new("object-pause")
+                        .small()
+                        .design_secondary(cx)
+                        .icon(IconName::Pause)
+                        .design_label(tr("moment.message.media.pause"))
+                        .on_click(emit(ObjectAction::Pause)),
+                )
+                .child(
+                    Button::new("object-cancel")
+                        .small()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.cancel"))
+                        .on_click(emit(ObjectAction::Cancel)),
+                );
+        }
+        TransferState::Preparing { .. } | TransferState::Transferring { .. } => {
+            actions = actions.child(
+                Button::new("object-cancel")
+                    .small()
+                    .design_secondary(cx)
+                    .design_label(tr("moment.message.media.cancel"))
+                    .on_click(emit(ObjectAction::Cancel)),
+            );
+        }
+        TransferState::Paused { .. } => {
+            actions = actions
+                .child(
+                    Button::new("object-resume")
+                        .small()
+                        .design_primary(cx)
+                        .icon(IconName::Play)
+                        .design_label(tr("moment.message.media.resume"))
+                        .on_click(emit(ObjectAction::Resume)),
+                )
+                .child(
+                    Button::new("object-cancel")
+                        .small()
+                        .design_secondary(cx)
+                        .design_label(tr("moment.message.media.cancel"))
+                        .on_click(emit(ObjectAction::Cancel)),
+                );
         }
         TransferState::Failed { .. } => {
             actions = actions.child(
@@ -112,22 +160,32 @@ pub fn render(
                     .small()
                     .design_secondary(cx)
                     .icon(IconName::RotateCw)
-                    .label(tr("moment.object.retry"))
+                    .design_label(tr("moment.object.retry"))
                     .on_click(emit(ObjectAction::Retry)),
             );
         }
         _ => {}
     }
-    let percent = object.progress() * 100.0;
-    let measured =
-        matches!(object.transfer, TransferState::Transferring { transferred } if transferred > 0);
+    let share = object.fraction().filter(|f| {
+        f.basis_points() > 0 || !matches!(object.transfer, TransferState::Transferring { .. })
+    });
+    let percent = share.map_or(0.0, |f| f.ratio() * 100.0);
+    let measured = share.is_some();
     let status = match &object.transfer {
-        TransferState::Transferring { .. } if measured => i18n::join(
-            &i18n::transfer(&object.transfer),
-            &i18n::percent(f64::from(object.progress())),
-        )
-        .to_string(),
-        TransferState::Failed { reason } if reason != "paused" => {
+        TransferState::Preparing { .. }
+        | TransferState::Transferring { .. }
+        | TransferState::Paused { .. }
+            if measured =>
+        {
+            i18n::join(
+                &i18n::transfer(&object.transfer),
+                &i18n::percent(
+                    f64::from(share.map_or(0, ramflux_desktop_core::Fraction::percent)) / 100.0,
+                ),
+            )
+            .to_string()
+        }
+        TransferState::Failed { reason } => {
             i18n::join(&i18n::transfer(&object.transfer), &i18n::backend_text(reason)).to_string()
         }
         other => i18n::transfer(other).to_string(),
@@ -143,13 +201,13 @@ pub fn render(
         .id("object-transfer")
         .w_full()
         .max_w(gpui_kit::rems(448.0 / 15.0))
-        .gap_2()
-        .p_2()
+        .gap(space(2.))
+        .p(space(2.))
         .bg(palette.incoming)
         .rounded(gpui_kit::rems(palette.radius_bubble / 15.0))
         .child(
             h_flex()
-                .gap_2()
+                .gap(space(2.))
                 .child(
                     div()
                         .flex_none()
@@ -203,7 +261,7 @@ pub fn render(
         .when_some(object.saved_to.clone(), |col, path| {
             col.child(
                 div()
-                    .text_xs()
+                    .text_size(text_caption())
                     .text_color(muted)
                     .child(tr_args("moment.object.saved_to", &[("path", &path)])),
             )
@@ -213,10 +271,10 @@ pub fn render(
                 col.child(
                     div()
                         .id("object-preview-text")
-                        .p_2()
+                        .p(space(2.))
                         .rounded(cx.theme().radius)
                         .bg(cx.theme().muted)
-                        .text_sm()
+                        .text_size(text_secondary())
                         .child(preview)
                         .test_support(),
                 )

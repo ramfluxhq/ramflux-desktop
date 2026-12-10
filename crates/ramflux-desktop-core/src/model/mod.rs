@@ -30,18 +30,23 @@
 //!   media session that never enters the store.
 
 mod account;
+mod account_code;
 mod actor;
 mod agent;
+mod avatar;
 mod backend;
 mod backup;
 mod call;
+mod card_tree;
 mod ceremony;
 mod contact_request;
 mod conversation;
 mod grant;
+mod identity;
 mod integrations;
 mod listing;
 mod message_v1;
+pub mod mls_group;
 mod moment;
 mod object;
 mod order;
@@ -53,12 +58,22 @@ mod task;
 mod vault;
 
 pub use account::{
-    Account, AccountKind, Device, LockState, NetworkingCapacity, NetworkingReason,
+    Account, AccountKind, AppLock, AppLockCodeRefusal, AppLockState, Device, LOCK_GUARD,
+    LOCK_REPORT_MAX_AGE, LockReport, LockState, NetworkingCapacity, NetworkingReason,
     NetworkingReasonKind, Node, NodeHealth, NodeProbe, PinSource, ProbeOutcome,
     RegistrationRefusal, SecureSessions,
 };
+pub use account_code::{ACCOUNT_CODE_DIGITS, AccountCodeProblem, check_account_code};
 pub use actor::{Actor, ConfirmGesture, ConfirmationIssuer, HumanConfirmation};
-pub use agent::{AgentCustodyProblem, AgentExport, AgentExportPhase, AgentExportRefusal};
+pub use agent::{
+    AgentAccess, AgentAccessMode, AgentApproval, AgentCatalog, AgentChange, AgentConfig,
+    AgentCreateRequest, AgentCreation, AgentCreationState, AgentCustodyProblem, AgentHostState,
+    AgentHostStatus, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle, AgentPersona,
+    AgentRecord, AgentRefusal, AgentRosterState, AgentRuntimeAction, AgentSettings, AgentTools,
+    AgentUnavailable, CatalogModel, CatalogTool, LimitsChange, Owed, PromptChange, RuntimeActions,
+    Submitted,
+};
+pub use avatar::{AvatarRevision, ContactAvatarState, OwnAvatarState, avatar_error_key};
 pub use backend::{
     Capabilities, DaemonInfo, DaemonSyncState, EffectFailure, FailureCode, SyncMode, SyncStatus,
 };
@@ -67,7 +82,15 @@ pub use backup::{
     BackupPhase, BackupProgress, BackupSummary, RestorePreview, RestoreReport,
 };
 pub use call::{
-    Call, CallDirection, CallEndReason, CallKey, CallMedia, CallOutcome, CallRebind, CallState,
+    CALL_PCM_SAMPLES, CALL_VIDEO_FLAG_CONFIG, CALL_VIDEO_FLAG_IDR, CALL_VIDEO_MAX_AU_BYTES,
+    CALL_VIDEO_MAX_ROTATION, CALL_VIDEO_MIN_PTS_SPACING_US, Call, CallDirection, CallEndReason,
+    CallFailureReason, CallOutcome, CallState, CallTransport, CallTransportStats, CallVideoFrame,
+    CallVideoStatus, CallVideoTransport, PcmFrame,
+};
+pub use card_tree::{
+    CardApplyError, CardBatch, CardHostSlot, CardLifecycle, CardMutation, CardNode, CardPhase,
+    CardSeen, CardStamp, CardToken, CardTree, MAX_BATCH_BYTES, MAX_BATCH_OPS, MAX_NODES,
+    MUTATIONS_SCHEMA, parse_batch,
 };
 pub use ceremony::{
     CEREMONY_TTL_MS, CHALLENGE_WORDS, Ceremony, CeremonyAccount, CeremonyFailure, CeremonyPhase,
@@ -77,30 +100,35 @@ pub use contact_request::{
     ContactRequest, RequestAnswer, RequestDirection, RequestFloors, RequestPolicy, RequestState,
 };
 pub use conversation::{
-    ContactCard, ContactLink, Context, ContextKind, Disappearing, KindClaim, NameWarnings,
-    Participant, ParticipantKind, PeerKind, Role, RootSource, SafetyState,
+    AccountReachMode, AccountReachState, ContactCard, ContactLink, Context, ContextKind,
+    ContextPreview, Disappearing, KindClaim, NameWarnings, Participant, ParticipantKind, PeerKind,
+    Role, RootSource, UsernameClaim, UsernameLookup, UsernameStatus,
 };
 pub use grant::{AuditEntry, Grant, GrantFailure, GrantState, Risk, StandingApproval};
+pub use identity::{
+    AcceptFailure, ConversationSecurity, IdentityChange, IdentityState, SecurityState,
+    SecurityWarning,
+};
 pub use integrations::{A2iItem, Integrations, McpServer};
 pub use listing::{ListState, Listing};
 pub use message_v1::{
-    DeleteScope, ForwardRef, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind, TextSpan,
-    Thumbnail, UnsupportedInfo,
+    DeleteScope, ForwardRef, MediaFacts, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind,
+    TextSpan, Thumbnail, UnsupportedInfo,
 };
 pub use moment::{
     AgentSurfacePayload, CallPayload, ConflictPayload, ConflictResolution, ConflictSide,
-    ContactRequestPayload, FallbackPayload, GovernanceAction, GovernancePayload,
-    GroupRenamePayload, HandoffPayload, InterventionPayload, Lifecycle, MessagePayload, Moment,
-    MomentKind, NameChangePayload, ObjectTransferPayload, PrivacyRevealPayload, Receipt,
-    RevealRecord, SafetyChangeKind, SafetyChangePayload, SystemLevel, SystemPayload, TaskEventKind,
-    TaskEventPayload, TaskProgressPayload,
+    ContactRequestPayload, FallbackPayload, HandoffPayload, IdentityChangeKind,
+    IdentityChangePayload, InterventionPayload, Lifecycle, MessagePayload, Moment, MomentKind,
+    NameChangePayload, ObjectTransferPayload, PendingSend, PrivacyRevealPayload, Receipt,
+    RevealRecord, SecurityNoticePayload, SystemLevel, SystemPayload, TaskEventKind,
+    TaskEventPayload, TaskProgressPayload, history_erase,
 };
-pub use object::{Direction, Object, TransferState};
+pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
 pub use order::OrderKey;
 pub use protected::Protected;
 pub use recovery_ceremony::{RecoveryCeremony, RecoveryPhase};
 pub use schema_gate::SchemaGate;
-pub use surface::{Block, BlockKind, DEFAULT_BLOCK_VERSION, SurfaceAction};
+pub use surface::SurfaceAction;
 pub use task::{
     NeedsMe, StepState, Task, TaskActor, TaskActors, TaskAnswer, TaskFlags, TaskRefusal, TaskRole,
     TaskState, TaskStep,

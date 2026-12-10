@@ -13,38 +13,42 @@
 //!
 //! - [`fetch`]: the reads.
 //! - [`identity`]: fresh identity material for account creation.
-//! - [`contact`]: contact effects and the links they name, and verification.
+//! - [`contact`]: contact effects and the links they name, and identity.
 //! - [`contact_card`]: adding a contact from a card, exporting this account's.
 //! - [`conversation`]: starting a direct conversation (its first message).
-//! - [`message`]: direct and group sends, attachments.
-//! - [`object`]: opening, saving and resuming objects.
-//! - [`group`]: membership, roles and invitations.
+//! - [`message`]: direct and group sends.
+//! - [`media`]: attachments: send, download, save, retry and cancel.
+//! - [`mls_group`]: MLS groups.
 //! - [`surface`]: surface actions and update requests.
-//! - [`group_create`]: creating and renaming a group.
+//! - [`card_session`]: the card runtime's session calls (`card.session.*`).
 //! - [`task`]: starting, accepting, declining, cancelling and resolving
 //!   conversation tasks.
 //! - [`backup`]: full backup and restore jobs.
-//! - [`agents`]: exporting the credentials of an AI participant.
+//! - [`agents`]: named agents: creation, persona, access, jobs and approvals,
+//!   and the PRX runtime on this computer (in process, no bus call).
 //! - [`call`]: placing, answering, declining and hanging up voice calls.
 
 pub mod agents;
+pub mod avatar;
 pub mod backup;
 pub mod call;
+pub mod card_image;
+pub mod card_session;
 pub mod contact;
 pub mod contact_card;
 pub mod conversation;
 pub mod fetch;
-pub mod group;
-pub mod group_create;
-pub mod identity;
+pub mod media;
 pub mod message;
-pub mod object;
+pub mod mls_group;
+pub mod pairing;
 pub mod surface;
 pub mod task;
+pub mod username;
 
 use ramflux_desktop_core::{
-    AccountId, AccountKind, ContextId, ContextKind, Effect, FailureCode, NodeId, PinSource,
-    SecretInput, methods,
+    AccountId, AgentRuntimeAction, ContextId, ContextKind, Effect, FailureCode, MomentId, ObjectId,
+    PinSource, SecretInput, methods,
 };
 use serde_json::{Value, json};
 
@@ -90,11 +94,35 @@ pub trait Known {
         let _ = task_id;
         None
     }
-    /// The task step (the daemon's task id and the step id) that an
-    /// action on `surface_ref` answers, if a task this account asked for
-    /// waits on that surface.
-    fn surface_task_binding(&self, surface_ref: &str) -> Option<(String, String)> {
-        let _ = surface_ref;
+    /// What a reply, edit or delete of a listed message names.
+    fn message_target(&self, moment: &MomentId) -> Option<&message::MessageTarget> {
+        let _ = moment;
+        None
+    }
+    /// The delete for everyone that started a PRX history erase of
+    /// `context`, as it was sent.
+    fn erase_request(&self, context: &ContextId) -> Option<&message::EraseRequest> {
+        let _ = context;
+        None
+    }
+    /// What is known about an attachment.
+    fn media(&self, object: &ObjectId) -> Option<&media::MediaRef> {
+        let _ = object;
+        None
+    }
+    /// The private copy of a downloaded (or sent) attachment.
+    fn media_file(&self, object: &ObjectId) -> Option<&std::path::Path> {
+        let _ = object;
+        None
+    }
+    /// The `contact` identifier the SDK knows `participant` by (named in its
+    /// last change event or refused send, else the identity commitment).
+    fn identity_contact(&self, participant: &str) -> Option<String> {
+        self.directory()?.identities.get(participant)?.commitment.clone()
+    }
+    /// The transfer state of an attachment, as last reported.
+    fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
+        let _ = object;
         None
     }
 }
@@ -117,20 +145,33 @@ pub enum Plan {
         /// Reads after the last one, or after a failure.
         refresh: Vec<Fetch>,
     },
-    /// `object.get`: the object's bytes, written to `save_to` when set and
-    /// dropped (wiped) otherwise. They never reach the translator.
-    Open {
-        /// The request.
-        request: BusRequest,
-        /// Where the user chose to save it.
-        save_to: Option<String>,
-    },
+    /// An attachment job, run step by step (see [`media`]).
+    Media(media::Job),
+    /// The read of an image slot's bytes through the object API (see
+    /// [`card_image`]).
+    CardImage(Box<card_image::Job>),
     /// A desktop-local preference; the translator echoes it.
     Local,
+    /// A username claim or change, run as a job (see [`username`]).
+    Username(Box<username::ClaimJob>),
     /// Write the redacted diagnostics bundle to `path`.
     Diagnostics {
         /// Destination chosen by the user.
         path: String,
+    },
+    /// Run a PRX runtime action on this computer, in process. The provider
+    /// key is handed only to PRX's key callback.
+    PrxHost {
+        /// The action.
+        action: AgentRuntimeAction,
+        /// The provider (install only).
+        provider: String,
+        /// The model (install only).
+        model: String,
+        /// The provider key (install only).
+        key: Option<SecretInput>,
+        /// The `prx` file the owner confirmed (install only).
+        confirmed_path: Option<String>,
     },
     /// The effect cannot be performed.
     Refuse {
@@ -154,10 +195,21 @@ pub struct Planned {
 
 /// Plans `effect` for the scope's `account` (`None` for the daemon scope).
 pub fn plan(account: Option<&AccountId>, effect: Effect, known: &impl Known) -> Planned {
+    if let Effect::AgentRuntime { action, provider, model, key, nonce, confirmed_path } = effect {
+        return Planned {
+            method: agents::RUNTIME_METHOD.to_owned(),
+            body: json!({
+                "action": agents::runtime_action_name(action),
+                "provider": provider,
+                "nonce": nonce,
+            }),
+            plan: Plan::PrxHost { action, provider, model, key, confirmed_path },
+        };
+    }
     let (method, body, secrets) = match effect {
         Effect::Call { method, body } => (method, body, Vec::new()),
         Effect::SecretCall { method, body, secrets } => (method, body, secrets),
-        Effect::RequireConfirmation { .. } => {
+        Effect::RequireConfirmation { .. } | Effect::AgentRuntime { .. } => {
             return Planned {
                 method: String::new(),
                 body: Value::Null,
@@ -170,13 +222,26 @@ pub fn plan(account: Option<&AccountId>, effect: Effect, known: &impl Known) -> 
     } else {
         keyed(map(account, &method, &body, secrets, known))
     };
+    // The link/invite of a join is a secret: the planned copy of the body never keeps it.
+    let mut body = body;
+    if method == methods::MLS_GROUP_JOIN
+        && let Some(link) = body.get_mut("link")
+    {
+        *link = Value::from("<redacted>");
+    }
+    if method == methods::AGENT_GROUP_JOIN
+        && let Some(invite) = body.get_mut("invite")
+    {
+        *invite = Value::from("<redacted>");
+    }
     Planned { method, body, plan }
 }
 
 /// Gives a mutating request its retry key.
 fn keyed(plan: Plan) -> Plan {
     let key = |request: BusRequest| -> Result<BusRequest, String> {
-        if idempotency::is_mutation(&request.method) {
+        // A request sent again (a Retry) keeps the key it was first sent with.
+        if request.operation_id.is_none() && idempotency::is_mutation(&request.method) {
             Ok(request.with_operation_id(idempotency::fresh_key()?))
         } else {
             Ok(request)
@@ -202,6 +267,23 @@ pub(crate) fn refuse(reason: &str) -> Plan {
     Plan::Refuse { code: FailureCode::UnsupportedByBackend, message: reason.to_owned() }
 }
 
+/// The conversation actions an MLS group does not take in this build: the
+/// group interface has no reply, edit, delete, mute or disappearing setting
+/// yet (GROUP-MLS-UI). Attachments are gated by kind in the capability table.
+const GROUP_MLS_GAPS: [&str; 5] = [
+    methods::MESSAGE_REPLY,
+    methods::MESSAGE_EDIT,
+    methods::MESSAGE_DELETE,
+    methods::CONTEXT_MUTE,
+    methods::CONTEXT_DISAPPEARING,
+];
+
+/// Whether `method` names a group conversation that cannot take it yet.
+fn group_mls_gap(method: &str, body: &Value, known: &impl Known) -> bool {
+    GROUP_MLS_GAPS.contains(&method)
+        && known.context_kind(&ContextId::new(text(body, "context_id"))) == Some(ContextKind::Group)
+}
+
 pub(crate) fn refuse_invalid(message: &str) -> Plan {
     Plan::Refuse { code: FailureCode::Daemon("invalid".to_owned()), message: message.to_owned() }
 }
@@ -223,6 +305,9 @@ fn map(
 ) -> Plan {
     let acct = account.map(AccountId::as_str);
     let node = || json!({ "node_id": text(body, "node_id") });
+    if group_mls_gap(method, body, known) {
+        return refuse(capabilities::reason::GROUP_MLS);
+    }
     match method {
         methods::NODE_ADD => {
             call(BusRequest::new(None, "node", "node.add", json!({ "url": text(body, "url") })))
@@ -233,9 +318,20 @@ fn map(
                 Some(PinSource::Manual) => "tofu",
                 Some(PinSource::Invite) => "invitation",
                 Some(PinSource::Bootstrap) => "builtin",
+                Some(PinSource::Operator) => "operator",
                 None => return refuse_invalid("unknown pin source"),
             };
-            let request = json!({ "node_id": text(body, "node_id"), "pin_source": pin });
+            let mut request = json!({ "node_id": text(body, "node_id"), "pin_source": pin });
+            if pin == "tofu" || pin == "operator" {
+                // First use pins the key the user was shown; an operator pin
+                // the key the operator gave: either is sent back as the
+                // expected key, so a different one is refused.
+                let key = text(body, if pin == "tofu" { "public_key" } else { "operator_key" });
+                if key.is_empty() {
+                    return refuse_invalid("no node key to trust");
+                }
+                request["expected_public_key"] = json!(key);
+            }
             call(BusRequest::new(None, "node", "node.confirm", request))
         }
         methods::NODE_PROBE => call(BusRequest::new(None, "node", "node.probe", node())),
@@ -248,58 +344,55 @@ fn map(
             call(BusRequest::new(None, "node", "node.set_enabled", request))
         }
         methods::ACCOUNT_UNLOCK => match secrets.pop() {
-            Some(secret) => call(
-                BusRequest::new(
+            // Always sent with its passphrase: a passphrase-less unlock would
+            // let the daemon prompt on this connection's attended provider.
+            // The app lock's state is read back with the unlock.
+            Some(secret) => Plan::Call {
+                request: BusRequest::new(
                     Some(text(body, "account_id")),
                     "account",
                     "account.unlock",
                     json!({}),
                 )
                 .with_secret("passphrase", secret),
-            ),
+                refresh: vec![Fetch::AppLock(AccountId::new(text(body, "account_id")))],
+            },
             None => refuse_invalid("missing passphrase"),
-        },
-        methods::ACCOUNT_CREATE => {
-            let kind =
-                serde_json::from_value::<AccountKind>(body["kind"].clone()).unwrap_or_default();
-            let Some(secret) = secrets.pop() else { return refuse_invalid("missing passphrase") };
-            let node = NodeId::new(text(body, "node_id"));
-            match identity::create_request(kind, text(body, "label"), &node, secret) {
-                Ok((_, request)) => {
-                    Plan::Call { request, refresh: vec![Fetch::AccountList, Fetch::NodeList] }
-                }
-                Err(message) => refuse_invalid(&message),
-            }
-        }
-        methods::ACCOUNT_BACKUP_IMPORT => match secrets.pop() {
-            Some(secret) => call(
-                BusRequest::new(
-                    None,
-                    "account",
-                    "account.backup.import",
-                    json!({ "input_path": text(body, "path") }),
-                )
-                .with_secret("passphrase", secret),
-            ),
-            None => refuse_invalid("missing passphrase"),
-        },
-        methods::ACCOUNT_BACKUP_EXPORT => match secrets.pop() {
-            Some(secret) => call(
-                BusRequest::new(
-                    Some(text(body, "account_id")),
-                    "account",
-                    "account.backup.export",
-                    json!({ "output_path": text(body, "path") }),
-                )
-                .with_secret("passphrase", secret),
-            ),
-            None => refuse_invalid("missing backup passphrase"),
         },
         methods::ACCOUNT_LOCK => call(BusRequest::new(
             Some(text(body, "account_id")),
             "account",
             "account.lock",
             json!({}),
+        )),
+        // The account id is in the header; the confirmation (the same id) is
+        // a secret body field, spliced in only when the frame is written.
+        methods::ACCOUNT_REMOVE_LOCAL => call(
+            BusRequest::new(
+                Some(text(body, "account_id")),
+                "account",
+                "account.remove_local",
+                json!({}),
+            )
+            .with_json("confirmation", json!(text(body, "account_id"))),
+        ),
+        methods::APP_LOCK_CONFIGURE => call(BusRequest::new(
+            Some(text(body, "account_id")),
+            "account",
+            "account.app_lock.configure",
+            json!({ "enabled": body["enabled"], "timeout_ms": body["timeout_ms"] }),
+        )),
+        methods::APP_LOCK_LOCK => call(BusRequest::new(
+            Some(text(body, "account_id")),
+            "account",
+            "account.app_lock.lock",
+            json!({}),
+        )),
+        methods::APP_LOCK_LIFECYCLE => call(BusRequest::new(
+            Some(text(body, "account_id")),
+            "account",
+            "account.app_lock.lifecycle",
+            json!({ "state": body["state"] }),
         )),
         methods::ACCOUNT_ROTATE_PASSPHRASE => {
             let mut secrets = secrets.into_iter();
@@ -321,10 +414,27 @@ fn map(
         | methods::RESTORE_VERIFY
         | methods::RESTORE_INSTALL
         | methods::BACKUP_CANCEL => backup::backup_effect(acct, method, body, secrets),
-        methods::AGENT_EXPORT_CREDENTIALS => agents::agent_effect(method, body),
+        _ if agents::is_agent_method(method) => agents::agent_effect(method, body, account),
         methods::DIAGNOSTICS_EXPORT => Plan::Diagnostics { path: text(body, "path").to_owned() },
         methods::CONTEXT_PIN | methods::CONTEXT_UNPIN => Plan::Local,
         _ if acct.is_none() => refuse_invalid("this action needs an unlocked account"),
+        methods::USERNAME_CLAIM => username::claim(acct, body, std::mem::take(&mut secrets)),
+        methods::CARD_APPROVAL_FINISH => {
+            match card_session::approval_finish(acct, body, std::mem::take(&mut secrets)) {
+                Some(plan) => plan,
+                None => refuse_invalid("the card approval does not follow the contract"),
+            }
+        }
+        methods::CARD_IMAGE_LOAD => match card_image::job(acct, body) {
+            Some(job) => Plan::CardImage(Box::new(job)),
+            None => refuse_invalid("the image read does not follow the contract"),
+        },
+        method if card_session::is_card_method(method) => {
+            match card_session::request(acct, method, body, std::mem::take(&mut secrets)) {
+                Some(request) => Plan::Call { request, refresh: Vec::new() },
+                None => refuse_invalid("the card call does not follow the contract"),
+            }
+        }
         _ => account_call(acct, method, body, known),
     }
 }
@@ -379,29 +489,58 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
             ),
             refresh: vec![Fetch::DeviceList],
         },
+        methods::DEVICE_RENAME => Plan::Call {
+            request: BusRequest::new(
+                acct,
+                "device",
+                "device.rename",
+                json!({ "device_id": text(body, "device_id"), "label": text(body, "label") }),
+            ),
+            refresh: vec![Fetch::DeviceList],
+        },
         methods::SEND_MESSAGE => message::send(acct, body, known),
-        methods::CONVERSATION_START => conversation::start(acct, body, known),
-        methods::ATTACH_OBJECT => message::attach(acct, body, known),
-        methods::OBJECT_PULL | methods::OBJECT_SAVE | methods::OBJECT_RETRY => {
-            object::object_call(acct, method, body, known)
+        methods::MESSAGE_REPLY | methods::MESSAGE_EDIT | methods::MESSAGE_DELETE => {
+            message::mutate(acct, method, body, known)
         }
-        methods::GROUP_KICK
-        | methods::GROUP_BAN
-        | methods::GROUP_REMOVE_MEMBER
-        | methods::GROUP_SET_ROLE
-        | methods::GROUP_ADD_MEMBER
-        | methods::GROUP_CREATE_INVITE => group::governance(acct, method, body, known),
-        methods::SAFETY_VERIFY => contact::verify(acct, body, known),
-        methods::SURFACE_ACTION => surface::action(acct, body, known),
+        methods::PRX_HISTORY_ERASE_RETRY => message::erase_retry(body, known),
+        methods::USERNAME_CONTACT_ADD => contact::username_add(acct, body),
+        methods::USERNAME_RESOLVE => username::resolve(acct, body),
+        methods::ACCOUNT_REACH_SET => username::reach_set(acct, body),
+        methods::CONVERSATION_OPEN_START => username::open_start(acct, body),
+        methods::CONTACT_REQUESTS_REPLY => username::request_reply(acct, body),
+        methods::CONVERSATION_START => conversation::start(acct, body, known),
+        methods::ATTACH_OBJECT => media::send(body, known),
+        methods::OBJECT_PULL
+        | methods::OBJECT_SAVE
+        | methods::OBJECT_RETRY
+        | methods::OBJECT_CANCEL
+        | methods::OBJECT_PAUSE
+        | methods::OBJECT_REMOVE_LOCAL
+        | methods::OBJECT_OPEN => media::object_call(method, body, known),
+        methods::IDENTITY_STATUS => contact::identity_status(acct, body, known),
+        methods::IDENTITY_ACCEPT_CHANGE => contact::accept_change(acct, body, known),
+        methods::CONVERSATION_SECURITY => conversation::security(acct, body),
         methods::SURFACE_REQUEST_RESYNC => surface::request_resync(acct, body, known),
         methods::CONTACT_CARD_IMPORT => contact_card::import(acct, body),
         methods::CONTACT_CARD_EXPORT => contact_card::export(acct),
-        methods::GROUP_CREATE => group_create::create(acct, body, known),
         methods::CALL_INVITE
         | methods::CALL_ANSWER
         | methods::CALL_REJECT
-        | methods::CALL_HANGUP => call::call_effect(acct, method, body),
-        methods::CONTEXT_RENAME => group_create::rename(acct, body, known),
+        | methods::CALL_HANGUP
+        | methods::CALL_SET_VIDEO
+        | methods::CALL_SETTINGS_SET => call::call_effect(acct, method, body),
+        methods::PROFILE_AVATAR_GET
+        | methods::PROFILE_AVATAR_SET
+        | methods::PROFILE_AVATAR_REMOVE
+        | methods::CONTACT_AVATAR_GET => {
+            let mut planned = avatar::avatar_effect(acct, method, body);
+            if method == methods::PROFILE_AVATAR_SET
+                && let Plan::Call { ref mut refresh, .. } = planned
+            {
+                refresh.push(Fetch::OwnAvatar);
+            }
+            planned
+        }
         methods::TASK_START | methods::TASK_CANCEL | methods::TASK_RESOLVE => {
             task::task_call(acct, method, body, known)
         }
@@ -415,6 +554,8 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         | methods::CONTACT_BLOCK
         | methods::CONTACT_UNBLOCK
         | methods::CONTACT_REMOVE => contact::contact_call(acct, method, body, known),
+        // W: the pin batch enables these on a live source (see the bridge).
+        method if methods::is_mls_group(method) => mls_group::plan(acct, method, body),
         _ => refuse_invalid("no daemon counterpart"),
     }
 }

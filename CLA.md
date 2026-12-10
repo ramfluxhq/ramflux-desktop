@@ -15,8 +15,8 @@ By submitting a contribution, you certify that:
 4. you grant Sylvode LLC permission to relicense or dual-license the contribution
    under any open source or proprietary license chosen by Sylvode LLC.
 
-You retain ownership of your contribution. This agreement does not require Sylvode LLC
-to accept or use any contribution.
+You retain ownership of your contribution. This agreement does not require
+Sylvode LLC to accept or use any contribution.
 
 Each contribution should also include a Developer Certificate of Origin sign-off
 in the commit message:

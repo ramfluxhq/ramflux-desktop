@@ -11,3 +11,16 @@ use gpui_kit::ElementId;
 pub fn domain_id(prefix: &str, id: &impl Display) -> ElementId {
     ElementId::from(format!("{prefix}-{id}"))
 }
+
+/// The short id line where two parties can share a name (a contact row, a
+/// contact request), in the account picker's format: the first eight
+/// characters after the type prefix (the part after the first `-`), in two
+/// groups of four. The full id stays inside the profile's technical details.
+pub fn short_id(id: &str) -> String {
+    let tail = id.split_once('-').map_or(id, |(_, rest)| rest);
+    let head: Vec<char> = tail.chars().filter(|c| !c.is_whitespace()).take(8).collect();
+    let (first, second) = head.split_at(head.len().min(4));
+    let first: String = first.iter().collect();
+    let second: String = second.iter().collect();
+    if second.is_empty() { first } else { format!("{first} {second}") }
+}

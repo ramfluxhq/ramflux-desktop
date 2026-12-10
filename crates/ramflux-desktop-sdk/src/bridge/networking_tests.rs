@@ -10,6 +10,8 @@ use serde_json::json;
 
 fn task() -> (Task, Inbox, std_mpsc::Receiver<Delivery>) {
     let mut config = SdkConfig::new("network-test.sock");
+    // These daemons report no schema generation (the gate is opened by hand).
+    config.schema_support = crate::config::SchemaSupport::Legacy;
     config.settings_path = None;
     config.call_api = false;
     config.backup_api = false;
@@ -127,7 +129,7 @@ async fn delayed_status_cannot_overwrite_newer_networking_event() {
     // Both account-list custody and lifecycle answers preserve the resident half.
     let translated = task.translator.fetched(
         &Fetch::AccountList,
-        &json!({"accounts":["acct-main"],
+        &json!({"accounts":[{"id":"acct-main","display_name":"","locked":false}],
         "account_details":[{"id":"acct-main", "state":"unlocked", "networking":"live"}]}),
         now(),
     );
@@ -181,7 +183,9 @@ async fn networking_changed_event_updates_header_without_status_read() {
     });
     assert_eq!(latest(&delivered).networking, Networking::Live);
     assert!(fake.seen().is_empty(), "events never trigger status reads");
-    task.on_pushed(Pushed::Event {
+    task.on_streamed(Streamed::Event {
+        seq: Some(3),
+        at: None,
         topic: "account.networking.changed".into(),
         body: event("networking_pending"),
     });
@@ -270,7 +274,7 @@ async fn daemon_list_and_lifecycle_merge_preserves_account_session() {
         drain_store(&delivered, &mut store, &mut seq);
         let mut daemon = crate::translate::Translator::new(Scope::Daemon, "test.sock");
         let updates = daemon.fetched(&Fetch::AccountList,
-            &json!({"accounts":["acct-main"], "account_details":[{"id":"acct-main", "state":"unlocked", "networking":"live"}]}), now());
+            &json!({"accounts":[{"id":"acct-main","display_name":"","locked":false}], "account_details":[{"id":"acct-main", "state":"unlocked", "networking":"live"}]}), now());
         task.emit(updates.events);
         drain_store(&delivered, &mut store, &mut seq);
         let expected = if state == "live" { Networking::Live } else { Networking::Pending };
@@ -287,22 +291,6 @@ async fn daemon_list_and_lifecycle_merge_preserves_account_session() {
         assert_eq!(store.account(&id).expect("account").networking_session, Some(expected));
         assert_eq!(store.account(&id).expect("account").networking, expected);
     }
-}
-
-#[tokio::test]
-async fn push_gap_reopen_recovers_networking_snapshot() {
-    let path = socket_path("network-push-gap");
-    let fake = FakeBus::start(&path, |_, _, _| Reply::Ok(pending_status()));
-    let (mut task, mut inbox, delivered) = task();
-    task.client = BusClient::new(path, Duration::from_secs(2), task.config.deadlines);
-    task.networking_event(&event("live"));
-    assert_eq!(latest(&delivered).networking, Networking::Live);
-    task.on_pushed(Pushed::Lost(BusError::Timeout));
-    assert!(fake.seen().is_empty());
-    task.on_pushed(Pushed::Opened);
-    answer(&mut task, &mut inbox).await;
-    assert_eq!(latest(&delivered).networking, Networking::Pending);
-    assert_eq!(fake.seen().iter().filter(|r| r.method == "account.status").count(), 1);
 }
 
 #[tokio::test]
@@ -353,4 +341,35 @@ async fn authority_restored_event_clears_blocked_and_fences_delayed_status() {
     // The translator itself must retain the cleared flag on later events.
     task.networking_event(&event("networking_pending"));
     assert!(!latest(&delivered).authority_blocked);
+}
+
+#[tokio::test]
+async fn networking_transition_to_live_fetches_agent_list() {
+    let path = socket_path("network-live-agents");
+    let fake = FakeBus::start(&path, |method, _, _| {
+        if method == "agent.list" {
+            Reply::Ok(json!({"page": {"records": [], "next": null}, "journal_cursor": "c1"}))
+        } else {
+            Reply::Ok(json!({}))
+        }
+    });
+    let (mut task, mut inbox, delivered) = task();
+    task.client = BusClient::new(path, Duration::from_secs(2), task.config.deadlines);
+    let status = Fetch::AccountStatus(AccountId::new("acct-main"));
+    task.on_read(&status, Ok(pending_status()));
+    assert_eq!(latest(&delivered).networking, Networking::Pending);
+    assert!(
+        fake.seen().iter().all(|s| s.method != "agent.list"),
+        "pending state does not fetch agent.list"
+    );
+
+    task.networking_event(&event("live"));
+    assert_eq!(latest(&delivered).networking, Networking::Live);
+    answer(&mut task, &mut inbox).await;
+    assert!(
+        fake.seen().iter().any(|s| s.method == "agent.list"),
+        "transition to Live fetches agent.list so roster leaves Loading"
+    );
+    let ready = delivered.try_iter().any(|d| matches!(d.event, DomainEvent::AgentsListed { .. }));
+    assert!(ready, "agent.list completion delivers AgentsListed");
 }

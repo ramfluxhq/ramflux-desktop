@@ -3,21 +3,26 @@
 
 //! The daemon step: no daemon answers yet.
 //!
-//! On a live source the step says where the desktop looks and offers
-//! "Start local daemon" with the program and data folder it would use.
-//! Nothing starts until the user presses it. Without a daemon program the
-//! offer is disabled and an alert points to Settings › Diagnostics; a
-//! failed or crashed start is shown with its reason and can be retried.
-//! While a started daemon comes up the step shows its progress.
+//! On a live source the step says no local service answers and offers
+//! "Start local daemon". Nothing starts until the user presses it. Without
+//! a daemon program the offer is disabled and an alert points to Settings ›
+//! Diagnostics; a failed or crashed start is said in one sentence and can be
+//! retried. While a started daemon comes up the step shows its progress.
+//! Paths (socket, program, data folder, output log) and the exact reason of
+//! a failure (an exit status) are technical details: they sit in a collapsed
+//! "Technical details" disclosure, never on the page itself (D-1).
 //!
 //! Playing scenarios, the step only shows the wait.
 
+use crate::style::DesignButton as _;
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use std::path::Path;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, IntoElement, SharedString, div};
 use ramflux_desktop_navigation::direction::h_flex;
@@ -60,7 +65,7 @@ pub fn failure_text(failure: &LaunchFailure) -> SharedString {
 fn muted_line(id: &'static str, text: SharedString, mono: bool, cx: &App) -> AnyElement {
     div()
         .id(id)
-        .text_xs()
+        .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
         .when(mono, |line| line.font_family(cx.theme().mono_font_family.clone()))
         .child(text)
@@ -85,45 +90,27 @@ impl EntryPage {
         let log = launcher.daemon_log();
         // Design A01: the state on a tip bar, then the socket as a field.
         let palette = ramflux_desktop_navigation::palette(cx);
-        let header = v_flex()
-            .gap(gpui_kit::rems(24.0 / 15.0))
-            .child(
-                v_flex()
-                    .id("entry-daemon-state")
-                    .gap_1()
-                    .p_4()
-                    .rounded(gpui_kit::rems(palette.radius_md / 15.0))
-                    .bg(palette.surface)
-                    .child(
-                        div()
-                            .text_size(gpui_kit::rems(palette.size_body / 15.0))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child(tr("entry.daemon.none")),
-                    )
-                    .child(
-                        div()
-                            .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
-                            .text_color(palette.secondary)
-                            .child(tr("entry.daemon.request_only")),
-                    ),
-            )
-            .child(crate::settings::presentation::field(
-                tr("entry.daemon.socket"),
-                div()
-                    .id("entry-daemon-socket")
-                    .test_support()
-                    .aria_label(tr_args("entry.daemon.none_help", &[("path", &shown(&socket))]))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(gpui_kit::rems(palette.radius_input / 15.0))
-                    .border_1()
-                    .border_color(palette.line_strong)
-                    .bg(palette.surface_white)
-                    .text_size(gpui_kit::rems(palette.size_body / 15.0))
-                    .child(shown(&socket)),
-                cx,
-            ));
+        let header = v_flex().gap(gpui_kit::rems(24.0 / 15.0)).child(
+            v_flex()
+                .id("entry-daemon-state")
+                .test_support()
+                .gap(space(1.))
+                .p(space(4.))
+                .rounded(gpui_kit::rems(palette.radius_md / 15.0))
+                .bg(palette.surface)
+                .child(
+                    div()
+                        .text_size(gpui_kit::rems(palette.size_body / 15.0))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child(tr("entry.daemon.none")),
+                )
+                .child(
+                    div()
+                        .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                        .text_color(palette.secondary)
+                        .child(tr("entry.daemon.request_only")),
+                ),
+        );
         let body = match &state {
             LaunchState::Starting { .. }
             | LaunchState::Running { .. }
@@ -135,30 +122,88 @@ impl EntryPage {
                 };
                 h_flex()
                     .id("entry-daemon-starting")
-                    .gap_3()
+                    .gap(space(3.))
                     .child(Spinner::new())
-                    .child(v_flex().gap_1().child(div().text_sm().child(tr(key))).children(
-                        log.map(|log| {
-                            muted_line(
-                                "entry-daemon-log",
-                                tr_args("entry.daemon.output", &[("path", &shown(&log))]),
-                                true,
-                                cx,
-                            )
-                        }),
-                    ))
+                    .child(
+                        v_flex()
+                            .gap(space(1.))
+                            .child(div().text_size(text_secondary()).child(tr(key))),
+                    )
                     .test_support()
                     .into_any_element()
             }
             LaunchState::Idle | LaunchState::Failed(_) => {
-                self.render_daemon_offer(&state, &binary, data_dir.as_deref(), cx)
+                self.render_daemon_offer(&state, &binary, cx)
             }
         };
+        // The technical details: the failure's exact reason, then the paths.
+        let failure = match &state {
+            LaunchState::Failed(failure) => Some(failure_text(failure)),
+            _ => None,
+        };
+        let lines: Vec<AnyElement> = failure
+            .map(|reason| muted_line("entry-daemon-reason", reason, false, cx))
+            .into_iter()
+            .chain(std::iter::once(muted_line(
+                "entry-daemon-socket",
+                tr_args("entry.daemon.none_help", &[("path", &shown(&socket))]),
+                true,
+                cx,
+            )))
+            .chain(binary.path().map(|path| {
+                muted_line(
+                    "entry-daemon-binary",
+                    tr_args("entry.daemon.runs", &[("path", &shown(path))]),
+                    true,
+                    cx,
+                )
+            }))
+            .chain(data_dir.as_deref().map(|dir| {
+                muted_line(
+                    "entry-daemon-data",
+                    tr_args("entry.daemon.data", &[("path", &shown(dir))]),
+                    true,
+                    cx,
+                )
+            }))
+            .chain(log.map(|log| {
+                muted_line(
+                    "entry-daemon-log",
+                    tr_args("entry.daemon.output", &[("path", &shown(&log))]),
+                    true,
+                    cx,
+                )
+            }))
+            .collect();
+        let open = self.daemon_details;
+        let details = v_flex()
+            .id("entry-daemon-technical")
+            .test_support()
+            .gap(space(2.))
+            .child(
+                h_flex().child(
+                    gpui_kit::component::button::Button::new("entry-daemon-details-toggle")
+                        .ghost()
+                        .small()
+                        .icon(if open {
+                            gpui_kit::component::IconName::ChevronDown
+                        } else {
+                            ramflux_desktop_navigation::direction::forward_icon()
+                        })
+                        .label(tr("node.details"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.daemon_details = !this.daemon_details;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(open, |column| column.child(v_flex().gap(space(1.)).children(lines)));
         v_flex()
             .id("entry-daemon")
-            .gap_4()
+            .gap(space(4.))
             .child(header)
             .child(body)
+            .child(details)
             .test_support()
             .into_any_element()
     }
@@ -167,7 +212,6 @@ impl EntryPage {
         &self,
         state: &LaunchState,
         binary: &DaemonBinary,
-        data_dir: Option<&Path>,
         cx: &App,
     ) -> AnyElement {
         let failure = match state {
@@ -175,10 +219,12 @@ impl EntryPage {
             _ => None,
         };
         let missing = binary.path().is_none();
-        let alert = if let Some(failure) = failure {
+        let alert = if failure.is_some() {
             Some(alert_box(
                 "entry-daemon-failed",
-                Alert::error("entry-daemon-failed-alert", failure_text(failure))
+                // One sentence on the page; the reason (an exit status, a
+                // path) is in the technical details.
+                Alert::error("entry-daemon-failed-alert", tr("entry.daemon.failed_body"))
                     .title(tr("entry.daemon.failed_title")),
             ))
         } else if missing {
@@ -192,30 +238,12 @@ impl EntryPage {
         };
         let start_label =
             if failure.is_some() { "entry.daemon.retry" } else { "entry.daemon.start" };
-        let paths = v_flex()
-            .gap_1()
-            .children(binary.path().map(|path| {
-                muted_line(
-                    "entry-daemon-binary",
-                    tr_args("entry.daemon.runs", &[("path", &shown(path))]),
-                    true,
-                    cx,
-                )
-            }))
-            .children(data_dir.map(|dir| {
-                muted_line(
-                    "entry-daemon-data",
-                    tr_args("entry.daemon.data", &[("path", &shown(dir))]),
-                    true,
-                    cx,
-                )
-            }));
         v_flex()
-            .gap_3()
+            .gap(space(3.))
             .children(alert)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(
                         crate::style::secondary_button("entry-daemon-settings", cx)
                             .label(tr("entry.daemon.settings"))
@@ -226,13 +254,12 @@ impl EntryPage {
                     .child(
                         crate::style::primary_button("entry-daemon-start", cx)
                             .label(tr(start_label))
-                            .disabled(missing)
+                            .design_disabled(missing, cx)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(StartLocalDaemon), cx);
                             }),
                     ),
             )
-            .child(paths)
             .child(muted_line(
                 "entry-daemon-on-request",
                 tr("entry.daemon.only_on_request"),
@@ -246,15 +273,18 @@ impl EntryPage {
     fn render_daemon_wait(&self, cx: &App) -> AnyElement {
         h_flex()
             .id("entry-daemon")
-            .gap_3()
+            .gap(space(3.))
             .child(Spinner::new())
             .child(
-                v_flex().gap_1().child(div().text_sm().child(tr("entry.daemon.waiting"))).child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(tr("entry.daemon.help")),
-                ),
+                v_flex()
+                    .gap(space(1.))
+                    .child(div().text_size(text_secondary()).child(tr("entry.daemon.waiting")))
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("entry.daemon.help")),
+                    ),
             )
             .test_support()
             .into_any_element()

@@ -5,10 +5,9 @@
 
 use gpui_kit::SharedString;
 use ramflux_desktop_core::{
-    AccountKind, AgentCustodyProblem, AgentExportRefusal, CeremonyFailure, Direction,
-    GovernanceAction, GrantState, Lifecycle, MomentKind, NodeHealth, PeerKind, PinSource, Receipt,
-    Risk, Role, SafetyState, SourceStatus, StepState, SystemLevel, TaskState, TransferState,
-    VaultReason,
+    AccountKind, AgentCustodyProblem, CeremonyFailure, Direction, GrantState, IdentityState,
+    Lifecycle, MomentKind, NodeHealth, PeerKind, PinSource, Receipt, Risk, Role, SecurityState,
+    SourceStatus, StepState, SystemLevel, TaskState, TransferState, VaultReason,
 };
 
 use super::tr;
@@ -38,6 +37,7 @@ pub fn pin_source(source: PinSource) -> SharedString {
         PinSource::Bootstrap => "node.pin.bootstrap",
         PinSource::Invite => "node.pin.invite",
         PinSource::Manual => "node.pin.manual",
+        PinSource::Operator => "node.pin.operator",
     })
 }
 
@@ -105,6 +105,9 @@ pub fn receipt(receipt: Receipt) -> SharedString {
         Receipt::Sent => "moment.message.sent",
         Receipt::Delivered => "moment.message.delivered",
         Receipt::Read => "moment.message.read",
+        Receipt::Queued { reason } => reason.key(),
+        Receipt::Delayed { .. } => "group.send.queued.generic",
+        Receipt::NotSent { .. } => "group.send.failed",
     })
 }
 
@@ -129,14 +132,21 @@ pub fn grant_state(state: GrantState) -> SharedString {
     })
 }
 
-/// Label of a participant safety state.
-pub fn safety(state: SafetyState) -> SharedString {
+/// Label of a contact's identity state.
+pub fn identity_state(state: IdentityState) -> SharedString {
     tr(match state {
-        SafetyState::Unverified => "safety.unverified",
-        SafetyState::Verified => "safety.verified",
-        SafetyState::KeyChanged => "safety.key_changed",
-        SafetyState::Forked => "safety.forked",
-        SafetyState::VerificationStale => "safety.verification_stale",
+        IdentityState::Verified => "identity.state.verified",
+        IdentityState::Tofu => "identity.state.tofu",
+        IdentityState::Changed => "identity.state.changed",
+    })
+}
+
+/// Label of a direct conversation's security state.
+pub fn security_state(state: SecurityState) -> SharedString {
+    tr(match state {
+        SecurityState::Ok => "security.state.ok",
+        SecurityState::Pending => "security.state.pending",
+        SecurityState::ReEstablished => "security.state.re_established",
     })
 }
 
@@ -177,7 +187,6 @@ pub fn ceremony_ended(failure: CeremonyFailure) -> SharedString {
 #[must_use]
 pub fn ceremony_ended_key(failure: CeremonyFailure) -> &'static str {
     match failure {
-        CeremonyFailure::CustodianRefused => "agent.ended.custodian_refused",
         CeremonyFailure::Disabled => "ceremony.ended.disabled",
         CeremonyFailure::ConfirmationFailed => "ceremony.ended.mismatch",
         CeremonyFailure::VaultUnavailable => "ceremony.ended.vault",
@@ -194,6 +203,10 @@ pub fn ceremony_ended_key(failure: CeremonyFailure) -> &'static str {
         },
         CeremonyFailure::Expired => "ceremony.ended.expired",
         CeremonyFailure::Invalid => "ceremony.ended.invalid",
+        // A creation has no account code to check.
+        CeremonyFailure::WrongCode | CeremonyFailure::CodeWait | CeremonyFailure::CodeExhausted => {
+            "ceremony.ended.invalid"
+        }
     }
 }
 
@@ -222,38 +235,11 @@ pub fn recovery_ended_key(failure: CeremonyFailure) -> &'static str {
         },
         CeremonyFailure::Expired => "recovery.ended.expired",
         // A recovery never has a custodian: a ceremony of another kind.
-        CeremonyFailure::Invalid | CeremonyFailure::CustodianRefused => "recovery.ended.invalid",
+        CeremonyFailure::Invalid => "recovery.ended.invalid",
+        CeremonyFailure::WrongCode => "recovery.ended.wrong_code",
+        CeremonyFailure::CodeWait => "recovery.ended.code_wait",
+        CeremonyFailure::CodeExhausted => "recovery.ended.code_exhausted",
     }
-}
-
-/// Why the credentials of an AI participant were not exported.
-pub fn agent_export_refusal(refusal: AgentExportRefusal) -> SharedString {
-    tr(match refusal {
-        AgentExportRefusal::NoLocation => "agent.export.refused.no_location",
-        AgentExportRefusal::NotOwnerSession => "agent.export.refused.not_owner_session",
-        AgentExportRefusal::OwnerLocked => "agent.export.refused.owner_locked",
-        AgentExportRefusal::NotCustodian => "agent.export.refused.not_custodian",
-        AgentExportRefusal::NotConnected => "agent.export.refused.not_connected",
-        AgentExportRefusal::FileExists => "agent.export.refused.file_exists",
-        AgentExportRefusal::LocationDenied => "agent.export.refused.location_denied",
-        AgentExportRefusal::LocationMissing => "agent.export.refused.location_missing",
-        AgentExportRefusal::CredentialsGone => "agent.export.refused.credentials_gone",
-        AgentExportRefusal::Vault(reason) => match reason {
-            VaultReason::Missing => "agent.export.refused.vault_missing",
-            VaultReason::InitPending => "agent.export.refused.vault_init_pending",
-            VaultReason::ImportPending => "agent.export.refused.vault_import_pending",
-            VaultReason::Corrupt => "agent.export.refused.vault_corrupt",
-            VaultReason::Permission => "agent.export.refused.vault_permission",
-            VaultReason::Locked => "agent.export.refused.vault_locked",
-            VaultReason::Busy => "agent.export.refused.vault_busy",
-            VaultReason::PrimaryUnavailable => "agent.export.refused.vault_primary_unavailable",
-            // A refused setup, as the daemon sends it: not the custodian's.
-            VaultReason::ModeMismatch => "agent.export.refused.not_custodian",
-        },
-        AgentExportRefusal::Timeout => "agent.export.refused.timeout",
-        AgentExportRefusal::Transport => "agent.export.refused.transport",
-        AgentExportRefusal::Other => "agent.export.refused.other",
-    })
 }
 
 /// Label of an object direction.
@@ -268,22 +254,19 @@ pub fn direction(direction: Direction) -> SharedString {
 pub fn transfer(state: &TransferState) -> SharedString {
     tr(match state {
         TransferState::Queued => "object.queued",
+        TransferState::Preparing { .. } => "object.preparing",
         TransferState::Transferring { .. } => "object.transferring",
+        TransferState::Paused { .. } => "object.paused",
         TransferState::Complete => "object.complete",
-        TransferState::Failed { reason } if reason == "paused" => "object.paused",
         TransferState::Failed { .. } => "object.failed",
-    })
-}
-
-/// Label of a governance action.
-pub fn governance_action(action: GovernanceAction) -> SharedString {
-    tr(match action {
-        GovernanceAction::Invited => "moment.governance.invited",
-        GovernanceAction::Joined => "moment.governance.joined",
-        GovernanceAction::Left => "moment.governance.left",
-        GovernanceAction::Removed => "moment.governance.removed",
-        GovernanceAction::Banned => "moment.governance.banned",
-        GovernanceAction::RoleChanged => "moment.governance.role_changed",
+        TransferState::Expired => "object.expired",
+        TransferState::Removed => "object.removed",
+        TransferState::NotOnThisDevice => "object.not_on_device",
+        TransferState::Waiting => "object.waiting",
+        TransferState::Deleting => "object.deleting",
+        TransferState::NotDeleted { undecided: true } => "object.not_deleted_undecided",
+        TransferState::NotDeleted { undecided: false } => "object.not_deleted",
+        TransferState::SendStopped => "object.send_stopped",
     })
 }
 
@@ -294,8 +277,8 @@ pub fn moment_kind(kind: &MomentKind) -> SharedString {
         MomentKind::AgentSurface(_) => "moment.kind.agent_surface",
         MomentKind::ObjectTransfer(_) => "moment.kind.object_transfer",
         MomentKind::Intervention(_) => "moment.kind.intervention",
-        MomentKind::SafetyChange(_) => "moment.kind.safety_change",
-        MomentKind::Governance(_) => "moment.kind.governance",
+        MomentKind::IdentityChange(_) => "moment.kind.identity_change",
+        MomentKind::SecurityNotice(_) => "moment.kind.security_notice",
         MomentKind::ContactRequest(_) => "moment.kind.contact_request",
         MomentKind::TaskProgress(_) => "moment.kind.task_progress",
         MomentKind::TaskEvent(_) => "moment.kind.task_event",
@@ -306,6 +289,6 @@ pub fn moment_kind(kind: &MomentKind) -> SharedString {
         MomentKind::System(_) => "moment.kind.system",
         MomentKind::Call(_) => "moment.kind.call",
         MomentKind::NameChange(_) => "moment.kind.name_change",
-        MomentKind::GroupRename(_) => "moment.kind.group_rename",
+        MomentKind::MlsService(_) => "moment.kind.mls_service",
     })
 }

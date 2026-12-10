@@ -44,8 +44,13 @@ use stopping::{GRACEFUL_POLLS, StopSequence, StopStep};
 /// Interval at which a started daemon is checked.
 pub const POLL: Duration = Duration::from_millis(250);
 
-/// How long quitting waits for the daemon to accept a graceful stop.
-const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(2);
+/// How long quitting waits for the daemon's answer to a graceful stop: the
+/// daemon answers after its shutdown ran (bounded by its own 4.5 s watchdog).
+const QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// How long quitting waits for the process to exit after that answer (the
+/// daemon exits about a second after it); only then is it signalled.
+const QUIT_EXIT_WAIT: Duration = Duration::from_secs(5);
 
 fn supervision_level(scenario_process: bool) -> &'static str {
     if scenario_process { "INFO" } else { "WARN" }
@@ -114,6 +119,13 @@ pub struct DaemonLauncher {
     stopping_left_behind: Option<LeftBehindStop>,
     last_stop_graceful: Option<bool>,
     poll: Option<Task<()>>,
+    /// The PRX state directory the daemon adopts (set after an install or
+    /// a restart of the runtime).
+    runtime_state_dir: Option<PathBuf>,
+    /// Start again once the owned daemon has stopped (a runtime restart).
+    restart_pending: bool,
+    /// How many times the owned daemon was restarted to adopt the runtime.
+    runtime_adoptions: u32,
 }
 
 /// Where a launcher keeps its settings, finds a bundled daemon and writes
@@ -151,6 +163,22 @@ impl LaunchOptions {
     }
 }
 
+/// Before a start on the platform's default socket, makes the folder the
+/// desktop is responsible for (under `$XDG_RUNTIME_DIR`, or its private
+/// fallback) private to the user; the daemon would otherwise create it with
+/// the process umask. Another socket's folder is the daemon's business. A
+/// failure is logged and the start goes on: the daemon reports its own error
+/// if it cannot bind.
+fn prepare_socket_dir(socket: &std::path::Path, default: &paths::SocketChoice) {
+    let Some(dir) = default.private_dir.as_deref() else { return };
+    if socket != default.path || socket.parent() != Some(dir) {
+        return;
+    }
+    if let Err(error) = ramflux_desktop_sdk::local::platform_dirs::ensure_private_dir(dir) {
+        app_log::warn(&format!("cannot prepare the socket folder: {error}"));
+    }
+}
+
 impl DaemonLauncher {
     /// A launcher for the daemon `store` watches, set up by `options`.
     pub fn new(store: Entity<StoreHandle>, options: LaunchOptions, cx: &mut Context<Self>) -> Self {
@@ -176,6 +204,9 @@ impl DaemonLauncher {
             stopping_left_behind: None,
             last_stop_graceful: None,
             poll: None,
+            runtime_state_dir: None,
+            restart_pending: false,
+            runtime_adoptions: 0,
         }
     }
 
@@ -187,6 +218,18 @@ impl DaemonLauncher {
     /// What the launcher has done.
     pub fn state(&self) -> &LaunchState {
         &self.state
+    }
+
+    /// The PRX state directory the next start of the owned daemon adopts,
+    /// once an install or a restart of the runtime has named one.
+    pub fn runtime_state_dir(&self) -> Option<&std::path::Path> {
+        self.runtime_state_dir.as_deref()
+    }
+
+    /// How many times the owned daemon was restarted to adopt the runtime
+    /// since this launcher was made.
+    pub fn runtime_adoptions(&self) -> u32 {
+        self.runtime_adoptions
     }
 
     /// Whether a daemon started by the desktop is running (or stopping).
@@ -295,7 +338,29 @@ impl DaemonLauncher {
         let binary = self.binary().path().map(PathBuf::from).ok_or(LaunchError::BinaryMissing)?;
         daemon_process::check_binary(&binary)?;
         let data_dir = self.data_dir().ok_or(LaunchError::NoDataDir)?;
-        Ok(DaemonCommand { binary, socket, data_dir, log_file: self.daemon_log() })
+        prepare_socket_dir(&socket, &paths::default_socket_choice());
+        Ok(DaemonCommand {
+            binary,
+            socket,
+            data_dir,
+            log_file: self.daemon_log(),
+            prx_state_dir: self.runtime_state_dir.clone(),
+        })
+    }
+
+    /// Restarts the owned daemon so it adopts the PRX runtime in
+    /// `state_dir` (after an install or a restart of the runtime). A daemon
+    /// that is running is stopped first and started again once it has
+    /// stopped; otherwise it is started now.
+    pub fn restart_for_runtime(&mut self, state_dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.runtime_adoptions = self.runtime_adoptions.saturating_add(1);
+        self.runtime_state_dir = state_dir;
+        if self.process.is_some() {
+            self.restart_pending = true;
+            self.stop(cx);
+        } else {
+            self.start(cx);
+        }
     }
 
     /// Stops a daemon the desktop started (gracefully, then by signal, then
@@ -332,7 +397,7 @@ impl DaemonLauncher {
             .request_daemon_stop()
             .and_then(|mut request| request.wait(QUIT_ANSWER_WAIT))
             .is_some_and(|answer| answer.is_ok());
-        let graceful = accepted && process.wait_exit(daemon_process::STOP_GRACE);
+        let graceful = accepted && process.wait_exit(QUIT_EXIT_WAIT);
         self.last_stop_graceful = Some(graceful);
         if graceful {
             app_log::info(&format!("local daemon stopped gracefully on quit pid={pid}"));
@@ -368,6 +433,10 @@ impl DaemonLauncher {
         if !watching {
             self.poll = None;
             cx.notify();
+            if self.restart_pending && self.process.is_none() {
+                self.restart_pending = false;
+                self.start(cx);
+            }
         }
         watching
     }
@@ -505,5 +574,25 @@ mod tests {
         assert!(production.store.path().is_none());
         assert_eq!(supervision_level(production.scenario_process), "WARN");
         assert_eq!(supervision_level(LaunchOptions::default().scenario_process), "WARN");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_default_socket_folder_is_prepared() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("rf-sockdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("run/ramflux");
+        let default =
+            paths::SocketChoice { path: dir.join("rfd.sock"), private_dir: Some(dir.clone()) };
+        prepare_socket_dir(&root.join("elsewhere/rfd.sock"), &default);
+        assert!(!dir.exists() && !root.join("elsewhere").exists(), "another socket is left alone");
+        prepare_socket_dir(&default.path, &default);
+        let mode = std::fs::metadata(&dir).expect("dir").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let legacy = paths::SocketChoice { path: root.join("cli/rfd.sock"), private_dir: None };
+        prepare_socket_dir(&legacy.path, &legacy);
+        assert!(!root.join("cli").exists(), "the CLI socket folder is the daemon's");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

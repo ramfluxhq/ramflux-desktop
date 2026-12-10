@@ -15,15 +15,25 @@
 //! - `live`: how an account scope stays up to date (stream or polling).
 //! - `effects`: performing a scope's effects.
 
+mod app_lock;
+mod call_transport;
+pub(crate) mod call_video_transport;
+mod card_image;
 mod custody;
 mod effects;
 mod gate;
 mod jobs;
 mod live;
+mod media;
+mod media_delete;
+pub(crate) mod media_gate;
+pub(crate) use media::file_safe;
+mod outbox;
 mod scope;
 #[cfg(feature = "test-support")]
 pub use scope::GateProbe;
 mod sends;
+mod username;
 
 #[cfg(test)]
 mod s5_lifecycle_tests;
@@ -33,7 +43,7 @@ use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 
 use ramflux_desktop_core::{
-    CallId, CallMedia, ContextId, DomainEvent, Effect, MomentId, Timestamp,
+    CallId, CallTransport, CallVideoTransport, ContextId, DomainEvent, Effect, MomentId, Timestamp,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -61,8 +71,11 @@ pub struct Delivery {
     pub event: DomainEvent,
 }
 
-/// A call's media session, or why it could not be had (a locale key).
-pub type MediaAnswer = (CallId, Result<CallMedia, String>);
+/// A call's live PCM transport, or why it could not be opened (a locale key).
+pub type TransportAnswer = (CallId, Result<CallTransport, String>);
+
+/// A call's live H.264 AVCC video transport, or why it could not be opened (a locale key).
+pub type VideoTransportAnswer = (CallId, Result<CallVideoTransport, String>);
 
 /// A request from a source to the bridge.
 pub(crate) enum Command {
@@ -80,11 +93,19 @@ pub(crate) enum Command {
     Focus { scope: Scope, context: Option<ContextId> },
     /// A view needs these messages' bodies again in `scope`.
     Bodies { scope: Scope, moments: Vec<MomentId> },
-    /// The media engine needs a call's media session in `scope`.
-    CallMedia {
+    /// A view reached the oldest message shown of `context` in `scope`.
+    Older { scope: Scope, context: ContextId },
+    /// The audio driver needs a call's PCM transport pipe in `scope`.
+    CallTransport {
         scope: Scope,
         call_id: CallId,
-        reply: crate::completion::CompletionSender<MediaAnswer>,
+        reply: crate::completion::CompletionSender<TransportAnswer>,
+    },
+    /// The video driver needs a call's H.264 AVCC video transport pipe in `scope`.
+    CallVideoTransport {
+        scope: Scope,
+        call_id: CallId,
+        reply: crate::completion::CompletionSender<VideoTransportAnswer>,
     },
     /// Typed v1 updates for `scope`, through the projection test seam.
     #[cfg(feature = "test-support")]
@@ -102,6 +123,11 @@ pub(crate) enum Command {
     Detach { scope: Scope },
     /// Ask the daemon to stop (`daemon.stop`) and report its answer.
     StopDaemon { reply: std_mpsc::Sender<Result<(), BusError>> },
+    /// Run one `device.pair.*` request on the bridge runtime and report its raw answer.
+    PairingCall {
+        request: BusRequest,
+        reply: std_mpsc::Sender<Result<serde_json::Value, BusError>>,
+    },
 }
 
 /// Handle to the bridge thread. Dropping every handle stops it.
@@ -228,12 +254,28 @@ async fn serve(
                     let _ = tx.send(scope::ScopeCommand::Bodies(moments));
                 }
             }
-            Command::CallMedia { scope, call_id, reply } => match scopes.get(&scope) {
+            Command::Older { scope, context } => {
+                if let Some(tx) = scopes.get(&scope) {
+                    let _ = tx.send(scope::ScopeCommand::Older(context));
+                }
+            }
+            Command::CallTransport { scope, call_id, reply } => match scopes.get(&scope) {
                 Some(tx) => {
-                    let _ = tx.send(scope::ScopeCommand::CallMedia(call_id, reply));
+                    let _ = tx.send(scope::ScopeCommand::CallTransport(call_id, reply));
                 }
                 None => {
                     let _ = reply.send((call_id, Err("backend.call.media".to_owned())));
+                }
+            },
+            Command::CallVideoTransport { scope, call_id, reply } => match scopes.get(&scope) {
+                Some(tx) => {
+                    let _ = tx.send(scope::ScopeCommand::CallVideoTransport(call_id, reply));
+                }
+                None => {
+                    let _ = reply.send((
+                        call_id,
+                        Err(crate::capabilities::reason::CALL_VIDEO_TRANSPORT.to_owned()),
+                    ));
                 }
             },
             #[cfg(feature = "test-support")]
@@ -280,6 +322,17 @@ async fn serve(
                     let _ = reply.send(answer);
                 });
             }
+            Command::PairingCall { request, reply } => {
+                let client = BusClient::new(
+                    config.socket_path.clone(),
+                    config.connect_timeout,
+                    config.deadlines,
+                );
+                tokio::spawn(async move {
+                    let answer = client.call(&request).await;
+                    let _ = reply.send(answer);
+                });
+            }
         }
     }
 }
@@ -287,6 +340,13 @@ async fn serve(
 /// Checks the answer to `daemon.stop`.
 fn stopping(answer: serde_json::Value) -> Result<(), BusError> {
     if answer.get("stopping").and_then(serde_json::Value::as_bool) == Some(true) {
+        // The daemon answers after its shutdown ran; it says when a stage had
+        // to be forced or overran its budget (no pid or path is kept).
+        for (field, what) in [("forced", "forced"), ("overran", "overran its budget")] {
+            if answer.get(field).and_then(serde_json::Value::as_bool) == Some(true) {
+                crate::local::app_log::warn(&format!("daemon.stop: the shutdown {what}"));
+            }
+        }
         Ok(())
     } else {
         Err(BusError::Transport(format!("unexpected answer to daemon.stop: {answer}")))

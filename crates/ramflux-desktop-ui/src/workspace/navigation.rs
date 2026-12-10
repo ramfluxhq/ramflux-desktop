@@ -3,17 +3,18 @@
 
 //! Workspace navigation reuses the existing feature and confirmation owners.
 
-use super::{DockTool, Workspace, context_stack::ListFilter};
+use super::{Workspace, context_stack::ListFilter};
 use crate::actions::OpenSettings;
 use crate::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _, v_flex,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, Window, div, rems};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style as text_style};
 use ramflux_desktop_navigation::theme;
 
 /// Navigation selects projections/features, never a source or an account writer.
@@ -55,8 +56,10 @@ impl Workspace {
             WorkspaceRoute::Groups => {
                 self.group_shown = false;
                 let current = self.current.clone();
-                self.groups.update(cx, |groups, cx| groups.set_selected(current, cx));
-                self.groups.update(cx, |groups, cx| groups.focus_search(window, cx));
+                self.mls.section.update(cx, |section, cx| {
+                    section.set_selected(current, cx);
+                    section.opened(window, cx);
+                });
             }
             WorkspaceRoute::Contacts => {
                 self.close_dock(window, cx);
@@ -86,6 +89,19 @@ impl Workspace {
                 });
                 self.agent_roster.update(cx, |roster, cx| roster.set_selected(agent, cx));
                 self.agent_roster.update(cx, |roster, cx| roster.focus_search(window, cx));
+                if self.store.read(cx).is_live()
+                    && self.store.read(cx).store().agent_roster()
+                        == ramflux_desktop_core::AgentRosterState::Loading
+                {
+                    self.store.update(cx, |store, cx| {
+                        store.dispatch(
+                            ramflux_desktop_core::Intent::human(
+                                ramflux_desktop_core::IntentKind::AgentCatalogRefresh,
+                            ),
+                            cx,
+                        );
+                    });
+                }
             }
             WorkspaceRoute::Messages => {
                 self.close_dock(window, cx);
@@ -95,25 +111,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows a group chosen in the group directory with its member panel
-    /// (design C02): the conversation and the members tool side by side.
-    pub fn show_group(
-        &mut self,
-        id: ramflux_desktop_core::ContextId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.group_shown = true;
-        self.select_context(Some(id.clone()), window, cx);
-        self.groups.update(cx, |groups, cx| groups.set_selected(Some(id), cx));
-        self.open_tool(DockTool::Members, window, cx);
-        cx.notify();
-    }
-
     /// The list pane of the current route.
-    pub(super) fn section_list(&self) -> AnyElement {
+    pub(super) fn section_list(&self, _cx: &gpui_kit::App) -> AnyElement {
         match self.route {
-            WorkspaceRoute::Groups => self.groups.clone().into_any_element(),
+            WorkspaceRoute::Groups => self.mls.section.clone().into_any_element(),
             WorkspaceRoute::Contacts => self.contact_directory.clone().into_any_element(),
             WorkspaceRoute::Strangers => self.strangers.clone().into_any_element(),
             WorkspaceRoute::Tasks => self.tasks_area.clone().into_any_element(),
@@ -133,7 +134,28 @@ impl Workspace {
         match self.route {
             // Design board 07: the people table until a contact is chosen.
             WorkspaceRoute::Contacts if self.contact_profile.read(cx).participant().is_none() => {
-                Some(self.contact_directory.update(cx, |list, cx| list.detail(None, window, cx)))
+                let people =
+                    self.contact_directory.update(cx, |list, cx| list.detail(None, window, cx));
+                // The account's own contact tools (my card, requests, the
+                // auto-accept setting, invitations, blocked) sit beside the
+                // people table, full height; the conversation's Profile panel
+                // has none of them.
+                Some(
+                    ramflux_desktop_navigation::direction::h_flex()
+                        .size_full()
+                        .child(gpui_kit::div().flex_1().min_w_0().h_full().child(people))
+                        .child(
+                            gpui_kit::div()
+                                .id("contacts-tools")
+                                .flex_none()
+                                .w(gpui_kit::rems(400.0 / 15.0))
+                                .h_full()
+                                .border_start_1()
+                                .border_color(cx.theme().border)
+                                .child(self.contacts.clone()),
+                        )
+                        .into_any_element(),
+                )
             }
             WorkspaceRoute::Contacts => Some(self.contact_profile.clone().into_any_element()),
             WorkspaceRoute::Strangers => {
@@ -174,7 +196,7 @@ impl Workspace {
         self.list_visible = true;
         match self.route {
             WorkspaceRoute::Groups => {
-                self.groups.update(cx, |groups, cx| groups.focus_search(window, cx));
+                self.mls.section.update(cx, |section, cx| section.focus_search(window, cx));
             }
             WorkspaceRoute::Contacts => {
                 self.contact_directory.update(cx, |list, cx| list.focus_search(window, cx));
@@ -203,38 +225,37 @@ impl Workspace {
         let settings_open = self.root.read(cx).host() == crate::root::ConfirmHost::Settings;
         let item = |id: &'static str, key: &'static str, icon: IconName, route: WorkspaceRoute| {
             let shown = !settings_open && self.is_route_shown(route);
-            Button::new(id)
-                .ghost()
-                .small()
-                .p_0()
-                .w_full()
-                .h(rems(52.0 / 15.0))
-                .rounded(gpui_kit::px(palette.radius_sm))
-                .selected(shown)
-                .toggled(shown)
-                .accessibility_label(tr(key))
-                .tooltip(tr(key))
-                .on_click(cx.listener(move |this, _, window, cx| {
+            rail_item(id, key, icon, shown, cx).toggled(shown).on_click(cx.listener(
+                move |this, _, window, cx| {
                     // A section chosen from the rail replaces settings.
                     if settings_open {
                         window.dispatch_action(Box::new(crate::actions::CloseSettings), cx);
                     }
                     this.navigate(route, window, cx)
-                }))
-                .child(rail_label(icon, key, palette))
+                },
+            ))
         };
         let agents = item("nav-agents", "navigation.agents", IconName::Bot, WorkspaceRoute::Agents);
         let account = self.store.read(cx);
         let active = account.active_account().and_then(|id| account.store().account(id));
-        let initial = active
-            .map_or_else(|| "?".into(), |a| ramflux_desktop_navigation::row::initial(&a.label));
+        // The active account by its display name ("Account" when it has
+        // none), never by its id.
+        let initial = active.map_or_else(
+            || "?".into(),
+            |a| ramflux_desktop_navigation::row::initial(&crate::entry::display_name(Some(a))),
+        );
         // The button names the active account, not only "Current identity".
         let account_name = active.map_or_else(
             || tr("status.account.current"),
             |a| {
                 crate::i18n::tr_args(
                     "status.account.current_named",
-                    &[("name", &ramflux_desktop_navigation::row::list_text(&a.label))],
+                    &[(
+                        "name",
+                        &ramflux_desktop_navigation::row::list_text(&crate::entry::display_name(
+                            Some(a),
+                        )),
+                    )],
                 )
             },
         );
@@ -245,8 +266,8 @@ impl Workspace {
             .w(rems(theme::RAIL_REM))
             .flex_none()
             .items_center()
-            .gap_3()
-            .px_2()
+            .gap(space(3.))
+            .px(space(2.))
             .pt(rems(20.0 / 15.0))
             .pb(rems(20.0 / 15.0))
             .bg(theme::colors(cx).rail)
@@ -263,47 +284,48 @@ impl Workspace {
                     .font_semibold()
                     .child(tr("app.mark")),
             )
-            .child(item(
-                "nav-messages",
-                "navigation.messages",
-                IconName::MessagesSquare,
-                WorkspaceRoute::Messages,
-            ))
-            .child(item("nav-groups", "navigation.groups", IconName::Users, WorkspaceRoute::Groups))
-            .child(agents)
+            // The section items scroll when the window is too short for the
+            // whole rail, so Edit, Settings and the account stay reachable.
             .child(
-                div()
-                    .id("navigation-divider")
-                    .py(rems(4.0 / 15.0))
-                    .child(div().w(rems(24.0 / 15.0)).h(gpui_kit::px(1.)).bg(palette.line)),
-            )
-            .child(item(
-                "nav-contacts",
-                "navigation.contacts",
-                IconName::Contact,
-                WorkspaceRoute::Contacts,
-            ))
-            .child(item(
-                "nav-tasks",
-                "navigation.tasks",
-                IconName::SquareCheck,
-                WorkspaceRoute::Tasks,
-            ))
-            .child(div().flex_1())
-            // Design I01 "Edit navigation": customising the rail is not built
-            // yet; the item says so instead of doing nothing.
-            .child(
-                Button::new("nav-edit")
-                    .ghost()
-                    .small()
-                    .p_0()
+                v_flex()
+                    .id("navigation-rail-items")
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .h(rems(52.0 / 15.0))
-                    .rounded(gpui_kit::px(palette.radius_sm))
-                    .disabled(true)
-                    .accessibility_label(tr("navigation.edit_unavailable"))
-                    .tooltip(tr("navigation.edit_unavailable"))
-                    .child(rail_label(IconName::Pencil, "navigation.edit", palette)),
+                    .items_center()
+                    .gap(space(3.))
+                    .overflow_y_scroll()
+                    .child(item(
+                        "nav-messages",
+                        "navigation.messages",
+                        IconName::MessagesSquare,
+                        WorkspaceRoute::Messages,
+                    ))
+                    .child(item(
+                        "nav-groups",
+                        "navigation.groups",
+                        IconName::Users,
+                        WorkspaceRoute::Groups,
+                    ))
+                    .child(agents)
+                    .child(
+                        div()
+                            .id("navigation-divider")
+                            .py(rems(4.0 / 15.0))
+                            .child(div().w(rems(24.0 / 15.0)).h(gpui_kit::px(1.)).bg(palette.line)),
+                    )
+                    .child(item(
+                        "nav-contacts",
+                        "navigation.contacts",
+                        IconName::Contact,
+                        WorkspaceRoute::Contacts,
+                    ))
+                    .child(item(
+                        "nav-tasks",
+                        "navigation.tasks",
+                        IconName::SquareCheck,
+                        WorkspaceRoute::Tasks,
+                    )),
             )
             .child(
                 Button::new("nav-settings")
@@ -321,9 +343,9 @@ impl Workspace {
             )
             .child({
                 // Design B01: the avatar opens the identity popover (switch
-                // account, lock the current one).
+                // account; no lock, see `identity_popover`).
                 let store = self.store.downgrade();
-                let sink = crate::root::IntentRoot::sink(&self.root);
+                let own_avatar = self.store.read(cx).store().own_avatar().local_path.clone();
                 gpui_kit::component::popover::Popover::new("identity-popover")
                     .anchor(gpui_kit::Anchor::BottomLeft)
                     .trigger(
@@ -334,87 +356,185 @@ impl Workspace {
                             .rounded(gpui_kit::px(palette.radius_full))
                             .accessibility_label(account_name.clone())
                             .tooltip(account_name)
-                            .child(
-                                div()
-                                    .size(rems(40.0 / 15.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(rems(palette.radius_full / 15.0))
-                                    .bg(palette.avatar_person)
-                                    .text_color(palette.on_avatar_person)
-                                    .font_semibold()
-                                    .child(initial),
-                            ),
+                            .child(crate::avatar::avatar_with_image(
+                                initial,
+                                ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                                own_avatar.as_deref(),
+                                palette,
+                            )),
                     )
-                    .content(move |_, _, cx| identity_popover(&store, &sink, cx).into_any_element())
+                    .content(move |_, _, cx| identity_popover(&store, cx).into_any_element())
             })
             .into_any_element()
     }
 }
 
-/// A rail item's content: the 20 px icon over its caption.
-fn rail_label(
-    icon: IconName,
+/// A rail item (design `Navigation item`, boards 00B and 02): a 52 px
+/// square at the md radius, the 20 px icon over its caption in the caption
+/// style, `rf-selected` when it is the shown section. A caption longer than
+/// the item ends in an ellipsis; the item's tooltip carries the whole name
+/// (the design has no rule for long captions).
+pub fn rail_item(
+    id: &'static str,
     key: &'static str,
-    palette: ramflux_desktop_navigation::generated::rf_tokens::RFTheme,
-) -> impl IntoElement {
-    v_flex()
-        .items_center()
-        .gap_1()
-        .child(Icon::new(icon).with_size(gpui_kit::px(20.)))
-        .child(div().text_size(rems(palette.size_caption / 15.0)).child(tr(key)))
+    icon: IconName,
+    selected: bool,
+    cx: &gpui_kit::App,
+) -> Button {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    Button::new(id)
+        .ghost()
+        .small()
+        .p_0()
+        .w_full()
+        .h(design_px(RAIL_ITEM_PX))
+        .rounded(gpui_kit::px(palette.radius_md))
+        .selected(selected)
+        .accessibility_label(tr(key))
+        .tooltip(tr(key))
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(space(1.))
+                .child(Icon::new(icon).with_size(gpui_kit::px(RAIL_ICON_PX)))
+                .child(
+                    // The caption may use the rail's own inset on both sides
+                    // (centred, wider than the item), so "Messages" fits; a
+                    // longer one still ends in an ellipsis.
+                    div()
+                        .flex_none()
+                        .w(design_px(RAIL_LABEL_PX))
+                        .text_center()
+                        .truncate()
+                        .design_text(text_style::caption())
+                        .child(tr(key)),
+                ),
+        )
 }
+
+/// The width a rail item's caption may take: the rail less 4 px each side.
+const RAIL_LABEL_PX: f32 = ramflux_desktop_navigation::geometry::RAIL - 8.0;
+
+/// A rail item's side.
+const RAIL_ITEM_PX: f32 = 52.0;
+/// A rail item's icon.
+const RAIL_ICON_PX: f32 = 20.0;
 
 /// The identity popover (design B01): every account of this window with
 /// its kind and state (and what needs the user there), "Current" on the
-/// shown one and "Switch" on the others, then "Lock the current account".
+/// shown one and "Switch" on the others. There is no lock here: the one
+/// manual lock is "Lock now" in Settings › App lock (D-6, one lock concept).
+/// The short id line of an account row in the switcher (lead decision 13):
+/// the picker's and the lock page's format, so two accounts with the same
+/// name, or none, can be told apart. The scenario's implicit local account
+/// has no id to show.
+fn identity_short_id(
+    id: &ramflux_desktop_core::AccountId,
+    cx: &gpui_kit::App,
+) -> Option<AnyElement> {
+    if id.as_str() == crate::app::LOCAL_ACCOUNT {
+        return None;
+    }
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let short = gpui_kit::SharedString::from(crate::ids::short_id(id.as_str()));
+    Some(
+        div()
+            .id(gpui_kit::SharedString::from(format!("identity-short-{id}")))
+            .test_support()
+            .aria_label(short.clone())
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(rems(palette.size_meta / 15.0))
+            .text_color(palette.secondary)
+            .child(short)
+            .into_any_element(),
+    )
+}
+
 fn identity_popover(
     store: &gpui_kit::WeakEntity<crate::app::StoreHandle>,
-    sink: &crate::bubble::EventSink,
     cx: &mut Context<gpui_kit::component::popover::PopoverState>,
 ) -> AnyElement {
     use gpui_kit::DismissEvent;
     let palette = ramflux_desktop_navigation::palette(cx);
     let rem = |px: f32| rems(px / 15.0);
     let Some(handle) = store.upgrade() else { return v_flex().into_any_element() };
-    let (rows, lockable) = {
+    let rows = {
         let handle = handle.read(cx);
         let active = handle.active_account().cloned();
         let rows: Vec<_> = handle
             .accounts()
             .map(|id| {
                 let account = handle.store().account(id);
-                let name = match handle.account_label(id) {
-                    Some(name) => name,
+                // The display name of the slot's own record, else "Account":
+                // never the id (D-1).
+                let record = handle
+                    .account_store(id)
+                    .and_then(|store| store.account(id).or_else(|| store.accounts().next()));
+                let name = match record {
+                    Some(record) => crate::entry::display_name(Some(record)).to_string(),
                     None if id.as_str() == crate::app::LOCAL_ACCOUNT => {
                         tr("status.account.local").to_string()
                     }
-                    None => id.to_string(),
+                    None => crate::entry::display_name(None).to_string(),
                 };
                 let detail = account.map_or_else(
                     || tr("status.account.local_detail"),
                     |a| crate::i18n::account_kind(a.kind),
                 );
-                (id.clone(), name, detail, active.as_ref() == Some(id), handle.needs_me_count(id))
+                let username_store = handle.account_store(id).unwrap_or_else(|| handle.store());
+                let username = match username_store.username() {
+                    Some(ramflux_desktop_core::UsernameStatus::Known(Some(u))) => {
+                        Some(gpui_kit::SharedString::from(format!("@{u}")))
+                    }
+                    _ => None,
+                };
+                (
+                    id.clone(),
+                    name,
+                    detail,
+                    username,
+                    active.as_ref() == Some(id),
+                    handle.needs_me_count(id),
+                )
             })
             .collect();
-        let lockable = handle
-            .active_account()
-            .and_then(|id| handle.store().account(id))
-            .filter(|a| a.lock_state == ramflux_desktop_core::LockState::Unlocked)
-            .map(|a| a.id.clone());
-        (rows, lockable)
+        rows
     };
+    // Lead decision 10.17 row 3: every closed person account (session
+    // closed, or held by its app lock) is listed as locked, and opens its own
+    // lock page; nothing of it (counts, previews) is shown.
+    let (closed, held_sessions): (
+        Vec<(ramflux_desktop_core::AccountId, String, gpui_kit::SharedString)>,
+        Vec<ramflux_desktop_core::AccountId>,
+    ) = {
+        let handle = handle.read(cx);
+        let locks = handle.entry_store();
+        let closed = locks
+            .accounts()
+            .filter(|a| crate::route::closed(locks, a))
+            .map(|a| {
+                let detail = crate::i18n::join(
+                    &crate::i18n::account_kind(a.kind),
+                    &tr("entry.account.locked"),
+                );
+                (a.id.clone(), crate::entry::display_name(Some(a)).to_string(), detail)
+            })
+            .collect::<Vec<_>>();
+        let held = closed.iter().map(|(id, _, _)| id.clone()).collect();
+        (closed, held)
+    };
+    let rows: Vec<_> = rows.into_iter().filter(|(id, ..)| !held_sessions.contains(id)).collect();
     v_flex()
         .id("identity-menu")
         .test_support()
         .w(rem(300.0))
-        .gap_1()
+        .gap(space(1.))
         .child(
             h_flex()
-                .px_1()
-                .pb_1()
+                .px(space(1.))
+                .pb(space(1.))
                 .text_size(rem(palette.size_secondary))
                 .text_color(palette.secondary)
                 .child(div().flex_1().child(tr("status.account.current")))
@@ -428,7 +548,7 @@ fn identity_popover(
                         .child(Icon::new(IconName::Info).small()),
                 ),
         )
-        .children(rows.into_iter().map(|(id, name, detail, current, count)| {
+        .children(rows.into_iter().map(|(id, name, detail, username, current, count)| {
             let target = id.clone();
             let store = store.clone();
             let spoken = if count > 0 {
@@ -443,9 +563,9 @@ fn identity_popover(
                 .id(gpui_kit::SharedString::from(format!("identity-{id}")))
                 .test_support()
                 .aria_label(spoken)
-                .gap_3()
-                .px_1()
-                .py_2()
+                .gap(space(3.))
+                .px(space(1.))
+                .py(space(2.))
                 .border_b_1()
                 .border_color(palette.line)
                 .child(
@@ -458,6 +578,44 @@ fn identity_popover(
                                 .font_medium()
                                 .child(ramflux_desktop_navigation::row::list_text(&name)),
                         )
+                        .children(username.map(|handle| {
+                            let copy_value = handle.to_string();
+                            h_flex()
+                                .gap(space(1.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(gpui_kit::SharedString::from(format!(
+                                            "identity-username-{id}"
+                                        )))
+                                        .test_support()
+                                        .text_size(rem(palette.size_secondary))
+                                        .text_color(palette.secondary)
+                                        .truncate()
+                                        .child(handle),
+                                )
+                                .child(
+                                    Button::new(gpui_kit::SharedString::from(format!(
+                                        "identity-copy-username-{id}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .accessibility_label(tr("settings.account.username_copy"))
+                                    .tooltip(tr("settings.account.username_copy"))
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui_kit::ClipboardItem::new_string(
+                                                    copy_value.clone(),
+                                                ),
+                                            );
+                                            cx.emit(DismissEvent);
+                                        },
+                                    )),
+                                )
+                        }))
+                        .children(identity_short_id(&id, cx))
                         .child(
                             div()
                                 .text_size(rem(palette.size_secondary))
@@ -478,7 +636,7 @@ fn identity_popover(
                 .when(current, |row| {
                     row.child(
                         div()
-                            .px_2()
+                            .px(space(2.))
                             .py(rem(4.0))
                             .rounded(rem(palette.radius_chip))
                             .bg(palette.surface)
@@ -502,23 +660,60 @@ fn identity_popover(
                     )
                 })
         }))
-        .when_some(lockable, |menu, account_id| {
-            let sink = sink.clone();
-            menu.child(
-                Button::new("identity-lock")
-                    .ghost()
-                    .w_full()
-                    .justify_row_start()
-                    .small()
-                    .label(tr("status.account.lock"))
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        sink.emit(
-                            ramflux_desktop_core::UiEventKind::LockPressed {
-                                account_id: account_id.clone(),
-                            },
-                            window,
-                            cx,
-                        );
+        .children(closed.into_iter().map(|(id, name, detail)| {
+            let store = store.clone();
+            let target = id.clone();
+            h_flex()
+                .id(gpui_kit::SharedString::from(format!("identity-{id}")))
+                .test_support()
+                .aria_label(crate::i18n::join(
+                    &ramflux_desktop_navigation::row::list_text(&name),
+                    &detail,
+                ))
+                .gap(space(3.))
+                .px(space(1.))
+                .py(space(2.))
+                .border_b_1()
+                .border_color(palette.line)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(rem(palette.size_body))
+                                .font_medium()
+                                .child(ramflux_desktop_navigation::row::list_text(&name)),
+                        )
+                        .children(identity_short_id(&id, cx))
+                        .child(
+                            div()
+                                .text_size(rem(palette.size_secondary))
+                                .text_color(palette.secondary)
+                                .child(detail),
+                        ),
+                )
+                .child(
+                    crate::style::secondary_button(
+                        gpui_kit::SharedString::from(format!("identity-unlock-{id}")),
+                        cx,
+                    )
+                    .label(tr("entry.account.unlock"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let request = crate::route::AccountsRequest::Unlock(target.clone());
+                        store.update(cx, |store, cx| store.request_accounts(request, cx)).ok();
+                        cx.emit(DismissEvent);
+                    })),
+                )
+        }))
+        .child({
+            let store = store.clone();
+            h_flex().pt(space(1.)).child(
+                crate::style::secondary_button("identity-add-account", cx)
+                    .label(tr("entry.accounts.add"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let request = crate::route::AccountsRequest::Add;
+                        store.update(cx, |store, cx| store.request_accounts(request, cx)).ok();
                         cx.emit(DismissEvent);
                     })),
             )

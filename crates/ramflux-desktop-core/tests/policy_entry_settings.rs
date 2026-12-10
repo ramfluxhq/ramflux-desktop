@@ -19,6 +19,9 @@ fn node(id: &str, pin_source: PinSource, confirmed: bool) -> Node {
         id: NodeId::new(id),
         endpoints: vec!["quic://node.example.test:7443".to_owned()],
         fingerprint: Some("SHA256:aa".to_owned()),
+        public_key: Some("key-aa".to_owned()),
+        key_changed: false,
+        discovery_url: None,
         pin_source,
         health: NodeHealth::Unknown,
         capabilities: Vec::new(),
@@ -33,6 +36,9 @@ fn node(id: &str, pin_source: PinSource, confirmed: bool) -> Node {
 
 fn object(id: &str, direction: Direction, transfer: TransferState) -> Object {
     Object {
+        mime: None,
+        local_path: None,
+        playable: false,
         id: ObjectId::new(id),
         name: Some(format!("{id}.bin")),
         size: Some(10),
@@ -106,6 +112,8 @@ fn store() -> Store {
                 id: DeviceId::new(id),
                 account_id: AccountId::new("a-1"),
                 label: id.to_owned(),
+                platform: None,
+                linked_at: None,
                 this_device,
                 revoked: false,
                 last_seen: None,
@@ -128,6 +136,77 @@ fn store() -> Store {
             TransferState::Failed { reason: "reset".to_owned() },
         )),
     );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-sending",
+            Direction::Outbound,
+            TransferState::Transferring { transferred: 4 },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-preparing",
+            Direction::Outbound,
+            TransferState::Preparing { fraction: ramflux_desktop_core::Fraction::ZERO },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-paused",
+            Direction::Outbound,
+            TransferState::Paused { fraction: ramflux_desktop_core::Fraction::of(6, 10) },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-downloading",
+            Direction::Inbound,
+            TransferState::Transferring { transferred: 4 },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-deleting",
+            Direction::Outbound,
+            TransferState::Deleting,
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-undecided",
+            Direction::Outbound,
+            TransferState::NotDeleted { undecided: true },
+        )),
+    );
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-stopped",
+            Direction::Outbound,
+            TransferState::SendStopped,
+        )),
+    );
+    let mut downloaded = object("o-local", Direction::Inbound, TransferState::Complete);
+    downloaded.local_path = Some("/private/media/o-local".to_owned());
+    downloaded.playable = true;
+    feed.ok(9, DomainEvent::ObjectUpserted(downloaded.clone()));
+    // Declared a video, but its content did not check out.
+    let mut labelled = downloaded.clone();
+    labelled.id = ObjectId::new("o-labelled");
+    labelled.mime = Some("video/mp4".to_owned());
+    labelled.playable = false;
+    feed.ok(9, DomainEvent::ObjectUpserted(labelled));
+    // This device's own file.
+    let mut own = downloaded;
+    own.id = ObjectId::new("o-own");
+    own.direction = Direction::Outbound;
+    feed.ok(9, DomainEvent::ObjectUpserted(own));
     feed.store
 }
 
@@ -181,13 +260,92 @@ fn object_actions_follow_the_transfer_state() {
     let retry = |id: &str| IntentKind::RetryTransfer { object_id: ObjectId::new(id) };
     assert_eq!(method(retry("o-failed")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
     assert!(matches!(method(retry("o-queued")), Err(IntentError::TransferState { .. })));
+    // A send pauses while it uploads, and resumes once paused.
+    let pause = |id: &str| IntentKind::PauseTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(pause("o-sending")), Ok(Some(methods::OBJECT_PAUSE.to_owned())));
+    assert!(matches!(method(pause("o-paused")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(pause("o-queued")), Err(IntentError::TransferState { .. })));
+    let resume = |id: &str| IntentKind::ResumeTransfer { object_id: ObjectId::new(id) };
+    assert_eq!(method(resume("o-paused")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
+    assert!(matches!(method(resume("o-sending")), Err(IntentError::TransferState { .. })));
+    // Cancelling a send is Delete for everyone, confirmed first, in every
+    // phase.
+    let cancel = |id: &str| IntentKind::CancelTransfer { object_id: ObjectId::new(id) };
+    // A send preparing may have been issued already: Delete for everyone,
+    // confirmed first.
+    assert!(needs_confirmation(&store, cancel("o-preparing")));
+    assert!(needs_confirmation(&store, cancel("o-sending")));
+    assert!(needs_confirmation(&store, cancel("o-paused")));
+    assert!(matches!(method(cancel("o-done")), Err(IntentError::TransferState { .. })));
+    // A delete for everyone at work cannot be cancelled again; one that did
+    // not finish is retried, or removed from this device after a confirm.
+    assert!(matches!(method(cancel("o-deleting")), Err(IntentError::TransferState { .. })));
+    assert_eq!(method(retry("o-undecided")), Ok(Some(methods::OBJECT_RETRY.to_owned())));
+    assert!(matches!(method(retry("o-deleting")), Err(IntentError::TransferState { .. })));
+    let remove = |id: &str| IntentKind::RemoveTransferLocally { object_id: ObjectId::new(id) };
+    assert!(needs_confirmation(&store, remove("o-undecided")));
+    assert!(matches!(method(remove("o-sending")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(remove("o-deleting")), Err(IntentError::TransferState { .. })));
+    // A send the client stopped itself: Delete for everyone (confirmed) or
+    // Remove from this device; never retried under a new operation.
+    assert!(needs_confirmation(&store, cancel("o-stopped")));
+    assert!(needs_confirmation(&store, remove("o-stopped")));
+    assert!(matches!(method(retry("o-stopped")), Err(IntentError::TransferState { .. })));
+    // Opening a downloaded video in another app is confirmed; nothing else
+    // opens: not a file whose content is not a video whatever it was
+    // declared, not this device's own file, not an incomplete download.
+    let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
+    assert!(needs_confirmation(&store, open("o-local")));
+    for refused in ["o-done", "o-labelled", "o-own", "o-sending"] {
+        assert!(
+            matches!(method(open(refused)), Err(IntentError::TransferState { .. })),
+            "{refused}"
+        );
+    }
+}
+
+/// A download pauses only while the daemon has the download form of the
+/// pause: declared unsupported, the pause is refused; once it is not, the
+/// running download pauses.
+#[test]
+fn a_download_pauses_only_behind_the_daemon_download_pause() {
+    let pause = || IntentKind::PauseTransfer { object_id: ObjectId::new("o-downloading") };
+    let mut feed = Feed::new();
+    feed.store = store();
+    feed.seq = 10_000;
+    let open = decide(&feed.store, Intent::human(pause())).map(|e| e.method().map(str::to_owned));
+    assert_eq!(open, Ok(Some(methods::OBJECT_PAUSE.to_owned())), "gate open: the download pauses");
+    let unsupported =
+        [(methods::OBJECT_PAUSE_DOWNLOAD.to_owned(), "backend.gap.download_pause".to_owned())]
+            .into_iter()
+            .collect();
+    feed.ok(
+        10,
+        DomainEvent::CapabilitiesUpdated(ramflux_desktop_core::Capabilities {
+            unsupported,
+            ..ramflux_desktop_core::Capabilities::default()
+        }),
+    );
+    assert!(matches!(
+        decide(&feed.store, Intent::human(pause())),
+        Err(IntentError::TransferState { .. })
+    ));
+    // A send still pauses.
+    let send = IntentKind::PauseTransfer { object_id: ObjectId::new("o-sending") };
+    assert_eq!(
+        decide(&feed.store, Intent::human(send)).map(|e| e.method().map(str::to_owned)),
+        Ok(Some(methods::OBJECT_PAUSE.to_owned()))
+    );
 }
 
 #[test]
 fn confirming_a_tofu_node_needs_confirmation_and_is_human_only() {
     let store = store();
-    let confirm =
-        |id: &str, pin_source| IntentKind::ConfirmNode { node_id: NodeId::new(id), pin_source };
+    let confirm = |id: &str, pin_source| IntentKind::ConfirmNode {
+        node_id: NodeId::new(id),
+        pin_source,
+        operator_key: None,
+    };
     assert!(needs_confirmation(&store, confirm("n-tofu", PinSource::Manual)));
     let effect =
         decide(&store, tapped(Intent::human(confirm("n-tofu", PinSource::Manual)))).expect("ok");
@@ -210,58 +368,49 @@ fn confirming_a_tofu_node_needs_confirmation_and_is_human_only() {
     let by_agent =
         Intent::agent(ParticipantId::new("p-agent"), confirm("n-tofu", PinSource::Manual));
     assert!(matches!(decide(&store, by_agent), Err(IntentError::AgentForbidden(_))));
-}
 
-#[test]
-fn account_creation_needs_a_confirmed_node_and_keeps_the_secret_out_of_the_body() {
-    let store = store();
-    let create = |node: &str| IntentKind::CreateAccount {
-        kind: AccountKind::HeadlessAi,
-        label: "Night shift".into(),
-        node_id: NodeId::new(node),
-        secret: SecretInput::new("lantern river"),
+    // Lead decision 10.8. A first-use pin sends the key the user was shown.
+    assert_eq!(body["public_key"], "key-aa");
+    let mut feed = Feed::new();
+    let changed = Node { key_changed: true, ..node("n-changed", PinSource::Manual, false) };
+    let http = Node {
+        discovery_url: Some("HTTP://node.example.test".to_owned()),
+        ..node("n-http", PinSource::Manual, false)
     };
+    feed.ok(1, DomainEvent::NodeUpserted(changed));
+    feed.ok(1, DomainEvent::NodeUpserted(http));
+    let nodes = feed.store;
+    let with_key = |id: &str, key: Option<&str>| IntentKind::ConfirmNode {
+        node_id: NodeId::new(id),
+        pin_source: PinSource::Operator,
+        operator_key: key.map(str::to_owned),
+    };
+    let refused = |kind| decide(&nodes, tapped(Intent::human(kind))).err();
+    // A changed key has no first-use way on, even confirmed.
     assert_eq!(
-        decide(&store, Intent::human(create("n-tofu"))).err(),
-        Some(IntentError::NodeNotConfirmed(NodeId::new("n-tofu")))
+        refused(confirm("n-changed", PinSource::Manual)),
+        Some(IntentError::PinMismatch(NodeId::new("n-changed")))
     );
-    let Ok(Effect::SecretCall { method, body, secrets }) =
-        decide(&store, Intent::human(create("n-home")))
-    else {
-        panic!("expected a secret call");
-    };
-    assert_eq!(method, methods::ACCOUNT_CREATE);
-    assert_eq!(body["kind"], "HeadlessAi");
-    assert!(!body.to_string().contains("lantern"));
-    assert_eq!(secrets.len(), 1);
-    let by_agent = Intent::agent(ParticipantId::new("p-agent"), create("n-home"));
-    assert!(matches!(decide(&store, by_agent), Err(IntentError::AgentForbidden(_))));
-}
-
-#[test]
-fn backup_export_carries_its_passphrase_as_a_secret_and_is_human_only() {
-    let store = store();
-    let export = |passphrase: &str| IntentKind::ExportBackup {
-        account_id: AccountId::new("a-1"),
-        path: "/tmp/a.backup".into(),
-        secret: SecretInput::new(passphrase),
-    };
+    // Only an operator key equal to the discovered one: a wrong, blank or
+    // missing key is refused.
+    for key in [Some("key-bb"), Some("  "), None] {
+        assert_eq!(
+            refused(with_key("n-changed", key)),
+            Some(IntentError::OperatorKeyMismatch(NodeId::new("n-changed"))),
+            "{key:?}"
+        );
+    }
+    let pinned = decide(&nodes, tapped(Intent::human(with_key("n-changed", Some(" key-aa ")))))
+        .expect("the operator key matches");
+    let pinned = pinned.body().expect("body");
+    assert_eq!(pinned["pin_source"], "Operator");
+    assert_eq!(pinned["operator_key"], "key-aa", "the key is compared and sent trimmed");
+    // Plain http is refused on first use, allowed with the operator key.
     assert_eq!(
-        decide(&store, Intent::human(export(""))).err(),
-        Some(IntentError::Empty("backup passphrase"))
+        refused(confirm("n-http", PinSource::Manual)),
+        Some(IntentError::HttpNeedsOperatorKey(NodeId::new("n-http")))
     );
-    let Ok(Effect::SecretCall { method, body, secrets }) =
-        decide(&store, Intent::human(export("quiet harbor")))
-    else {
-        panic!("expected a secret call");
-    };
-    assert_eq!(method, methods::ACCOUNT_BACKUP_EXPORT);
-    assert_eq!(body["path"], "/tmp/a.backup");
-    assert!(!body.to_string().contains("quiet"), "the passphrase stays out of the body");
-    assert_eq!(secrets.len(), 1);
-    assert_eq!(secrets[0].expose(), "quiet harbor");
-    let by_agent = Intent::agent(ParticipantId::new("p-agent"), export("quiet harbor"));
-    assert!(matches!(decide(&store, by_agent), Err(IntentError::AgentForbidden(_))));
+    assert!(refused(with_key("n-http", Some("key-aa"))).is_none());
 }
 
 #[test]

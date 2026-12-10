@@ -12,6 +12,9 @@
 #   --rf PATH    also ship this `rf` binary inside the bundle (next to the
 #                desktop executable), so "Start local daemon" works without
 #                configuring a program path. RF_BIN=PATH does the same.
+#                Cards need the daemon's card runtime: build it with
+#                `cargo build -p ramflux-rf --profile ffi-release` in the core
+#                checkout.
 #   --no-build   package the existing target/release binary (build it with
 #                `--no-default-features`, as this script does).
 #   --no-sign    leave the bundle unsigned (default: ad hoc signature, which
@@ -24,6 +27,10 @@
 #                signature, and only an Apple-issued identity keeps that
 #                identity stable from one build to the next (TN3179).
 #   --out DIR    write the bundle to DIR instead of dist/.
+#
+# The script refuses a binary whose dependency graph contains the card
+# runtime crate or QuickJS, or that carries card gallery or QuickJS symbols
+# (`card-gallery` is a test-build feature only).
 #
 # The result is a development build: it is not signed with a Developer ID
 # and not notarized, so it is not ready for distribution. See docs/demo.md.
@@ -102,6 +109,19 @@ fi
 BIN="target/release/$EXECUTABLE"
 [ -x "$BIN" ] || die "missing $BIN (build first or drop --no-build)"
 
+# The card gallery, its conformance and the standalone card runtime
+# (QuickJS) are test-build only: the release graph must not pull them in,
+# and the binary must not carry their symbols.
+tree=$(cargo tree --locked -e normal -p "$EXECUTABLE" --no-default-features --prefix none 2>/dev/null) \
+    || die "cannot read the release dependency graph"
+if printf '%s\n' "$tree" | grep -E -q '^(ramflux-card|rquickjs[a-z-]*) '; then
+    die "the release dependency graph contains ramflux-card or rquickjs (card-gallery must stay off)"
+fi
+symbols=$(nm -U "$BIN" 2>/dev/null) || die "cannot list the symbols of $BIN"
+if printf '%s\n' "$symbols" | grep -E -i -q 'card_gallery|rquickjs|quickjs|JS_NewRuntime'; then
+    die "$BIN carries card gallery or QuickJS symbols (card-gallery must stay off)"
+fi
+
 DIST="${OUT:-$ROOT/dist}"
 APP="$DIST/$APP_NAME.app"
 CONTENTS="$APP/Contents"
@@ -115,40 +135,18 @@ if [ -n "$RF" ]; then
     echo "bundled rf from $RF"
 fi
 
-# Placeholder icon: the GPUI Kit (Lucide) "orbit" glyph on a rounded tile,
-# rendered with the system tools. A missing tool only drops the icon.
+if [ -f crates/ramflux-desktop-sdk/data/username-center.json ]; then
+    cp crates/ramflux-desktop-sdk/data/username-center.json "$CONTENTS/Resources/username-center.json"
+fi
+
+# Icon: the committed .icns generated from packaging/brand/ramflux-mark.svg
+# by scripts/generate-icons.sh. A missing file only drops the icon.
 ICON_FILE=""
-make_icon() {
-    assets=$(cargo metadata --format-version 1 --locked 2>/dev/null |
-        tr ',' '\n' | grep '"manifest_path":".*gpui-kit-assets-' | head -1 |
-        sed 's/.*"manifest_path":"\(.*\)\/Cargo.toml".*/\1/')
-    [ -n "$assets" ] || return 1
-    glyph="$assets/assets/icons/orbit.svg"
-    [ -f "$glyph" ] || return 1
-    work=$(mktemp -d "${TMPDIR:-/tmp}/rf-icon.XXXXXX")
-    inner=$(tr '\n' ' ' <"$glyph" | sed 's/^.*<svg[^>]*>//; s/<\/svg>.*$//')
-    cat >"$work/icon.svg" <<SVG
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="#1f2937"/>
-  <g transform="translate(212 212) scale(25)" fill="none" stroke="#f9fafb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">$inner</g>
-</svg>
-SVG
-    mkdir -p "$work/AppIcon.iconset"
-    for size in 16 32 128 256 512; do
-        double=$((size * 2))
-        sips -s format png -z "$size" "$size" "$work/icon.svg" \
-            --out "$work/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null 2>&1 || return 1
-        sips -s format png -z "$double" "$double" "$work/icon.svg" \
-            --out "$work/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null 2>&1 || return 1
-    done
-    iconutil -c icns "$work/AppIcon.iconset" -o "$CONTENTS/Resources/AppIcon.icns" || return 1
-    cp "$assets/LICENSE-LUCIDE" "$CONTENTS/Resources/licenses/LICENSE-LUCIDE" 2>/dev/null || true
-    rm -rf "$work"
-}
-if make_icon; then
+if [ -f packaging/macos/AppIcon.icns ]; then
+    cp packaging/macos/AppIcon.icns "$CONTENTS/Resources/AppIcon.icns"
     ICON_FILE="<key>CFBundleIconFile</key><string>AppIcon</string>"
 else
-    echo "package-macos: warning: icon not generated; the bundle has the default icon" >&2
+    echo "package-macos: warning: packaging/macos/AppIcon.icns is missing; the bundle has the default icon" >&2
 fi
 
 for notice in LICENSE LICENSING.md NOTICE; do
@@ -183,7 +181,7 @@ plutil -lint "$CONTENTS/Info.plist" >/dev/null || die "Info.plist does not lint"
 
 # Nothing but the expected files may be in the bundle.
 unexpected=$(cd "$APP" && find . -type f | sed 's|^\./||' | grep -v -E \
-    '^Contents/(Info\.plist|MacOS/(ramflux-desktop|rf)|Resources/AppIcon\.icns|Resources/licenses/[A-Za-z.-]+|_CodeSignature/CodeResources)$' || true)
+    '^Contents/(Info\.plist|MacOS/(ramflux-desktop|rf)|Resources/(AppIcon\.icns|username-center\.json)|Resources/licenses/[A-Za-z.-]+|_CodeSignature/CodeResources)$' || true)
 [ -z "$unexpected" ] || die "unexpected files in the bundle: $unexpected"
 
 if [ "$SIGN" -eq 1 ]; then

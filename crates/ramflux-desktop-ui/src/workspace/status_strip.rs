@@ -10,6 +10,7 @@
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -17,6 +18,7 @@ use gpui_kit::{
 };
 use ramflux_desktop_core::{LockState, NodeHealth, SchemaGate, SourceStatus, Store};
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::space;
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::{self, tr, tr_args};
@@ -25,22 +27,61 @@ use crate::i18n::{self, tr, tr_args};
 pub struct StatusStrip {
     store: Entity<StoreHandle>,
     show_commands: bool,
+    /// `failures_total()` at the time the user dismissed the failure banner
+    /// (or a subsequent send succeeded); hidden until a newer failure arrives.
+    dismissed_failure_total: Option<u64>,
     _subscription: Subscription,
 }
 
 impl StatusStrip {
     /// A strip reading `store`.
     pub fn new(store: Entity<StoreHandle>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&store, |_, _, event: &StoreEvent, cx| match event {
-            StoreEvent::Changed(changes)
-                if changes.touches_status() || changes.is_clock_moved() =>
-            {
-                cx.notify()
-            }
-            StoreEvent::BackgroundChanged(_) => cx.notify(),
-            _ => {}
-        });
-        Self { store, show_commands: false, _subscription: subscription }
+        let subscription =
+            cx.subscribe(&store, |this, handle, event: &StoreEvent, cx| match event {
+                StoreEvent::Changed(changes)
+                    if changes.touches_status() || changes.is_clock_moved() =>
+                {
+                    // Auto-clear a stale send-message failure banner once a
+                    // subsequent outgoing message succeeds.
+                    let store = handle.read(cx).store();
+                    if store
+                        .failures()
+                        .last()
+                        .is_some_and(|f| f.method == ramflux_desktop_core::methods::SEND_MESSAGE)
+                        && changes.moments().any(|id| {
+                            store.moment(id).is_some_and(|m| {
+                                matches!(
+                                    &m.kind,
+                                    ramflux_desktop_core::MomentKind::Message(msg)
+                                        if matches!(
+                                            msg.receipt,
+                                            ramflux_desktop_core::Receipt::Sent
+                                                | ramflux_desktop_core::Receipt::Delivered
+                                                | ramflux_desktop_core::Receipt::Read
+                                        )
+                                )
+                            })
+                        })
+                    {
+                        this.dismissed_failure_total = Some(store.failures_total());
+                    }
+                    cx.notify();
+                }
+                StoreEvent::BackgroundChanged(_) => cx.notify(),
+                _ => {}
+            });
+        Self {
+            store,
+            show_commands: false,
+            dismissed_failure_total: None,
+            _subscription: subscription,
+        }
+    }
+
+    fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
+        let total = self.store.read(cx).store().failures_total();
+        self.dismissed_failure_total = Some(total);
+        cx.notify();
     }
 
     /// Shows the workspace commands (needs me) only on the workspace page.
@@ -61,7 +102,7 @@ struct Field {
     attention: bool,
 }
 
-fn fields(handle: &StoreHandle, cx: &App) -> Vec<Field> {
+fn fields(handle: &StoreHandle, dismissed_failure_total: Option<u64>, cx: &App) -> Vec<Field> {
     let store: &Store = handle.store();
     let theme = cx.theme();
     let account = store
@@ -110,13 +151,27 @@ fn fields(handle: &StoreHandle, cx: &App) -> Vec<Field> {
             &[("seq", &store.last_seq().to_string()), ("count", &rejected.to_string())],
         )
     };
-    let failure = store.failures().last().map(|f| Field {
-        id: "status-failure",
-        label: tr("backend.failure.label"),
-        value: i18n::failure(f),
-        color: Some(theme.danger),
-        attention: true,
-    });
+    let seen = dismissed_failure_total.unwrap_or(0);
+    // Agent wizard creation and background catalog failures are rendered inline
+    // inside Settings -> Agents and must not leak onto the main workspace strip.
+    let failure = store
+        .failures_since(seen)
+        .iter()
+        .rev()
+        .find(|f| {
+            !matches!(
+                f.method.as_str(),
+                ramflux_desktop_core::methods::AGENT_CREATE
+                    | ramflux_desktop_core::methods::AGENT_CATALOG
+            )
+        })
+        .map(|f| Field {
+            id: "status-failure",
+            label: tr("backend.failure.label"),
+            value: i18n::failure(f),
+            color: Some(theme.danger),
+            attention: true,
+        });
     let mut fields = vec![
         Field {
             id: "status-device",
@@ -182,7 +237,7 @@ impl Render for StatusStrip {
         // (networking, a node or the daemon not fine, a rejected projection,
         // the latest failure, other accounts' attention, decisions waiting).
         let handle = self.store.read(cx);
-        let fields = fields(handle, cx);
+        let fields = fields(handle, self.dismissed_failure_total, cx);
         let account = handle
             .active_account()
             .and_then(|id| handle.store().account(id))
@@ -213,7 +268,7 @@ impl Render for StatusStrip {
                     .when(is_failure, |chip| chip.role(gpui_kit::Role::Status).flex_1())
                     .when(!is_failure, |chip| chip.flex_none())
                     .test_support()
-                    .gap_1()
+                    .gap(space(1.))
                     .min_w_0()
                     .overflow_hidden()
                     .child(
@@ -232,6 +287,19 @@ impl Render for StatusStrip {
                             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                             .child(field.value),
                     )
+                    .when(is_failure, |chip| {
+                        chip.child(
+                            Button::new("status-failure-dismiss")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .accessibility_label(tr("common.close"))
+                                .tooltip(tr("common.close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_failure(cx);
+                                })),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
@@ -254,12 +322,12 @@ impl Render for StatusStrip {
             .test_support()
             .w_full()
             .min_w_0()
-            .gap_3()
+            .gap(space(3.))
             .overflow_hidden()
             .when(shown, |strip| {
                 strip
                     .min_h(gpui_kit::rems(34.0 / 15.0))
-                    .px_4()
+                    .px(space(4.))
                     .bg(palette.surface)
                     .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
                     .child(gpui_kit::component::Icon::new(IconName::Info).small().text_color(muted))

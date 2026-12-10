@@ -6,14 +6,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::conversation::{PeerKind, Role};
+use super::conversation::PeerKind;
 use super::grant::Risk;
 use super::message_v1::{
     DeleteScope, ForwardRef, MediaView, ReactionCount, ReplyRef, TextSpan, UnsupportedInfo,
 };
 use super::order::OrderKey;
 use super::protected::Protected;
-use super::surface::{Block, SurfaceAction};
+use super::surface::SurfaceAction;
 use crate::ids::{
     CallId, ContextId, GrantId, MomentId, ObjectId, ParticipantId, SurfaceId, TaskId, Timestamp,
 };
@@ -98,6 +98,42 @@ pub struct MessagePayload {
     pub delete_scope: Option<DeleteScope>,
 }
 
+/// An unfinished `conversation.send` operation reported by
+/// `conversation.send.pending` and reconciled via `conversation.send.status`
+/// after reconnect or unlock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSend {
+    /// Operation id of the send.
+    pub operation_id: String,
+    /// Client message id allocated by the daemon.
+    pub client_message_id: String,
+    /// Conversation the send belongs to.
+    pub context_id: ContextId,
+    /// Group id, when the send targets a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Current send phase (`reserved`, `preparing`, `submitting`, `delivering`,
+    /// `uncommitted`, `committed`, `granted`, `admitted`, `cleaning`, `failed`,
+    /// `completed`).
+    pub phase: String,
+    /// Whether the daemon paused draining this send.
+    #[serde(default)]
+    pub drain_paused: bool,
+    /// Whether an upload worker is actively running for this operation.
+    #[serde(default)]
+    pub live: bool,
+    /// Unix timestamp (seconds) when the pending send expires.
+    #[serde(default)]
+    pub expires_at: u64,
+    /// Delivery status from `conversation.send.status`: `Some(true)` once
+    /// submitted, `Some(false)` when not delivered/fenced, `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+    /// Allocated message id once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
 /// Delivery receipt of an outbound message.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Receipt {
@@ -114,25 +150,35 @@ pub enum Receipt {
     Delivered,
     /// Read by the recipient.
     Read,
+    /// An MLS group post the SDK holds and sends by itself.
+    Queued {
+        /// Why it waits.
+        reason: super::mls_group::QueueReason,
+    },
+    /// An MLS group post the SDK delays for privacy.
+    Delayed {
+        /// When it is sent, around.
+        send_after: Timestamp,
+    },
+    /// An MLS group post that was not sent; only Retry sends it again.
+    NotSent {
+        /// Why.
+        reason: super::mls_group::NotSentReason,
+    },
 }
 
-/// Payload of a [`MomentKind::AgentSurface`].
+/// Payload of a [`MomentKind::AgentSurface`]: the card's fallback text and
+/// the actions the author offers. The card itself is held by the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSurfacePayload {
-    /// Surface id.
+    /// Surface id (the daemon's `surface_ref`).
     pub surface_id: SurfaceId,
-    /// Text shown when the surface cannot be rendered.
+    /// Text shown when the card cannot be rendered.
     #[serde(default)]
     pub fallback_text: String,
-    /// Ordered blocks.
-    #[serde(default)]
-    pub blocks: Vec<Block>,
     /// Offered actions.
     #[serde(default)]
     pub actions: Vec<SurfaceAction>,
-    /// More patches are expected.
-    #[serde(default)]
-    pub streaming: bool,
 }
 
 /// Payload of a [`MomentKind::ObjectTransfer`]. Transfer state lives on the object.
@@ -153,57 +199,31 @@ pub struct InterventionPayload {
     pub summary: String,
 }
 
-/// What changed about a participant's keys.
+/// What happened to a participant's identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SafetyChangeKind {
-    /// Identity key changed.
-    KeyChanged,
-    /// Identity fork detected.
-    Forked,
-    /// Safety number verified.
-    Verified,
+pub enum IdentityChangeKind {
+    /// The identity changed.
+    Changed,
+    /// The user accepted the new identity.
+    Accepted,
 }
 
-/// Payload of a [`MomentKind::SafetyChange`]. Sticky until resolved.
+/// Payload of a [`MomentKind::IdentityChange`]: a service line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SafetyChangePayload {
+pub struct IdentityChangePayload {
     /// Affected participant.
     pub participant_id: ParticipantId,
     /// Change.
-    pub change: SafetyChangeKind,
+    pub change: IdentityChangeKind,
 }
 
-/// Group governance action.
+/// Payload of a [`MomentKind::SecurityNotice`]: a service line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GovernanceAction {
-    /// Invitation sent.
-    Invited,
-    /// Member joined.
-    Joined,
-    /// Member left.
-    Left,
-    /// Member removed.
-    Removed,
-    /// Member banned.
-    Banned,
-    /// Member role changed.
-    RoleChanged,
-}
-
-/// Payload of a [`MomentKind::Governance`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernancePayload {
-    /// Action.
-    pub action: GovernanceAction,
-    /// Affected member.
-    pub target: ParticipantId,
-    /// New role, for invitations and role changes.
-    #[serde(default)]
-    pub role: Option<Role>,
-    /// The record comes from a signed group state, which names the group's
-    /// writer and not who asked for the change: the line names no author.
-    #[serde(default)]
-    pub unattributed: bool,
+pub struct SecurityNoticePayload {
+    /// The warning.
+    pub warning: super::identity::SecurityWarning,
+    /// The epoch the warning came with.
+    pub epoch: u64,
 }
 
 /// Payload of a [`MomentKind::ContactRequest`].
@@ -276,18 +296,6 @@ pub struct TaskEventPayload {
 pub struct NameChangePayload {
     /// The renamed participant.
     pub participant_id: ParticipantId,
-    /// The name before.
-    pub old_name: String,
-    /// The name now.
-    pub new_name: String,
-}
-
-/// Payload of a [`MomentKind::GroupRename`]: the group's signed name changed
-/// (the creator's, or an admin's request the creator applied), as the daemon
-/// lists it after a sync. The moment has no author: the signed state names
-/// the group's writer, not who asked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GroupRenamePayload {
     /// The name before.
     pub old_name: String,
     /// The name now.
@@ -385,6 +393,17 @@ pub struct FallbackPayload {
     pub unsupported: Option<UnsupportedInfo>,
 }
 
+/// The texts of the system moments that follow a PRX history erase (the
+/// daemon's `prx.history.erase.changed`): one per conversation and agent.
+pub mod history_erase {
+    /// The erase is running; the user is told when it ends.
+    pub const IN_PROGRESS: &str = "backend.prx.history_erase.in_progress";
+    /// PRX erased its copy (a local notification is raised).
+    pub const COMPLETED: &str = "backend.prx.history_erase.completed";
+    /// The daemon gave up; the moment offers Retry.
+    pub const FAILED: &str = "backend.prx.history_erase.failed";
+}
+
 /// Severity of a system moment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SystemLevel {
@@ -418,10 +437,10 @@ pub enum MomentKind {
     ObjectTransfer(ObjectTransferPayload),
     /// Approval intervention.
     Intervention(InterventionPayload),
-    /// Key safety change.
-    SafetyChange(SafetyChangePayload),
-    /// Group governance.
-    Governance(GovernancePayload),
+    /// A participant's identity changed, or the user accepted the change.
+    IdentityChange(IdentityChangePayload),
+    /// A warning about the conversation's encryption.
+    SecurityNotice(SecurityNoticePayload),
     /// Contact request.
     ContactRequest(ContactRequestPayload),
     /// Multi-step task progress.
@@ -442,8 +461,9 @@ pub enum MomentKind {
     System(SystemPayload),
     /// A voice call's record (derived by the store from the call).
     Call(CallPayload),
-    /// The group's signed name changed.
-    GroupRename(GroupRenamePayload),
+    /// A service line of an MLS group (membership, settings, void, a
+    /// deleted message, the floor).
+    MlsService(super::mls_group::MlsServiceLine),
 }
 
 /// A moment in a context timeline.
@@ -466,6 +486,14 @@ pub struct Moment {
     /// Display time is [`Moment::at`]; only this orders a stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<OrderKey>,
+    /// The daemon journal sequence of the message's last change as this
+    /// client received it, when the source reports one for this path (a
+    /// newest page, a change read or a stream entry; never an older history
+    /// page). Assigned by the local daemon, so a sender cannot choose it;
+    /// the notifier compares it with the journal position of the first
+    /// snapshot to tell an arrival from history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<u64>,
 }
 
 impl Moment {

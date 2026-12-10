@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Sylvode LLC
 
-//! The approvals dock: pending requests (decided in place, through the same
+//! The approvals dock: agents' approvals (D40), pending requests (decided in place, through the same
 //! policy as the inline intervention), decided grants (an approved, unused
 //! grant can be revoked with a confirmation), standing approvals (revocable with a
 //! confirmation) and the read-only audit trail.
 
+use crate::style::{ButtonKind, DesignButton as _};
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, Render, Subscription, Window, div};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div,
+};
 use ramflux_desktop_core::{
-    Actor, AuditEntry, Grant, GrantFilter, GrantState, Listing, MomentKind, Scope,
-    StandingApproval, Store, UiEventKind, selectors,
+    AccountId, Actor, AgentApproval, AuditEntry, Grant, GrantFilter, GrantState, ListState,
+    Listing, MomentKind, Scope, StandingApproval, Store, UiEventKind, selectors,
 };
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::{empty_line, section};
 use crate::app::{StoreEvent, StoreHandle};
@@ -25,6 +29,11 @@ use crate::ids::domain_id;
 
 /// Audit records shown (newest first).
 pub const AUDIT_SHOWN: usize = 20;
+
+/// Characters of an agent's name, tool and preview shown in an approval row.
+const NAME_SHOWN: usize = 48;
+const TOOL_SHOWN: usize = 48;
+const PREVIEW_SHOWN: usize = 160;
 
 /// The approvals dock content.
 pub struct ApprovalsDock {
@@ -49,8 +58,8 @@ impl ApprovalsDock {
 
 fn grant_line(grant: &Grant, cx: &App) -> AnyElement {
     h_flex()
-        .gap_2()
-        .text_xs()
+        .gap(space(2.))
+        .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
         .child(i18n::risk(grant.risk))
         .child(
@@ -74,28 +83,22 @@ fn pending_row(store: &Store, grant: &Grant, sink: &EventSink, cx: &App) -> AnyE
     let decide = moment.map(|m| {
         let scoped =
             sink.scoped(Scope::Context(m.context_id.clone())).scoped(Scope::Moment(m.id.clone()));
-        let block = match &m.kind {
-            MomentKind::AgentSurface(s) => s
-                .blocks
-                .iter()
-                .find(|b| {
-                    b.data.get("grant_id").and_then(|v| v.as_str()) == Some(grant.id.as_str())
-                })
-                .map(|b| b.id.clone()),
-            _ => None,
-        };
-        let scoped = match block {
-            Some(block) => scoped.scoped(Scope::Block(block)),
-            None => scoped,
-        };
         let deny = scoped.clone();
+        // Deny first, the granting action rightmost (D-7).
         h_flex()
-            .gap_2()
+            .gap(space(2.))
+            .child(
+                Button::new("deny")
+                    .xsmall()
+                    .design_secondary(cx)
+                    .design_label(tr("moment.intervention.deny"))
+                    .on_click(move |_, window, cx| deny.emit(UiEventKind::DenyPressed, window, cx)),
+            )
             .child(
                 Button::new("approve")
                     .xsmall()
-                    .primary()
-                    .label(tr(if grant.risk.requires_confirmation() {
+                    .design_primary(cx)
+                    .design_label(tr(if grant.risk.requires_confirmation() {
                         "moment.intervention.approve_ask"
                     } else {
                         "moment.intervention.approve"
@@ -104,23 +107,16 @@ fn pending_row(store: &Store, grant: &Grant, sink: &EventSink, cx: &App) -> AnyE
                         scoped.emit(UiEventKind::ApprovePressed, window, cx)
                     }),
             )
-            .child(
-                Button::new("deny")
-                    .xsmall()
-                    .outline()
-                    .label(tr("moment.intervention.deny"))
-                    .on_click(move |_, window, cx| deny.emit(UiEventKind::DenyPressed, window, cx)),
-            )
     });
     // A failed grant is closed: its failure replaces the decision.
     let failure = grant.failure.map(|failure| crate::moments::grant_failure::render(failure, cx));
     let decide = if failure.is_some() { None } else { decide };
     v_flex()
         .id(domain_id("approvals-pending", &grant.id))
-        .gap_1()
-        .px_3()
-        .py_1()
-        .child(div().text_sm().font_medium().child(summary))
+        .gap(space(1.))
+        .px(space(3.))
+        .py(space(1.))
+        .child(div().text_size(text_secondary()).font_medium().child(summary))
         .child(grant_line(grant, cx))
         .children(failure)
         .children(decide)
@@ -131,34 +127,36 @@ fn grant_row(grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement {
     let revoke = (grant.state == GrantState::Approved).then(|| {
         let sink = sink.clone();
         let grant_id = grant.id.clone();
-        Button::new("revoke").xsmall().outline().label(tr("dock.approvals.revoke")).on_click(
-            move |_, window, cx| {
+        Button::new("revoke")
+            .xsmall()
+            .design_secondary(cx)
+            .design_label(tr("dock.approvals.revoke"))
+            .on_click(move |_, window, cx| {
                 sink.emit(
                     UiEventKind::RevokeGrantPressed { grant_id: grant_id.clone() },
                     window,
                     cx,
                 )
-            },
-        )
+            })
     });
     h_flex()
         .id(domain_id("approvals-grant", &grant.id))
-        .gap_2()
-        .px_3()
-        .py_1()
+        .gap(space(2.))
+        .px(space(3.))
+        .py(space(1.))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(text_secondary())
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(grant.scope.clone()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(text_caption())
                         .text_color(cx.theme().muted_foreground)
                         .child(i18n::grant_state(grant.state)),
                 )
@@ -166,7 +164,7 @@ fn grant_row(grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement {
                     col.child(
                         div()
                             .id("grant-failure-note")
-                            .text_xs()
+                            .text_size(text_caption())
                             .text_color(cx.theme().danger)
                             .child(crate::moments::grant_failure::reason(failure)),
                     )
@@ -180,15 +178,17 @@ fn standing_row(approval: &StandingApproval, sink: &EventSink, cx: &App) -> AnyE
     let revoke = (!approval.revoked).then(|| {
         let sink = sink.clone();
         let approval_id = approval.id.clone();
-        Button::new("revoke").xsmall().outline().label(tr("dock.approvals.revoke")).on_click(
-            move |_, window, cx| {
+        Button::new("revoke")
+            .xsmall()
+            .design_secondary(cx)
+            .design_label(tr("dock.approvals.revoke"))
+            .on_click(move |_, window, cx| {
                 sink.emit(
                     UiEventKind::RevokeStandingPressed { approval_id: approval_id.clone() },
                     window,
                     cx,
                 );
-            },
-        )
+            })
     });
     let detail = tr_args(
         "dock.approvals.standing_detail",
@@ -196,27 +196,151 @@ fn standing_row(approval: &StandingApproval, sink: &EventSink, cx: &App) -> AnyE
     );
     h_flex()
         .id(domain_id("approvals-standing", &approval.id))
-        .gap_2()
-        .px_3()
-        .py_1()
+        .gap(space(2.))
+        .px(space(3.))
+        .py(space(1.))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(text_secondary())
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(approval.scope.clone()),
                 )
                 .child(
-                    div().text_xs().text_color(cx.theme().muted_foreground).child(
+                    div().text_size(text_caption()).text_color(cx.theme().muted_foreground).child(
                         if approval.revoked { tr("dock.approvals.revoked") } else { detail },
                     ),
                 ),
         )
         .children(revoke)
         .into_any_element()
+}
+
+/// An agent's approval in a conversation (D40): allow or deny while it is
+/// pending, else its state.
+///
+/// The agent's name comes from the owner's roster (matched by anchor, or by
+/// the runtime name PRX uses); an agent the roster does not hold is shown as
+/// unknown. The tool and the preview are text the agent supplied: they are
+/// shown as plain single lines, clipped, and marked as the agent's own words.
+/// An expired approval offers no answer.
+fn agent_approval_row(
+    store: &Store,
+    owner: Option<&AccountId>,
+    approval: &AgentApproval,
+    now_ms: i64,
+    sink: &EventSink,
+    cx: &App,
+) -> AnyElement {
+    let expired = approval.is_expired(now_ms);
+    let pending = approval.status == "pending" && !expired;
+    let name = store
+        .agent_of_approval(approval)
+        .map(|record| record.persona.name.trim())
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| tr("dock.approvals.agent_unknown"), |name| clip(name, NAME_SHOWN).into());
+    let state = match approval.status.as_str() {
+        "pending" if expired => tr("dock.approvals.agent_expired"),
+        "pending" => tr("dock.approvals.agent_pending"),
+        "approved" => tr("dock.approvals.agent_allowed"),
+        "denied" => tr("dock.approvals.agent_denied"),
+        _ => tr("dock.approvals.agent_other"),
+    };
+    let decide = |approved: bool, key: &'static str, id: &String, owner: AccountId| {
+        let sink = sink.clone();
+        let approval_id = id.clone();
+        Button::new(domain_id(
+            if approved { "agent-approval-allow" } else { "agent-approval-deny" },
+            id,
+        ))
+        .xsmall()
+        // Allow is the primary action (it must not read as disabled).
+        .design(if approved { ButtonKind::Primary } else { ButtonKind::Secondary }, cx)
+        .design_label(tr(key))
+        .on_click(move |_, window, cx| {
+            sink.emit(
+                UiEventKind::AgentApprovalPressed {
+                    owner_id: owner.clone(),
+                    approval_id: approval_id.clone(),
+                    approved,
+                },
+                window,
+                cx,
+            );
+        })
+    };
+    h_flex()
+        .id(domain_id("agent-approval", &approval.approval_id))
+        .gap(space(2.))
+        .px(space(3.))
+        .py(space(1.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(text_secondary()).child(name))
+                .children((!approval.tool.is_empty()).then(|| {
+                    agent_text_line(
+                        "dock.approvals.agent_tool",
+                        "tool",
+                        &clip(&approval.tool, TOOL_SHOWN),
+                        cx,
+                    )
+                }))
+                .children((!approval.preview.is_empty()).then(|| {
+                    agent_text_line(
+                        "dock.approvals.agent_preview",
+                        "preview",
+                        &clip(&approval.preview, PREVIEW_SHOWN),
+                        cx,
+                    )
+                })),
+        )
+        .child(div().text_size(text_caption()).text_color(cx.theme().muted_foreground).child(state))
+        .when_some(owner.filter(|_| pending), |row, owner| {
+            // Only an agent the owner's roster holds can be allowed; an
+            // unknown agent can be denied.
+            // Deny first, Allow rightmost (D-7).
+            let known = store.agent_of_approval(approval).is_some();
+            row.child(decide(false, "dock.approvals.deny", &approval.approval_id, owner.clone()))
+                .children(known.then(|| {
+                    decide(true, "dock.approvals.allow", &approval.approval_id, owner.clone())
+                }))
+        })
+        .into_any_element()
+}
+
+/// One line of text the agent supplied, under a label that says so.
+fn agent_text_line(label: &str, key: &str, text: &str, cx: &App) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("agent-approval-{key}")))
+        .text_size(text_caption())
+        .text_color(cx.theme().muted_foreground)
+        .whitespace_nowrap()
+        .child(tr_args(label, &[(key, text)]))
+        .into_any_element()
+}
+
+/// `text` cut to `max` characters, with an ellipsis when it was longer.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// The wall clock in unix milliseconds (0 when it reads before the epoch).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 fn audit_row(store: &Store, entry: &AuditEntry, cx: &App) -> AnyElement {
@@ -229,10 +353,10 @@ fn audit_row(store: &Store, entry: &AuditEntry, cx: &App) -> AnyElement {
     let confirmed =
         if entry.human_confirmed { tr("audit.confirmed") } else { tr("audit.not_confirmed") };
     h_flex()
-        .gap_2()
-        .px_3()
-        .py_1()
-        .text_xs()
+        .gap(space(2.))
+        .px(space(3.))
+        .py(space(1.))
+        .text_size(text_caption())
         .child(div().text_color(cx.theme().muted_foreground).child(i18n::date_time(entry.at)))
         .child(
             div()
@@ -262,20 +386,35 @@ impl Render for ApprovalsDock {
             .cloned()
             .collect();
         let standing: Vec<StandingApproval> = store.standing_approvals().cloned().collect();
+        let agents: Vec<AgentApproval> = store.agent_approvals().to_vec();
+        let owner = self.store.read(cx).active_account().cloned();
+        let now = now_ms();
         let audit: Vec<AuditEntry> =
             store.audit().iter().rev().take(AUDIT_SHOWN).cloned().collect();
+        let agent_waiting = agents.iter().any(|a| a.status == "pending" && !a.is_expired(now));
+        let grants_state = crate::list_state::of(store, Listing::Approvals, pending.is_empty());
         v_flex()
             .id("dock-approvals")
             .size_full()
             .overflow_y_scroll()
-            .child(section("dock.approvals.pending", cx))
-            .children(crate::list_state::placeholder(
-                "approvals-list-state",
-                crate::list_state::of(store, Listing::Approvals, pending.is_empty()),
-                "dock.approvals.none_pending",
-                cx,
-            ))
-            .children(pending.iter().map(|g| pending_row(store, g, &sink, cx)))
+            .child(section("dock.approvals.agents", cx))
+            .when(agents.is_empty(), |col| col.child(empty_line("dock.approvals.none", cx)))
+            .children(
+                agents.iter().map(|a| agent_approval_row(store, owner.as_ref(), a, now, &sink, cx)),
+            )
+            // "Nothing is waiting" never sits under an agent's request that
+            // waits for the user: with no grant pending, the section is left
+            // out while an agent request is pending.
+            .when(!(agent_waiting && grants_state == ListState::Empty), |col| {
+                col.child(section("dock.approvals.pending", cx))
+                    .children(crate::list_state::placeholder(
+                        "approvals-list-state",
+                        grants_state,
+                        "dock.approvals.none_pending",
+                        cx,
+                    ))
+                    .children(pending.iter().map(|g| pending_row(store, g, &sink, cx)))
+            })
             .child(section("dock.approvals.grants", cx))
             .when(decided.is_empty(), |col| col.child(empty_line("dock.approvals.none", cx)))
             .children(decided.iter().map(|g| grant_row(g, &sink, cx)))
@@ -285,5 +424,18 @@ impl Render for ApprovalsDock {
             .child(section("dock.approvals.audit", cx))
             .when(audit.is_empty(), |col| col.child(empty_line("dock.approvals.none", cx)))
             .children(audit.iter().map(|e| audit_row(store, e, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip;
+
+    #[test]
+    fn clip_keeps_short_text_and_marks_a_cut() {
+        assert_eq!(clip("shell", 48), "shell");
+        let cut = clip(&"x".repeat(60), 10);
+        assert_eq!(cut.chars().count(), 10);
+        assert!(cut.ends_with('\u{2026}'));
     }
 }

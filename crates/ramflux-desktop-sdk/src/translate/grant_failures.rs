@@ -82,18 +82,8 @@ impl Translator {
         message: &str,
         now: Timestamp,
     ) -> Vec<DomainEvent> {
-        if method == methods::ATTACH_OBJECT {
-            return self.attachment_failed(body, message);
-        }
-        if method == methods::AGENT_EXPORT_CREDENTIALS {
-            return self.export_failed(body, code, message);
-        }
         if method == methods::SURFACE_REQUEST_RESYNC {
             return self.surface_effect_failed(method, body, code, message);
-        }
-        if method == methods::CONTEXT_RENAME {
-            self.rename_failed(body);
-            return Vec::new();
         }
         if !matches!(method, methods::GRANT_APPROVE | methods::GRANT_DENY) {
             return Vec::new();

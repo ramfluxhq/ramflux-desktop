@@ -309,7 +309,10 @@ fn a_restore_verifies_waits_for_the_user_then_merges_and_checks_every_file() {
     assert_eq!(
         handle_intent(
             &account.store,
-            Intent::human(IntentKind::InstallRestore { job_id: id.clone() }),
+            Intent::human(IntentKind::InstallRestore {
+                job_id: id.clone(),
+                code: SecretInput::new("")
+            }),
             Timestamp(0)
         )
         .unwrap_err(),
@@ -333,7 +336,10 @@ fn a_restore_verifies_waits_for_the_user_then_merges_and_checks_every_file() {
     assert_eq!(job(&account.store).unwrap().phase, BackupPhase::Verified);
 
     let reads_before = world.requests("contact.list").len();
-    dispatch(&mut account, IntentKind::InstallRestore { job_id: id.clone() });
+    dispatch(
+        &mut account,
+        IntentKind::InstallRestore { job_id: id.clone(), code: SecretInput::new("") },
+    );
     account.until("installing", phase_is(BackupPhase::Installing));
     assert!(
         handle_intent(
@@ -366,6 +372,48 @@ fn a_restore_verifies_waits_for_the_user_then_merges_and_checks_every_file() {
 }
 
 #[test]
+fn a_fresh_install_sends_its_new_local_code_and_a_missing_one_keeps_the_job_verified() {
+    let world = World::start("fresh-install", true);
+    let fresh = Archive::new(PASSPHRASE, "acct-new", "Fresh", holdings());
+    world.backup.archive("/b/fresh.rfbackup", fresh);
+    let mut account = live(&world, true);
+    verify(&mut account, "/b/fresh.rfbackup", PASSPHRASE);
+    account.until("verifying", phase_is(BackupPhase::Verifying));
+    world.backup.run_out();
+    account.until("verified", phase_is(BackupPhase::Verified));
+    let id = job(&account.store).unwrap().id.clone();
+    let mark = account.store.failures_total();
+    // No code: the daemon asks for it, and the same job stays verified.
+    dispatch(
+        &mut account,
+        IntentKind::InstallRestore { job_id: id.clone(), code: SecretInput::new("") },
+    );
+    account.until("the refusal", |s, _| s.failures_total() > mark);
+    let failures = account.store.failures_since(mark);
+    assert_eq!(failures.last().unwrap().message, "backend.backup.restore_setup_required");
+    assert_eq!(job(&account.store).unwrap().phase, BackupPhase::Verified);
+    assert!(world.attended("account.restore.install").body.get("passphrase").is_none());
+    // The code is refused on the policy side when it is not six good digits.
+    let bad = IntentKind::InstallRestore { job_id: id.clone(), code: SecretInput::new("111111") };
+    assert_eq!(
+        handle_intent(&account.store, Intent::human(bad), Timestamp(0)).unwrap_err(),
+        IntentError::InvalidLocalCode
+    );
+    // The same job resumes with the code, sent as the secret `passphrase`.
+    dispatch(
+        &mut account,
+        IntentKind::InstallRestore { job_id: id.clone(), code: SecretInput::new("483926") },
+    );
+    account.until("installing", phase_is(BackupPhase::Installing));
+    let install = world.attended("account.restore.install");
+    assert_eq!(install.body["passphrase"], "483926");
+    assert_eq!(install.body["job_id"], id.as_str());
+    world.backup.run_out();
+    account.until("restored", phase_is(BackupPhase::Done));
+    world.stop();
+}
+
+#[test]
 fn a_file_that_does_not_match_fails_the_restore_and_nothing_installs() {
     let world = World::start("mismatch", true);
     world.backup.archive("/b/damaged", archive(None, 2));
@@ -385,7 +433,10 @@ fn a_file_that_does_not_match_fails_the_restore_and_nothing_installs() {
     assert_eq!(
         handle_intent(
             &account.store,
-            Intent::human(IntentKind::InstallRestore { job_id: id.clone() }),
+            Intent::human(IntentKind::InstallRestore {
+                job_id: id.clone(),
+                code: SecretInput::new("")
+            }),
             Timestamp(0)
         )
         .unwrap_err(),
@@ -732,6 +783,8 @@ fn a_daemon_without_the_job_api_declares_backup_unsupported() {
     let refused = handle_intent(&account.store, Intent::human(create("/b/x", false)), Timestamp(0));
     assert!(matches!(refused, Err(IntentError::UnsupportedByBackend { .. })));
     assert!(world.requests("account.backup.create").is_empty());
-    assert!(world.job_connections().is_empty(), "no job stream without the API");
+    account.until("the job stream closed when backup API is absent", |_, _| {
+        !world.fake.job_streaming()
+    });
     world.stop();
 }

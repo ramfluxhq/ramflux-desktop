@@ -55,7 +55,6 @@ pub fn devices(account: &Account) -> Value {
 /// An identity row of `who` as `viewer` sees it.
 pub fn identity(who: &Account, viewer: &Account) -> Value {
     let is_self = who.principal == viewer.principal;
-    let verified = viewer.verified.contains(&who.commitment);
     json!({
         "id": who.principal, "principal_id": who.principal,
         "principal_commitment": who.commitment, "contact_identity_commitment": who.commitment,
@@ -66,11 +65,6 @@ pub fn identity(who: &Account, viewer: &Account) -> Value {
             "signing_public_key": format!("key-{}", who.device),
         }],
         "device_set_hash": format!("set-{}", who.device),
-        "safety_state": if verified { "verified" } else { "unverified" },
-        // Resolving a contact caches the safety number (CONTACT-01), so it
-        // is listed to compare before it is verified.
-        "safety_number": if is_self { Value::Null } else { json!(["31415", "92653", "58979", "32384"]) },
-        "safety_number_available": !is_self,
     })
 }
 
@@ -144,8 +138,8 @@ pub fn group_conversation(id: &str, group: &Group, owner: &Account) -> Value {
 
 /// A stored message.
 ///
-/// Like the daemon's `message.list`, a direct message row carries its text
-/// as `body_utf8`; `encrypted_body` holds the ciphertext (not UTF-8 here).
+/// A record carries its text as `body_utf8` (served through the read
+/// model); `encrypted_body` holds the ciphertext (not UTF-8 here).
 pub fn message(id: &str, sender: &str, text: &str, at: u64, delivered: bool) -> Value {
     let ciphertext: Vec<u8> = text.bytes().map(|b| b ^ 0xA5).chain([0xFF]).collect();
     json!({

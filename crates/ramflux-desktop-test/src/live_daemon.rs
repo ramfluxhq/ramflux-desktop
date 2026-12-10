@@ -34,8 +34,39 @@ pub const ROOT_ENV: &str = "RAMFLUX_LIVE_DAEMON_ROOT";
 /// kept, for evidence.
 pub const KEEP_ENV: &str = "RAMFLUX_LIVE_DAEMON_KEEP";
 
+/// A prepared data root for tests that need an open account. Its `data`
+/// folder is copied into each daemon's own directory
+/// ([`LiveDaemon::start_from`]); the account is created once, outside the
+/// tests (it needs a node and a terminal ceremony).
+pub const TEMPLATE_ENV: &str = "RAMFLUX_LIVE_APP_LOCK_TEMPLATE";
+
+/// When `1`, every daemon starts with `--itest-memory-vault`: its custody
+/// keys live in a file under its data root instead of the login keychain, so
+/// a run raises no keychain prompt. Needs an `rf` built for the harness
+/// (`RAMFLUX_ITEST_BUILD=1`, feature `itest-memory-vault`, dev profile), and
+/// a template made by such a daemon.
+pub const ITEST_VAULT_ENV: &str = "RAMFLUX_LIVE_ITEST_VAULT";
+
 /// How long a daemon may take to answer after starting.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Whether daemons start with the harness credential vault.
+fn itest_vault() -> bool {
+    std::env::var(ITEST_VAULT_ENV).is_ok_and(|value| value == "1")
+}
+
+/// The prefix of the line a live test writes when it does not run: a test
+/// runner counts these lines (a skipped live test still passes).
+pub const SKIP_MARK: &str = "LIVE-TEST-SKIPPED";
+
+/// Reports that the live test `test` did not run and why, on one line that
+/// starts with [`SKIP_MARK`]. It is written to the process's standard error
+/// directly, past the test harness's output capture, so it shows in every
+/// run (also without `--nocapture`).
+pub fn report_skip(test: &str, reason: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{SKIP_MARK} {test}: {reason}");
+}
 
 /// Whether live tests are switched on.
 pub fn enabled() -> bool {
@@ -105,6 +136,31 @@ impl LiveDaemon {
         Ok(daemon)
     }
 
+    /// Like [`Self::start`], on a copy of the `data` folder of `template`
+    /// (a data root holding an account the daemon opens by itself).
+    ///
+    /// # Errors
+    ///
+    /// Returns why the copy or the start failed.
+    pub fn start_from(tag: &str, template: &Path) -> Result<Self, String> {
+        let root = std::env::var_os(ROOT_ENV).map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        let dir = root.join(format!("rf-f3-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let copied = Command::new("cp")
+            .arg("-R")
+            .arg(template.join("data"))
+            .arg(dir.join("data"))
+            .status()
+            .map_err(|e| format!("cannot copy the template: {e}"))?;
+        if !copied.success() {
+            return Err(format!("copying {} failed", template.display()));
+        }
+        let mut daemon = Self { rf: rf_binary()?, dir, child: None };
+        daemon.spawn()?;
+        Ok(daemon)
+    }
+
     /// The daemon's local-bus socket.
     pub fn socket(&self) -> PathBuf {
         self.dir.join("rfd.sock")
@@ -125,6 +181,7 @@ impl LiveDaemon {
         let child = Command::new(&self.rf)
             .arg(flag("--socket", &self.socket()))
             .args(["daemon", "start"])
+            .args(itest_vault().then_some("--itest-memory-vault"))
             .arg(flag("--data-root", &self.dir.join("data")))
             .stdin(Stdio::null())
             .stdout(log)
@@ -211,7 +268,8 @@ impl LiveDaemon {
     }
 
     /// Stops the daemon and waits for it: `rf daemon stop` first (a
-    /// graceful `daemon.stop`), then a terminate signal, then by force.
+    /// graceful `daemon.stop`; `rf` itself gives up after 5 s), then a
+    /// terminate signal, then by force.
     pub fn stop(&mut self) {
         if self.child.is_some() {
             let _ = self.rf(&["daemon", "stop"]);

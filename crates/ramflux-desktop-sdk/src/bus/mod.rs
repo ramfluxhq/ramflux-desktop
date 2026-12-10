@@ -3,8 +3,6 @@
 
 //! Local-bus requests and their failures, independent of any connection.
 //!
-//! - [`attended`]: requests only an attended session may make, on a
-//!   connection of their own.
 //! - [`client`]: one multiplexed request connection for one scope.
 //! - [`deadline`]: the deadline every request carries.
 //! - [`idempotency`]: the retry key every mutating request carries.
@@ -15,16 +13,15 @@
 //!   without the stream.
 
 pub mod approval;
-pub mod attended;
+pub(crate) mod attended;
 pub mod client;
 pub mod deadline;
 pub mod idempotency;
 pub mod jobs;
 pub mod stream;
-pub mod subscription;
 pub mod trace;
 
-use ramflux_desktop_core::{SecretInput, VaultReason};
+use ramflux_desktop_core::{AppLockCodeRefusal, SecretInput, VaultReason};
 use ramflux_sdk::SdkError;
 use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
@@ -56,6 +53,17 @@ pub enum SecretField {
     Text(SecretInput),
     /// A 32-byte seed, sent as an array of numbers.
     Seed(Zeroizing<[u8; 32]>),
+    /// A structured value (a card token or event), sent as it is. Wiped
+    /// when the request is dropped.
+    Json(Value),
+}
+
+impl Drop for SecretField {
+    fn drop(&mut self) {
+        if let Self::Json(value) = self {
+            wipe(std::mem::take(value));
+        }
+    }
 }
 
 impl std::fmt::Debug for SecretField {
@@ -96,6 +104,13 @@ impl BusRequest {
         self
     }
 
+    /// Adds a secret structured field (a card token or event).
+    #[must_use]
+    pub fn with_json(mut self, field: &'static str, value: Value) -> Self {
+        self.secrets.push((field, SecretField::Json(value)));
+        self
+    }
+
     /// Adds a secret seed field.
     #[must_use]
     pub fn with_seed(mut self, field: &'static str, seed: Zeroizing<[u8; 32]>) -> Self {
@@ -114,6 +129,7 @@ impl BusRequest {
                     SecretField::Seed(seed) => {
                         Value::Array(seed.iter().map(|b| Value::from(*b)).collect())
                     }
+                    SecretField::Json(value) => value.clone(),
                 };
                 map.insert((*field).to_owned(), value);
             }
@@ -146,6 +162,35 @@ pub struct IoCause {
     pub raw_os_error: Option<i32>,
 }
 
+/// The attempts a wrong account code leaves, as the daemon counted them
+/// after the attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeAttempts {
+    /// Free attempts left before the next wait (`code_attempts_before_wait`);
+    /// 0 when this attempt started a wait or one is running.
+    pub before_wait: Option<u32>,
+    /// Attempts left before the code is exhausted
+    /// (`code_attempts_before_exhausted`).
+    pub before_exhausted: u32,
+}
+
+impl CodeAttempts {
+    /// The counters of a refusal body; `None` without the exhaustion count.
+    fn of(body: &Value) -> Option<Self> {
+        let count = |name: &str| body[name].as_u64().and_then(|n| u32::try_from(n).ok());
+        Some(Self {
+            before_wait: count("code_attempts_before_wait"),
+            before_exhausted: count("code_attempts_before_exhausted")?,
+        })
+    }
+
+    /// Whether the attempt left the code accepted at once: neither a wait
+    /// nor exhaustion follows it, so the counters say all there is to say.
+    pub fn free(self) -> bool {
+        self.before_exhausted > 0 && self.before_wait.is_some_and(|left| left > 0)
+    }
+}
+
 /// Why a request failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BusError {
@@ -166,6 +211,10 @@ pub enum BusError {
         /// The operating-system cause of an I/O refusal (`cause` on the
         /// error frame): the kind and errno, never text.
         cause: Option<Box<IoCause>>,
+        /// The attempt counters of a wrong account code, read from the
+        /// refusal body the error frame carries (only these two numbers are
+        /// kept; the body itself is dropped).
+        code_attempts: Option<CodeAttempts>,
     },
     /// No connection, or it broke.
     Transport(String),
@@ -183,6 +232,28 @@ impl BusError {
             reason_code: None,
             details: None,
             cause: None,
+            code_attempts: None,
+        }
+    }
+
+    /// A daemon error frame as the refusal it is: its typed error, plus the
+    /// attempt counters of a wrong account code from the frame's `body`.
+    /// Nothing else of the body is kept.
+    pub fn from_error_frame(error: Option<ramflux_sdk::LocalBusErrorBody>, body: &Value) -> Self {
+        let mut refusal = Self::from_error_body(error);
+        if let Self::Daemon { code, reason_code, code_attempts, .. } = &mut refusal
+            && (code == "wrong_passphrase" || reason_code.as_deref() == Some("wrong_passphrase"))
+        {
+            *code_attempts = CodeAttempts::of(body);
+        }
+        refusal
+    }
+
+    /// The attempt counters a wrong account code refusal carried.
+    pub fn code_attempts(&self) -> Option<CodeAttempts> {
+        match self {
+            Self::Daemon { code_attempts, .. } => *code_attempts,
+            _ => None,
         }
     }
 
@@ -204,6 +275,7 @@ impl BusError {
             cause: error.cause.map(|cause| {
                 Box::new(IoCause { kind: cause.kind, raw_os_error: cause.raw_os_error })
             }),
+            code_attempts: None,
         }
     }
 
@@ -212,6 +284,26 @@ impl BusError {
         match self {
             Self::Daemon { reason_code, .. } => reason_code.as_deref(),
             _ => None,
+        }
+    }
+
+    /// The account-code refusal of an app lock change or an unlock, read from
+    /// the typed error code or reason (never from the message). A refused
+    /// code prompt (`reauth_required`) is reported as `TimedOut`; the window
+    /// turns it into `Cancelled` when the user dismissed the sheet.
+    pub fn code_refusal(&self) -> Option<AppLockCodeRefusal> {
+        let Self::Daemon { code, reason_code, .. } = self else { return None };
+        let is = |name: &str| code == name || reason_code.as_deref() == Some(name);
+        if is("wrong_passphrase") {
+            Some(AppLockCodeRefusal::Wrong)
+        } else if is("UnlockRetryLater") || is("unlock_retry_later") {
+            Some(AppLockCodeRefusal::RetryLater)
+        } else if is("UnlockAttemptsExhausted") || is("unlock_attempts_exhausted") {
+            Some(AppLockCodeRefusal::Exhausted)
+        } else if is("reauth_required") {
+            Some(AppLockCodeRefusal::TimedOut)
+        } else {
+            None
         }
     }
 
@@ -268,7 +360,8 @@ impl BusError {
                 TRANSPORT_SECURITY_KEY.to_owned()
             }
             Self::Daemon { message, .. } => message.clone(),
-            Self::Transport(message) => message.clone(),
+            // Transport text (a socket path, an OS error) is never a label.
+            Self::Transport(_) => NETWORK_KEY.to_owned(),
             Self::Timeout => TIMEOUT_KEY.to_owned(),
         }
     }
@@ -295,6 +388,9 @@ pub fn vault_failure_key(reason: VaultReason) -> &'static str {
 /// Locale key of the timeout message (translated by the UI).
 pub const TIMEOUT_KEY: &str = "backend.failure.timeout";
 
+/// Locale key of the message for a broken or missing connection.
+pub const NETWORK_KEY: &str = "backend.failure.network";
+
 /// Locale key of the message for a session the node refused as
 /// unauthenticated (not retried).
 pub const UNAUTHENTICATED_KEY: &str = "backend.failure.unauthenticated";
@@ -320,8 +416,10 @@ const DEADLINE_EXCEEDED: &str = "request deadline exceeded";
 /// `docs/local_bus_errors.md`: `Unavailable` is a transient outage (a
 /// retry may work), `Unauthenticated` and `TransportSecurity` are not
 /// retried (sign in again, or repair the trusted binding, first).
-const DAEMON_CODES: [&str; 12] = [
+const DAEMON_CODES: [&str; 13] = [
     "ValidationFailed",
+    // The app lock holds the account closed (the lock screen, never a failure).
+    "app_locked",
     RECONCILE_CODE,
     "Unavailable",
     "Unauthenticated",
@@ -415,6 +513,7 @@ impl From<SdkError> for BusError {
                     reason_code: Some(mapped.code().to_owned()),
                     details: None,
                     cause: None,
+                    code_attempts: None,
                 }
             }
             other => Self::Transport(other.to_string()),
@@ -437,6 +536,10 @@ pub fn vault_reason_of(reason: ramflux_sdk::custody::CustodyVaultReason) -> Vaul
         R::Busy => VaultReason::Busy,
         R::PrimaryUnavailable => VaultReason::PrimaryUnavailable,
         R::ModeMismatch => VaultReason::ModeMismatch,
+        // Agent custody keys only: the desktop holds no primary for them.
+        R::KeyUnavailable => VaultReason::PrimaryUnavailable,
+        // No Secret Service reachable (Linux): there is no vault to use.
+        R::Unavailable => VaultReason::Missing,
     }
 }
 

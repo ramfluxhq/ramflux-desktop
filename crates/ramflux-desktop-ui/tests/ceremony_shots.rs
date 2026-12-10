@@ -4,7 +4,8 @@
 //! Offscreen light and dark screenshots of every state of the born-v3
 //! ceremonies on the mock source: creating an account with a recovery phrase
 //! (name, get ready, the 24 words, the words covered, three words being
-//! chosen, the words asked, the passphrase, the result with its networking
+//! chosen, the words asked (masked, and one shown with its Show toggle),
+//! the passphrase, the result with its networking
 //! state, the Escape question and the ways it ends) and recovering one (the
 //! entry on the account, the intro, the fingerprint and phrase screen in its
 //! states, checking, the result and the ways it ends). The words are the
@@ -17,6 +18,8 @@
 //! RAMFLUX_SHOTS_DIR=/some/dir RAMFLUX_SHOTS_LOCALE=zh-CN \
 //!   cargo test -p ramflux-desktop-ui --test ceremony_shots
 //! ```
+//!
+//! `RAMFLUX_SHOTS_WINDOW=640x480` draws in another window size.
 
 mod common;
 
@@ -45,11 +48,23 @@ mod shots {
         SecureSessions,
     };
     use ramflux_desktop_test::mock_ceremony::{DEMO_POSITIONS, demo_word};
-    use ramflux_desktop_test::mock_recovery::{DEMO_ANCHOR, demo_phrase};
+    use ramflux_desktop_test::mock_recovery::demo_phrase;
     use ramflux_desktop_ui::AppAssets as Assets;
     use ramflux_desktop_ui::Shell;
 
-    const PASSPHRASE: &str = "river stone lantern";
+    const PASSPHRASE: &str = "482915";
+
+    /// The window size: `RAMFLUX_SHOTS_WINDOW=WIDTHxHEIGHT` (for example the
+    /// minimum window size), else `default`.
+    fn window_size(default: (f32, f32)) -> (f32, f32) {
+        std::env::var("RAMFLUX_SHOTS_WINDOW")
+            .ok()
+            .and_then(|value| {
+                let (width, height) = value.split_once('x')?;
+                Some((width.parse().ok()?, height.parse().ok()?))
+            })
+            .unwrap_or(default)
+    }
 
     struct Run {
         cx: HeadlessAppContext,
@@ -69,12 +84,15 @@ mod shots {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 ramflux_desktop_ui::init(cx);
+                // The bundled faces, as the app registers them at start-up.
+                ramflux_desktop_ui::assets::load_fonts(cx).expect("bundled fonts");
                 ramflux_desktop_ui::i18n::select_locale(locale, cx);
             });
             let (handle, shell) = cx
                 .update(|cx| {
+                    let (width, height) = window_size((1100., 900.));
                     let bounds =
-                        Bounds { origin: Point::default(), size: size(px(1100.), px(900.)) };
+                        Bounds { origin: Point::default(), size: size(px(width), px(height)) };
                     gpui_kit::open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -270,6 +288,10 @@ mod shots {
         run.shot("c08_words_asked");
         run.type_words(["ab", Run::right_words()[1], "zzzzz"]);
         run.shot("c09_words_hints");
+        // The recovery words are masked; each field has its own Show toggle.
+        run.window(|window, cx| window.within("ceremony-word-1").click("toggle-mask", cx));
+        run.shot("c09b_word_one_shown");
+        run.window(|window, cx| window.within("ceremony-word-1").click("toggle-mask", cx));
         let panel = run.cx.update(|cx| run.shell.read(cx).entry().read(cx).ceremony().clone());
         run.window(|window, cx| {
             let inputs = panel.read(cx).word_inputs().clone();
@@ -358,15 +380,9 @@ mod shots {
         run.shot("r03_intro_waiting");
         run.advance(300);
         run.shot("r04_check_empty");
-        let grouped = DEMO_ANCHOR
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(4)
-            .map(|g| g.iter().collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" ");
-        run.type_into("recovery-fingerprint-input", "k3J9 xQ2m");
-        run.shot("r05_fingerprint_mismatch");
+        run.click("recovery-details-toggle");
+        run.shot("r05_technical_details");
+        run.click("recovery-details-toggle");
         let panel = run.cx.update(|cx| run.shell.read(cx).entry().read(cx).recovery().clone());
         let set = |run: &mut Run, index: usize, text: String| {
             let panel = panel.clone();
@@ -375,13 +391,12 @@ mod shots {
                 input.update(cx, |input, cx| input.set_value(text, window, cx));
             });
         };
-        set(&mut run, 0, grouped.clone());
         let ten = (1..=10).map(demo_word).collect::<Vec<_>>().join(" ");
-        set(&mut run, 1, format!("{ten} xqzvw "));
+        set(&mut run, 0, format!("{ten} xqzvw "));
         run.shot("r06_phrase_unknown_word");
-        set(&mut run, 1, ten);
+        set(&mut run, 0, ten);
         run.shot("r07_phrase_counting");
-        set(&mut run, 1, demo_phrase());
+        set(&mut run, 0, demo_phrase());
         run.type_into("recovery-passphrase-input", PASSPHRASE);
         run.shot("r08_ready_to_recover");
         run.click("recovery-submit");
@@ -394,7 +409,6 @@ mod shots {
         run.click("recovery-continue");
         run.advance(300);
         let wrong = (1..=24).map(|n| demo_word(n + 1)).collect::<Vec<_>>().join(" ");
-        run.type_into("recovery-fingerprint-input", &grouped);
         run.type_into("recovery-phrase-input", &wrong);
         run.type_into("recovery-passphrase-input", PASSPHRASE);
         run.click("recovery-submit");
@@ -404,7 +418,6 @@ mod shots {
         run.click("account-recover-acct-r");
         run.click("recovery-continue");
         run.advance(300);
-        run.type_into("recovery-fingerprint-input", &grouped);
         run.type_into("recovery-phrase-input", &demo_phrase());
         run.type_into("recovery-passphrase-input", "not the passphrase");
         run.click("recovery-submit");

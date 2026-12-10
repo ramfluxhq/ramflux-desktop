@@ -20,10 +20,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ramflux_desktop_core::{CallEndReason, CallId, CallMedia, CallState, selectors};
+use ramflux_desktop_core::{CallEndReason, CallId, CallState, CallTransport, selectors};
 use ramflux_desktop_media::codec::{FRAME_SAMPLES, Frame};
-use ramflux_desktop_media::{Capture, Engine, EngineStats, Playback};
-use ramflux_desktop_ui::app::{CallAudio, LiveCall, LiveStatus, media_session};
+use ramflux_desktop_media::{Capture, EngineStats, Playback};
+use ramflux_desktop_ui::app::{CallAudio, LiveCall, LiveStatus, quality_from_stats};
 
 use super::super::daemon::DemoDaemon;
 use super::super::host::Host;
@@ -115,55 +115,68 @@ impl Playback for Meter {
 }
 
 struct ToneCall {
-    engine: Engine,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    stats: Arc<parking_lot::Mutex<ramflux_desktop_core::CallTransportStats>>,
+    _threads: Vec<std::thread::JoinHandle<()>>,
     report: Arc<Mutex<Report>>,
 }
 
 impl LiveCall for ToneCall {
-    fn set_muted(&mut self, muted: bool) {
-        self.engine.set_muted(muted);
-    }
+    fn set_muted(&mut self, _muted: bool) {}
 
     fn status(&self) -> LiveStatus {
-        let stats = self.engine.stats();
-        self.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stats = stats;
-        LiveStatus {
-            quality: ramflux_desktop_media::engine::quality_of(&stats).into(),
-            microphone_blocked: stats.microphone_blocked,
-        }
+        let stats = self.stats.lock().clone();
+        LiveStatus { quality: quality_from_stats(&stats), microphone_blocked: false }
     }
 }
 
 impl Drop for ToneCall {
     fn drop(&mut self) {
-        let stats = self.engine.stats();
-        self.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stats = stats;
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let stats = self.stats.lock().clone();
+        let mut r = self.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        r.stats.sent = stats.sent;
+        r.stats.played = stats.decoded;
     }
 }
 
 impl CallAudio for ToneAudio {
-    fn start(&self, media: CallMedia) -> Result<Box<dyn LiveCall>, String> {
-        let call = media.call_id.to_string();
-        let side = media.rebind.as_ref().map(|r| r.side);
-        let kid = media.send.kid();
-        let session = media_session(media);
-        let started = Engine::start(
-            session,
-            Box::new(Tone { hz: self.hz, index: 0, next: Instant::now() }),
-            Box::new(Meter { peer_hz: self.peer_hz, report: self.report.clone() }),
-        );
+    fn start(&self, transport: CallTransport) -> Result<Box<dyn LiveCall>, String> {
+        let call = transport.call_id.to_string();
+        let stop = transport.stop.clone();
+        let stats = transport.stats.clone();
+        let capture_tx = transport.capture_tx.clone();
+        let stop_cap = stop.clone();
+        let hz = self.hz;
+        let cap = std::thread::spawn(move || {
+            let mut tone = Tone { hz, index: 0, next: Instant::now() };
+            while !stop_cap.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Some(frame) = tone.next_frame(Duration::from_millis(20)) {
+                    let _ = capture_tx.try_send(frame);
+                }
+            }
+        });
+        let stop_play = stop.clone();
+        let peer_hz = self.peer_hz;
+        let report_play = self.report.clone();
+        let play = std::thread::spawn(move || {
+            let mut meter = Meter { peer_hz, report: report_play };
+            let transport = transport;
+            while !stop_play.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(frame) = transport.playback_rx.recv_timeout(Duration::from_millis(20)) {
+                    meter.play(&frame);
+                }
+            }
+        });
         let mut report = self.report.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        report.sessions.push((call, kid, side));
-        match started {
-            Ok(engine) => {
-                drop(report);
-                Ok(Box::new(ToneCall { engine, report: self.report.clone() }))
-            }
-            Err(error) => {
-                report.error = Some(error.to_string());
-                Err(error.to_string())
-            }
-        }
+        report.sessions.push((call, 0, None));
+        drop(report);
+        Ok(Box::new(ToneCall {
+            stop,
+            stats,
+            _threads: vec![cap, play],
+            report: self.report.clone(),
+        }))
     }
 
     fn ring(&self) -> Option<Box<dyn std::any::Any>> {

@@ -105,14 +105,14 @@ mod shots {
         fn open_contacts_row(&mut self, who: &str) {
             let row = format!("contacts-{who}");
             if !self.window(move |window, _| window.try_find(row).is_some()) {
-                self.click(None, "rail-contacts");
+                self.click(None, "nav-contacts");
             }
             self.click(Some(&format!("contacts-{who}")), "message");
         }
 
         fn close_dock(&mut self) {
-            if self.window(|window, _| window.try_find("dock-content-contacts").is_some()) {
-                self.click(None, "rail-contacts");
+            if self.window(|window, _| window.try_find("dock-contacts").is_some()) {
+                self.click(None, "nav-contacts");
             }
         }
 
@@ -243,17 +243,24 @@ mod shots {
         let report = scratch_file(&files, "quarterly-report.txt", 8192);
         attach(&mut run, &report);
         run.shot("f10_07_attach_staged");
-        let huge =
-            scratch_file(&files, "raw-footage.mov", ramflux_desktop_sdk::ATTACHMENT_LIMIT + 4096);
+        // Over the 2 GiB limit, as a sparse file (nothing is written).
+        let huge = files.join("raw-footage.mov");
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(ramflux_desktop_sdk::ATTACHMENT_LIMIT + 4096))
+            .expect("file");
         attach(&mut run, &huge);
         run.shot("f10_08_attach_too_large");
         attach(&mut run, &report);
-        state.lock().expect("state").submit_delay = Duration::from_secs(3);
+        // Hold the send's answer for the shot: a fixed delay would race the
+        // fake's uniform 3 s request budget.
+        let held = state.lock().expect("state").submit_held.clone();
+        held.store(true, std::sync::atomic::Ordering::SeqCst);
         run.click(None, "composer-send");
         run.until("the message on its way", |r| {
             r.store(|s| s.objects().any(|o| o.name.as_deref() == Some("quarterly-report.txt")))
         });
         run.shot("f10_09_attach_sending");
+        held.store(false, std::sync::atomic::Ordering::SeqCst);
         run.until("the sent attachment", |r| {
             r.store(|s| {
                 s.objects().any(|o| {
@@ -274,7 +281,15 @@ mod shots {
         let broken = scratch_file(&files, "notes.txt", 512);
         attach(&mut run, &broken);
         run.click(None, "composer-send");
-        run.until("the failed attachment", |r| r.store(|s| !s.failures().is_empty()));
+        // A failed prepared send marks its file row failed (no effect failure).
+        run.until("the failed attachment", |r| {
+            r.store(|s| {
+                s.objects().any(|o| {
+                    o.name.as_deref() == Some("notes.txt")
+                        && matches!(o.transfer, ramflux_desktop_core::TransferState::Failed { .. })
+                })
+            })
+        });
         for _ in 0..5 {
             run.tick();
         }

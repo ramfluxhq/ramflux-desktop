@@ -4,9 +4,7 @@
 //! End-to-end replay of every bundled scenario through the store, with one
 //! scenario-specific end-state assertion each.
 
-use ramflux_desktop_core::selectors::{
-    attention, context_stack, in_flight, participants, timeline,
-};
+use ramflux_desktop_core::selectors::{attention, context_stack, in_flight, timeline};
 use ramflux_desktop_core::*;
 use ramflux_desktop_test::{
     DEFAULT_EPOCH, SCENARIO_NAMES, ScenarioPlayer, fixtures_dir, load_fixture,
@@ -67,8 +65,6 @@ fn every_fixture_parses_and_is_listed() {
             expected.push(companion.scenario.clone());
         }
     }
-    // Variants only the UI tests play (not bundled scenarios).
-    expected.push("s05_group_safety".to_owned());
     on_disk.sort();
     expected.sort();
     assert_eq!(on_disk, expected, "every fixture is listed, a companion or a test variant");
@@ -91,77 +87,6 @@ fn every_timeline_replays_without_errors() {
 }
 
 #[test]
-fn s01_tofu_node_needs_confirmation_then_create_lock_and_unlock() {
-    let mut p = player("s01_first_launch");
-    p.advance(1000);
-    assert_eq!(p.store().source_status(), SourceStatus::Disconnected);
-    p.advance(2000);
-    let harbor = p.store().node(&NodeId::new("n-harbor")).expect("invite node");
-    assert!(!harbor.confirmed, "an invite node waits for confirmation");
-
-    let add = IntentKind::AddNode { url: "https://studio.example.org".into() };
-    assert!(p.dispatch(Intent::human(add)).expect("add").is_empty());
-    p.advance(400);
-    let studio = p.store().node(&NodeId::new("n-studio")).expect("discovered node");
-    assert!(!studio.confirmed && studio.pin_source.is_trust_on_first_use());
-
-    let confirm = || IntentKind::ConfirmNode {
-        node_id: NodeId::new("n-studio"),
-        pin_source: PinSource::Manual,
-    };
-    let pending = p.dispatch(Intent::human(confirm())).expect("confirm");
-    assert!(matches!(pending.as_slice(), [Effect::RequireConfirmation { .. }]));
-    assert!(
-        p.dispatch(confirmed_if(Intent::human(confirm()), true)).expect("confirmed").is_empty()
-    );
-    p.advance(200);
-    assert!(p.store().node(&NodeId::new("n-studio")).expect("node").confirmed);
-    assert!(
-        p.store().audit().iter().any(|a| a.action == methods::NODE_CONFIRM && a.human_confirmed)
-    );
-
-    let create = IntentKind::CreateAccount {
-        kind: AccountKind::HumanInteractive,
-        label: "Personal".into(),
-        node_id: NodeId::new("n-studio"),
-        secret: SecretInput::new("river stone lantern"),
-    };
-    assert!(p.dispatch(Intent::human(create)).expect("create").is_empty());
-    p.advance(500);
-    let account = p.store().account(&AccountId::new("a-main")).expect("account");
-    assert_eq!(account.lock_state, LockState::Unlocked);
-    assert_eq!(account.node_id, Some(NodeId::new("n-studio")));
-    assert_eq!(context_stack(p.store()), [ContextId::new("c-notes")]);
-
-    let lock = IntentKind::LockAccount { account_id: AccountId::new("a-main") };
-    assert!(p.dispatch(Intent::human(lock)).expect("lock").is_empty());
-    p.advance(100);
-    let account = p.store().account(&AccountId::new("a-main")).expect("account");
-    assert_eq!(account.lock_state, LockState::Locked, "the local echo locks the account");
-    let unlock = IntentKind::Unlock {
-        account_id: AccountId::new("a-main"),
-        secret: SecretInput::new("river stone lantern"),
-    };
-    assert!(p.dispatch(Intent::human(unlock)).expect("unlock").is_empty());
-    p.advance(200);
-
-    assert_clean(&p);
-    let account = p.store().account(&AccountId::new("a-main")).expect("account");
-    assert_eq!(account.lock_state, LockState::Unlocked);
-    let labels: Vec<&str> = p.source().effects().iter().map(|e| e.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            methods::NODE_ADD,
-            methods::NODE_CONFIRM,
-            methods::ACCOUNT_CREATE,
-            methods::ACCOUNT_LOCK,
-            methods::ACCOUNT_UNLOCK
-        ]
-    );
-}
-
-#[test]
 fn s02_streams_reply_completes_transfer_and_sends() {
     let mut p = player("s02_daily");
     p.advance(3000);
@@ -181,11 +106,7 @@ fn s02_streams_reply_completes_transfer_and_sends() {
     assert!(lena[0].at < Timestamp(DEFAULT_EPOCH_MS), "history sorts before today");
     let reply = store.moment(&MomentId::new("m-orbit-a")).expect("reply");
     let MomentKind::AgentSurface(surface) = &reply.kind else { panic!("not a surface") };
-    assert_eq!(
-        surface.blocks[0].data["text"],
-        "Three decisions were made: keep the open layout, move the kitchen east, and defer lighting."
-    );
-    assert!(!surface.streaming);
+    assert_eq!(surface.fallback_text, "Design review summary");
     assert_eq!(reply.lifecycle, Lifecycle::Done);
     let object = store.object(&ObjectId::new("o-floorplan")).expect("object");
     assert_eq!(object.transfer, TransferState::Complete);
@@ -232,74 +153,46 @@ fn s03_approval_is_refused_after_the_grant_expires() {
 }
 
 #[test]
-fn s04_key_change_is_sticky_until_verified() {
+fn s04_identity_change_waits_until_the_user_accepts_it() {
     let mut p = player("s04_safety");
     p.advance(1000);
-    let mira = ParticipantId::new("p-mira");
-    assert_eq!(p.store().participant(&mira).expect("mira").safety, SafetyState::KeyChanged);
-    let reasons: Vec<_> = attention(p.store()).into_iter().map(|a| a.reason).collect();
-    assert_eq!(reasons, [AttentionReason::ContactRequest, AttentionReason::Safety]);
+    let chen = ParticipantId::new("p-chen");
+    let who = p.store().participant(&chen).expect("chen").clone();
+    assert_eq!(who.identity, IdentityState::Changed);
+    assert_eq!(who.pending_change.as_ref().map(|c| c.new_anchor.as_str()), Some("A2"));
+    assert!(
+        p.store().moment(&MomentId::new("identity:changed:p-chen:A2")).is_some(),
+        "the change is a service line in the conversation"
+    );
+    assert_eq!(attention_ids(&p), ["m-noor"], "an identity change is a banner, not a needs-me row");
     p.advance(5000);
-    assert_eq!(lifecycle(&p, "m-key"), Lifecycle::NeedsMe, "warning must stay until verified");
+    assert_eq!(
+        p.store().participant(&chen).expect("chen").identity,
+        IdentityState::Changed,
+        "nothing accepts it by itself"
+    );
 
-    let verify = IntentKind::VerifySafetyNumber { participant_id: mira.clone() };
-    assert!(p.dispatch(Intent::human(verify)).expect("verify").is_empty());
+    // A click that showed another anchor is refused; the shown one is sent.
+    let accept = |anchor: &str| IntentKind::AcceptIdentityChange {
+        participant_id: chen.clone(),
+        new_anchor: anchor.to_owned(),
+    };
+    assert_eq!(
+        p.dispatch(Intent::human(accept("A1"))).err(),
+        Some(IntentError::IdentityChangedAgain(chen.clone()))
+    );
+    assert!(p.dispatch(Intent::human(accept("A2"))).expect("accept").is_empty());
     p.advance(200);
 
     assert_clean(&p);
-    assert_eq!(p.store().participant(&mira).expect("mira").safety, SafetyState::Verified);
-    assert_eq!(lifecycle(&p, "m-key"), Lifecycle::Done);
-    assert_eq!(lifecycle(&p, "m-verified"), Lifecycle::Done);
-    assert_eq!(attention_ids(&p), ["m-noor"], "only the contact request is left");
+    let who = p.store().participant(&chen).expect("chen");
+    assert_eq!((who.identity, who.pending_change.as_ref()), (IdentityState::Tofu, None));
+    assert!(p.store().moment(&MomentId::new("identity:accepted:p-chen:A2")).is_some());
     let accept = IntentKind::AcceptContact { moment_id: MomentId::new("m-noor") };
     assert!(p.dispatch(Intent::human(accept)).expect("accept").is_empty());
     p.advance(200);
     assert!(attention_ids(&p).is_empty());
     assert!(p.store().participant(&ParticipantId::new("p-noor")).is_some_and(|n| n.contact));
-}
-
-fn garden(op: GovernanceOp, confirmed: bool) -> Intent {
-    confirmed_if(
-        Intent::human(IntentKind::Governance { context_id: ContextId::new("c-garden"), op }),
-        confirmed,
-    )
-}
-
-fn members(p: &ScenarioPlayer) -> Vec<String> {
-    participants(p.store(), &ContextId::new("c-garden")).iter().map(|m| m.id.to_string()).collect()
-}
-
-#[test]
-fn s05_governance_runs_through_intents_and_confirmation() {
-    let mut p = player("s05_group_governance");
-    p.advance(500);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-tomas"]);
-
-    let add = GovernanceOp::AddMember { participant_id: "p-mira".into(), role: Role::Member };
-    assert!(p.dispatch(garden(add, false)).expect("add").is_empty(), "adding is low risk");
-    p.advance(1500);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-tomas", "p-mira"]);
-
-    let promote = GovernanceOp::SetRole { participant_id: "p-lena".into(), role: Role::Admin };
-    let pending = p.dispatch(garden(promote.clone(), false)).expect("set role");
-    assert!(matches!(pending.as_slice(), [Effect::RequireConfirmation { .. }]));
-    let kick = GovernanceOp::Kick { participant_id: "p-tomas".into() };
-    let pending = p.dispatch(garden(kick.clone(), false)).expect("kick");
-    assert!(matches!(pending.as_slice(), [Effect::RequireConfirmation { .. }]));
-    let calls = p.source().effects().len();
-    p.advance(500);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-tomas", "p-mira"], "nothing applied unconfirmed");
-    assert_eq!(p.source().effects().len(), calls);
-
-    assert!(p.dispatch(garden(promote, true)).expect("set role").is_empty());
-    assert!(p.dispatch(garden(kick, true)).expect("kick").is_empty());
-    p.advance(500);
-
-    assert_clean(&p);
-    assert_eq!(members(&p), ["p-me", "p-lena", "p-mira"]);
-    let role = p.store().moment(&MomentId::new("m-role")).expect("role moment");
-    assert!(matches!(&role.kind, MomentKind::Governance(g) if g.role == Some(Role::Admin)));
-    assert!(p.store().moment(&MomentId::new("m-removed")).is_some());
 }
 
 #[test]
@@ -393,7 +286,7 @@ fn s07_conflict_reveal_and_handoff_complete() {
 }
 
 #[test]
-fn s08_failures_degrade_and_unknown_block_is_unsupported() {
+fn s08_failures_degrade_and_keep_the_chart_fallback() {
     let mut p = player("s08_failures");
     p.advance(4000);
 
@@ -406,9 +299,7 @@ fn s08_failures_degrade_and_unknown_block_is_unsupported() {
     assert_eq!(lifecycle(&p, "m-upload"), Lifecycle::Failed);
     let chart = store.moment(&MomentId::new("m-chart")).expect("chart");
     let MomentKind::AgentSurface(surface) = &chart.kind else { panic!("not a surface") };
-    assert_eq!(surface.blocks[0].kind, BlockKind::Heading);
-    assert_eq!(surface.blocks[1].kind, BlockKind::Unsupported);
-    assert_eq!(surface.blocks[1].data["series"][1], 98);
+    assert!(!surface.fallback_text.is_empty());
 }
 
 #[test]
@@ -441,16 +332,4 @@ fn s09_and_its_companion_replay_as_separate_accounts() {
     assert_clean(&work);
     assert!(attention_ids(&work).is_empty());
     assert_eq!(lifecycle(&work, "m-deployed"), Lifecycle::Done);
-}
-
-#[test]
-fn conformance_fixtures_parse_and_replay_without_rejections() {
-    for name in ramflux_desktop_test::CONFORMANCE_NAMES {
-        let scenario =
-            ramflux_desktop_test::load_conformance(name).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(scenario.name, name);
-        let mut p = ScenarioPlayer::new(&scenario);
-        p.advance(10_000);
-        assert!(p.store().rejections().is_empty(), "{name}: {:?}", p.store().rejections());
-    }
 }

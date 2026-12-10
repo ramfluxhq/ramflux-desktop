@@ -11,8 +11,10 @@
 //!   allow_missing_attachments}` (account scoped) → `{job}`, `preparing`;
 //! - `account.restore.verify {input_path, passphrase}` → `{job}`,
 //!   `verifying`;
-//! - `account.restore.install {job_id}` → `{job}`, `installing` (only a
-//!   `verified` restore);
+//! - `account.restore.install {job_id[, passphrase]}` → `{job}`,
+//!   `installing` (only a `verified` restore; a fresh installation needs
+//!   its six-digit local code in `passphrase`, else `restore_setup_required`
+//!   and the job stays `verified`; a merge takes none);
 //! - `account.backup.cancel {job_id}` → `{job}`, `cancelled` (until a
 //!   restore installs);
 //! - `account.backup.jobs {}` → `{jobs: [rows]}`, newest first; with
@@ -26,7 +28,10 @@
 //! daemon-level job stream through the publisher the test installs. The
 //! fake bus takes the four job requests only from a connection that opened
 //! that stream as an attended frontend ([`crate::fake_bus`]). A refusal is
-//! `BackupRefused` with the reason as `reason_code`.
+//! `BackupRefused` with the reason as `reason_code`, except the install
+//! errors real core answers as plain SDK errors (`restore_setup_required`,
+//! `not_six_digits`, `trivial_code`, `CustodySetupInvalid`): those carry
+//! only the error `code` and its text, no `reason_code`.
 //!
 //! A job moves one step each time the test calls [`FakeBackup::step`] (so a
 //! test or a screenshot can hold it in any phase). A backup first fetches
@@ -58,7 +63,8 @@ use crate::fake_bus::Reply;
 pub const TOPIC: &str = "account.backup.job.changed";
 
 /// The job requests the daemon takes only from an attended connection.
-pub const ATTENDED_METHODS: [&str; 4] = [
+pub const ATTENDED_METHODS: [&str; 5] = [
+    "account.backup.jobs",
     "account.backup.create",
     "account.restore.verify",
     "account.restore.install",
@@ -336,6 +342,8 @@ struct Inner {
     local_pending: BTreeMap<String, u64>,
     /// Free disk space, when short.
     free_space: Option<u64>,
+    /// The daemon asks for a local code even where the restore merges.
+    demand_code: bool,
     next: u64,
     clock: i64,
 }
@@ -345,6 +353,9 @@ pub struct FakeBackup {
     inner: Mutex<Inner>,
     publisher: Mutex<Option<Publisher>>,
     available: std::sync::atomic::AtomicBool,
+    lose_install: std::sync::atomic::AtomicBool,
+    stall_install_ms: std::sync::atomic::AtomicU64,
+    concurrent: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for FakeBackup {
@@ -360,8 +371,21 @@ impl Default for FakeBackup {
             inner: Mutex::new(inner),
             publisher: Mutex::new(None),
             available: std::sync::atomic::AtomicBool::new(true),
+            lose_install: std::sync::atomic::AtomicBool::new(false),
+            stall_install_ms: std::sync::atomic::AtomicU64::new(0),
+            concurrent: std::sync::atomic::AtomicBool::new(false),
         }
     }
+}
+
+/// Six ASCII digits that are neither all equal nor a straight run.
+fn is_local_code(code: &str) -> bool {
+    let digits = code.as_bytes();
+    if digits.len() != 6 || !digits.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let steps: Vec<i16> = digits.windows(2).map(|w| i16::from(w[1]) - i16::from(w[0])).collect();
+    ![0_i16, 1, -1].iter().any(|step| steps.iter().all(|s| s == step))
 }
 
 fn refused(reason: &'static str) -> Reply {
@@ -370,6 +394,32 @@ fn refused(reason: &'static str) -> Reply {
         message: reason.to_owned(),
         reason_code: reason,
         details: None,
+    }
+}
+
+/// A refusal as real core writes the plain SDK errors of an install: the
+/// error `code` and its display text, and no `reason_code`.
+fn core_error(code: &'static str, message: &str) -> Reply {
+    Reply::ErrorFrame(json!({ "code": code, "message": message, "retry_after_ms": null }))
+}
+
+/// The refusal of an install that gives no local code for a new account.
+fn setup_required() -> Reply {
+    core_error(
+        "restore_setup_required",
+        "restore_setup_required: fresh restore requires an independent local data passphrase via \
+         --new-passphrase-env",
+    )
+}
+
+/// The refusal of a local code the account code rules do not admit
+/// (`not_six_digits`, `trivial_code`).
+fn code_refused(code: &str) -> Reply {
+    let digits = code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit());
+    if digits {
+        core_error("trivial_code", "trivial_code: the code is too easy to guess")
+    } else {
+        core_error("not_six_digits", "not_six_digits: the code must be six digits")
     }
 }
 
@@ -432,6 +482,12 @@ impl FakeBackup {
         self.inner().archives.get(path).cloned()
     }
 
+    /// Makes the daemon ask for the new local code of every install, a
+    /// merge included (then it takes the code it asks for).
+    pub fn demand_local_code(&self, demand: bool) {
+        self.inner().demand_code = demand;
+    }
+
     /// Makes disk space short (`Some(bytes)` free) or plentiful (`None`).
     pub fn set_free_space(&self, free: Option<u64>) {
         self.inner().free_space = free;
@@ -456,6 +512,27 @@ impl FakeBackup {
         }
     }
 
+    /// The next `account.restore.install` loses its reply: the connection
+    /// closes with no answer and the job stays as it is (an unknown outcome
+    /// for the client).
+    pub fn lose_next_install_reply(&self) {
+        self.lose_install.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The next `account.restore.install` is answered only after `wait`:
+    /// a client whose budget is shorter gives up first (a timeout, with the
+    /// outcome unknown).
+    pub fn stall_next_install_reply(&self, wait: std::time::Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1);
+        self.stall_install_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Lets a job start while another still runs (real core runs one at a
+    /// time; a test of several restores held at once needs this).
+    pub fn allow_concurrent_jobs(&self) {
+        self.concurrent.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Answers a job request; `None` for any other method.
     pub fn handle(&self, method: &str, account: Option<&str>, body: &Value) -> Option<Reply> {
         let ours = ATTENDED_METHODS.contains(&method) || method == "account.backup.jobs";
@@ -466,13 +543,31 @@ impl FakeBackup {
             let message = format!("unsupported local bus method: {method}");
             return Some(Reply::Error("LocalBus", message));
         }
+        if method == "account.restore.install"
+            && self.lose_install.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Some(Reply::Lost(serde_json::json!({})));
+        }
+        if method == "account.restore.install" {
+            let ms = self.stall_install_ms.swap(0, std::sync::atomic::Ordering::SeqCst);
+            if ms > 0 {
+                return Some(Reply::Slow(
+                    std::time::Duration::from_millis(ms),
+                    serde_json::json!({}),
+                ));
+            }
+        }
         let (reply, rows) = {
             let mut inner = self.inner();
             match method {
                 "account.backup.jobs" => (Self::jobs(&inner, body), Vec::new()),
-                "account.backup.create" | "account.restore.verify" => {
-                    Self::start(&mut inner, account, method, body)
-                }
+                "account.backup.create" | "account.restore.verify" => Self::start(
+                    &mut inner,
+                    account,
+                    method,
+                    body,
+                    self.concurrent.load(std::sync::atomic::Ordering::SeqCst),
+                ),
                 _ => Self::decide(&mut inner, method, body),
             }
         };
@@ -504,6 +599,7 @@ impl FakeBackup {
         account: Option<&str>,
         method: &str,
         body: &Value,
+        concurrent: bool,
     ) -> (Reply, Vec<Value>) {
         let backup = method == "account.backup.create";
         let account = match (backup, account) {
@@ -525,7 +621,7 @@ impl FakeBackup {
             Some(Value::Bool(allow)) => *allow,
             Some(_) => return (refused("invalid_attachment_policy"), Vec::new()),
         };
-        if inner.jobs.values().any(|j| !j.ended()) {
+        if !concurrent && inner.jobs.values().any(|j| !j.ended()) {
             return (refused("busy"), Vec::new());
         }
         let found = inner.archives.get(&path).cloned();
@@ -584,9 +680,30 @@ impl FakeBackup {
     fn decide(inner: &mut Inner, method: &str, body: &Value) -> (Reply, Vec<Value>) {
         let id = body["job_id"].as_str().unwrap_or_default().to_owned();
         let now = inner.clock;
+        let demand = inner.demand_code;
         let Some(job) = inner.jobs.get_mut(&id) else {
             return (refused("unknown_job"), Vec::new());
         };
+        if method == "account.restore.install" && job.state == "verified" {
+            // A fresh installation needs its own six-digit local code (the
+            // job stays verified and the same job resumes with it); a merge
+            // into an account already here takes none.
+            let code = body["passphrase"].as_str();
+            match (job.merge && !demand, code) {
+                (false, None) => return (setup_required(), Vec::new()),
+                (false, Some(code)) if !is_local_code(code) => {
+                    return (code_refused(code), Vec::new());
+                }
+                // Real core: an account that exists takes no new code.
+                (true, Some(_)) => {
+                    return (
+                        core_error("CustodySetupInvalid", "custody setup is invalid"),
+                        Vec::new(),
+                    );
+                }
+                _ => {}
+            }
+        }
         match (method, job.state) {
             ("account.restore.install", "verified") => job.state = "installing",
             ("account.backup.cancel", "preparing" | "writing" | "verifying" | "verified") => {
@@ -743,6 +860,16 @@ mod tests {
         }
     }
 
+    fn code_of(reply: Reply) -> String {
+        match reply {
+            Reply::ErrorFrame(error) => {
+                assert!(error.get("reason_code").is_none(), "a plain SDK error has no reason");
+                error["code"].as_str().unwrap().to_owned()
+            }
+            other => panic!("expected an error frame, got {other:?}"),
+        }
+    }
+
     fn counts() -> Counts {
         Counts {
             contacts: 5,
@@ -799,6 +926,44 @@ mod tests {
         let done = fake.row(&fake.last().unwrap()).unwrap();
         assert_eq!(done["state"], "done");
         assert_eq!(fake.archive_at("/b/x").unwrap().unavailable_at_source, 70);
+    }
+
+    #[test]
+    fn a_fresh_install_needs_its_local_code_and_the_same_job_resumes_with_it() {
+        let fake = FakeBackup::default();
+        fake.archive("/b/x", Archive::new("p", "a", "A", counts()));
+        let body = json!({ "input_path": "/b/x", "passphrase": "p" });
+        ok(fake.handle("account.restore.verify", None, &body).unwrap());
+        fake.run_out();
+        let id = fake.last().unwrap();
+        for (bad, code) in [
+            (json!({ "job_id": id }), "restore_setup_required"),
+            (json!({ "job_id": id, "passphrase": "12345" }), "not_six_digits"),
+            (json!({ "job_id": id, "passphrase": "111111" }), "trivial_code"),
+            (json!({ "job_id": id, "passphrase": "123456" }), "trivial_code"),
+        ] {
+            let refusal = fake.handle("account.restore.install", None, &bad).unwrap();
+            assert_eq!(code_of(refusal), code);
+            assert_eq!(fake.row(&id).unwrap()["state"], "verified");
+        }
+        let good = json!({ "job_id": id, "passphrase": "483926" });
+        ok(fake.handle("account.restore.install", None, &good).unwrap());
+        assert_eq!(fake.row(&id).unwrap()["state"], "installing");
+    }
+
+    #[test]
+    fn a_merge_takes_no_local_code() {
+        let fake = FakeBackup::default();
+        fake.account("a", counts());
+        fake.archive("/b/x", Archive::new("p", "a", "A", counts()));
+        let body = json!({ "input_path": "/b/x", "passphrase": "p" });
+        ok(fake.handle("account.restore.verify", None, &body).unwrap());
+        fake.run_out();
+        let id = fake.last().unwrap();
+        let with_code = json!({ "job_id": id, "passphrase": "483926" });
+        let refusal = fake.handle("account.restore.install", None, &with_code).unwrap();
+        assert_eq!(code_of(refusal), "CustodySetupInvalid");
+        ok(fake.handle("account.restore.install", None, &json!({ "job_id": id })).unwrap());
     }
 
     #[test]

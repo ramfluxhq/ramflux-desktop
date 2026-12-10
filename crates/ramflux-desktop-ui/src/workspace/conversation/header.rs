@@ -5,9 +5,11 @@
 //! direct conversation, the peer's kind mark and name warning beside it,
 //! see [`crate::identity`]), members, local settings (pin, mute,
 //! disappearing timer behind a menu, the secondary entry besides the
-//! command palette; Rename… for a group), and a sticky safety banner while
-//! any member's key change is unresolved or a verification went stale.
+//! command palette; Rename… for a group), and a banner with a Review
+//! button while a member's identity change is not accepted (no dismiss: it
+//! stays until the change is accepted).
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,9 +23,10 @@ use ramflux_desktop_core::{
     Context, ContextKind, Participant, Scope, Store, UiEventKind, selectors,
 };
 use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{design_px, space, text_secondary};
 
 use crate::bubble::EventSink;
-use crate::i18n::{self, tr, tr_args};
+use crate::i18n::{tr, tr_args};
 use crate::ids::domain_id;
 
 /// Disappearing timers offered in menus: off, one hour, one day, one week.
@@ -42,37 +45,11 @@ pub fn timer_label(seconds: Option<u32>) -> SharedString {
     )
 }
 
-/// A command run with the window.
-pub type Command = std::rc::Rc<dyn Fn(&mut gpui_kit::Window, &mut App)>;
-
-/// The acknowledgement a call to a contact whose verification went stale
-/// asks for (view-local): whether it is open here, and how to open and
-/// close it.
-pub struct CallAck {
-    /// The acknowledgement is shown for this conversation.
-    pub open: bool,
-    /// Call pressed on a stale contact: show the acknowledgement.
-    pub ask: Command,
-    /// Verify again or Continue chosen: hide it.
-    pub close: Command,
-}
-
-/// The header's trailing controls: the call acknowledgement and, while no
-/// dock tool is open, the tool switcher (design H01).
+/// The header's trailing controls: while no dock tool is open, the tool
+/// switcher (design H01).
 pub struct Controls {
-    /// The stale-contact call acknowledgement.
-    pub call_ack: CallAck,
     /// The dock tool switcher, when the header carries it.
     pub tools: Option<AnyElement>,
-}
-
-/// What renaming adds to the header: the inline field while a rename is
-/// open, and the Rename… command.
-pub struct Renaming {
-    /// The field shown in place of the title.
-    pub field: Option<AnyElement>,
-    /// Rename… chosen.
-    pub start: Command,
 }
 
 /// Renders the header for `context`, emitting through the context sink.
@@ -80,17 +57,16 @@ pub fn render(
     store: &Store,
     context: Option<&Context>,
     sink: Option<EventSink>,
-    renaming: Renaming,
     controls: Controls,
     cx: &App,
 ) -> AnyElement {
-    let Controls { call_ack, tools } = controls;
+    let Controls { tools } = controls;
     let Some((context, sink)) = context.zip(sink) else {
         let palette = ramflux_desktop_navigation::palette(cx);
         return h_flex()
             .id("conversation-header")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .px(gpui_kit::rems(32.0 / 15.0))
             .py(gpui_kit::rems(20.0 / 15.0))
             .min_h(gpui_kit::rems(88.0 / 15.0))
@@ -107,12 +83,12 @@ pub fn render(
             .into_any_element();
     };
     let members = context.participants.len();
+    let me = selectors::self_participant(store);
     let warnings: Vec<Participant> = selectors::participants(store, &context.id)
         .into_iter()
-        .filter(|p| p.safety.needs_attention())
+        .filter(|p| p.identity.is_changed() && Some(&p.id) != me.as_ref())
         .cloned()
         .collect();
-    let me = selectors::self_participant(store);
     let peer = (context.kind == ContextKind::Direct)
         .then(|| {
             selectors::participants(store, &context.id)
@@ -128,22 +104,33 @@ pub fn render(
     let menu_sink = sink.clone();
     let muted_color = cx.theme().muted_foreground;
     let is_group = context.kind == ContextKind::Group;
-    let Renaming { field, start } = renaming;
+    let gated_in = |method: &str| {
+        store.unsupported_reason(method).is_some()
+            || store
+                .unsupported_reason(&ramflux_desktop_core::methods::in_context(
+                    method,
+                    context.kind,
+                ))
+                .is_some()
+    };
+    let mute_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_MUTE);
+    let timer_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING);
     let palette = ramflux_desktop_navigation::palette(cx);
     let peer_agent =
         peer.as_ref().is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
-    let title = field.unwrap_or_else(|| {
-        div()
-            .id("conversation-title")
-            .test_support()
-            .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
-            .font_semibold()
-            .text_color(palette.text)
-            .child(selectors::context_title(store, context))
-            .into_any_element()
-    });
+    let title = div()
+        .id("conversation-title")
+        .test_support()
+        .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
+        .font_semibold()
+        .text_color(palette.text)
+        .child(selectors::context_title(store, context))
+        .into_any_element();
+    // A fact is clipped with an ellipsis before it reaches the rail.
     let fact = |text: SharedString| {
         div()
+            .min_w_0()
+            .truncate()
             .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
             .text_color(muted_color)
             .child(text)
@@ -159,10 +146,12 @@ pub fn render(
             &crate::workspace::sections::agents::status(store, &p.id),
         )
     });
-    let members = if agent_line.is_some() { 0 } else { members };
+    // A direct chat names no member count; only a group does.
+    let members = if agent_line.is_some() || !is_group { 0 } else { members };
     let context_line = h_flex()
-        .gap_1()
+        .gap(space(1.))
         .min_w_0()
+        .overflow_hidden()
         .children(agent_line.map(|line| fact(line).id("header-agent-status").test_support()))
         .when(members > 0, |line| {
             line.child(fact(tr_args("conversation.members", &[("count", &members.to_string())])))
@@ -178,15 +167,26 @@ pub fn render(
                     .test_support(),
             )
         });
+    let peer_avatar = (context.kind == ContextKind::Direct && !peer_agent)
+        .then(|| {
+            let me = selectors::self_participant(store);
+            context
+                .participants
+                .iter()
+                .find(|id| Some(*id) != me.as_ref())
+                .and_then(|peer| store.contact_avatar_path(peer))
+                .map(str::to_owned)
+        })
+        .flatten();
     let row = h_flex()
         .w_full()
-        .gap_3()
+        .gap(space(3.))
         .px(gpui_kit::rems(32.0 / 15.0))
         // Design `RF / Chat header`: 88 px, contents centred.
         .h(gpui_kit::rems(88.0 / 15.0))
         .items_center()
-        // An agent's private conversation (design 04): its avatar leads
-        // and "View profile" opens its management page.
+        // An agent's private conversation (design 04): its avatar leads.
+        // Its profile is the rail's Profile entry, the one way to it.
         .when(peer_agent, |row| {
             row.child(
                 div()
@@ -203,25 +203,35 @@ pub fn render(
                     ))),
             )
         })
-        .child(v_flex().flex_1().min_w_0().gap(gpui_kit::px(2.)).child(title).child(context_line))
-        .when(peer_agent, |row| {
-            row.child(
-                crate::style::secondary_button("conversation-agent-profile", cx)
-                    .label(tr("conversation.agent_profile"))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::OpenAgentsSettings), cx)
-                    }),
-            )
+        .when_some(peer_avatar, |row, path| {
+            row.child(crate::avatar::avatar_with_image(
+                ramflux_desktop_navigation::row::initial(&selectors::context_title(store, context)),
+                ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                Some(&path),
+                palette,
+            ))
         })
-        .when(context.kind == ContextKind::Direct, |row| {
-            row.child(call_button(store, context, &sink, &call_ack))
+        .child(v_flex().flex_1().min_w_0().gap(gpui_kit::px(2.)).child(title).child(context_line))
+        .when_some(selectors::active_agent_turn(store, &context.id), |row, (agent_id, turn_id)| {
+            row.child(stop_agent_turn_button(agent_id, turn_id, &sink))
+        })
+        .when(context.kind == ContextKind::Direct && !peer_agent, |row| {
+            row.child(call_button(store, context, &sink, cx))
+                .child(video_call_button(store, context, &sink, cx))
         })
         .children(tools)
         .child(
             Button::new("conversation-more")
                 .ghost()
                 .small()
-                .icon(IconName::Ellipsis)
+                // `RF / Icon button`: 32 px square, the glyph 20 px in
+                // `rf-secondary`.
+                .size(design_px(32.0))
+                .child(
+                    Icon::new(IconName::Ellipsis)
+                        .size(design_px(20.0))
+                        .text_color(palette.secondary),
+                )
                 .accessibility_label(tr("conversation.more"))
                 .tooltip(tr("conversation.more"))
                 .dropdown_menu(move |menu, _, _| {
@@ -239,22 +249,13 @@ pub fn render(
                             }),
                         )
                         .separator();
-                    let menu = if is_group {
-                        let start = start.clone();
-                        menu.item(
-                            PopupMenuItem::new(tr("group.rename.action"))
-                                .on_click(move |_, window, cx| start(window, cx)),
-                        )
-                        .separator()
-                    } else {
-                        menu
-                    };
                     let mut menu = menu.item(
                         PopupMenuItem::new(tr(if muted {
                             "conversation.unmute"
                         } else {
                             "conversation.mute"
                         }))
+                        .disabled(mute_gated)
                         .on_click(move |_, window, cx| {
                             mute.emit(UiEventKind::MuteToggled { muted: !muted }, window, cx);
                         }),
@@ -265,15 +266,16 @@ pub fn render(
                     for (seconds, key) in TIMERS {
                         let sink = menu_sink.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(tr(key)).checked(timer == seconds).on_click(
-                                move |_, window, cx| {
+                            PopupMenuItem::new(tr(key))
+                                .checked(timer == seconds)
+                                .disabled(timer_gated)
+                                .on_click(move |_, window, cx| {
                                     sink.emit(
                                         UiEventKind::DisappearingChosen { seconds },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         );
                     }
                     menu
@@ -290,9 +292,9 @@ pub fn render(
                 .id("header-identity")
                 .w_full()
                 .flex_wrap()
-                .gap_3()
-                .px_4()
-                .pb_2()
+                .gap(space(3.))
+                .px(space(4.))
+                .pb(space(2.))
                 .children(kind)
                 .children(warning)
         })
@@ -305,119 +307,133 @@ pub fn render(
         .border_color(palette.line)
         .child(row)
         .children(identity)
-        .children(warnings.into_iter().map(|participant| safety_banner(&participant, &sink, cx)))
-        .children(call_ack_strip(store, context, &sink, &call_ack, cx))
+        .children(warnings.into_iter().map(|participant| identity_banner(&participant, &sink, cx)))
         .into_any_element()
 }
 
-/// The peer of a direct conversation whose verification went stale, if so.
-fn stale_peer<'a>(store: &'a Store, context: &Context) -> Option<&'a Participant> {
-    let peer = ramflux_desktop_core::call_peer(store, &context.id)?;
-    store.participant(&peer).filter(|p| p.safety.is_stale())
-}
-
-/// The acknowledgement before a call to a contact whose verification went
-/// stale: Verify again, or Continue (places the call).
-fn call_ack_strip(
-    store: &Store,
-    context: &Context,
+/// Inline Stop button shown in the conversation header while an AI agent is
+/// actively replying (`agent.turn.stop`), shared by direct and MLS group chats.
+pub(crate) fn stop_agent_turn_button(
+    agent_account_id: String,
+    turn_id: Option<String>,
     sink: &EventSink,
-    ack: &CallAck,
-    cx: &App,
-) -> Option<AnyElement> {
-    if !ack.open {
-        return None;
-    }
-    let peer = stale_peer(store, context)?;
-    let prompt = tr_args("identity.ack.call", &[("name", &peer.display)]);
-    let (verify_sink, call_sink) = (sink.scoped(Scope::Panel("header".into())), sink.clone());
-    let (close_verify, close_call) = (ack.close.clone(), ack.close.clone());
-    let participant_id = peer.id.clone();
-    Some(
-        div()
-            .px_4()
-            .pb_2()
-            .child(crate::identity::stale_ack(
-                "call-stale-ack",
-                prompt,
-                Box::new(move |_, window, cx| {
-                    close_verify(window, cx);
-                    verify_sink.emit(
-                        UiEventKind::VerifySafetyPressed { participant_id: participant_id.clone() },
-                        window,
-                        cx,
-                    );
-                }),
-                Box::new(move |_, window, cx| {
-                    close_call(window, cx);
-                    call_sink.emit(UiEventKind::CallStartRequested, window, cx);
-                }),
+) -> AnyElement {
+    let sink = sink.clone();
+    Button::new("agent-turn-stop")
+        .danger()
+        .small()
+        .icon(IconName::Square)
+        .label(tr("agent.turn.stop"))
+        .accessibility_label(tr("agent.turn.stop"))
+        .tooltip(tr("agent.turn.stop_tooltip"))
+        .on_click(move |_, window, cx| {
+            sink.emit(
+                UiEventKind::AgentTurnStopRequested {
+                    agent_account_id: agent_account_id.clone(),
+                    turn_id: turn_id.clone(),
+                },
+                window,
                 cx,
-            ))
-            .into_any_element(),
-    )
+            );
+        })
+        .into_any_element()
 }
 
 /// The call button of a direct conversation: disabled, with the reason as
-/// its tooltip, while a call cannot be placed. To a contact whose
-/// verification went stale it first asks for the acknowledgement.
-fn call_button(store: &Store, context: &Context, sink: &EventSink, ack: &CallAck) -> AnyElement {
+/// its tooltip, while a call cannot be placed. To a contact whose identity
+/// change is not accepted it opens the identity change sheet instead, and
+/// says why in its tooltip.
+fn call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> AnyElement {
     let blocked = crate::workspace::call_blocked(store, &context.id);
-    let stale = stale_peer(store, context).is_some();
-    let ask = ack.ask.clone();
+    let peer = ramflux_desktop_core::call_peer(store, &context.id);
+    let changed = peer
+        .as_ref()
+        .and_then(|id| store.participant(id))
+        .filter(|p| p.identity.is_changed())
+        .map(|p| (p.id.clone(), p.display.clone()));
     let sink = sink.clone();
     let name = selectors::participants(store, &context.id)
         .into_iter()
-        .find(|p| Some(&p.id) == ramflux_desktop_core::call_peer(store, &context.id).as_ref())
+        .find(|p| Some(&p.id) == peer.as_ref())
         .map_or_else(|| context.title.clone(), |p| p.display.clone());
+    let gate_note =
+        changed.as_ref().map(|(_, name)| tr_args("identity.changed.banner", &[("name", name)]));
+    let _ = cx;
     Button::new("conversation-call")
         .ghost()
         .small()
         .icon(gpui_kit::assets::IconName::Phone)
         .label(tr("call.start"))
         .accessibility_label(tr_args("call.start_a11y", &[("name", &name)]))
-        .disabled(blocked.is_some())
-        .when_some(blocked, |button, reason| button.tooltip(reason))
-        .on_click(crate::identity::call_gate(stale, ask, sink))
+        .disabled(changed.is_none() && blocked.is_some())
+        .when_some(gate_note.or(blocked), |button, reason| button.tooltip(reason))
+        .on_click(crate::identity::call_gate(changed.map(|(id, _)| id), sink))
         .into_any_element()
 }
 
-/// The sticky banner: stays until the participant is verified again. A key
-/// change or fork is a danger; a stale verification a warning.
-fn safety_banner(participant: &Participant, sink: &EventSink, cx: &App) -> AnyElement {
+/// The video call button of a direct conversation: shares the same call
+/// capability and identity-change gate as [`call_button`], emitting
+/// `CallStartRequested { video: true }`.
+fn video_call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> AnyElement {
+    let blocked = crate::workspace::call_blocked(store, &context.id);
+    let peer = ramflux_desktop_core::call_peer(store, &context.id);
+    let changed = peer
+        .as_ref()
+        .and_then(|id| store.participant(id))
+        .filter(|p| p.identity.is_changed())
+        .map(|p| (p.id.clone(), p.display.clone()));
+    let sink = sink.clone();
+    let name = selectors::participants(store, &context.id)
+        .into_iter()
+        .find(|p| Some(&p.id) == peer.as_ref())
+        .map_or_else(|| context.title.clone(), |p| p.display.clone());
+    let gate_note =
+        changed.as_ref().map(|(_, name)| tr_args("identity.changed.banner", &[("name", name)]));
+    let _ = cx;
+    Button::new("conversation-video-call")
+        .ghost()
+        .small()
+        .icon(gpui_kit::assets::IconName::Video)
+        .label(tr("call.video.start"))
+        .accessibility_label(tr_args("call.video.start_a11y", &[("name", &name)]))
+        .disabled(changed.is_none() && blocked.is_some())
+        .when_some(gate_note.or(blocked), |button, reason| button.tooltip(reason))
+        .on_click(crate::identity::call_gate_with_video(changed.map(|(id, _)| id), true, sink))
+        .into_any_element()
+}
+
+/// The banner of an identity change that waits for the user: the name, and
+/// Review (primary), which opens the identity change sheet. It has no
+/// dismiss: it stays until the change is accepted.
+fn identity_banner(participant: &Participant, sink: &EventSink, cx: &App) -> AnyElement {
     let sink = sink.scoped(Scope::Panel("header".into()));
     let participant_id = participant.id.clone();
-    let (color, icon) = if participant.safety.is_stale() {
-        (cx.theme().warning, gpui_kit::assets::IconName::ShieldAlert)
-    } else {
-        (cx.theme().danger, gpui_kit::assets::IconName::TriangleAlert)
-    };
-    let text = if participant.safety.is_stale() {
-        tr_args("identity.safety.stale_banner", &[("name", &participant.display)])
-    } else {
-        tr_args(
-            "conversation.safety_banner",
-            &[("name", &participant.display), ("state", &i18n::safety(participant.safety))],
-        )
-    };
+    let color = cx.theme().danger;
+    let text = tr_args("identity.changed.banner", &[("name", &participant.display)]);
     h_flex()
-        .id(domain_id("safety-banner", &participant.id))
+        .id(domain_id("identity-banner", &participant.id))
         .aria_label(text.clone())
-        .gap_2()
-        .px_4()
-        .py_2()
+        .gap(space(2.))
+        .px(space(4.))
+        .py(space(2.))
         .bg(color.opacity(0.12))
-        .text_sm()
-        .child(Icon::new(icon).small().text_color(crate::tone::text(color, cx)))
+        .text_size(text_secondary())
+        .child(
+            Icon::new(gpui_kit::assets::IconName::TriangleAlert)
+                .small()
+                .text_color(crate::tone::text(color, cx)),
+        )
         .child(div().flex_1().min_w_0().child(text))
         .child(
-            Button::new(domain_id("banner-verify", &participant.id))
+            Button::new(domain_id("banner-review", &participant.id))
                 .small()
-                .outline()
-                .label(crate::identity::verify_label(participant.safety))
+                .design_primary(cx)
+                .design_label(tr("identity.changed.review"))
                 .on_click(move |_, window, cx| {
                     sink.emit(
-                        UiEventKind::VerifySafetyPressed { participant_id: participant_id.clone() },
+                        UiEventKind::ReviewIdentityPressed {
+                            participant_id: participant_id.clone(),
+                        },
                         window,
                         cx,
                     );

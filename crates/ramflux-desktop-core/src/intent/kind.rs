@@ -6,28 +6,101 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ContactAction, GovernanceOp, SecretInput};
-use crate::conformance::SurfaceHash;
+use super::{ContactAction, SecretInput};
+use crate::card_event::CardSlotOutcome;
 use crate::ids::{
     AccountId, BackupJobId, CallId, ContextId, DeviceId, GrantId, MomentId, NodeId, ObjectId,
     ParticipantId, StandingApprovalId, SurfaceId, TaskId,
 };
-use crate::model::{AccountKind, ConflictResolution, PinSource, RequestAnswer, RequestPolicy};
+use crate::model::{
+    AgentAccess, AgentChange, AgentCreateRequest, AgentJobAction, AgentJobKind, AgentPersona,
+    AgentRuntimeAction, CardSeen, ConflictResolution, DeleteScope, PinSource, RequestAnswer,
+    RequestPolicy,
+};
+use crate::surface_hash::SurfaceHash;
 
 /// Direction of an own-device sync transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SyncDirection {
     /// Write a sync bundle for another device.
     Export,
-    /// Read a sync bundle from another device.
-    Import,
+}
+
+/// Whether the app is in the foreground, for the app lock's timer. The
+/// daemon starts the countdown only from these reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLockPhase {
+    /// The window was hidden (minimized, the app hidden, covered): the lock
+    /// timer runs. A window that only lost the focus is not hidden.
+    Background,
+    /// The window is shown again: the timer stops (a timer that ran out
+    /// locks at once).
+    Foreground,
+    /// The system is going to sleep (the device locks): the timer runs, as
+    /// for [`AppLockPhase::Background`].
+    DeviceLocked,
+}
+
+impl AppLockPhase {
+    /// Whether the phase starts the countdown (`background`, `device_locked`).
+    #[must_use]
+    pub fn arms(self) -> bool {
+        matches!(self, Self::Background | Self::DeviceLocked)
+    }
+
+    /// The word the daemon takes (`account.app_lock.lifecycle` `state`).
+    #[must_use]
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Foreground => "foreground",
+            Self::DeviceLocked => "device_locked",
+        }
+    }
+}
+
+/// A host event a card node takes (`card.session.event`). Its value is a
+/// user's text or choice: `Debug` never prints it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CardInput {
+    /// A typed value for a field (text, check, choice, slider, date).
+    Input {
+        /// The value, in the shape the card's component takes.
+        value: serde_json::Value,
+    },
+    /// A tap on a Button.
+    Activate,
+    /// A tab selection by index.
+    SelectTab {
+        /// The tab's index.
+        index: u64,
+    },
+    /// The host opened a modal of the card.
+    ModalOpen,
+    /// The host closed a modal of the card.
+    ModalClose,
+}
+
+impl std::fmt::Debug for CardInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input { .. } => f.debug_struct("Input").field("value", &"<redacted>").finish(),
+            Self::Activate => f.write_str("Activate"),
+            Self::SelectTab { index } => f.debug_struct("SelectTab").field("index", index).finish(),
+            Self::ModalOpen => f.write_str("ModalOpen"),
+            Self::ModalClose => f.write_str("ModalClose"),
+        }
+    }
 }
 
 /// Every intent kind.
 ///
-/// Kinds that carry a [`SecretInput`] (unlock, create, activate, restore,
-/// backup export, full backup and restore verification, passphrase rotation) are excluded from serde: serializing them is an error
-/// and they cannot be deserialized.
+/// Kinds that carry a [`SecretInput`] (unlock, restore,
+/// backup export, full backup and restore verification and installation, passphrase
+/// rotation, username claim, app lock code answer) are excluded from serde: serializing them is an
+/// error and they cannot be deserialized.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum IntentKind {
     // Conversation.
@@ -36,12 +109,68 @@ pub enum IntentKind {
         /// Failed message.
         moment_id: MomentId,
     },
+    /// Ask PRX again to erase its copy of the conversation of a failed
+    /// erase notice.
+    RetryHistoryErase {
+        /// The failed erase notice.
+        moment_id: MomentId,
+    },
     /// Send a text message.
     SendMessage {
         /// Target context.
         context_id: ContextId,
         /// Text.
         text: String,
+    },
+    /// Reply to a message.
+    ReplyMessage {
+        /// The message replied to.
+        moment_id: MomentId,
+        /// Text.
+        text: String,
+    },
+    /// Replace the text of one of this account's messages.
+    EditMessage {
+        /// The edited message.
+        moment_id: MomentId,
+        /// New text.
+        text: String,
+    },
+    /// Delete a message, on this device only or for everyone (needs a
+    /// confirmation). Everyone is limited to this account's own message.
+    DeleteMessage {
+        /// The message.
+        moment_id: MomentId,
+        /// Where the message is erased.
+        scope: DeleteScope,
+    },
+    /// Add a contact by username.
+    AddContactByUsername {
+        /// The name, without a leading `@`.
+        name: String,
+    },
+    /// Look a username up in the directory, before adding it.
+    ResolveUsername {
+        /// The name, with or without a leading `@`.
+        name: String,
+    },
+    /// Re-read this account's username status from the directory, to settle
+    /// a claim that was still publishing. Read only.
+    UsernameStatusRefresh {
+        /// The operation of the claim still publishing, which the directory
+        /// answers for; `None` reads the current state.
+        operation_id: Option<String>,
+    },
+    /// Claim or change this account's username. The recovery phrase
+    /// authorizes it and is never stored or serialized. Not serializable.
+    #[serde(skip)]
+    ClaimUsername {
+        /// Account.
+        account_id: AccountId,
+        /// The name, with or without a leading `@`.
+        name: String,
+        /// The recovery phrase.
+        secret: SecretInput,
     },
     /// Start a direct conversation with a contact: the first message
     /// creates it. The conversation id is chosen fresh by the caller (never
@@ -60,6 +189,16 @@ pub enum IntentKind {
         context_id: ContextId,
         /// Local path chosen by the user.
         path: String,
+    },
+    /// Send pictures and videos as one message (an album of 1 to 16), with
+    /// a caption.
+    AttachMedia {
+        /// Target context.
+        context_id: ContextId,
+        /// Local paths chosen by the user, in order.
+        paths: Vec<String>,
+        /// The caption (may be empty).
+        caption: String,
     },
     /// Pin a context to the stack.
     PinContext {
@@ -106,6 +245,15 @@ pub enum IntentKind {
         /// Task.
         task_id: TaskId,
     },
+    /// Ask the agent host to stop an actively running turn in a conversation.
+    StopAgentTurn {
+        /// Conversation where the agent is replying.
+        context_id: ContextId,
+        /// The agent's account id.
+        agent_account_id: String,
+        /// Optional turn id, if known.
+        turn_id: Option<String>,
+    },
     /// Send again the decision on a task step that could not be delivered
     /// to the assignee: the same signed decision, unchanged. Only its
     /// requester may.
@@ -115,16 +263,22 @@ pub enum IntentKind {
     },
 
     // Calls.
-    /// Place a voice call to the other participant of a direct
+    /// Place a voice or video call to the other participant of a direct
     /// conversation. Human only.
     StartCall {
         /// The direct conversation.
         context_id: ContextId,
+        /// Request 1:1 video negotiation (local camera still awaits explicit activation once active).
+        #[serde(default)]
+        video: bool,
     },
     /// Answer a call ringing on this device. Human only.
     AnswerCall {
         /// The call.
         call_id: CallId,
+        /// Explicitly opt in to local video when answering a video call.
+        #[serde(default)]
+        video: bool,
     },
     /// Decline a call ringing on this device. Human only.
     RejectCall {
@@ -135,6 +289,19 @@ pub enum IntentKind {
     HangUpCall {
         /// The call.
         call_id: CallId,
+    },
+    /// Explicitly turn the local camera on or off during an active call. Human only.
+    SetCallVideo {
+        /// The call.
+        call_id: CallId,
+        /// Target local camera state.
+        enabled: bool,
+    },
+    /// Set whether voice and video calls always route through the node's relay
+    /// server (`call.settings.set`). Human only.
+    SetCallAlwaysRelay {
+        /// `true` to force relay-only ICE candidates for future calls.
+        always_relay: bool,
     },
 
     // Moments.
@@ -162,6 +329,111 @@ pub enum IntentKind {
         moment_id: MomentId,
         /// Surface.
         surface_id: SurfaceId,
+    },
+    /// Open the card runtime's session for a card on screen.
+    CardOpen {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface (the daemon's `surface_ref`).
+        surface_id: SurfaceId,
+        /// The app locale (BCP 47).
+        locale: String,
+        /// The app is in its dark theme.
+        dark: bool,
+    },
+    /// Present an open card in another locale or theme.
+    CardPresent {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+        /// The app locale (BCP 47).
+        locale: String,
+        /// The app is in its dark theme.
+        dark: bool,
+    },
+    /// A host event on one node of an open card.
+    CardInteract {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+        /// Key of the node the event addresses.
+        key: String,
+        /// The event.
+        event: CardInput,
+        /// What the user saw of the node when the event was taken.
+        seen: CardSeen,
+    },
+    /// The host's answer to a slot of a card (link sheet or approval).
+    CardSlotAnswer {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+        /// Slot id, as the card asked for it.
+        slot_id: String,
+        /// The answer.
+        outcome: CardSlotOutcome,
+        /// The tree state the user saw when answering.
+        seen: CardSeen,
+    },
+    /// Send the submit a button press asked for.
+    CardSubmit {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+    },
+    /// Read a card again: its tree no longer follows the runtime's session.
+    CardRefresh {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+    },
+    /// Suspend one card's session (the pool asked for it).
+    CardSuspend {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+    },
+    /// Release one card's session (the pool asked for it).
+    CardDispose {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+    },
+    /// Read the bytes an image slot of the held tree selects, through the
+    /// object API. The slot is named; its object and digest come from the
+    /// held tree, never from the caller.
+    CardLoadImage {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+        /// The image slot of the held tree.
+        slot_id: String,
+    },
+    /// Finish an approval verdict: `grant.approve` or `grant.deny`, then
+    /// `task.resolve` with the body core built for it (only the card's
+    /// approval slot raises this).
+    CardApprove {
+        /// Moment holding the surface.
+        moment_id: MomentId,
+        /// Surface.
+        surface_id: SurfaceId,
+    },
+    /// Suspend every resumed card (the window is hidden).
+    CardSuspendAll,
+    /// Resume the most recently used cards (the window is shown again).
+    CardResumeAll,
+    /// Keep sessions only for the cards in `surface_ids` (the loaded window).
+    CardRetainVisible {
+        /// The surfaces still on screen.
+        surface_ids: std::collections::BTreeSet<SurfaceId>,
     },
     /// Approve a pending grant.
     Approve {
@@ -195,10 +467,25 @@ pub enum IntentKind {
         /// ContactRequest moment.
         moment_id: MomentId,
     },
-    /// Mark a participant's safety number as verified out of band. Human only.
-    VerifySafetyNumber {
+    /// Accept a contact's changed identity. Human only, and only from the
+    /// identity change sheet: `new_anchor` is the anchor the sheet showed.
+    AcceptIdentityChange {
         /// Participant.
         participant_id: ParticipantId,
+        /// The new anchor of the change the user reviewed.
+        new_anchor: String,
+    },
+    /// Read a contact's identity state (`contact.verification.status`).
+    /// Read only.
+    ReadIdentityState {
+        /// Participant.
+        participant_id: ParticipantId,
+    },
+    /// Read a direct conversation's security (`conversation.security`).
+    /// Read only.
+    ReadConversationSecurity {
+        /// The direct conversation.
+        context_id: ContextId,
     },
     /// Continue the offered context on this device. Human only.
     AcceptHandoff {
@@ -242,6 +529,25 @@ pub enum IntentKind {
         /// The setting.
         policy: RequestPolicy,
     },
+    /// Set who may send unsolicited messages to this account (`account.reach.set`). Human only.
+    SetAccountReach {
+        /// Target reach mode.
+        mode: crate::AccountReachMode,
+    },
+    /// Start or continue an unsolicited open-account conversation by `@username`. Human only.
+    StartOpenConversation {
+        /// Target `@username` (with or without leading `@`).
+        name: String,
+        /// Message text.
+        text: String,
+    },
+    /// Reply to an incoming contact request or open-message thread without accepting. Human only.
+    ReplyContactRequest {
+        /// Request ID or open conversation ID.
+        request_id: String,
+        /// Reply message text.
+        text: String,
+    },
     /// Forget the daemon's entries of closed contact requests, so that it
     /// can take new ones again. Human only; needs the confirmation.
     ClearRequestFloors,
@@ -271,33 +577,37 @@ pub enum IntentKind {
         /// Object.
         object_id: ObjectId,
     },
+    /// Cancel a transfer on its way. Once a send has started uploading, a
+    /// cancel deletes the message for everyone (confirmed first).
+    CancelTransfer {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Remove a send whose delete for everyone did not finish from this
+    /// device only (confirmed first): anyone who already received it keeps
+    /// it.
+    RemoveTransferLocally {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Pause a transfer on its way.
+    PauseTransfer {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Resume a paused transfer.
+    ResumeTransfer {
+        /// Object.
+        object_id: ObjectId,
+    },
+    /// Hand a downloaded file to the system's own application (confirmed
+    /// first).
+    OpenObject {
+        /// Object.
+        object_id: ObjectId,
+    },
 
-    // Governance and approvals.
-    /// Create a group: its conversation (under a fresh id chosen by the
-    /// caller, so a retry names the same one), its name, and the accepted
-    /// contacts added as its first members. Human only.
-    CreateGroup {
-        /// The new group conversation's id.
-        context_id: ContextId,
-        /// The group's name.
-        title: String,
-        /// Contacts to add as members.
-        members: Vec<ParticipantId>,
-    },
-    /// Rename a group conversation.
-    RenameContext {
-        /// Group conversation.
-        context_id: ContextId,
-        /// New name.
-        title: String,
-    },
-    /// Change group or space membership or roles.
-    Governance {
-        /// Group or space.
-        context_id: ContextId,
-        /// Operation.
-        op: GovernanceOp,
-    },
+    // Approvals.
     /// Revoke an approved, unused grant (needs a confirmation).
     RevokeGrant {
         /// Grant.
@@ -318,36 +628,6 @@ pub enum IntentKind {
         /// One-shot secret.
         secret: SecretInput,
     },
-    /// Create an account bound to a confirmed node. Not serializable.
-    #[serde(skip)]
-    CreateAccount {
-        /// Interactive or headless.
-        kind: AccountKind,
-        /// Display label.
-        label: String,
-        /// Home node.
-        node_id: NodeId,
-        /// New passphrase.
-        secret: SecretInput,
-    },
-    /// Join an existing identity as a new device. Not serializable.
-    #[serde(skip)]
-    ActivateDevice {
-        /// Home node of the identity.
-        node_id: NodeId,
-        /// Label of this device.
-        device_label: String,
-        /// Activation code shown on an existing device.
-        code: SecretInput,
-    },
-    /// Restore an account from an encrypted backup. Not serializable.
-    #[serde(skip)]
-    RestoreBackup {
-        /// Backup file chosen by the user.
-        path: String,
-        /// Backup passphrase.
-        secret: SecretInput,
-    },
     /// Discover a node from a URL; the source answers with an unconfirmed node.
     AddNode {
         /// Node URL or id.
@@ -358,8 +638,13 @@ pub enum IntentKind {
     ConfirmNode {
         /// Discovered node.
         node_id: NodeId,
-        /// Pin source the user is accepting; must match the discovery.
+        /// Pin source the user is accepting; must match the discovery, or
+        /// be `Operator` with `operator_key`.
         pin_source: PinSource,
+        /// The key the node's operator gave the user (`Operator` pins only):
+        /// it must equal the discovered key.
+        #[serde(default)]
+        operator_key: Option<String>,
     },
 
     // Settings.
@@ -377,16 +662,6 @@ pub enum IntentKind {
         current: SecretInput,
         /// New passphrase.
         next: SecretInput,
-    },
-    /// Export an encrypted backup to a local path. Not serializable.
-    #[serde(skip)]
-    ExportBackup {
-        /// Account.
-        account_id: AccountId,
-        /// Local path chosen by the user.
-        path: String,
-        /// Passphrase the backup is encrypted with.
-        secret: SecretInput,
     },
     /// Write a full backup of an account (everything it holds, every file)
     /// to a local path. Not serializable.
@@ -413,10 +688,17 @@ pub enum IntentKind {
         secret: SecretInput,
     },
     /// Install a verified backup the user reviewed: added as a new account,
-    /// or merged into the account already here (the newer item wins).
+    /// or merged into the account already here (the newer item wins). A new
+    /// installation also carries the six-digit local code chosen for it
+    /// (independent of the archive passphrase); a merge carries none (an
+    /// empty `code`). Not serializable.
+    #[serde(skip)]
     InstallRestore {
         /// The verified restore job.
         job_id: BackupJobId,
+        /// The new six-digit local code of a fresh installation; empty for
+        /// a merge into an account already here.
+        code: SecretInput,
     },
     /// Cancel a running backup, or a restore before it installs (its
     /// staged copy is discarded).
@@ -448,36 +730,140 @@ pub enum IntentKind {
     },
     /// Cancel the running ceremony; the daemon erases the phrase.
     CancelCeremony,
-    /// Begin creating an AI participant (a headless AI account) that the
-    /// owner's account `custodian_id` custodies. The same ceremony follows
-    /// (the phrase is shown once to the owner), but the daemon makes the
-    /// account's data passphrase itself and the confirmation takes the three
-    /// words only. Only when the daemon offers born-v3 creation and
-    /// `custodian_id` is an unlocked, connected person's account.
-    BeginAgentCeremony {
-        /// The name of the AI participant.
-        label: String,
-        /// The owner's account, which becomes its custodian.
-        custodian_id: AccountId,
-    },
-    /// Type three words back to create the AI participant: the one attempt,
-    /// sent once as `{words}`; no passphrase is taken. Not serializable.
-    #[serde(skip)]
-    ConfirmAgentCeremony {
-        /// The three words, resolved to list words, in the order asked.
-        words: Vec<SecretInput>,
-    },
-    /// Write the one-shot credentials bundle of an AI participant the
-    /// owner custodies to a location the owner chose. The daemon creates
-    /// the file readable by its owner only, refuses to replace one, and
-    /// the bundle holds neither a recovery phrase nor a master key.
-    ExportAgentCredentials {
-        /// The owner's account (unlocked, attended, the custodian).
+    /// Create a named agent. The daemon asks the account's phone to
+    /// approve it; the desktop then polls the request. Human only, on an
+    /// unlocked, connected person's account.
+    AgentCreate {
+        /// The owner's account (unlocked, connected, the person's own).
         owner_id: AccountId,
-        /// The AI participant.
-        account_id: AccountId,
-        /// The location the owner chose.
-        path: String,
+        /// The persona, the runtime choice and the access.
+        request: AgentCreateRequest,
+    },
+    /// Read the custody status of a creation request this desktop started
+    /// (after a restart it is read again from its stored id).
+    AgentOperationRefresh {
+        /// The request id the daemon gave.
+        request_id: String,
+    },
+    /// Change the persona of an agent (name, avatar preset, responsibility).
+    AgentPersonaEdit {
+        /// The agent's anchor.
+        agent: String,
+        /// The new persona.
+        persona: AgentPersona,
+    },
+    /// Change who may reach an agent. Sent with the record's base; a stale
+    /// base is refused and the record is read again.
+    AgentAccessSet {
+        /// The agent's anchor.
+        agent: String,
+        /// The new access.
+        access: AgentAccess,
+    },
+    /// Delete an agent in state U (the record is retired, not erased).
+    AgentDelete {
+        /// The agent's anchor.
+        agent: String,
+    },
+    /// Pause, resume or remove one PRX job of an agent.
+    AgentJob {
+        /// The account that owns the agent and answers: the account the
+        /// panel is showing. Refused when it is not the active account or
+        /// not the owner of the agent.
+        owner_id: AccountId,
+        /// The agent's anchor.
+        agent: String,
+        /// The job's kind.
+        kind: AgentJobKind,
+        /// The job's id.
+        id: String,
+        /// What to do.
+        action: AgentJobAction,
+    },
+    /// Read the PRX jobs of an agent (the jobs panel opens, and again after
+    /// a job action). Read only; the answer replaces the agent's job list.
+    AgentJobsRefresh {
+        /// The agent's anchor.
+        agent: String,
+    },
+    /// Approve or deny an agent's approval in a conversation.
+    AgentApprovalDecide {
+        /// The account that owns the agent and answers: the account the
+        /// panel is showing. Refused when it is not the owner of the agent
+        /// the approval names.
+        owner_id: AccountId,
+        /// The approval id.
+        approval_id: String,
+        /// Approve (true) or deny (false).
+        approved: bool,
+    },
+    /// Run a PRX runtime action on this computer, in process (not on the
+    /// bus). The provider key of an install is one-shot and never
+    /// serializes.
+    AgentRuntime {
+        /// The action.
+        action: AgentRuntimeAction,
+        /// The provider the runtime uses (install only).
+        provider: String,
+        /// The model the runtime uses (install only).
+        model: String,
+        /// The provider key (install only).
+        #[serde(skip)]
+        key: Option<SecretInput>,
+        /// The number of this submission (see `AgentHostStatus::nonce`).
+        #[serde(default)]
+        nonce: u64,
+        /// The `prx` file the owner confirmed (an install): the runtime
+        /// resolves it again and refuses when the result differs. Set where
+        /// the confirmation is taken, never by the panel.
+        #[serde(default)]
+        confirmed_path: Option<String>,
+    },
+    /// Read the PRX catalog of models, tools and reserved names
+    /// (`agent.catalog`). Read only.
+    AgentCatalogRefresh,
+    /// Read one agent's record (`agent.get`): its configuration with the
+    /// revision a change must be sent with. Read only.
+    AgentRead {
+        /// The agent's anchor.
+        agent: String,
+    },
+    /// Change an agent's configuration (`agent.update`). The revision is the
+    /// one the screen was rendered from; the daemon refuses a change made
+    /// on an older one. `confirm_high_risk` is set only on the resend that
+    /// follows the owner's answer to `confirmation_required`.
+    AgentUpdate {
+        /// The account that owns the agent: the active account.
+        owner_id: AccountId,
+        /// The agent's anchor.
+        agent: String,
+        /// The revision the screen was rendered from.
+        revision: Option<String>,
+        /// What changes.
+        change: AgentChange,
+        /// The owner confirmed a high-risk change.
+        confirm_high_risk: bool,
+    },
+    /// Pause (`enabled` false) or resume (`enabled` true) an agent.
+    AgentSwitch {
+        /// The account that owns the agent: the active account.
+        owner_id: AccountId,
+        /// The agent's anchor.
+        agent: String,
+        /// The revision the screen was rendered from.
+        revision: Option<String>,
+        /// Resume (true) or pause (false).
+        enabled: bool,
+    },
+    /// Read the changes to the account's agents since the roster's journal
+    /// cursor (`agent.watch`). Read only.
+    AgentWatchRefresh,
+    /// Remove an app-locked account whose code attempts are used up from
+    /// this device. The client supplies the confirmation (the account id)
+    /// itself; the user's acknowledgement is the dialog's checkbox.
+    RemoveLocalAccount {
+        /// The locked account.
+        account: AccountId,
     },
     /// Begin recovering an account that lives on this device, from its 24
     /// words. Only the user starts it, from the account itself; nothing a
@@ -505,6 +891,13 @@ pub enum IntentKind {
     RevokeDevice {
         /// Device.
         device_id: DeviceId,
+    },
+    /// Give one of the account's devices a private name.
+    RenameDevice {
+        /// Device.
+        device_id: DeviceId,
+        /// The new name.
+        label: String,
     },
     /// Export or import own-device sync data.
     SyncDevices {
@@ -539,5 +932,307 @@ pub enum IntentKind {
     ExportDiagnostics {
         /// Local path chosen by the user.
         path: String,
+    },
+    /// Answer the account code the daemon asked for an app lock change. An
+    /// empty secret dismisses the sheet. Human only.
+    #[serde(skip)]
+    AnswerAppLockCode {
+        /// Account.
+        account_id: AccountId,
+        /// The account code (empty to dismiss).
+        secret: SecretInput,
+    },
+    /// Turn an account's app lock on or off, and set its timeout. Human only.
+    ConfigureAppLock {
+        /// Account (must be open).
+        account_id: AccountId,
+        /// Whether the lock is on.
+        enabled: bool,
+        /// Background time before the lock, in milliseconds (0 is immediately).
+        timeout_ms: u64,
+    },
+    /// Lock the app now, behind the account's app lock (which must be on).
+    /// Human only.
+    LockAppNow {
+        /// Account (must be open, its app lock on).
+        account_id: AccountId,
+    },
+    /// Report that the window went to the background or came to the front.
+    AppLockLifecycle {
+        /// Account.
+        account_id: AccountId,
+        /// New phase of the window.
+        phase: AppLockPhase,
+    },
+    /// List a page of MLS groups. Read only.
+    MlsGroupList {
+        /// The cursor of the page; `None` for the first.
+        cursor: Option<String>,
+    },
+    /// Read one MLS group. Read only.
+    MlsGroupInfo {
+        /// The group.
+        group_id: String,
+    },
+    /// Read a page of members. Read only.
+    MlsGroupMembers {
+        /// The group.
+        group_id: String,
+        /// The cursor of the page; `None` for the first.
+        cursor: Option<String>,
+    },
+    /// Read a page of history. Read only.
+    MlsGroupHistory {
+        /// The group.
+        group_id: String,
+        /// Which page.
+        direction: crate::model::mls_group::HistoryDirection,
+    },
+    /// Fetch from the group host now (at most once every 5 s per group).
+    MlsGroupRefresh {
+        /// The group.
+        group_id: String,
+    },
+    /// Move the read position of a group forward.
+    MlsGroupMarkRead {
+        /// The group.
+        group_id: String,
+        /// The newest position seen.
+        log_seq: u64,
+    },
+    /// Create an MLS group. Human only.
+    MlsGroupCreate {
+        /// The name (trimmed, 1 to 64 characters).
+        name: String,
+        /// Whether new members need approval.
+        approval: bool,
+    },
+    /// Create an invite. Human only.
+    MlsInviteCreate {
+        /// The group.
+        group_id: String,
+        /// Most uses.
+        max_uses: u32,
+        /// Seconds the invite is valid.
+        ttl_s: u64,
+    },
+    /// List the invites this account created. Human only.
+    MlsInviteList {
+        /// The group.
+        group_id: String,
+    },
+    /// Revoke an invite. Human only.
+    MlsInviteRevoke {
+        /// The group.
+        group_id: String,
+        /// The invite.
+        invite_id: String,
+    },
+    /// Join a group with a link. Human only; one call per explicit tap.
+    MlsGroupJoin {
+        /// The link, as checked locally (it never prints).
+        link: crate::model::mls_group::InviteLink,
+        /// The attempt: the store's last attempt plus one.
+        attempt: u64,
+    },
+    /// Read the join requests the SDK holds. Read only.
+    MlsJoinPending,
+    /// Send a text post. Human only. `retry_of` names the `NotSent` bubble a
+    /// Retry tap replaces.
+    MlsGroupSend {
+        /// The group.
+        group_id: String,
+        /// The text.
+        text: String,
+        /// The post replied to.
+        reply_to: Option<String>,
+        /// Mentioned anchors.
+        mentions: Vec<String>,
+        /// The client id of this submit.
+        local_id: String,
+        /// The bubble this send replaces.
+        retry_of: Option<String>,
+    },
+    /// Delete an own post for everyone. Human only.
+    MlsGroupDelete {
+        /// The group.
+        group_id: String,
+        /// The post.
+        post_id: String,
+    },
+    /// Leave an MLS group. Human only.
+    MlsGroupLeave {
+        /// The group.
+        group_id: String,
+    },
+    /// Read a page of join requests. Human only; owner or admin of a group
+    /// that needs approval.
+    MlsRequestsList {
+        /// The group.
+        group_id: String,
+        /// The cursor of the page; `None` for the first.
+        cursor: Option<String>,
+    },
+    /// Approve a join request. Human only; one admin commit per group.
+    MlsRequestApprove {
+        /// The group.
+        group_id: String,
+        /// The request.
+        request_id: crate::model::mls_group::OpaqueId,
+    },
+    /// Decline a join request. Human only; nothing is committed.
+    MlsRequestDecline {
+        /// The group.
+        group_id: String,
+        /// The request.
+        request_id: crate::model::mls_group::OpaqueId,
+    },
+    /// Change a member's role. Human only; owner only.
+    MlsRoleSet {
+        /// The group.
+        group_id: String,
+        /// The member.
+        anchor: crate::model::mls_group::OpaqueId,
+        /// Admin when true, regular member when false.
+        admin: bool,
+    },
+    /// Remove a member. Human only.
+    MlsMemberRemove {
+        /// The group.
+        group_id: String,
+        /// The member.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Ban a member. Human only.
+    MlsMemberBan {
+        /// The group.
+        group_id: String,
+        /// The member.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Change one group setting. Human only.
+    MlsSettingsSet {
+        /// The group.
+        group_id: String,
+        /// The one field to change.
+        field: crate::model::mls_group::SettingsField,
+    },
+    /// Set this device's notification mode for a group. Human only.
+    MlsPushSet {
+        /// The group.
+        group_id: String,
+        /// The mode.
+        push: crate::model::mls_group::PushSetting,
+    },
+    /// Skip the catch-up of a group. Human only; only the skip dialog's
+    /// confirm button makes it.
+    MlsCatchUpSkip {
+        /// The group.
+        group_id: String,
+    },
+    /// Undo the head commit. Human only.
+    MlsVoid {
+        /// The group.
+        group_id: String,
+        /// The position of the commit.
+        log_seq: u64,
+    },
+    /// Cancel a pending join request (`group.join.cancel`). Human only.
+    MlsJoinCancel {
+        /// The request id to cancel.
+        request_id: crate::model::mls_group::OpaqueId,
+    },
+    /// Unban a banned member (`group.member.unban`). Human only; admin/owner.
+    MlsMemberUnban {
+        /// The group.
+        group_id: String,
+        /// The banned member's anchor.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Transfer group ownership (`group.owner.transfer`). Human only; owner only.
+    MlsOwnerTransfer {
+        /// The group.
+        group_id: String,
+        /// The new owner's anchor.
+        anchor: crate::model::mls_group::OpaqueId,
+    },
+    /// Dissolve the group (`group.dissolve`). Human only; owner only.
+    MlsDissolve {
+        /// The group.
+        group_id: String,
+    },
+    /// Read a group's avatar path (`group.avatar.get`). Read only.
+    MlsAvatarGet {
+        /// The group.
+        group_id: String,
+    },
+    /// Set a group's avatar from a prepared local PNG (`group.avatar.set`). Human only; admin/owner.
+    MlsAvatarSet {
+        /// The group.
+        group_id: String,
+        /// Local path to a prepared PNG file.
+        path: String,
+    },
+    /// Clear a group's avatar (`group.avatar.clear`). Human only; admin/owner.
+    MlsAvatarClear {
+        /// The group.
+        group_id: String,
+    },
+    /// List banned members (`group.bans.list`). Human only; admin/owner.
+    MlsBansList {
+        /// The group.
+        group_id: String,
+        /// Pagination cursor; `None` for the first page.
+        cursor: Option<String>,
+    },
+    /// Edit an own sent group post (`group.message.edit`). Human only.
+    MlsMessageEdit {
+        /// The group.
+        group_id: String,
+        /// The post id.
+        post_id: String,
+        /// The replacement text.
+        text: String,
+        /// Expected current revision for optimistic concurrency.
+        expected_revision: u32,
+    },
+    /// Add or remove a reaction on a group post (`group.message.react`). Human only.
+    MlsMessageReact {
+        /// The group.
+        group_id: String,
+        /// The post id.
+        post_id: String,
+        /// The reaction token (emoji).
+        token: String,
+        /// Remove the reaction when true; add when false.
+        remove: bool,
+    },
+    /// Join a hosted agent to a group via an invite link (`agent.group.join`). Human only.
+    AgentGroupJoin {
+        /// The hosted agent's anchor/id.
+        agent_id: String,
+        /// The invite link (secret, never printed).
+        invite: crate::model::mls_group::InviteLink,
+    },
+    /// Remove a hosted agent from a group (`agent.group.leave`). Human only.
+    AgentGroupLeave {
+        /// The hosted agent's anchor/id.
+        agent_id: String,
+        /// The group id.
+        group_id: String,
+    },
+    /// Read this account's own avatar (`profile.avatar.get`). Read only.
+    LoadOwnAvatar,
+    /// Set this account's own avatar from a local image file (`profile.avatar.set`). Human only.
+    SetOwnAvatar {
+        /// Local image file path to center-crop, resize, and upload.
+        source_path: String,
+    },
+    /// Remove this account's own avatar (`profile.avatar.remove`). Human only.
+    RemoveOwnAvatar,
+    /// Read a contact's avatar (`contact.avatar.get`). Read only.
+    LoadContactAvatar {
+        /// The contact's account anchor / participant id.
+        contact: ParticipantId,
     },
 }

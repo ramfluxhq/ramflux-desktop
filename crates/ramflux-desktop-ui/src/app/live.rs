@@ -61,14 +61,20 @@ impl StoreHandle {
         }));
         self.sessions.clear();
         self.active = None;
+        // P is chosen afresh on every attach (memory only, lead decision 10.17).
+        self.presented = None;
+        self.prefer = None;
         self.inspector.clear();
         let executor = cx.background_executor().clone();
-        let daemon = AccountSession::live_with_clock(
+        let mut daemon = AccountSession::live_with_clock(
             DAEMON_SESSION,
             Box::new(hub.daemon_source()),
             move || executor.now(),
         );
+        daemon.set_serial(self.mint_serial());
+        daemon.share_install_marks(self.install_marks.clone());
         self.live = Some(LiveLink { hub, daemon });
+        super::agent_sync::AgentSync::start(self, cx);
         self.emit_reset(cx);
     }
 
@@ -84,6 +90,15 @@ impl StoreHandle {
         self.live.as_ref().map(|link| link.hub.stop_daemon())
     }
 
+    /// Sends one `device.pair.*` request through the live SDK bridge;
+    /// `None` when the window plays scenarios.
+    pub fn call_pairing(
+        &self,
+        request: ramflux_desktop_sdk::bus::BusRequest,
+    ) -> Option<ramflux_desktop_sdk::PairingCall> {
+        self.live.as_ref().map(|link| link.hub.pairing_call(request))
+    }
+
     pub(super) fn advance_live(&mut self, ms: u64, cx: &mut Context<Self>) {
         let Some(link) = self.live.as_mut() else { return };
         let applied = link.daemon.advance(ms);
@@ -92,8 +107,15 @@ impl StoreHandle {
         // and the credential exports are the daemon session's, also while
         // an account is open (its settings show them).
         let daemon_part = applied.changes.daemon_part();
+        let refused = self.unlock_refused(&applied.changes);
         if let (Some(part), Some(_)) = (daemon_part, self.active.as_ref()) {
             cx.emit(StoreEvent::Changed(std::rc::Rc::new(part)));
+        }
+        self.release_resume_hold(&applied.changes);
+        // A lost daemon cannot answer: nothing stays covered for it, and what
+        // it had is unknown when it returns.
+        if status != ramflux_desktop_core::SourceStatus::Connected && self.resume_hold.lost() {
+            self.emit_reset(cx);
         }
         if self.active.is_none() {
             self.publish(applied, cx);
@@ -110,7 +132,7 @@ impl StoreHandle {
             cx.emit(super::StoreEvent::Changed(std::rc::Rc::new(set)));
         }
         self.daemon_status = Some(status);
-        self.reconcile_live(cx);
+        self.reconcile_live(refused, cx);
         self.refresh_bus_trace(cx);
     }
 
@@ -119,26 +141,47 @@ impl StoreHandle {
     pub fn reload_active_session(&mut self, cx: &mut Context<Self>) {
         let (Some(id), true) = (self.active.clone(), self.live.is_some()) else { return };
         // The old source goes first: it detaches by account, which must not
-        // reach the scope the new source attaches.
+        // reach the scope the new source attaches. The daemon drops its card
+        // sessions with the connection that opened them.
         self.sessions.remove(&id);
         if let Some(link) = self.live.as_ref() {
             let source = link.hub.account_source(id.clone());
             let executor = cx.background_executor().clone();
-            self.sessions.insert(
-                id.clone(),
+            let mut session =
                 AccountSession::live_with_clock(id.to_string(), Box::new(source), move || {
                     executor.now()
-                }),
-            );
+                });
+            session.share_card_budget(self.card_budget.clone());
+            session.bind_account(id.clone());
+            self.install_session(id, session);
         }
         self.emit_reset(cx);
     }
 
-    fn reconcile_live(&mut self, cx: &mut Context<Self>) {
+    /// Whether the daemon refused the unlock that set the preference: a typed
+    /// refusal of that account's code in `changes`, or an unlock failure
+    /// recorded since the preference was set.
+    fn unlock_refused(&self, changes: &super::ChangeSet) -> bool {
+        let (Some(link), Some(id)) = (self.live.as_ref(), self.prefer.as_ref()) else {
+            return false;
+        };
+        let daemon = link.daemon.store();
+        let typed =
+            changes.domain().app_lock_codes.contains(id) && daemon.app_lock_refusal(id).is_some();
+        typed
+            || daemon
+                .failures_since(self.prefer_failures)
+                .iter()
+                .any(|failure| failure.method == methods::ACCOUNT_UNLOCK)
+    }
+
+    /// Follows the daemon's accounts: a session per open person account, then
+    /// the rendered and presented accounts of lead decision 10.17, decided by
+    /// [`crate::route::next_presentation`].
+    fn reconcile_live(&mut self, refused: bool, cx: &mut Context<Self>) {
         let Some(link) = self.live.as_ref() else { return };
-        let unlocked: Vec<AccountId> = link
-            .daemon
-            .store()
+        let daemon = link.daemon.store();
+        let unlocked: Vec<AccountId> = daemon
             .accounts()
             // An AI participant is started by the agent host: the daemon may
             // list it unlocked (it opens the account it just created), but
@@ -151,27 +194,45 @@ impl StoreHandle {
             self.sessions.keys().filter(|id| !unlocked.contains(id)).cloned().collect();
         let fresh: Vec<AccountId> =
             unlocked.iter().filter(|id| !self.sessions.contains_key(*id)).cloned().collect();
-        if stale.is_empty() && fresh.is_empty() {
-            return;
-        }
+        let sessions_changed = !stale.is_empty() || !fresh.is_empty();
         for id in stale {
+            // The account locked, signed out or was removed: the daemon
+            // dropped its card sessions, so nothing is disposed here; the
+            // session and its pool go, and the resumed budget is given back.
             self.sessions.remove(&id);
         }
-        for id in fresh {
-            let source = link.hub.account_source(id.clone());
-            let executor = cx.background_executor().clone();
-            self.sessions.insert(
-                id.clone(),
-                AccountSession::live_with_clock(id.to_string(), Box::new(source), move || {
-                    executor.now()
-                }),
-            );
+        let opened: Vec<(AccountId, AccountSession)> = fresh
+            .into_iter()
+            .map(|id| {
+                let source = link.hub.account_source(id.clone());
+                let executor = cx.background_executor().clone();
+                let mut session =
+                    AccountSession::live_with_clock(id.to_string(), Box::new(source), move || {
+                        executor.now()
+                    });
+                session.share_card_budget(self.card_budget.clone());
+                session.bind_account(id.clone());
+                (id, session)
+            })
+            .collect();
+        for (id, session) in opened {
+            self.install_session(id, session);
         }
-        let active_gone = self.active.as_ref().is_some_and(|id| !self.sessions.contains_key(id));
-        if self.active.is_none() || active_gone {
-            self.active = self.sessions.keys().next().cloned();
+        let Some(link) = self.live.as_ref() else { return };
+        let was = crate::route::Presentation {
+            presented: self.presented.clone(),
+            active: self.active.clone(),
+            prefer: self.prefer.clone(),
+        };
+        let open: std::collections::BTreeSet<AccountId> = self.sessions.keys().cloned().collect();
+        let next = crate::route::next_presentation(link.daemon.store(), &open, &was, refused);
+        let moved = next.presented != was.presented || next.active != was.active;
+        self.presented = next.presented;
+        self.active = next.active;
+        self.prefer = next.prefer;
+        if sessions_changed || moved {
+            self.emit_reset(cx);
         }
-        self.emit_reset(cx);
     }
 
     pub(super) fn dispatch_live(
@@ -180,8 +241,22 @@ impl StoreHandle {
         cx: &mut Context<Self>,
     ) -> DispatchOutcome {
         // The entry page's ceremonies belong to the daemon's session, also
-        // once the account one of them opened is rendered.
-        let ceremony = is_ceremony(&intent.kind);
+        // once the account one of them opened is rendered. So do the app lock
+        // and the unlock: the daemon's store is where the lock is decided.
+        let ceremony = runs_on_daemon(&intent.kind);
+        // A card intent is the rendered account's: its session keeps the
+        // card's queue of host events and its pool, so it dispatches it.
+        if !ceremony && super::session::is_card_intent(&intent.kind) {
+            let Some(session) = self.active_session_mut() else {
+                return DispatchOutcome::NoAccount;
+            };
+            let (outcome, records) = session.dispatch(intent);
+            for record in records {
+                self.inspector.push(record);
+            }
+            cx.emit(StoreEvent::Inspected);
+            return outcome;
+        }
         let Some(mut session) = self.session() else { return DispatchOutcome::NoAccount };
         if ceremony && let Some(link) = self.live.as_ref() {
             session = link.daemon();
@@ -194,7 +269,11 @@ impl StoreHandle {
         {
             session = link.daemon();
         }
+        let mark = super::session::card_mark(&intent.kind);
         let (decided, records) = session.decide(intent);
+        if decided.is_ok() {
+            session.note_card_mark(mark);
+        }
         for record in records {
             self.inspector.push(record);
         }
@@ -225,17 +304,28 @@ impl StoreHandle {
     }
 }
 
+/// Whether `kind` runs on the daemon scope: the ceremonies, the app lock and
+/// the unlock (whose answer, lock state and refusal the daemon's store holds).
+fn runs_on_daemon(kind: &IntentKind) -> bool {
+    is_ceremony(kind)
+        || matches!(
+            kind,
+            IntentKind::ConfigureAppLock { .. }
+                | IntentKind::LockAppNow { .. }
+                | IntentKind::AnswerAppLockCode { .. }
+                | IntentKind::AppLockLifecycle { .. }
+                | IntentKind::Unlock { .. }
+                | IntentKind::RemoveLocalAccount { .. }
+        )
+}
+
 /// Whether `kind` belongs to the creation or recovery ceremony of the entry
-/// page, or to an AI participant's creation and credential export (which
-/// are decided against the daemon's accounts and run on the daemon scope,
-/// on connections of their own).
+/// page (decided against the daemon's accounts and run on the daemon scope,
+/// on a connection of its own).
 fn is_ceremony(kind: &IntentKind) -> bool {
     matches!(
         kind,
-        IntentKind::BeginAgentCeremony { .. }
-            | IntentKind::ConfirmAgentCeremony { .. }
-            | IntentKind::ExportAgentCredentials { .. }
-            | IntentKind::BeginCeremony { .. }
+        IntentKind::BeginCeremony { .. }
             | IntentKind::ShowRecoveryPhrase
             | IntentKind::HideRecoveryPhrase
             | IntentKind::ConfirmCeremony { .. }

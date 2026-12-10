@@ -35,12 +35,9 @@ fn body(store: &Store, moment: &Moment) -> String {
             store.body(&moment.id).map_or_else(|| "[message not loaded]".to_owned(), str::to_owned)
         }
         MomentKind::AgentSurface(p) => {
-            let note = match store.surface(&moment.id).map(|r| &r.state) {
+            let note = match store.surface(&moment.id).map(|r| r.state) {
                 Some(SurfaceState::Closed) => " [closed]",
-                Some(SurfaceState::Conflict { .. }) => " [out of date]",
-                Some(SurfaceState::OverLimit(_)) => " [too large to show; summary]",
                 Some(SurfaceState::OutOfSync) => " [out of sync]",
-                Some(SurfaceState::Open) | None if p.streaming => " [writing]",
                 Some(SurfaceState::Open) | None => "",
             };
             format!("{}{note}", p.fallback_text)
@@ -59,8 +56,11 @@ fn body(store: &Store, moment: &Moment) -> String {
                 .unwrap_or(p.object_id.as_str());
             format!("[file] {name}")
         }
-        MomentKind::SafetyChange(p) => format!("[safety] {:?} for {}", p.change, p.participant_id),
-        MomentKind::Governance(p) => format!("[membership] {:?} {}", p.action, p.target),
+        MomentKind::IdentityChange(p) => {
+            format!("[identity] {:?} for {}", p.change, p.participant_id)
+        }
+        MomentKind::SecurityNotice(p) => format!("[security] {:?}", p.warning),
+        MomentKind::MlsService(_) => "[group update]".to_owned(),
         MomentKind::ContactRequest(p) => format!("[contact request] from {}", p.from),
         MomentKind::Conflict(p) => {
             format!("[conflict] {} vs {}", p.local.summary, p.remote.summary)
@@ -99,9 +99,6 @@ fn body(store: &Store, moment: &Moment) -> String {
             Some(call) => call_text(call),
             None => format!("[call] {}", p.call_id),
         },
-        MomentKind::GroupRename(p) => {
-            format!("[group name] {} is now {}", p.old_name, p.new_name)
-        }
         MomentKind::NameChange(p) => {
             format!("[name] {} is now {} ({})", p.old_name, p.new_name, p.participant_id)
         }

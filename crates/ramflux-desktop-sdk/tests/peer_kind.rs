@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Sylvode LLC
 
-//! Verified peer kinds, name warnings, stale verification, authenticated
+//! Verified peer kinds, name warnings, authenticated
 //! renames and task actors, as the translator reads them from the daemon's
 //! contact, identity, request, stream, task and message rows.
 
 mod common;
 
 use ramflux_desktop_core::{
-    AccountId, ContextId, DomainEvent, KindClaim, MomentKind, Participant, ParticipantId,
-    ParticipantKind, PeerKind, SafetyState, TaskEventKind, Timestamp,
+    AccountId, ContextId, DomainEvent, IdentityState, KindClaim, MomentKind, Participant,
+    ParticipantId, ParticipantKind, PeerKind, Timestamp,
 };
 use ramflux_desktop_sdk::Scope;
 use ramflux_desktop_sdk::plan::fetch::{Fetch, Paged};
@@ -72,39 +72,33 @@ fn a_root_signed_profile_proves_the_kind_and_a_card_only_claims_it() {
         (ParticipantKind::Human, KindClaim::Verified(PeerKind::Human))
     );
     assert_eq!(kai.display, "Kai");
-    assert_eq!(
-        kai.safety,
-        SafetyState::Unverified,
-        "a signed kind is not a verified safety number"
-    );
+    assert_eq!(kai.identity, IdentityState::Tofu, "a signed kind says nothing of the identity");
     let bot = one(&events, "principal-bot");
     assert_eq!(bot.kind_claim, KindClaim::Asserted(PeerKind::HeadlessAi));
-    assert_eq!(bot.kind, ParticipantKind::Agent);
+    assert_eq!(bot.kind, ParticipantKind::Unknown, "an unproven claim draws no AI marker");
     assert!(!bot.name_warnings.any());
     // The safe default: nothing claimed, nothing verified, shown by id.
     let legacy = one(&events, "principal-legacy");
     assert_eq!((legacy.kind, legacy.kind_claim), (ParticipantKind::Unknown, KindClaim::None));
-    assert_eq!(legacy.safety, SafetyState::Unverified);
+    assert_eq!(legacy.identity, IdentityState::Tofu);
     assert!(!legacy.named());
 }
 
 #[test]
-fn name_warnings_and_a_stale_verification_come_from_the_identity_directory() {
+fn name_warnings_come_from_the_identity_directory() {
     let mut t = translator();
     let identities = json!({ "identities": [
         { "principal_id": "principal-kai", "display_name": "Kаi", "kind": "human",
-          "kind_verified": true, "safety_state": "verification_stale", "devices": [],
+          "kind_verified": true, "devices": [],
           "display_name_confusable_with": "principal-kay", "mixed_script": true,
           "root_source": "verified" },
         { "principal_id": "principal-lu", "display_name": "Lu", "kind": "bot",
-          "kind_verified": false, "safety_state": "verified", "devices": [],
+          "kind_verified": false, "devices": [],
           "display_name_confusable_with": null, "mixed_script": false },
     ], "next_cursor": null });
     let events = t.fetched(&Fetch::first(Paged::Identities), &identities, Timestamp(2)).events;
     let kai = one(&events, "principal-kai");
     assert_eq!(kai.kind_claim, KindClaim::Verified(PeerKind::Human));
-    assert_eq!(kai.safety, SafetyState::VerificationStale, "verify again");
-    assert!(kai.safety.needs_attention(), "sticky like a key change");
     assert!(kai.name_warnings.mixed_script);
     assert_eq!(
         kai.name_warnings.confusable_with.as_ref().map(ParticipantId::as_str),
@@ -112,7 +106,6 @@ fn name_warnings_and_a_stale_verification_come_from_the_identity_directory() {
     );
     let lu = one(&events, "principal-lu");
     assert_eq!(lu.kind_claim, KindClaim::Asserted(PeerKind::Bot));
-    assert_eq!(lu.safety, SafetyState::Verified);
     assert!(!lu.name_warnings.any());
 
     // A contact row with only a card claim does not lower a verified one,
@@ -125,7 +118,6 @@ fn name_warnings_and_a_stale_verification_come_from_the_identity_directory() {
     let events = t.fetched(&Fetch::ContactList, &contacts, Timestamp(3)).events;
     let kai = one(&events, "principal-kai");
     assert_eq!(kai.kind_claim, KindClaim::Verified(PeerKind::Human), "the proven claim stays");
-    assert_eq!(kai.safety, SafetyState::VerificationStale);
     assert!(kai.name_warnings.mixed_script);
     assert!(kai.contact, "the link is what the row adds");
 }
@@ -217,7 +209,7 @@ fn an_authenticated_rename_is_a_name_change_in_every_context_of_the_principal() 
 }
 
 #[test]
-fn task_actors_and_event_lines_carry_the_verified_kind() {
+fn task_actors_carry_the_verified_kind() {
     let mut t = translator();
     let view = json!({
         "id": "t-1", "task_id": "t-1", "conversation_id": "thread-team", "version": 2,
@@ -248,43 +240,6 @@ fn task_actors_and_event_lines_carry_the_verified_kind() {
     let requester = task.actors.requester.expect("requester");
     assert_eq!((requester.kind, requester.kind_verified), (Some(PeerKind::Human), false));
     assert!(task.actors.acceptor.is_none(), "nobody accepted yet");
-
-    // The event line shows the row's flag; a sibling copy without the
-    // fields is read from its text.
-    let rendering = |unverified: &str| {
-        format!(
-            "Signed event signer=\"device:device-bo\" kind=\"accept\" content=\"Task t-1 accepted{unverified}\""
-        )
-    };
-    let messages = json!({ "messages": [
-        { "conversation_id": "thread-team", "message_id": "m-acc-1", "sender_id": "device-bo",
-          "content_type": "task", "task_id": "t-1", "actor_kind_verified": true,
-          "body_utf8": rendering(""), "deleted": false, "created_at": 1_790_000_100, "receipts": [] },
-        { "conversation_id": "thread-team", "message_id": "m-acc-2", "sender_id": "principal-me",
-          "body_utf8": rendering(" (actor kind unverified)"), "deleted": false,
-          "created_at": 1_790_000_200, "receipts": [] },
-    ] });
-    let events =
-        t.fetched(&Fetch::Messages(ContextId::new("thread-team")), &messages, Timestamp(3)).events;
-    let lines: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            DomainEvent::MomentAdded(m) => match &m.kind {
-                MomentKind::TaskEvent(p) => {
-                    Some((m.id.as_str().to_owned(), p.event.clone(), p.actor_kind_verified))
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(lines.len(), 2, "{events:?}");
-    assert!(lines.iter().any(|(id, event, verified)| id.contains("m-acc-1")
-        && *event == TaskEventKind::Accepted
-        && *verified));
-    assert!(lines.iter().any(|(id, event, verified)| id.contains("m-acc-2")
-        && *event == TaskEventKind::Accepted
-        && !*verified));
 }
 
 #[test]

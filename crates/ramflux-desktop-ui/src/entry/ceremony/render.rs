@@ -6,10 +6,11 @@
 //! role (status or alert) whose name is its text, so assistive technology
 //! and the tests read the same words the screen shows.
 
+use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
@@ -19,16 +20,16 @@ use gpui_kit::{
     AnyElement, App, Context, IntoElement, Render, Role, SharedString, Styled, Window, div, rems,
 };
 use ramflux_desktop_core::{
-    CHALLENGE_WORDS, Ceremony, CeremonyAccount, CeremonyFailure, CeremonyPhase, Networking,
-    PHRASE_WORDS,
+    AccountCodeProblem, CHALLENGE_WORDS, Ceremony, CeremonyAccount, CeremonyFailure, CeremonyPhase,
+    Networking, PHRASE_WORDS, check_account_code,
 };
-use ramflux_desktop_navigation::direction::{h_flex, h_flex_ltr};
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex, h_flex_ltr};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
 
 use super::{CeremonyPanel, Hint, Pending, Screen};
 use crate::actions::CEREMONY_CONTEXT;
 use crate::entry::parts::{announced, clock, muted, ringed, warning};
 use crate::i18n::{tr, tr_args};
-use crate::settings::backup::text::Strength;
 
 /// The ids of the three word inputs.
 const WORD_IDS: [&str; CHALLENGE_WORDS] = ["ceremony-word-1", "ceremony-word-2", "ceremony-word-3"];
@@ -51,9 +52,9 @@ impl CeremonyPanel {
                 .aria_label(text.clone())
                 .track_focus(&self.heading_focus)
                 .test_support()
-                .px_1()
+                .px(space(1.))
                 .rounded(cx.theme().radius)
-                .text_lg()
+                .text_size(text_subheading())
                 .font_semibold()
                 .child(text),
             focused,
@@ -81,7 +82,7 @@ impl CeremonyPanel {
                 .aria_label(text.clone())
                 .track_focus(&self.alert_focus)
                 .test_support()
-                .p_1()
+                .p(space(1.))
                 .rounded(cx.theme().radius)
                 .child(Alert::error(SharedString::from(format!("{id}-alert")), text).small()),
             self.alert_focus.is_focused(window),
@@ -94,10 +95,10 @@ impl CeremonyPanel {
     pub(super) fn cancel_button(&self, key: &str, cx: &mut Context<Self>) -> Button {
         let waiting = self.pending == Some(Pending::Cancel);
         Button::new("ceremony-cancel")
-            .outline()
-            .label(tr(key))
+            .design_secondary(cx)
+            .design_label(tr(key))
             .loading(waiting)
-            .disabled(waiting)
+            .design_disabled(waiting, cx)
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
     }
 
@@ -126,7 +127,7 @@ impl CeremonyPanel {
         v_flex()
             .id("ceremony-name")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.heading("ceremony.title", window, cx))
             .child(muted(tr("ceremony.name.help"), cx))
             .child(match &self.node {
@@ -141,13 +142,13 @@ impl CeremonyPanel {
                     Role::Alert,
                     tr("ceremony.name.no_node"),
                     div()
-                        .text_sm()
+                        .text_size(text_secondary())
                         .text_color(cx.theme().danger)
                         .child(tr("ceremony.name.no_node")),
                 ),
             })
             .child(
-                v_flex().gap_1().child(muted(tr("ceremony.name.label"), cx)).child(
+                v_flex().gap(space(1.)).child(muted(tr("ceremony.name.label"), cx)).child(
                     Input::new(&self.name)
                         .id("ceremony-name-input")
                         .aria_label(tr("ceremony.name.label")),
@@ -155,12 +156,14 @@ impl CeremonyPanel {
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .justify_row_end()
+                    .gap(space(2.))
+                    .child(self.cancel_button("ceremony.back", cx))
                     .child(
                         self.sending(
                             Button::new("ceremony-continue")
-                                .primary()
-                                .label(tr("ceremony.continue"))
+                                .design_primary(cx)
+                                .design_label(tr("ceremony.continue"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.begin(window, cx);
                                 })),
@@ -176,8 +179,7 @@ impl CeremonyPanel {
                                 || !typed
                                 || self.node.is_none(),
                         ),
-                    )
-                    .child(self.cancel_button("ceremony.back", cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -191,24 +193,25 @@ impl CeremonyPanel {
         v_flex()
             .id("ceremony-ready")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.heading("ceremony.ready.title", window, cx))
             // One block: what to do and what not to do, before any word.
             .child(warning("ceremony-ready-warning", "ceremony.ready.warning"))
             .child(self.countdown(ceremony, cx))
             .child(
                 h_flex()
-                    .gap_2()
+                    .justify_row_end()
+                    .gap(space(2.))
+                    .child(self.cancel_button("ceremony.cancel", cx))
                     .child(
                         self.sending(
                             Button::new("ceremony-show")
-                                .primary()
-                                .label(tr("ceremony.ready.show"))
+                                .design_primary(cx)
+                                .design_label(tr("ceremony.ready.show"))
                                 .on_click(cx.listener(|this, _, window, cx| this.show(window, cx))),
                             Pending::Show,
                         ),
-                    )
-                    .child(self.cancel_button("ceremony.cancel", cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -240,9 +243,9 @@ impl CeremonyPanel {
                     .w(rems(CELL_MIN_REMS))
                     .flex_grow(1.0)
                     .flex_shrink_0()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .gap(space(2.))
+                    .px(space(2.))
+                    .py(space(1.))
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded(cx.theme().radius)
@@ -251,7 +254,7 @@ impl CeremonyPanel {
                             .w(rems(1.5))
                             .flex_shrink_0()
                             .text_align(gpui_kit::TextAlign::Right)
-                            .text_xs()
+                            .text_size(text_caption())
                             .text_color(muted_color)
                             .child(number.to_string()),
                     )
@@ -272,10 +275,10 @@ impl CeremonyPanel {
                 .aria_label(tr("ceremony.show.grid"))
                 .test_support()
                 // Room for the ring: it sits outside the edge.
-                .p_1()
+                .p(space(1.))
                 .rounded(cx.theme().radius)
                 .flex_wrap()
-                .gap_2()
+                .gap(space(2.))
                 .children(cells),
             self.grid_focus.is_focused(window),
             window,
@@ -290,11 +293,11 @@ impl CeremonyPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let screen = v_flex().id("ceremony-phrase").test_support().gap_3().child(self.heading(
-            "ceremony.show.title",
-            window,
-            cx,
-        ));
+        let screen = v_flex()
+            .id("ceremony-phrase")
+            .test_support()
+            .gap(space(3.))
+            .child(self.heading("ceremony.show.title", window, cx));
         if !self.held.holds_phrase() {
             // The hide was sent: the daemon is choosing the words. Nothing
             // is wrong, so nothing alerts.
@@ -320,7 +323,7 @@ impl CeremonyPanel {
             .when(covered, |screen| {
                 screen.child(
                     h_flex()
-                        .gap_2()
+                        .gap(space(2.))
                         .items_center()
                         .child(announced(
                             "ceremony-covered",
@@ -330,8 +333,8 @@ impl CeremonyPanel {
                         ))
                         .child(
                             Button::new("ceremony-reveal")
-                                .outline()
-                                .label(tr("ceremony.show.reveal"))
+                                .design_secondary(cx)
+                                .design_label(tr("ceremony.show.reveal"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.reveal(window, cx)),
                                 ),
@@ -347,17 +350,18 @@ impl CeremonyPanel {
             .child(self.countdown(ceremony, cx))
             .child(
                 h_flex()
-                    .gap_2()
+                    .justify_row_end()
+                    .gap(space(2.))
+                    .child(self.cancel_button("ceremony.cancel", cx))
                     .child(
                         self.sending(
                             Button::new("ceremony-hide")
-                                .primary()
-                                .label(tr("ceremony.show.done"))
+                                .design_primary(cx)
+                                .design_label(tr("ceremony.show.done"))
                                 .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
                             Pending::Hide,
                         ),
-                    )
-                    .child(self.cancel_button("ceremony.cancel", cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -367,7 +371,7 @@ impl CeremonyPanel {
         v_flex()
             .id("ceremony-hiding")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.heading("ceremony.show.title", window, cx))
             .child(ringed(
                 div()
@@ -376,13 +380,13 @@ impl CeremonyPanel {
                     .aria_label(tr("ceremony.hiding"))
                     .track_focus(&self.status_focus)
                     .test_support()
-                    .p_1()
+                    .p(space(1.))
                     .rounded(cx.theme().radius)
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(space(2.))
                             .items_center()
-                            .text_sm()
+                            .text_size(text_secondary())
                             .text_color(cx.theme().muted_foreground)
                             .child(Spinner::new().small())
                             .child(tr("ceremony.hiding")),
@@ -395,38 +399,11 @@ impl CeremonyPanel {
             .into_any_element()
     }
 
+    /// The line under a word field: only what is wrong with it, never the
+    /// word itself (typed, resolved or suggested), which is secret.
     fn hint(&self, index: usize, typed: &str, cx: &mut Context<Self>) -> AnyElement {
-        let muted_color = cx.theme().muted_foreground;
         match Hint::of(typed) {
             Hint::Nothing => div().into_any_element(),
-            Hint::Reads(word) => {
-                let text = tr_args("ceremony.confirm.reads", &[("word", word)]);
-                announced(
-                    ["ceremony-hint-1", "ceremony-hint-2", "ceremony-hint-3"][index],
-                    Role::Status,
-                    text.clone(),
-                    div().text_sm().text_color(muted_color).child(text),
-                )
-            }
-            Hint::Suggest(candidates) => h_flex()
-                .id(["ceremony-suggest-1", "ceremony-suggest-2", "ceremony-suggest-3"][index])
-                .test_support()
-                .flex_wrap()
-                .gap_1()
-                .children(candidates.into_iter().map(|word| {
-                    Button::new(SharedString::from(format!(
-                        "ceremony-suggest-{}-{word}",
-                        index + 1
-                    )))
-                    .xsmall()
-                    .ghost()
-                    .label(SharedString::from(word))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.words[index].update(cx, |input, cx| input.set_value(word, window, cx));
-                        cx.notify();
-                    }))
-                }))
-                .into_any_element(),
             Hint::Unknown => failure_line(index, "ceremony.confirm.unknown", cx),
             Hint::NotOneWord => failure_line(index, "ceremony.confirm.one_word", cx),
         }
@@ -447,9 +424,14 @@ impl CeremonyPanel {
                 let label = tr_args("ceremony.confirm.word", &[("number", &position.to_string())]);
                 let typed = self.words[index].read(cx).value().to_string();
                 v_flex()
-                    .gap_1()
+                    .gap(space(1.))
                     .child(muted(label.clone(), cx))
-                    .child(Input::new(&self.words[index]).id(WORD_IDS[index]).aria_label(label))
+                    .child(crate::secret_field::no_copy(
+                        Input::new(&self.words[index])
+                            .id(WORD_IDS[index])
+                            .aria_label(label)
+                            .mask_toggle(),
+                    ))
                     .child(self.hint(index, &typed, cx))
                     .into_any_element()
             })
@@ -457,26 +439,23 @@ impl CeremonyPanel {
         v_flex()
             .id("ceremony-confirm")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.heading("ceremony.confirm.title", window, cx))
             .child(warning("ceremony-confirm-once", "ceremony.confirm.once"))
             .children(fields)
             .child(self.countdown(ceremony, cx))
             .child(
                 h_flex()
-                    .gap_2()
+                    .justify_row_end()
+                    .gap(space(2.))
+                    .child(self.cancel_button("ceremony.cancel", cx))
                     .child(
                         Button::new("ceremony-next")
-                            .primary()
-                            .label(tr(if self.agent {
-                                "agent.create.submit"
-                            } else {
-                                "ceremony.confirm.next"
-                            }))
-                            .disabled(!ready)
+                            .design_primary(cx)
+                            .design_label(tr("ceremony.confirm.next"))
+                            .design_disabled(!ready, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.next(window, cx))),
-                    )
-                    .child(self.cancel_button("ceremony.cancel", cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -494,25 +473,27 @@ impl CeremonyPanel {
         // copies them again.
         let typed = self.passphrase.read(cx).value();
         let repeated = self.repeat.read(cx).value();
-        let strength = Strength::of(&typed);
+        let problem = check_account_code(&typed).err();
         let mismatch = !repeated.is_empty() && repeated != typed;
-        let ready = strength != Strength::TooShort && repeated == typed;
-        let hint_color = match strength {
-            Strength::TooShort | Strength::Weak => cx.theme().warning,
-            Strength::Fair | Strength::Strong => cx.theme().muted_foreground,
+        let ready = problem.is_none() && repeated == typed;
+        let hint = match problem {
+            Some(AccountCodeProblem::NotSixDigits) => tr("ceremony.code.not_six_digits"),
+            Some(AccountCodeProblem::Trivial) => tr("ceremony.code.trivial"),
+            None => tr("ceremony.code.ok"),
         };
+        let hint_color =
+            if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
         let field = |key: &'static str,
                      input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
                      id: &'static str| {
-            v_flex()
-                .gap_1()
-                .child(muted(tr(key), cx))
-                .child(Input::new(input).id(id).aria_label(tr(key)).mask_toggle())
+            v_flex().gap(space(1.)).child(muted(tr(key), cx)).child(crate::secret_field::no_copy(
+                Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
+            ))
         };
         v_flex()
             .id("ceremony-passphrase")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.heading("ceremony.passphrase.title", window, cx))
             .child(muted(tr("ceremony.passphrase.help"), cx))
             .child(field(
@@ -523,44 +504,43 @@ impl CeremonyPanel {
             .child(field("ceremony.passphrase.repeat", &self.repeat, "ceremony-passphrase-repeat"))
             .child(
                 v_flex()
-                    .gap_1()
-                    .text_sm()
+                    .gap(space(1.))
+                    .text_size(text_secondary())
                     .children((!typed.is_empty()).then(|| {
                         announced(
                             "ceremony-strength",
                             Role::Status,
-                            strength.hint(),
-                            div().text_color(hint_color).child(strength.hint()),
+                            hint.clone(),
+                            div().text_color(hint_color).child(hint.clone()),
                         )
                     }))
                     .children(mismatch.then(|| {
                         announced(
                             "ceremony-mismatch",
                             Role::Alert,
-                            tr("settings.backup.mismatch"),
-                            div()
-                                .text_color(cx.theme().danger)
-                                .child(tr("settings.backup.mismatch")),
+                            tr("ceremony.code.mismatch"),
+                            div().text_color(cx.theme().danger).child(tr("ceremony.code.mismatch")),
                         )
                     })),
             )
             .child(self.countdown(ceremony, cx))
             .child(
                 h_flex()
-                    .gap_2()
+                    .justify_row_end()
+                    .gap(space(2.))
+                    .child(self.cancel_button("ceremony.cancel", cx))
                     .child(
                         self.sending(
                             Button::new("ceremony-confirm-submit")
-                                .primary()
-                                .label(tr("ceremony.passphrase.submit"))
+                                .design_primary(cx)
+                                .design_label(tr("ceremony.passphrase.submit"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.confirm(window, cx);
                                 })),
                             Pending::Confirm,
                         )
                         .disabled(self.pending.is_some() || !ready),
-                    )
-                    .child(self.cancel_button("ceremony.cancel", cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -593,7 +573,7 @@ impl CeremonyPanel {
         v_flex()
             .id("ceremony-done")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.heading("ceremony.done.title", window, cx))
             .child(announced(
                 "ceremony-state",
@@ -614,8 +594,8 @@ impl CeremonyPanel {
             .child(
                 h_flex().child(
                     Button::new("ceremony-done-close")
-                        .primary()
-                        .label(tr("ceremony.done.close"))
+                        .design_primary(cx)
+                        .design_label(tr("ceremony.done.close"))
                         .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                 ),
             )
@@ -632,24 +612,25 @@ impl CeremonyPanel {
         v_flex()
             .id("ceremony-ended")
             .test_support()
-            .gap_3()
+            .gap(space(3.))
             .child(self.focusable_failure("ceremony-ended-text", key, window, cx))
             .child(
                 h_flex()
-                    .gap_2()
+                    .justify_row_end()
+                    .gap(space(2.))
+                    .child(
+                        Button::new("ceremony-close")
+                            .design_secondary(cx)
+                            .design_label(tr("ceremony.close"))
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    )
                     .child(
                         Button::new("ceremony-restart")
-                            .primary()
-                            .label(tr("ceremony.restart"))
+                            .design_primary(cx)
+                            .design_label(tr("ceremony.restart"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.start_over(window, cx)),
                             ),
-                    )
-                    .child(
-                        Button::new("ceremony-close")
-                            .outline()
-                            .label(tr("ceremony.close"))
-                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     ),
             )
             .into_any_element()
@@ -664,8 +645,8 @@ impl CeremonyPanel {
                 .role(Role::Status)
                 .aria_label(tr("ceremony.cancel_question"))
                 .test_support()
-                .gap_2()
-                .p_3()
+                .gap(space(2.))
+                .p(space(3.))
                 .border_1()
                 .border_color(cx.theme().border)
                 .rounded(cx.theme().radius),
@@ -673,21 +654,22 @@ impl CeremonyPanel {
             window,
             cx,
         )
-        .child(div().text_sm().child(tr("ceremony.cancel_question")))
+        .child(div().text_size(text_secondary()).child(tr("ceremony.cancel_question")))
         .child(
             h_flex()
-                .gap_2()
-                .child(
-                    Button::new("ceremony-cancel-yes")
-                        .danger()
-                        .label(tr("ceremony.cancel_yes"))
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
-                )
+                .justify_row_end()
+                .gap(space(2.))
                 .child(
                     Button::new("ceremony-cancel-no")
-                        .outline()
-                        .label(tr("ceremony.cancel_no"))
+                        .design_secondary(cx)
+                        .design_label(tr("ceremony.cancel_no"))
                         .on_click(cx.listener(|this, _, window, cx| this.keep_going(window, cx))),
+                )
+                .child(
+                    Button::new("ceremony-cancel-yes")
+                        .design_danger(cx)
+                        .design_label(tr("ceremony.cancel_yes"))
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                 ),
         )
         .into_any_element()
@@ -721,7 +703,7 @@ impl CeremonyPanel {
                         // The screens with nothing to type into or read in
                         // order: the heading says where the reader is; a
                         // failure says itself.
-                        (None, Screen::Ready | Screen::Creating | Screen::Done) => {
+                        (None, Screen::Ready | Screen::Done) => {
                             window.focus(&panel.heading_focus, cx);
                         }
                         (None, Screen::PhraseMissing | Screen::Ended) => {
@@ -742,7 +724,7 @@ fn failure_line(index: usize, key: &str, cx: &App) -> AnyElement {
         ["ceremony-hint-1", "ceremony-hint-2", "ceremony-hint-3"][index],
         Role::Alert,
         text.clone(),
-        div().text_sm().text_color(cx.theme().danger).child(text),
+        div().text_size(text_secondary()).text_color(cx.theme().danger).child(text),
     )
 }
 
@@ -760,7 +742,6 @@ impl Render for CeremonyPanel {
             Some(_) if self.expired => {
                 (Screen::Ended, self.ended_screen("ceremony.ended.expired", window, cx))
             }
-            None if self.agent => (Screen::Name, self.agent_name_screen(window, cx)),
             None => (Screen::Name, self.name_screen(window, cx)),
             Some(ceremony) => match ceremony.phase.clone() {
                 CeremonyPhase::Prepared => {
@@ -776,19 +757,11 @@ impl Render for CeremonyPanel {
                     };
                     (screen, self.phrase_screen(&ceremony, window, cx))
                 }
-                CeremonyPhase::Challenged { .. }
-                    if self.agent && self.pending == Some(Pending::Confirm) =>
-                {
-                    (Screen::Creating, self.creating_screen(window, cx))
-                }
                 CeremonyPhase::Challenged { positions } if self.typed.is_none() => {
                     (Screen::Words, self.words_screen(&ceremony, positions, window, cx))
                 }
                 CeremonyPhase::Challenged { .. } => {
                     (Screen::Passphrase, self.passphrase_screen(&ceremony, window, cx))
-                }
-                CeremonyPhase::Created(account) if self.agent => {
-                    (Screen::Done, self.agent_done_screen(&account, window, cx))
                 }
                 CeremonyPhase::Created(account) => {
                     (Screen::Done, self.done_screen(&account, window, cx))
@@ -811,7 +784,7 @@ impl Render for CeremonyPanel {
             .on_action(cx.listener(Self::on_escape))
             .test_support()
             .w_full()
-            .gap_3()
+            .gap(space(3.))
             .children(question)
             .child(body)
     }

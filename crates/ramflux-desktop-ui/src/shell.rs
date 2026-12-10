@@ -25,7 +25,7 @@ use crate::actions::{
     OpenDiagnosticsSettings, OpenPalette, OpenSettings, PreviousSettingsSection, SelectStackEntry1,
     SelectStackEntry2, SelectStackEntry3, SelectStackEntry4, SelectStackEntry5, SelectStackEntry6,
     StartLocalDaemon, StopLocalDaemon, ToggleApprovalsDock, ToggleContactsDock, ToggleDevPanel,
-    ToggleEvidenceDock, ToggleMembersDock, ToggleObjectsDock, TogglePinContext, ToggleTheme,
+    ToggleEvidenceDock, ToggleObjectsDock, TogglePinContext, ToggleTheme,
 };
 use crate::app::{StoreEvent, StoreHandle};
 #[cfg(feature = "demo")]
@@ -125,6 +125,13 @@ pub struct Shell {
     focus_handle: FocusHandle,
     /// Where keyboard focus returns when an overlay (settings, palette) closes.
     return_focus: Option<FocusHandle>,
+    /// The conversation a notification asked for while the lock page or the
+    /// cover was up: opened once the workspace shows again.
+    pending_conversation:
+        Option<(ramflux_desktop_core::AccountId, ramflux_desktop_core::ContextId)>,
+    /// The accounts held by their app lock at the last routing: one more
+    /// takes back the notifications on screen.
+    held_seen: std::collections::BTreeSet<ramflux_desktop_core::AccountId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -196,6 +203,19 @@ impl Shell {
         let store = cx.new(|cx| {
             let mut store = StoreHandle::new();
             store.set_wall_clock_anchor(options.wall_clock);
+            // The restores whose install outcome is unknown outlive a restart
+            // inside the staging window: kept next to the daemon record in the
+            // state directory (memory only when there is none).
+            store.set_install_marks(
+                options.launch.owned.path().and_then(std::path::Path::parent).map_or_else(
+                    ramflux_desktop_core::InstallMarks::in_memory,
+                    |dir| {
+                        ramflux_desktop_core::InstallMarks::persistent(
+                            dir.join(ramflux_desktop_core::INSTALL_MARKS_FILE),
+                        )
+                    },
+                ),
+            );
             match &options.source {
                 #[cfg(feature = "demo")]
                 SourceChoice::Mock => {
@@ -246,16 +266,16 @@ impl Shell {
             }),
             // The entry page holds a full restore's result in view: the
             // page it asks for changes when that result is closed.
-            cx.observe(&entry, |this, _, cx| this.sync_page(cx)),
+            cx.observe_in(&entry, window, |this, _, window, cx| this.sync_page(window, cx)),
             // A theme that follows the system follows its light/dark switch.
             cx.observe_window_appearance(window, |_, window, cx| {
                 crate::preferences::appearance_changed(window.appearance(), cx);
             }),
-            cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, _, cx| {
+            cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if let StoreEvent::Changed(changes) = event
                     && changes.touches_status()
                 {
-                    this.sync_page(cx);
+                    this.sync_page(window, cx);
                 }
             }),
             cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
@@ -292,9 +312,11 @@ impl Shell {
             page: Page::Entry(EntryStep::Daemon),
             focus_handle,
             return_focus: None,
+            pending_conversation: None,
+            held_seen: std::collections::BTreeSet::new(),
             _subscriptions: subscriptions,
         };
-        shell.sync_page(cx);
+        shell.sync_page(window, cx);
         shell
     }
 
@@ -357,6 +379,23 @@ impl Shell {
         None
     }
 
+    /// Whether the lock page or the cover holds the window.
+    pub(crate) fn is_held(&self) -> bool {
+        matches!(self.page, Page::Lock | Page::Cover)
+    }
+
+    /// Keeps the conversation a notification of `account` asked for until
+    /// the workspace shows that account (nothing of the accounts is routed
+    /// over the lock page; a click whose account is not the one shown then
+    /// is dropped).
+    pub(crate) fn defer_conversation(
+        &mut self,
+        account: ramflux_desktop_core::AccountId,
+        id: ramflux_desktop_core::ContextId,
+    ) {
+        self.pending_conversation = Some((account, id));
+    }
+
     /// Whether the settings overlay is showing.
     pub fn is_settings_open(&self) -> bool {
         self.settings_open
@@ -367,37 +406,101 @@ impl Shell {
         self.palette_open
     }
 
-    fn sync_page(&mut self, cx: &mut Context<Self>) {
-        let mut page = page_for(self.store.read(cx).store());
-        // A full restore's result stays on the entry page until the user
-        // closes it, even once the daemon reopened the restored account.
-        // The session that took over from the daemon's starts empty, so it
-        // would also route back to an earlier step (the daemon step) until
-        // its first jobs listing: the account step holds that interval too.
-        let entry = self.entry.read(cx);
-        if entry.holds_restore(cx) && (page == Page::Workspace || entry.awaits_restore_listing(cx))
-        {
-            page = Page::Entry(EntryStep::Account);
+    fn sync_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.store.read(cx);
+        // Lead decision 10.17: one rule for which account the window shows,
+        // covers and binds to (`route::accounts`).
+        let rule = crate::route::accounts(
+            handle.entry_store(),
+            handle.presented_account(),
+            handle.is_live(),
+        );
+        let mut page = page_for(
+            handle.store(),
+            handle.entry_store(),
+            handle.presented_account(),
+            handle.is_live(),
+        );
+        // The content of an account whose app lock is awaited after a resume
+        // stays covered until the daemon answers.
+        if page == Page::Workspace && handle.resume_held() {
+            page = Page::Cover;
         }
-        if entry.restore_session_lost(cx) {
-            page = Page::Entry(EntryStep::Daemon);
+        // Only the cover (row 1) holds the page as it is: nothing else is
+        // routed over it. Every other lock page is an account's own (rows
+        // 6-7, or one asked for from an open account, rows 3-4), with the
+        // picker and "Add another account" where the rule offers them.
+        let app_held = matches!(rule, crate::route::Accounts::Cover(_));
+        // An account that becomes held by its app lock takes back what was
+        // shown of it, presented or not (10.17 invariants).
+        let held: std::collections::BTreeSet<ramflux_desktop_core::AccountId> = {
+            let locks = handle.entry_store();
+            locks.accounts().filter(|a| locks.app_lock_holds(&a.id)).map(|a| a.id.clone()).collect()
+        };
+        let newly: Vec<ramflux_desktop_core::AccountId> =
+            held.iter().filter(|id| !self.held_seen.contains(*id)).cloned().collect();
+        crate::notify::withdraw_accounts(&newly, cx);
+        self.held_seen = held;
+        if matches!(rule, crate::route::Accounts::Open(_)) && page != Page::Cover {
+            let entry = self.entry.read(cx);
+            if entry.over_open() {
+                page =
+                    if entry.adds_account() { Page::Entry(EntryStep::Account) } else { Page::Lock };
+            }
         }
-        // The result of a ceremony stays in view until it is closed, though
-        // the account it made is listed (and unlocked) by now.
-        if page == Page::Workspace && (entry.holds_ceremony(cx) || entry.holds_recovery(cx)) {
-            page = Page::Entry(EntryStep::Account);
-        }
-        // A freshly opened account session is waited for on the account
-        // step too, so the page value is the step that is rendered.
-        if page == Page::Entry(EntryStep::Daemon) && entry.awaits_session(cx) {
-            page = Page::Entry(EntryStep::Account);
+        let account_lock = page == Page::Lock && !app_held;
+        if !matches!(page, Page::Lock | Page::Cover) || account_lock {
+            let entry = self.entry.read(cx);
+            // A full restore's result stays on the entry page until the user
+            // closes it, even once the daemon reopened the restored account.
+            // The session that took over from the daemon's starts empty, so it
+            // would also route back to an earlier step (the daemon step) until
+            // its first jobs listing: the account step holds that interval too.
+            if entry.holds_restore(cx)
+                && (page == Page::Workspace || account_lock || entry.awaits_restore_listing(cx))
+            {
+                page = Page::Entry(EntryStep::Account);
+            }
+            // "Add another account" on the picker of held accounts: the
+            // account step's create and restore paths.
+            if account_lock && entry.adds_account() {
+                page = Page::Entry(EntryStep::Account);
+            }
+            if entry.restore_session_lost(cx) {
+                page = Page::Entry(EntryStep::Daemon);
+            }
+            // The result of a ceremony stays in view until it is closed, though
+            // the account it made is listed (and unlocked) by now.
+            if page == Page::Workspace && (entry.holds_ceremony(cx) || entry.holds_recovery(cx)) {
+                page = Page::Entry(EntryStep::Account);
+            }
+            // A freshly opened account session is waited for on the account
+            // step too, so the page value is the step that is rendered.
+            if page == Page::Entry(EntryStep::Daemon) && entry.awaits_session(cx) {
+                page = Page::Entry(EntryStep::Account);
+            }
         }
         if page != self.page {
+            if page == Page::Lock {
+                // Whatever was shown while the accounts were open says who
+                // wrote (the store handle took it back already when a lock
+                // engaged; this covers every other way to the lock page).
+                let held: Vec<ramflux_desktop_core::AccountId> =
+                    self.held_seen.iter().cloned().collect();
+                crate::notify::withdraw_accounts(&held, cx);
+            }
             self.page = page;
+            let lock_view = match page {
+                Page::Lock => Some(false),
+                Page::Cover => Some(true),
+                _ => None,
+            };
+            self.entry.update(cx, |entry, cx| entry.set_lock_view(lock_view, window, cx));
             let show = page == Page::Workspace;
             self.status.update(cx, |status, cx| status.set_show_commands(show, cx));
             if !show {
                 self.settings_open = false;
+                self.settings.update(cx, |page, cx| page.closed(cx));
                 self.palette_open = false;
             }
             cx.notify();
@@ -439,21 +542,42 @@ impl Shell {
     }
 
     /// Opens the settings overlay at `section`.
-    pub fn open_settings_at(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+    /// Returns false (and does nothing) behind the lock or the cover.
+    pub fn open_settings_at(&mut self, section: SettingsSection, cx: &mut Context<Self>) -> bool {
+        // Nothing of the accounts is shown behind the lock or the cover.
+        if matches!(self.page, Page::Lock | Page::Cover) {
+            return false;
+        }
         self.palette_open = false;
         self.settings_open = true;
         self.settings.update(cx, |page, cx| page.show(section, cx));
         self.sync_host(cx);
         cx.notify();
+        true
     }
 
-    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens settings at `section` and moves keyboard focus into them, only
+    /// when they opened.
+    fn open_settings_focused(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.page, Page::Lock | Page::Cover) {
+            return;
+        }
         if !self.settings_open {
             self.remember_focus(window, cx);
         }
-        self.open_settings_at(SettingsSection::Account, cx);
-        let focus = self.settings.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        if self.open_settings_at(section, cx) {
+            let focus = self.settings.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_focused(SettingsSection::Account, window, cx);
     }
 
     fn open_diagnostics(
@@ -462,12 +586,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.settings_open {
-            self.remember_focus(window, cx);
-        }
-        self.open_settings_at(SettingsSection::Diagnostics, cx);
-        let focus = self.settings.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        self.open_settings_focused(SettingsSection::Diagnostics, window, cx);
     }
 
     fn start_daemon(&mut self, _: &StartLocalDaemon, _: &mut Window, cx: &mut Context<Self>) {
@@ -513,6 +632,7 @@ impl Shell {
     /// Closes the settings overlay.
     pub fn close_settings_now(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.settings.update(cx, |page, cx| page.closed(cx));
         self.sync_host(cx);
         cx.notify();
     }
@@ -520,6 +640,7 @@ impl Shell {
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
+            self.settings.update(cx, |page, cx| page.closed(cx));
             self.sync_host(cx);
             self.restore_focus(window, cx);
             cx.notify();
@@ -537,6 +658,7 @@ impl Shell {
             self.remember_focus(window, cx);
         }
         self.settings_open = false;
+        self.settings.update(cx, |page, cx| page.closed(cx));
         self.sync_host(cx);
         self.palette_open = true;
         self.palette.update(cx, |palette, cx| palette.open(current, window, cx));
@@ -581,7 +703,12 @@ impl Shell {
             PaletteChoice::SwitchAccount(account) => {
                 self.store.update(cx, |store, cx| store.set_active_account(&account, cx));
             }
-            PaletteChoice::OpenSettings => self.open_settings_at(SettingsSection::Account, cx),
+            PaletteChoice::OpenSettings => {
+                self.open_settings_at(SettingsSection::Account, cx);
+            }
+            PaletteChoice::OpenSettingsSection(section) => {
+                self.open_settings_focused(section, window, cx);
+            }
             PaletteChoice::OpenDock(tool) => {
                 workspace.update(cx, |w, cx| w.open_tool(tool, window, cx))
             }
@@ -609,10 +736,29 @@ impl Shell {
 pub const WINDOW_DRAG_HEIGHT: f32 = 52.0;
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == Page::Workspace
+            && let Some((account, id)) = self.pending_conversation.take()
+            && self.store.read(cx).active_account() == Some(&account)
+        {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell
+                    .workspace()
+                    .update(cx, |workspace, cx| workspace.select_context(Some(id), window, cx));
+            });
+        }
         // The status banner sits at the top of the content: above the entry
         // page here, inside the workspace's content column there.
         let content = match self.page {
+            // The lock and the cover show the entry page's lock view, and no
+            // status strip: a daemon failure there would be a generic notice.
+            Page::Lock | Page::Cover => v_flex()
+                .size_full()
+                .when(cfg!(target_os = "macos"), |page| {
+                    page.child(div().flex_none().h(gpui_kit::rems(WINDOW_DRAG_HEIGHT / 15.0)))
+                })
+                .child(div().flex_1().min_h_0().child(self.entry.clone()))
+                .into_any_element(),
             Page::Entry(step) => v_flex()
                 .size_full()
                 // Below the macOS drag region (and its traffic lights).
@@ -644,11 +790,7 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(|this, _: &OpenAgentsSettings, window, cx| {
-                if !this.settings_open {
-                    this.remember_focus(window, cx);
-                }
-                this.open_settings_at(SettingsSection::Agents, cx);
-                window.focus(&this.settings.read(cx).focus_handle(cx), cx);
+                this.open_settings_focused(SettingsSection::Agents, window, cx);
             }))
             .on_action(cx.listener(Self::open_diagnostics))
             .on_action(cx.listener(Self::start_daemon))
@@ -681,9 +823,6 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleContactsDock, w, cx| {
                 this.toggle_dock(DockTool::Contacts, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleMembersDock, w, cx| {
-                this.toggle_dock(DockTool::Members, w, cx)
-            }))
             .on_action(cx.listener(|this, _: &ToggleApprovalsDock, w, cx| {
                 this.toggle_dock(DockTool::Approvals, w, cx)
             }))
@@ -711,8 +850,9 @@ impl Render for Shell {
             // Window chrome (design 02 and every board): on macOS no title
             // bar, a 52 px drag region under the content and the traffic
             // lights over the rail; elsewhere Kit's title bar carries the
-            // platform window controls.
-            .when(!cfg!(target_os = "macos"), |root| {
+            // platform window controls, unless the compositor decorates or
+            // tiles the window (`chrome`).
+            .when(!cfg!(target_os = "macos") && crate::chrome::draws_title_bar(window), |root| {
                 root.child(gpui_kit::component::TitleBar::new())
             })
             .when(cfg!(target_os = "macos"), |root| {

@@ -25,6 +25,9 @@
 //! - [`list_state`]: loading and empty placeholders of lists.
 //! - [`qr`]: QR codes of the user's own contact card.
 //! - [`preferences`]: the per-device theme and language choices.
+//! - [`notify`]: operating-system notifications with preview privacy.
+//! - [`chrome`]: whether the window draws its own title bar.
+//! - [`secret_field`]: secret inputs that never write to the clipboard.
 
 #![forbid(unsafe_code)]
 // Production code: no unwrap, expect, panic or `std::sync` locks (see the
@@ -37,8 +40,14 @@
 pub mod actions;
 pub mod app;
 pub mod assets;
+pub mod avatar;
 pub mod bubble;
+/// The card gallery and its conformance (test builds only).
+#[cfg(feature = "card-gallery")]
+pub mod card_gallery;
+pub mod chrome;
 pub mod confirm;
+pub mod controls;
 #[cfg(feature = "demo")]
 pub mod dev;
 pub mod entry;
@@ -49,14 +58,20 @@ pub mod identity;
 mod ids;
 pub mod launch;
 pub mod list_state;
+pub mod message_shell;
+pub mod modal;
 pub mod moments;
+pub mod notify;
+pub mod page_header;
 pub mod palette;
 pub mod preferences;
 pub mod qr;
 pub mod root;
 pub mod route;
+pub mod secret_field;
 pub mod settings;
 pub mod shell;
+pub mod status;
 pub mod style;
 pub mod tone;
 pub mod workspace;

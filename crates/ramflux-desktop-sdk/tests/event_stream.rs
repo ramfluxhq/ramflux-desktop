@@ -152,34 +152,31 @@ fn every_topic_calls_for_its_reads_and_nothing_is_polled() {
     let polled: Vec<String> = world.fake.seen().into_iter().skip(quiet).map(|s| s.method).collect();
     assert!(polled.is_empty(), "nothing is polled while the stream is live: {polled:?}");
 
-    let cases: [(&str, Value, &[&str]); 11] = [
+    let cases: [(&str, Value, &[&str]); 8] = [
         ("conversation.changed", json!({ "id": "dm-ana" }), &["conversation.directory"]),
         (
             "message.received",
             json!({ "message": { "id": "m3", "conversation_id": "dm-ana" },
                     "conversation": { "id": "dm-ana" } }),
-            &["message.list", "conversation.directory"],
+            &["message.read", "conversation.directory"],
         ),
         (
             "message.updated",
             json!({ "message_id": "m2", "conversation_id": "dm-ana" }),
-            &["message.list"],
+            &["message.read"],
         ),
-        (
-            "group.message.received",
-            json!({ "message": { "id": "g1", "conversation_id": "dm-unknown" },
-                    "conversation": { "id": "dm-unknown" } }),
-            &["conversation.directory"],
-        ),
-        ("group.changed", json!({ "id": "g-team" }), &["group.list"]),
+        ("group.event", json!({ "group_id": "g-team" }), &["group.list"]),
         (
             "contact.changed",
             json!({ "link_id": "l", "requester_id": "a", "target_id": "b" }),
             &["contact.list", "identity.directory"],
         ),
-        ("safety.changed", json!({ "id": "principal-ana" }), &["identity.directory"]),
-        ("object.changed", json!({ "id": "attachment:m1:0" }), &["object.directory"]),
-        ("object.transfer.progress", json!({ "id": "attachment:m1:0" }), &["object.directory"]),
+        (
+            "contact.identity_changed",
+            json!({ "contact": "principal-ana", "username": "ana",
+                    "previous_anchor": "A1", "new_anchor": "A2", "ai_flag": false }),
+            &["contact.verification.status"],
+        ),
         ("mcp.approval.request", json!({ "approval_id": "appr-9" }), &["mcp.approval.list"]),
         ("message.unrouted", json!({ "envelope_id": "e" }), &["conversation.directory"]),
     ];
@@ -247,14 +244,14 @@ fn duplicate_and_out_of_order_entries_change_nothing() {
     let after = world.mark();
     // The same entry again, and an older one: both are below the cursor.
     world.fake.deliver_raw(ACCOUNT, Some(seq), "conversation.changed", &json!({ "id": "dm-ana" }));
-    world.fake.deliver_raw(ACCOUNT, Some(seq - 1), "object.changed", &json!({ "id": "o" }));
+    world.fake.deliver_raw(ACCOUNT, Some(seq - 1), "group.event", &json!({ "group_id": "o" }));
     account.settle(400);
     let reads: Vec<String> = world.fake.seen().into_iter().skip(after).map(|s| s.method).collect();
     assert!(reads.is_empty(), "duplicates call for no reads: {reads:?}");
     // A newer entry still applies.
     let mark = world.mark();
-    world.fake.deliver_raw(ACCOUNT, Some(seq + 5), "object.changed", &json!({ "id": "o" }));
-    wait_for(&world, &mut account, mark, "object.directory");
+    world.fake.deliver_raw(ACCOUNT, Some(seq + 5), "group.event", &json!({ "group_id": "o" }));
+    wait_for(&world, &mut account, mark, "group.list");
     drop(account);
     world.fake.shutdown();
 }
@@ -264,13 +261,13 @@ fn a_cursor_below_the_floor_reloads_and_follows_from_the_head() {
     let (world, path) = World::start("floor", true);
     let settings = settings_file("floor");
     for _ in 0..3 {
-        world.fake.publish(ACCOUNT, "object.changed", json!({ "id": "o" }));
+        world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
     }
     ramflux_desktop_sdk::cursor::CursorStore::new(Some(settings.clone()), path.to_string_lossy())
         .save(&AccountId::new(ACCOUNT), 1);
     // Entries 1..5 are gone; the daemon keeps 6 onwards.
     world.fake.prune_below(ACCOUNT, 6);
-    world.fake.publish(ACCOUNT, "object.changed", json!({ "id": "o" }));
+    world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
     world.listed.store(true, Ordering::SeqCst);
     let mut account = streaming(&world, config_with(&path, Some(settings.clone())));
     let subscribes = world.subscribes();
@@ -287,14 +284,18 @@ fn a_cursor_below_the_floor_reloads_and_follows_from_the_head() {
     let _ = std::fs::remove_dir_all(settings.parent().expect("dir"));
 }
 
+/// A lag notice resumes from the last applied entry. A stream connection
+/// that just closes (the daemon dropped an unread backlog without a lag
+/// notice) is not a failure and not a lock: it reopens from the head and
+/// reads everything again. Either way nothing is missed.
 #[test]
-fn a_stopped_stream_resumes_from_the_cursor_and_misses_nothing() {
+fn a_stopped_stream_resumes_and_misses_nothing() {
     for lagged in [true, false] {
         let (world, path) = World::start(if lagged { "lag" } else { "close" }, true);
         let mut account = streaming(&world, config(&path));
         let mark = world.mark();
-        let seq = world.fake.publish(ACCOUNT, "object.changed", json!({ "id": "o" }));
-        wait_for(&world, &mut account, mark, "object.directory");
+        let seq = world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
+        wait_for(&world, &mut account, mark, "group.list");
         world.fake.end_streams(ACCOUNT, lagged);
         // Published while the stream is down: replayed on resume.
         world.listed.store(true, Ordering::SeqCst);
@@ -302,12 +303,53 @@ fn a_stopped_stream_resumes_from_the_cursor_and_misses_nothing() {
         account.until("resumed", |s, _| s.context(&ContextId::new("dm-from-zoe")).is_some());
         let subscribes = world.subscribes();
         assert!(subscribes.len() >= 2, "resubscribed");
-        assert_eq!(subscribes[1].body["since_seq"], seq, "from the last applied entry");
+        if lagged {
+            assert_eq!(subscribes[1].body["since_seq"], seq, "from the last applied entry");
+        } else {
+            assert!(
+                subscribes[1].body.get("since_seq").is_none(),
+                "a dropped stream follows from the head: {:?}",
+                subscribes[1].body
+            );
+        }
+        let me = AccountId::new(ACCOUNT);
+        assert!(
+            account.store.account(&me).is_none_or(|a| a.lock_state != LockState::Locked),
+            "a dropped stream never locks the account"
+        );
         let status = account.store.sync_status().cloned().expect("status");
         assert_eq!(status.mode, SyncMode::Stream);
         drop(account);
         world.fake.shutdown();
     }
+}
+
+/// The future typed reason of a dropped backlog: a lag notice with reason
+/// `backlog_overflow` reopens from the head, as a silent close does.
+#[test]
+fn a_backlog_overflow_lag_notice_follows_from_the_head() {
+    let (world, path) = World::start("overflow", true);
+    let mut account = streaming(&world, config(&path));
+    let mark = world.mark();
+    world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
+    wait_for(&world, &mut account, mark, "group.list");
+    world.listed.store(true, Ordering::SeqCst);
+    world.fake.deliver_raw(
+        ACCOUNT,
+        None,
+        "stream.lagged",
+        &json!({ "reason": "backlog_overflow" }),
+    );
+    account.until("resubscribed", |_, _| world.subscribes().len() >= 2);
+    let subscribes = world.subscribes();
+    assert!(
+        subscribes[1].body.get("since_seq").is_none(),
+        "from the head: {:?}",
+        subscribes[1].body
+    );
+    account.until("reloaded", |s, _| s.context(&ContextId::new("dm-from-zoe")).is_some());
+    drop(account);
+    world.fake.shutdown();
 }
 
 #[test]
@@ -317,8 +359,8 @@ fn a_lock_stops_the_stream_and_the_next_source_resumes_from_the_cursor() {
     let config = config_with(&path, Some(settings.clone()));
     let mut account = streaming(&world, config.clone());
     let mark = world.mark();
-    world.fake.publish(ACCOUNT, "object.changed", json!({ "id": "o" }));
-    wait_for(&world, &mut account, mark, "object.directory");
+    world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
+    wait_for(&world, &mut account, mark, "group.list");
     world.locked.store(true, Ordering::SeqCst);
     let locked = world.fake.publish(
         ACCOUNT,
@@ -358,7 +400,7 @@ fn a_replayed_lock_of_an_account_unlocked_since_does_not_lock_it() {
     // the daemon's `locked` entry; after the unlock the new source resumes
     // from the older cursor and is replayed that entry (then `unlocked`).
     let (world, path) = World::start("relock", true);
-    let before = world.fake.publish(ACCOUNT, "object.changed", json!({ "id": "o" }));
+    let before = world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
     world.fake.publish(
         ACCOUNT,
         "account.state",
@@ -383,8 +425,8 @@ fn a_replayed_lock_of_an_account_unlocked_since_does_not_lock_it() {
     );
     // The stream stays open: a later change still arrives.
     let mark = world.mark();
-    world.fake.publish(ACCOUNT, "object.changed", json!({ "id": "o" }));
-    wait_for(&world, &mut account, mark, "object.directory");
+    world.fake.publish(ACCOUNT, "group.event", json!({ "group_id": "o" }));
+    wait_for(&world, &mut account, mark, "group.list");
     drop(account);
     world.fake.shutdown();
     let _ = std::fs::remove_dir_all(settings.parent().expect("dir"));

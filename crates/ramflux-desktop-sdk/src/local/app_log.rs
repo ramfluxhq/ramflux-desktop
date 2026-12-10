@@ -35,7 +35,7 @@ pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub const KEEP_ROTATED: usize = 3;
 
 /// Field names whose values are never logged.
-const SECRET_FIELDS: [&str; 10] = [
+const SECRET_FIELDS: [&str; 21] = [
     "secret",
     "token",
     "nonce",
@@ -46,6 +46,17 @@ const SECRET_FIELDS: [&str; 10] = [
     "signature",
     "code",
     "body",
+    "pcm_b64",
+    "bytes_base64",
+    "frame_b64",
+    "au_base64",
+    "au_b64",
+    "video_au_b64",
+    "sdp",
+    "candidate",
+    "fingerprint",
+    "ice-ufrag",
+    "ice-pwd",
 ];
 
 /// Shortest run of opaque token characters that is redacted.
@@ -144,6 +155,13 @@ fn is_secret_field(name: &str) -> bool {
 }
 
 fn redact_word(word: &str) -> String {
+    const JOIN_PREFIX: &str = "ramflux://group/join?";
+    if let Some(at) = word.find(JOIN_PREFIX) {
+        let prefix = &word[..at + JOIN_PREFIX.len()];
+        let rest = &word[at + JOIN_PREFIX.len()..];
+        let suffix = rest.find(['"', '\'', ',', ';', ')', ']', '}']).map_or("", |end| &rest[end..]);
+        return format!("{prefix}[redacted]{suffix}");
+    }
     for sep in ['=', ':'] {
         if let Some((name, value)) = word.split_once(sep)
             && !value.is_empty()
@@ -231,6 +249,22 @@ mod tests {
         let json = redact(r#"{"key": "c2VjcmV0IGtleSBtYXRlcmlhbA", "node": "n-1"}"#);
         assert!(!json.contains("c2VjcmV0"), "{json}");
         assert!(json.contains("\"n-1\""), "{json}");
+        let join = redact(r#"join failed url="ramflux://group/join?l=secret-invite-token""#);
+        assert!(!join.contains("secret-invite-token"), "{join}");
+        let video = redact(
+            r#"{"au_base64": "CCCC_secret_wire_au", "au_b64": "AAAA_secret_h264_au", "video_au_b64": "BBBB_secret_vid", "rotation": 1}"#,
+        );
+        assert!(!video.contains("secret_wire_au"), "{video}");
+        assert!(!video.contains("secret_h264_au"), "{video}");
+        assert!(!video.contains("secret_vid"), "{video}");
+        assert!(video.contains("\"rotation\": 1"), "{video}");
+        assert!(join.contains("ramflux://group/join?[redacted]"), "{join}");
+        let media = redact(
+            r#"{"pcm_b64": "AAECAwQF", "bytes_base64": "iVBORw0K", "candidate": "udp-cand"}"#,
+        );
+        for secret in ["AAECAwQF", "iVBORw0K", "udp-cand"] {
+            assert!(!media.contains(secret), "{secret} leaked: {media}");
+        }
     }
 
     #[test]

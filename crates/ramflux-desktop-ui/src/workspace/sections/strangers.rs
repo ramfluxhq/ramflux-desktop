@@ -16,6 +16,8 @@
 //! request leaves; a stale or expired row refuses the whole batch. Block
 //! keeps its own confirmation, so it is offered for one request at a time.
 
+use crate::style::DesignButton as _;
+use ramflux_desktop_navigation::scale::{space, text_caption};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -233,27 +235,26 @@ impl StrangersArea {
             .test_support()
             .role(Role::Toolbar)
             .aria_label(tr("sections.strangers.batch"))
-            .gap_2()
-            .px_3()
-            .py_2()
+            .gap(space(2.))
+            .px(space(3.))
+            .py(space(2.))
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                div().text_xs().text_color(cx.theme().muted_foreground).child(tr_args(
-                    "sections.strangers.selected",
-                    &[("count", &count.to_string())],
-                )),
+                div().text_size(text_caption()).text_color(cx.theme().muted_foreground).child(
+                    tr_args("sections.strangers.selected", &[("count", &count.to_string())]),
+                ),
             )
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(space(2.))
                     .child(
                         Button::new("strangers-batch-decline")
                             .small()
-                            .outline()
-                            .label(tr("sections.strangers.decline"))
-                            .disabled(none)
+                            .design_secondary(cx)
+                            .design_label(tr("sections.strangers.decline"))
+                            .design_disabled(none, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.answer_checked(RequestAnswer::Decline, window, cx)
                             })),
@@ -261,9 +262,9 @@ impl StrangersArea {
                     .child(
                         Button::new("strangers-batch-accept")
                             .small()
-                            .primary()
-                            .label(tr("sections.strangers.accept"))
-                            .disabled(none)
+                            .design_primary(cx)
+                            .design_label(tr("sections.strangers.accept"))
+                            .design_disabled(none, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.answer_checked(RequestAnswer::Accept, window, cx)
                             })),
@@ -271,8 +272,8 @@ impl StrangersArea {
                     .child({
                         let button = Button::new("strangers-batch-block")
                             .small()
-                            .danger()
-                            .label(tr("sections.strangers.block"))
+                            .design_danger(cx)
+                            .design_label(tr("sections.strangers.block"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.answer_checked(RequestAnswer::Block, window, cx)
                             }));
@@ -289,7 +290,7 @@ impl StrangersArea {
                     .test_support()
                     .role(Role::Alert)
                     .aria_label(notice.clone())
-                    .text_xs()
+                    .text_size(text_caption())
                     .text_color(theme.danger)
                     .whitespace_normal()
                     .child(notice)
@@ -318,9 +319,9 @@ impl Render for StrangersArea {
                     let name = store
                         .participant(&request.peer)
                         .map_or_else(|| request.peer.short(), |p| p.display.clone());
-                    let unverified = store
-                        .participant(&request.peer)
-                        .is_none_or(|p| p.safety != ramflux_desktop_core::SafetyState::Verified);
+                    let unverified = store.participant(&request.peer).is_none_or(|p| {
+                        p.identity != ramflux_desktop_core::IdentityState::Verified
+                    });
                     let body = match (request.note.as_deref(), request.preview.as_deref()) {
                         (_, Some(preview)) => ramflux_desktop_navigation::row::list_text(preview),
                         (Some(note), None) => tr_args(
@@ -390,13 +391,13 @@ impl Render for StrangersArea {
             .bg(ramflux_desktop_navigation::palette(cx).nav)
             .border_end_1()
             .border_color(ramflux_desktop_navigation::palette(cx).line)
-            .px_3()
+            .px(space(3.))
             .pt(gpui_kit::rems(24.0 / 15.0))
-            .gap_4()
+            .gap(space(4.))
             // Board F17: back chevron, Strangers, Batch at the right.
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(space(1.))
                     .child(
                         Button::new("strangers-back")
                             .small()
@@ -440,17 +441,25 @@ impl Render for StrangersArea {
             ))
             .when(batch, |area| area.child(self.batch_bar(cx)))
             .child(
-                v_flex().border_t_1().border_color(cx.theme().border).py_1().child(policy).child(
-                    h_flex().px_3().py_1().gap_2().child(crate::gate::gated(
-                        Button::new("strangers-open-account")
-                            .xsmall()
-                            .outline()
-                            .label(tr("sections.strangers.open_account")),
-                        Some(directory::unavailable(
-                            ramflux_desktop_sdk::business::ContractGap::AccountPrivacy,
-                        )),
-                    )),
-                ),
+                v_flex()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .py(space(1.))
+                    .child(policy)
+                    .child(
+                        h_flex().px(space(3.)).py(space(1.)).gap(space(2.)).child(
+                            crate::gate::gated(
+                                Button::new("strangers-open-account")
+                                    .xsmall()
+                                    .design_secondary(cx)
+                                    .design_label(tr("sections.strangers.open_account")),
+                                Some(directory::unavailable(
+                                    ramflux_desktop_sdk::business::ContractGap::AccountPrivacy,
+                                )),
+                                cx,
+                            ),
+                        ),
+                    ),
             )
     }
 }

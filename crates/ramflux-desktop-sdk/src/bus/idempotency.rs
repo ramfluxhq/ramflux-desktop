@@ -24,19 +24,54 @@
 /// Methods that are planned as effects but do not change daemon state.
 /// `object.get` answers with the object's bytes, which must never be kept
 /// in a receipt; `contact.card.export` only reads this account's card.
-/// `account.export_agent_credentials` is one-shot and never resent: the
-/// daemon takes it on an attended connection only, and a second attempt
-/// must reach the daemon to be refused (the file exists, the credentials
-/// are gone), not be answered from a receipt.
-const NOT_MUTATIONS: [&str; 4] =
-    ["node.probe", "object.get", "contact.card.export", "account.export_agent_credentials"];
+const NOT_MUTATIONS: [&str; 17] = [
+    "node.probe",
+    "object.get",
+    "contact.card.export",
+    "username.resolve",
+    "contact.verification.status",
+    "conversation.security",
+    "profile.avatar.get",
+    "contact.avatar.get",
+    // MLS group reads.
+    "group.info",
+    "group.invite.list",
+    "group.history",
+    "group.members",
+    "group.join.pending",
+    "group.list",
+    "group.requests.list",
+    "group.avatar.get",
+    "group.bans.list",
+];
+
+/// The methods the daemon's agent module answers. It refuses any frame of
+/// these that carries an `operation_id` (`CustodySetupInvalid`): their
+/// retries are keyed inside the body instead (a creation's `request_id`).
+/// The `rf` CLI sends them without a frame key either.
+const AGENT_UNKEYED: [&str; 14] = [
+    "agent.create",
+    "agent.creation.decide",
+    "agent.operation.get",
+    "agent.list",
+    "agent.get",
+    "agent.watch",
+    "agent.delete",
+    "agent.retire",
+    "agent.persona.edit",
+    "agent.access.set",
+    "agent.catalog",
+    "agent.update",
+    "agent.pause",
+    "agent.resume",
+];
 
 /// Prefix of desktop keys (readable in daemon traces).
 const KEY_PREFIX: &str = "desk-op-";
 
 /// Whether an effect request with `method` changes daemon state.
 pub fn is_mutation(method: &str) -> bool {
-    !NOT_MUTATIONS.contains(&method)
+    !NOT_MUTATIONS.contains(&method) && !AGENT_UNKEYED.contains(&method)
 }
 
 /// A fresh retry key.
@@ -66,6 +101,14 @@ mod tests {
         assert!(is_mutation("contact.block"));
         assert!(!is_mutation("node.probe"));
         assert!(!is_mutation("object.get"));
-        assert!(!is_mutation("account.export_agent_credentials"));
+        // MLS group reads leave no receipts; the writes keep their keys.
+        assert!(!is_mutation("group.list"));
+        assert!(is_mutation("group.send"));
+        assert!(is_mutation("group.mark_read"));
+        // The daemon refuses a frame key on these.
+        assert!(!is_mutation("agent.create"));
+        assert!(!is_mutation("agent.delete"));
+        assert!(!is_mutation("agent.persona.edit"));
+        assert!(!is_mutation("agent.access.set"));
     }
 }
