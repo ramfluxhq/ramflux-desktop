@@ -2,22 +2,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (c) 2026 Sylvode LLC -->
 <!-- Single-colour Ramflux mark for the freedesktop symbolic icon convention:
-     no background; the curve, the filled dot and the ring share one fill
-     (#bebebe, the colour toolkits such as GTK recolour). The geometry is the
-     website mark scaled by 0.21875 onto a 16 px grid, with the strokes and
-     the dot and ring radii slightly heavier so it stays legible at 16 px.
-     The curve is masked out inside the ring so the ring stays open. -->
+     no background; dot, wave, and open ring share one #bebebe colour that
+     toolkits such as GTK recolour. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <defs>
-    <mask id="open-ring" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
-      <rect width="100" height="100" fill="#fff"/>
-      <circle cx="82" cy="50" r="7.2" fill="#000"/>
-    </mask>
-  </defs>
-  <g transform="translate(-2.9375 -2.9375) scale(0.21875)" fill="#bebebe">
-    <path mask="url(#open-ring)" d="M 18 50 C 32 26, 44 26, 50 50 C 56 74, 68 74, 82 50"
-          fill="none" stroke="#bebebe" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="18" cy="50" r="7.5" stroke="none"/>
-    <circle cx="82" cy="50" r="7.2" fill="none" stroke="#bebebe" stroke-width="5.2"/>
-  </g>
+  <circle cx="2.87" cy="11.45" r="1.67" fill="#bebebe"/>
+  <path d="M 4.67 9.10 C 5.60 5.52, 8.39 4.76, 8.58 7.55 C 8.77 10.35, 10.45 11.19, 11.65 7.66" fill="none" stroke="#bebebe" stroke-width="1.46" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12.84" cy="4.84" r="1.48" fill="none" stroke="#bebebe" stroke-width="1.13"/>
 </svg>
