@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Refreshed yanked registry crates in `Cargo.lock` (`ecdsa` `0.17.0` -> `0.17.1`, `pin-project-lite` `0.2.17` -> `0.2.19`, `serde` / `serde_core` / `serde_derive` `1.0.229` -> `1.0.230`), updated the `product_pin` lock baseline, and allowed Core's pinned `ramfluxhq/openmls` git source in `deny.toml` so `cargo deny check` passes cleanly.
+
 - Core pinned to `eec09917e04eefa5825396d885565e29b3667229` (from `7a81b28f6f9c6c3ec485e047f140dc8b67bb3d80`; `cas-pin/eec09917e04e`, includes single-commit local SQLite write batching for `conversation.send` with `landing_failed` terminal error code, 64-entry write-connection prepared statement caching, and Core's `ecdsa 0.17.1` security update).
 
 - Core pinned to `7a81b28f6f9c6c3ec485e047f140dc8b67bb3d80` (from `a1d86bc3acff730197756f3359d660e21a6b6c05`; `cas-pin/7a81b28f6f9c`, includes async `conversation.send` durable intent acceptance and post-seal sibling submission off the account actor, per-conversation send ordering and expiry, single-transaction outbox journaling, and restored one-second account writer slice).

@@ -219,7 +219,7 @@ downcast-rs|1.2.1|registry+https://github.com/rust-lang/crates.io-index|75b325c5
 dunce|1.0.5|registry+https://github.com/rust-lang/crates.io-index|92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813
 dwrote|0.11.5|registry+https://github.com/rust-lang/crates.io-index|9e1b35532432acc8b19ceed096e35dfa088d3ea037fe4f3c085f1f97f33b4d02
 dyn-clone|1.0.20|registry+https://github.com/rust-lang/crates.io-index|d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555
-ecdsa|0.17.0|registry+https://github.com/rust-lang/crates.io-index|c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0
+ecdsa|0.17.1|registry+https://github.com/rust-lang/crates.io-index|b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53
 ed25519-dalek|3.0.0|registry+https://github.com/rust-lang/crates.io-index|6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de
 ed25519|3.0.0|registry+https://github.com/rust-lang/crates.io-index|29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a
 either|1.19.0|registry+https://github.com/rust-lang/crates.io-index|0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be
@@ -650,7 +650,7 @@ phf|0.11.3|registry+https://github.com/rust-lang/crates.io-index|1fd6780a80ae0c5
 phf|0.13.1|registry+https://github.com/rust-lang/crates.io-index|c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf
 pico-args|0.5.0|registry+https://github.com/rust-lang/crates.io-index|5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315
 pin-project-internal|1.1.13|registry+https://github.com/rust-lang/crates.io-index|c96395f0a926bc13b1c17622aaddda1ecb55d49c8f1bf9777e4d877800a43f8b
-pin-project-lite|0.2.17|registry+https://github.com/rust-lang/crates.io-index|a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd
+pin-project-lite|0.2.19|registry+https://github.com/rust-lang/crates.io-index|f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe
 pin-project|1.1.13|registry+https://github.com/rust-lang/crates.io-index|2466b2336ed02bcdca6b294417127b90ec92038d1d5c4fbeac971a922e0e0924
 piper|0.2.5|registry+https://github.com/rust-lang/crates.io-index|c835479a4443ded371d6c535cbfd8d31ad92c5d23ae9770a61bc155e4992a3c1
 pkcs8|0.11.0|registry+https://github.com/rust-lang/crates.io-index|451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7
@@ -816,9 +816,9 @@ self_cell|1.3.0|registry+https://github.com/rust-lang/crates.io-index|2ab42ca027
 semver|1.0.28|registry+https://github.com/rust-lang/crates.io-index|8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd
 serde-saphyr|1.3.0|registry+https://github.com/rust-lang/crates.io-index|b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8
 serde_bytes|0.11.19|registry+https://github.com/rust-lang/crates.io-index|a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8
-serde_core|1.0.229|registry+https://github.com/rust-lang/crates.io-index|67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48
+serde_core|1.0.230|registry+https://github.com/rust-lang/crates.io-index|10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28
 serde_derive_internals|0.30.0|registry+https://github.com/rust-lang/crates.io-index|f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd
-serde_derive|1.0.229|registry+https://github.com/rust-lang/crates.io-index|e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348
+serde_derive|1.0.230|registry+https://github.com/rust-lang/crates.io-index|b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e
 serde_json_canonicalizer|0.3.2|registry+https://github.com/rust-lang/crates.io-index|fe52319a927259afbfa5180c5157cd8167edfd3e8c254f9558c7fef44c5649f2
 serde_json|1.0.157|registry+https://github.com/rust-lang/crates.io-index|debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc
 serde_repr|0.1.21|registry+https://github.com/rust-lang/crates.io-index|8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906
@@ -826,7 +826,7 @@ serde_spanned|0.6.9|registry+https://github.com/rust-lang/crates.io-index|bf41e0
 serde_spanned|1.1.2|registry+https://github.com/rust-lang/crates.io-index|4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c
 serde_urlencoded|0.7.1|registry+https://github.com/rust-lang/crates.io-index|d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd
 serdect|0.4.3|registry+https://github.com/rust-lang/crates.io-index|66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e
-serde|1.0.229|registry+https://github.com/rust-lang/crates.io-index|4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba
+serde|1.0.230|registry+https://github.com/rust-lang/crates.io-index|8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9
 sframe|2.1.0|registry+https://github.com/rust-lang/crates.io-index|50f22c9a2f91ae500795a0d0cc96146ad8bfc1f5edc297fae4f2dbf1d7292890
 sha1_smol|1.0.1|registry+https://github.com/rust-lang/crates.io-index|bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d
 sha1|0.10.7|registry+https://github.com/rust-lang/crates.io-index|a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8
