@@ -2,9 +2,9 @@
   "version": 1,
   "nodes": [
     {
-      "address": "https://vd2-rf.sylvode.org:8443",
-      "operator_pin": "MyS7G13m4mteXpSg4ch0F4Cf7vxTv2UgXOSL8NBdMHY",
-      "label": "Ramflux test node"
+      "address": "https://node.ramflux.org",
+      "operator_pin": "x_AtpDTRzkXMiGpcy7qdUQzFf_A1hDdSaatA4HTBwlc",
+      "label": "Ramflux official node"
     }
   ]
 }

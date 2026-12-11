@@ -26,7 +26,7 @@ pub const BUNDLED_FILE: &str = "username-center.json";
 /// The largest bundled file read; a pin is a few hundred bytes.
 const MAX_FILE_LEN: u64 = 4096;
 
-/// The built-in public beta username centre pin (`vd2`), used when neither
+/// The built-in public beta username centre pin, used when neither
 /// the `RAMFLUX_USERNAME_CENTER_*` environment variables nor a beside-binary
 /// `username-center.json` overrides it.
 const BUILTIN_PIN_JSON: &str = include_str!("../data/username-center.json");
@@ -81,11 +81,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_pin_is_valid_vd2_default() {
-        let pin = builtin().expect("built-in vd2 username-center pin must be valid");
-        assert_eq!(pin.url, "https://central-rf.sylvode.org:59484");
-        assert_eq!(pin.id, "central-rf.sylvode.org");
-        assert_eq!(pin.public_key, "pYz74XngVfs3Tnq1NWz1czykQrY_W5xikG10vPawcBw");
+    fn builtin_pin_is_valid_default() {
+        let pin = builtin().expect("built-in username-center pin must be valid");
+        assert_eq!(pin.url, "https://central.ramflux.org:59484");
+        assert_eq!(pin.id, "central.ramflux.org");
+        assert_eq!(pin.public_key, "sEP574F1CJ8KhfWo15eXFah7tOPxP3wU9Bx5mWzq4RI");
         assert_eq!(pin.generation, 1);
     }
 }
