@@ -54,12 +54,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_checked_in_list_names_the_test_node_with_its_operator_pin() {
+    fn the_checked_in_list_names_the_official_node_with_its_operator_pin() {
         let nodes = builtin_nodes();
         assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].address, "https://vd2-rf.sylvode.org:8443");
-        assert_eq!(nodes[0].operator_pin, "MyS7G13m4mteXpSg4ch0F4Cf7vxTv2UgXOSL8NBdMHY");
-        assert_eq!(nodes[0].label, "Ramflux test node");
+        assert_eq!(nodes[0].address, "https://node.ramflux.org");
+        assert_eq!(nodes[0].operator_pin, "x_AtpDTRzkXMiGpcy7qdUQzFf_A1hDdSaatA4HTBwlc");
+        assert_eq!(nodes[0].label, "Ramflux official node");
         let key = ramflux_protocol::decode_base64url(&nodes[0].operator_pin).expect("base64url");
         assert_eq!(key.len(), 32, "an Ed25519 node key");
     }
