@@ -213,6 +213,7 @@ pub struct InspectorDrawer {
     on_close: OnClose,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
+    fill_body: bool,
 }
 
 impl InspectorDrawer {
@@ -232,7 +233,15 @@ impl InspectorDrawer {
             on_close: Rc::new(on_close),
             body: Vec::new(),
             footer: Vec::new(),
+            fill_body: false,
         }
+    }
+
+    /// Lets the body flex-fill the drawer height without an outer scroll view
+    /// (for inspector panels hosting their own virtual list).
+    pub fn fill_body(mut self) -> Self {
+        self.fill_body = true;
+        self
     }
 
     /// Enables a leading Back button and makes `Escape` step back instead of
@@ -286,6 +295,14 @@ impl InspectorDrawer {
                 .child(div().flex_1())
                 .children(self.footer)
         });
+        let body_slot = v_flex()
+            .id(body_id)
+            .flex_1()
+            .min_h_0()
+            .when(!self.fill_body, |slot| slot.overflow_y_scroll())
+            .gap(space(4.))
+            .p(rems(20.0 / 15.0))
+            .children(self.body);
         div()
             .id(self.id)
             .test_support()
@@ -344,16 +361,7 @@ impl InspectorDrawer {
                                     .on_click(move |_, window, cx| on_close_button(window, cx)),
                             ),
                     )
-                    .child(
-                        v_flex()
-                            .id(body_id)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .gap(space(4.))
-                            .p(rems(20.0 / 15.0))
-                            .children(self.body),
-                    )
+                    .child(body_slot)
                     .children(footer)
                     .focus_trap("inspector-trap", &self.focus),
             )

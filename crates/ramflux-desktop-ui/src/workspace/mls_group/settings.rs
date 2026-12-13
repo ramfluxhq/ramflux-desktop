@@ -19,8 +19,9 @@ use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role, SharedString,
@@ -28,6 +29,7 @@ use gpui_kit::{
 };
 use ramflux_desktop_core::mls_group::{self as mls, AdminKind, AdminTarget, SettingsField};
 use ramflux_desktop_core::{Scope, UiEventKind};
+use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::InspectorNav;
@@ -236,11 +238,14 @@ impl Render for MlsSettings {
                 this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
             })
             .child(
-                div()
+                h_flex()
                     .id("mls-settings-loading")
                     .role(Role::Status)
+                    .gap(space(2.))
+                    .items_center()
                     .text_size(text_secondary())
                     .text_color(cx.theme().muted_foreground)
+                    .child(Spinner::new().small())
                     .child(tr("list.loading")),
             )
             .render(cx);
@@ -253,6 +258,25 @@ impl Render for MlsSettings {
         let danger = crate::tone::text(cx.theme().danger, cx);
         let this_close = cx.weak_entity();
         let this_back = cx.weak_entity();
+        let this_cancel = cx.weak_entity();
+        let can_go_back = self.can_go_back;
+        let cancel = crate::modal::cancel_button(
+            "mls-settings-cancel",
+            tr("common.cancel"),
+            cx,
+            move |window, cx| {
+                this_cancel
+                    .update(cx, |form, cx| {
+                        if can_go_back {
+                            cx.emit(InspectorNav::Back);
+                        } else {
+                            form.close(window, cx);
+                            cx.emit(InspectorNav::Close);
+                        }
+                    })
+                    .ok();
+            },
+        );
         let save = Button::new("mls-settings-save")
             .design_primary(cx)
             .design_label(if saving_name {
@@ -301,11 +325,14 @@ impl Render for MlsSettings {
                             })),
                     )
                     .children(saving_approval.then(|| {
-                        div()
+                        h_flex()
                             .id("mls-settings-approval-saving")
                             .role(Role::Status)
+                            .gap(space(2.))
+                            .items_center()
                             .text_size(text_caption())
                             .text_color(muted)
+                            .child(Spinner::new().small())
                             .child(tr("group.settings.saving"))
                     })),
             )
@@ -334,6 +361,7 @@ impl Render for MlsSettings {
             this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
         .child(body)
+        .button(cancel)
         .button(save)
         .render(cx)
     }

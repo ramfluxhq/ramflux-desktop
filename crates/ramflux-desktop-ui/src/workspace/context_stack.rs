@@ -367,7 +367,13 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         title: ramflux_desktop_navigation::row::list_text(&row.title),
         preview,
         time: row.at.map_or_else(SharedString::default, |at| i18n::time_of_day(at).into()),
-        kind: if agent { AvatarKind::Agent } else { AvatarKind::Person },
+        kind: if agent {
+            AvatarKind::Agent
+        } else if matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup) {
+            AvatarKind::Group
+        } else {
+            AvatarKind::Person
+        },
         pinned: row.context.pinned,
         muted: row.context.muted,
         needs_me: row.attention.max(usize::try_from(mls_mentions).unwrap_or(usize::MAX)),

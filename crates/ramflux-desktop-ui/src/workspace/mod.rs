@@ -352,8 +352,9 @@ impl Workspace {
                 mls_group::settings::MlsSettings::new(store.clone(), sink.clone(), window, cx)
             }),
             notice: cx.new(|cx| mls_group::info::MlsHostNotice::new(store.clone(), cx)),
-            admin_aux: cx
-                .new(|cx| mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), cx)),
+            admin_aux: cx.new(|cx| {
+                mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), window, cx)
+            }),
             noticed: std::collections::BTreeSet::new(),
             marked: std::collections::BTreeMap::new(),
             modal_order: vec![MlsModalLayer::Create, MlsModalLayer::Join],
@@ -375,8 +376,9 @@ impl Workspace {
         });
         let approvals = cx.new(|cx| ApprovalsDock::new(store.clone(), sink.clone(), cx));
         let evidence = cx.new(|cx| EvidenceDock::new(store.clone(), cx));
-        let profile =
-            cx.new(|cx| ProfileDock::new(store.clone(), contacts.clone(), evidence.clone(), cx));
+        let profile = cx.new(|cx| {
+            ProfileDock::new(store.clone(), contacts.clone(), evidence.clone(), sink.clone(), cx)
+        });
         let call_bar = cx.new(|cx| CallBar::new(store.clone(), sink.clone(), window, cx));
         let incoming_call = cx.new(|cx| IncomingCall::new(store.clone(), sink.clone(), cx));
         let contact_directory =

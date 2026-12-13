@@ -28,7 +28,10 @@ use std::rc::Rc;
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, VirtualListScrollHandle, v_flex, v_virtual_list,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Pixels, Render, Role,
@@ -530,17 +533,20 @@ impl Render for MlsRequests {
         let body = if !known {
             // The group's details are not known (yet, or again after a lock):
             // a neutral loading line, never a claim about its approval mode.
-            v_flex().id("mls-requests-body").test_support().child(
-                div()
+            v_flex().id("mls-requests-body").test_support().flex_1().min_h_0().child(
+                h_flex()
                     .id("mls-requests-loading")
                     .role(Role::Status)
+                    .gap(space(2.))
+                    .items_center()
                     .text_size(text_secondary())
                     .text_color(muted)
+                    .child(Spinner::new().small())
                     .child(tr("list.loading")),
             )
         } else if !approval || !admin {
             // Approval is off (or the role changed): no list, no calls.
-            v_flex().id("mls-requests-body").test_support().gap(space(3.)).child(
+            v_flex().id("mls-requests-body").test_support().flex_1().min_h_0().gap(space(3.)).child(
                 div()
                     .id("mls-requests-approval-off")
                     .role(Role::Status)
@@ -552,6 +558,8 @@ impl Render for MlsRequests {
             v_flex()
                 .id("mls-requests-body")
                 .test_support()
+                .flex_1()
+                .min_h_0()
                 .gap(space(3.))
                 .child(
                     div()
@@ -568,16 +576,19 @@ impl Render for MlsRequests {
                         .on_click(cx.listener(|this, _, window, cx| this.ask(None, window, cx))),
                 )
         } else if first_loading {
-            v_flex().id("mls-requests-body").test_support().child(
-                div()
+            v_flex().id("mls-requests-body").test_support().flex_1().min_h_0().child(
+                h_flex()
                     .id("mls-requests-loading")
                     .role(Role::Status)
+                    .gap(space(2.))
+                    .items_center()
                     .text_size(text_secondary())
                     .text_color(muted)
+                    .child(Spinner::new().small())
                     .child(tr("list.loading")),
             )
         } else if count == 0 && cursor.is_none() && !page_error {
-            v_flex().id("mls-requests-body").test_support().child(
+            v_flex().id("mls-requests-body").test_support().flex_1().min_h_0().child(
                 div()
                     .id("mls-requests-empty")
                     .role(Role::Status)
@@ -589,6 +600,8 @@ impl Render for MlsRequests {
             v_flex()
                 .id("mls-requests-body")
                 .test_support()
+                .flex_1()
+                .min_h_0()
                 .gap(space(3.))
                 .children(status.map(|text| {
                     div()
@@ -598,7 +611,7 @@ impl Render for MlsRequests {
                         .text_color(muted)
                         .child(text)
                 }))
-                .child(div().h(gpui_kit::rems(360.0 / 15.0)).min_h_0().child(list))
+                .child(div().flex_1().min_h(gpui_kit::rems(180.0 / 15.0)).child(list))
         };
         let title = match group_title {
             Some(name) => crate::i18n::labeled(&tr("group.requests.title"), &name),
@@ -615,6 +628,7 @@ impl Render for MlsRequests {
         .when_back(self.can_go_back, move |_, cx| {
             this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
+        .fill_body()
         .children_of(notice)
         .child(body)
         .render(cx)

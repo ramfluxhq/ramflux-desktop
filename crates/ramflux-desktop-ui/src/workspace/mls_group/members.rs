@@ -698,6 +698,8 @@ impl Render for MlsMembers {
         let body = v_flex()
             .id("mls-members-body")
             .test_support()
+            .flex_1()
+            .min_h_0()
             .gap(space(3.))
             .child(crate::workspace::sections::directory::search_input(
                 "mls-members-search",
@@ -712,13 +714,14 @@ impl Render for MlsMembers {
                 div()
                     .id("mls-members-empty")
                     .role(Role::Status)
-                    .h(gpui_kit::rems(360.0 / 15.0))
+                    .flex_1()
+                    .min_h(gpui_kit::rems(180.0 / 15.0))
                     .text_size(text_secondary())
                     .text_color(muted)
                     .child(tr("group.members.no_results"))
                     .into_any_element()
             } else {
-                div().h(gpui_kit::rems(360.0 / 15.0)).min_h_0().child(list).into_any_element()
+                div().flex_1().min_h(gpui_kit::rems(180.0 / 15.0)).child(list).into_any_element()
             })
             .children(bar)
             .children(details);
@@ -735,6 +738,7 @@ impl Render for MlsMembers {
         .when_back(self.can_go_back, move |_, cx| {
             this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
+        .fill_body()
         .child(body)
         .render(cx)
     }

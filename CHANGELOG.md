@@ -7,6 +7,12 @@ Versioning.
 
 ## [Unreleased]
 
+- Structured MLS Group Inspector sections, `ProfileDock` MLS group summary, viewport-adaptive lists, and inspector polish:
+  - Refactored `MlsInfo` (`workspace/mls_group/info.rs`) from a flat wrapped button list into structured Grok Titanium inspector cards (`Hero` with inline group photo controls, `Details`, `Moderation and admin`, and `Danger zone`) while preserving all accessibility and test selectors.
+  - Added `ContextKind::MlsGroup` support to `ProfileDock` (`workspace/docks/profile.rs`), displaying the group avatar, name, member/agent counts, approval mode, Technical details disclosure, and quick-open actions for Group Info and Members instead of an empty placeholder, and aligned `ContextStack` group rows to `AvatarKind::Group`.
+  - Added `InspectorDrawer::fill_body()` and replaced hardcoded `360 px` virtual list heights in `MlsMembers` and `MlsRequests` with flex/viewport-adaptive scroll areas; added `Spinner` indicators to loading and saving states in `MlsRequests` and `MlsSettings`; added a `Cancel` button to the `MlsSettings` footer; and polished `MlsAdminAuxPanel` (`bans.rs`) with live store subscriptions, window-activation dismissal, carded rows with avatars, uniform small controls, and an empty state for group agents.
+  - Synced new locale strings across all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), 15 catalogues, and `docs/i18n-coverage.md`, and added GPUI tests covering structured Group Info sections, `ProfileDock` MLS support, and `MlsSettings` Cancel navigation.
+
 - Non-stacking MLS Group Inspector drawer and group avatar display/upload safety:
   - Replaced stacked centered MLS modals (`Info`, `Members`, `Requests`, `Settings`, `Invites`, `Bans` / `Agents`, and `HostNotice`) with a single right-side `InspectorDrawer` (`#mls-inspector-drawer`) featuring an internal back-navigation stack (`#mls-inspector-back`), zero dimmed scrim stacking, and step-by-step `Escape` handling, while keeping true modal flows (`Create`, `Join`, and destructive `Confirm`) as centered overlays above the drawer.
   - Added MLS group avatar display (`AvatarKind::Group`) across the group conversation header (`#mls-header-avatar`), Group Info hero (`#mls-info-avatar`), and MLS group list rows (`MlsGroupsSection`), plus explicit busy spinner (`#mls-info-avatar-busy`), visible error banner (`#mls-info-avatar-error`), and window-activation guard during native file selection.

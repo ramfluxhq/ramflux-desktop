@@ -440,3 +440,52 @@ fn mls_group_avatar_displays_busy_and_error_states_in_group_info(cx: &mut TestAp
     assert!(!exists(cx, handle, "mls-info-avatar-error"), "no error after success");
     assert!(!exists(cx, handle, "mls-info-avatar-clear"), "Remove photo hides once cleared");
 }
+
+#[gpui_kit::test]
+fn mls_group_info_sections_settings_cancel_and_profile_dock_work_for_mls_groups(
+    cx: &mut TestAppContext,
+) {
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s12_mls_groups");
+    advance(cx, 1_500);
+    navigate(cx, handle, &shell, WorkspaceRoute::Groups);
+    advance(cx, 1_500);
+    let workspace = workspace(cx, &shell);
+    let id = ramflux_desktop_core::mls_group::context_id("g-design");
+    in_window(cx, handle, |window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.show_mls_group(id, window, cx);
+            w.open_tool(ramflux_desktop_ui::workspace::DockTool::Contacts, window, cx);
+        });
+    });
+    advance(cx, 600);
+
+    // ProfileDock renders the MLS group summary (avatar, name, member count, inspector buttons).
+    assert!(exists(cx, handle, "dock-profile-mls-group"), "ProfileDock shows MLS group summary");
+    assert!(exists(cx, handle, "dock-profile-mls-avatar"), "ProfileDock renders group avatar");
+    assert!(exists(cx, handle, "dock-profile-mls-name"), "ProfileDock renders group name");
+    assert!(exists(cx, handle, "dock-profile-mls-members"), "ProfileDock renders member count");
+    assert!(exists(cx, handle, "profile-technical"), "ProfileDock keeps Technical details");
+
+    // Clicking Group info from ProfileDock opens the structured Group Info inspector.
+    click(cx, handle, "dock-profile-mls-open-info");
+    advance(cx, 500);
+    assert!(exists(cx, handle, "mls-info-hero"), "Group Info renders hero card");
+    assert!(exists(cx, handle, "mls-info-section-details"), "Group Info renders Details section");
+    assert!(
+        exists(cx, handle, "mls-info-section-admin"),
+        "Group Info renders Moderation & admin section for admins"
+    );
+    assert!(
+        exists(cx, handle, "mls-info-section-danger"),
+        "Group Info renders Danger zone section"
+    );
+
+    // Settings exposes a Cancel button that steps cleanly back to Group Info.
+    click(cx, handle, "mls-info-settings");
+    advance(cx, 300);
+    assert!(exists(cx, handle, "mls-settings-cancel"), "Group Settings shows Cancel button");
+    click(cx, handle, "mls-settings-cancel");
+    assert!(!exists(cx, handle, "mls-settings"), "Cancel closes Group Settings");
+    assert!(exists(cx, handle, "mls-info"), "Cancel returns to Group Info");
+}

@@ -8,10 +8,11 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role, Window, div,
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role, Subscription,
+    Window, div,
 };
 use ramflux_desktop_core::mls_group::{self as mls, MlsPanel, OpaqueId};
 use ramflux_desktop_core::{Scope, UiEventKind};
@@ -19,7 +20,7 @@ use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::{InspectorNav, name_text};
-use crate::app::StoreHandle;
+use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::tr;
 
@@ -40,13 +41,31 @@ pub struct MlsAdminAuxPanel {
     mode: AdminAuxMode,
     focus: FocusHandle,
     can_go_back: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<InspectorNav> for MlsAdminAuxPanel {}
 
 impl MlsAdminAuxPanel {
     /// A closed panel.
-    pub fn new(store: Entity<StoreHandle>, sink: EventSink, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<StoreHandle>,
+        sink: EventSink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
+                if matches!(event, StoreEvent::Changed(_)) && this.group.is_some() {
+                    cx.notify();
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.close(cx);
+                }
+            }),
+        ];
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_admin_aux".to_owned())),
@@ -54,6 +73,7 @@ impl MlsAdminAuxPanel {
             mode: AdminAuxMode::Bans,
             focus: cx.focus_handle(),
             can_go_back: false,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -97,6 +117,7 @@ impl MlsAdminAuxPanel {
     }
 
     fn render_bans(&self, group_id: &str, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let palette = ramflux_desktop_navigation::palette(cx);
         let store = self.store.read(cx).store();
         let bans = store.mls_bans(group_id).to_vec();
         let admin = store.mls_is_admin(group_id);
@@ -104,6 +125,7 @@ impl MlsAdminAuxPanel {
         if bans.is_empty() {
             return div()
                 .id("mls-bans-empty")
+                .role(Role::Status)
                 .test_support()
                 .text_size(text_secondary())
                 .text_color(muted)
@@ -121,9 +143,36 @@ impl MlsAdminAuxPanel {
                     .justify_between()
                     .items_center()
                     .gap(space(2.))
-                    .child(div().text_size(text_secondary()).child(label))
+                    .p(space(3.))
+                    .rounded(gpui_kit::rems(palette.radius_card / 15.0))
+                    .border_1()
+                    .border_color(palette.line)
+                    .bg(palette.surface)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(space(2.))
+                            .items_center()
+                            .child(crate::avatar::avatar_sized_with_image(
+                                ramflux_desktop_navigation::row::initial(&label),
+                                ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                                None,
+                                32.0,
+                                palette,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text_secondary())
+                                    .child(label),
+                            ),
+                    )
                     .children(admin.then(|| {
                         Button::new(gpui_kit::SharedString::from(format!("mls-unban-{ix}")))
+                            .small()
                             .design_secondary(cx)
                             .design_label(tr("group.bans.unban"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -145,6 +194,7 @@ impl MlsAdminAuxPanel {
     }
 
     fn render_agents(&self, group_id: &str, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let palette = ramflux_desktop_navigation::palette(cx);
         let store = self.store.read(cx).store();
         let admin = store.mls_is_admin(group_id);
         let muted = cx.theme().muted_foreground;
@@ -155,7 +205,18 @@ impl MlsAdminAuxPanel {
         let hosted: Vec<_> = store.agents().cloned().collect();
         let latest_invite = store.mls_invites(group_id).first().cloned();
 
-        let mut body = v_flex().id("mls-agents-body").gap(space(3.));
+        if members.is_empty() && (!admin || hosted.is_empty()) {
+            return div()
+                .id("mls-agents-empty")
+                .role(Role::Status)
+                .test_support()
+                .text_size(text_secondary())
+                .text_color(muted)
+                .child(tr("group.agent.empty"))
+                .into_any_element();
+        }
+
+        let mut body = v_flex().id("mls-agents-body").gap(space(2.));
         if !members.is_empty() {
             for (ix, agent) in members.into_iter().enumerate() {
                 let label = name_text(agent.display.as_deref(), false);
@@ -170,11 +231,25 @@ impl MlsAdminAuxPanel {
                         .justify_between()
                         .items_center()
                         .gap(space(2.))
+                        .p(space(3.))
+                        .rounded(gpui_kit::rems(palette.radius_card / 15.0))
+                        .border_1()
+                        .border_color(palette.line)
+                        .bg(palette.surface)
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .gap(space(2.))
                                 .items_center()
-                                .child(div().text_size(text_secondary()).child(label))
+                                .child(crate::avatar::avatar_sized_with_image(
+                                    ramflux_desktop_navigation::row::initial(&label),
+                                    ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent,
+                                    None,
+                                    32.0,
+                                    palette,
+                                ))
+                                .child(div().flex_1().min_w_0().truncate().text_size(text_secondary()).child(label))
                                 .child(crate::identity::ai_mark(
                                     format!("mls-group-agent-ai-{ix}"),
                                     cx,
@@ -187,6 +262,7 @@ impl MlsAdminAuxPanel {
                                     Button::new(gpui_kit::SharedString::from(format!(
                                         "mls-agent-reset-{ix}"
                                     )))
+                                    .small()
                                     .design_secondary(cx)
                                     .design_label(tr("group.agent.reset"))
                                     .on_click(cx.listener(
@@ -209,6 +285,7 @@ impl MlsAdminAuxPanel {
                                     Button::new(gpui_kit::SharedString::from(format!(
                                         "mls-agent-remove-{ix}"
                                     )))
+                                    .small()
                                     .design_danger_quiet(cx)
                                     .design_label(tr("group.agent.remove"))
                                     .on_click(cx.listener(
@@ -243,11 +320,39 @@ impl MlsAdminAuxPanel {
                         .justify_between()
                         .items_center()
                         .gap(space(2.))
-                        .child(div().text_size(text_caption()).text_color(muted).child(name))
+                        .p(space(3.))
+                        .rounded(gpui_kit::rems(palette.radius_card / 15.0))
+                        .border_1()
+                        .border_color(palette.line)
+                        .bg(palette.surface)
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(space(2.))
+                                .items_center()
+                                .child(crate::avatar::avatar_sized_with_image(
+                                    ramflux_desktop_navigation::row::initial(&name),
+                                    ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent,
+                                    None,
+                                    32.0,
+                                    palette,
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text_caption())
+                                        .text_color(muted)
+                                        .child(name),
+                                ),
+                        )
                         .child(
                             Button::new(gpui_kit::SharedString::from(format!(
                                 "mls-agent-add-{ix}"
                             )))
+                            .small()
                             .design_secondary(cx)
                             .design_label(tr("group.agent.add"))
                             .design_disabled(invite.is_none(), cx)
