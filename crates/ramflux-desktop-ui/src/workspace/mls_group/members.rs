@@ -27,8 +27,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FocusHandle, IntoElement, Pixels, Render, Role, SharedString, Size,
-    Subscription, Window, div, px, size,
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Pixels, Render, Role,
+    SharedString, Size, Subscription, Window, div, px, size,
 };
 use ramflux_desktop_core::mls_group::{
     AdminKind, AdminTarget, MemberRow, MlsPanel, MlsRole, OpaqueId,
@@ -37,7 +37,7 @@ use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{member_name, picked_mentions};
+use super::{InspectorNav, member_name, picked_mentions};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -96,8 +96,11 @@ pub struct MlsMembers {
     /// Whether the "Technical details" disclosure is open (view-local).
     details_open: bool,
     focus: FocusHandle,
+    can_go_back: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<InspectorNav> for MlsMembers {}
 
 impl MlsMembers {
     /// A closed panel.
@@ -138,8 +141,19 @@ impl MlsMembers {
             menu: None,
             details_open: false,
             focus: cx.focus_handle(),
+            can_go_back: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Opens the member list of `group_id`; the first page is asked once.
@@ -679,7 +693,8 @@ impl Render for MlsMembers {
             });
         let bar = self.action_bar(&group, cx);
         let details = (!mentions).then(|| self.details(&group, cx));
-        let this = cx.weak_entity();
+        let this_close = cx.weak_entity();
+        let this_back = cx.weak_entity();
         let body = v_flex()
             .id("mls-members-body")
             .test_support()
@@ -709,8 +724,16 @@ impl Render for MlsMembers {
             .children(details);
         let _ = Input::new;
         let title = tr(if mentions { "group.members.mention" } else { "group.members.title" });
-        crate::modal::Modal::new("mls-members", title, &self.focus, move |_, cx| {
-            this.update(cx, |panel, cx| panel.close(cx)).ok();
+        crate::modal::InspectorDrawer::new("mls-members", title, &self.focus, move |_, cx| {
+            this_close
+                .update(cx, |panel, cx| {
+                    panel.close(cx);
+                    cx.emit(InspectorNav::Close);
+                })
+                .ok();
+        })
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
         .child(body)
         .render(cx)

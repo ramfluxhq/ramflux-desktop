@@ -80,6 +80,8 @@ pub fn header(
                 sink.emit(UiEventKind::MlsPanelRequested { panel: panel.clone() }, window, cx);
             })
     };
+    let avatar_path = store.mls_avatar_path(&group_id);
+    let group_initial = super::group_initial(&context.title);
     h_flex()
         .id("conversation-header")
         .test_support()
@@ -89,6 +91,14 @@ pub fn header(
         .min_h(gpui_kit::rems(88.0 / 15.0))
         .border_b_1()
         .border_color(palette.line)
+        .child(div().id("mls-header-avatar").test_support().flex_none().child(
+            crate::avatar::avatar_with_image(
+                group_initial,
+                ramflux_desktop_navigation::generated::catalog::AvatarKind::Group,
+                avatar_path,
+                palette,
+            ),
+        ))
         .child(
             v_flex()
                 .flex_1()

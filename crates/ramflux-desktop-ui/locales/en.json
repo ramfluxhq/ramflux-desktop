@@ -947,6 +947,8 @@
   "group.agent.reset_title": "Reset chat with %{name}?",
   "group.avatar.change": "Change photo",
   "group.avatar.clear": "Remove photo",
+  "group.avatar.failed": "Couldn't update the group photo. Try again.",
+  "group.avatar.updating": "Updating group photo…",
   "group.bans.empty": "No banned members",
   "group.bans.title": "Banned members",
   "group.bans.unban": "Unban",

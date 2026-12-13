@@ -13,14 +13,17 @@
 //! the group becomes read-only. The group is read again when the panel
 //! opens.
 
+use std::path::PathBuf;
+
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FocusHandle, IntoElement, Render, Role, Subscription, Window, div,
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role, SharedString,
+    Subscription, Window, div,
 };
 use ramflux_desktop_core::mls_group::{self as mls, LeaveResult, PushSetting, WarningCode};
 use ramflux_desktop_core::{Scope, UiEventKind};
@@ -28,7 +31,7 @@ use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::banners::warning_text;
-use super::{commit_quota_text, group_name, privacy_armed, quota_due};
+use super::{InspectorNav, commit_quota_text, group_initial, group_name, privacy_armed, quota_due};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -39,7 +42,26 @@ pub struct MlsInfo {
     sink: EventSink,
     group: Option<String>,
     focus: FocusHandle,
+    can_go_back: bool,
+    avatar_busy: bool,
+    avatar_picking: bool,
+    avatar_error: Option<SharedString>,
+    avatar_baseline_seq: u64,
+    avatar_staged_path: Option<PathBuf>,
+    avatar_fetch_pending: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<InspectorNav> for MlsInfo {}
+
+impl Drop for MlsInfo {
+    fn drop(&mut self) {
+        if !self.avatar_busy
+            && let Some(path) = self.avatar_staged_path.take()
+        {
+            ramflux_desktop_sdk::importer::avatar::remove_temp_avatar_file(&path);
+        }
+    }
 }
 
 impl MlsInfo {
@@ -52,12 +74,35 @@ impl MlsInfo {
     ) -> Self {
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
-                if matches!(event, StoreEvent::Changed(_)) && this.group.is_some() {
+                if matches!(event, StoreEvent::Changed(_))
+                    && let Some(group) = this.group.clone()
+                {
+                    if this.avatar_busy {
+                        let handle = this.store.read(cx);
+                        let store = handle.store();
+                        if store.mls_avatar_mutation_seq(&group) != this.avatar_baseline_seq {
+                            this.avatar_busy = false;
+                            this.clear_staged_avatar();
+                            if let Some(code) = store.mls_avatar_error(&group) {
+                                let key = mls::error_key(code);
+                                this.avatar_error = Some(tr(if key == "group.error.generic" {
+                                    "group.avatar.failed"
+                                } else {
+                                    key
+                                }));
+                            } else {
+                                this.avatar_error = None;
+                                if store.mls_group(&group).is_some_and(|g| g.avatar.is_some()) {
+                                    this.avatar_fetch_pending = true;
+                                }
+                            }
+                        }
+                    }
                     cx.notify();
                 }
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+                if !window.is_window_active() && !this.avatar_picking {
                     this.close(cx);
                 }
             }),
@@ -67,24 +112,63 @@ impl MlsInfo {
             sink: sink.scoped(Scope::Panel("mls_info".to_owned())),
             group: None,
             focus: cx.focus_handle(),
+            can_go_back: false,
+            avatar_busy: false,
+            avatar_picking: false,
+            avatar_error: None,
+            avatar_baseline_seq: 0,
+            avatar_staged_path: None,
+            avatar_fetch_pending: false,
             _subscriptions: subscriptions,
         }
     }
 
+    fn clear_staged_avatar(&mut self) {
+        if let Some(path) = self.avatar_staged_path.take() {
+            ramflux_desktop_sdk::importer::avatar::remove_temp_avatar_file(&path);
+        }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
     /// Opens the panel of `group_id` and reads the group.
     pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.avatar_busy = false;
+        self.avatar_picking = false;
+        self.avatar_error = None;
+        self.avatar_fetch_pending = false;
+        self.clear_staged_avatar();
         self.sink.emit(UiEventKind::MlsInfoRequested { group_id: group_id.clone() }, window, cx);
         // An owner or admin of an approval group gets the first page of
         // requests too, once (not while it is loaded or loading).
-        let wanted = {
+        let (wanted, need_avatar, baseline_seq) = {
             let store = self.store.read(cx).store();
-            store.mls_is_admin(&group_id)
+            let wanted = store.mls_is_admin(&group_id)
                 && store.mls_group(&group_id).is_some_and(|g| g.approval)
-                && store.mls_requests(&group_id).is_none_or(|p| !p.loaded && !p.loading)
+                && store.mls_requests(&group_id).is_none_or(|p| !p.loaded && !p.loading);
+            let need_avatar = store.mls_group(&group_id).is_some_and(|g| g.avatar.is_some())
+                && store.mls_avatar_path(&group_id).is_none();
+            (wanted, need_avatar, store.mls_avatar_mutation_seq(&group_id))
         };
+        self.avatar_baseline_seq = baseline_seq;
         if wanted {
             self.sink.emit(
                 UiEventKind::MlsRequestsRequested { group_id: group_id.clone(), cursor: None },
+                window,
+                cx,
+            );
+        }
+        if need_avatar {
+            self.sink.emit(
+                UiEventKind::MlsAvatarGetRequested { group_id: group_id.clone() },
                 window,
                 cx,
             );
@@ -96,6 +180,13 @@ impl MlsInfo {
 
     /// Closes the panel.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.avatar_picking = false;
+        self.avatar_fetch_pending = false;
+        if !self.avatar_busy {
+            self.clear_staged_avatar();
+        }
+        self.avatar_busy = false;
+        self.avatar_error = None;
         if self.group.take().is_some() {
             cx.notify();
         }
@@ -112,36 +203,67 @@ impl MlsInfo {
 }
 
 impl Render for MlsInfo {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(group) = self.group.clone() else {
             return div().id("mls-info").into_any_element();
         };
+        if self.avatar_fetch_pending {
+            self.avatar_fetch_pending = false;
+            let sink = self.sink.clone();
+            let group_id = group.clone();
+            window.defer(cx, move |window, cx| {
+                sink.emit(UiEventKind::MlsAvatarGetRequested { group_id }, window, cx);
+            });
+        }
+        let palette = ramflux_desktop_navigation::palette(cx);
         let store = self.store.read(cx).store();
         let summary = store.mls_group(&group).cloned();
+        let avatar_path = store.mls_avatar_path(&group).map(str::to_owned);
         let read_only = store.mls_read_only(&group);
         let leave_failure = store.mls_leave_failure(&group).cloned();
         let leaving = store.mls_leaving(&group);
         let muted = cx.theme().muted_foreground;
         let danger = crate::tone::text(cx.theme().danger, cx);
-        let this = cx.weak_entity();
+        let this_close = cx.weak_entity();
+        let this_back = cx.weak_entity();
         let title = tr("group.info.title");
         let Some(summary) = summary else {
             // A group that left the list has no info to show; a group whose
             // details are not known (yet, or again after a lock) reads as
             // loading, never as left.
-            return crate::modal::Modal::new("mls-info", title, &self.focus, move |_, cx| {
-                this.update(cx, |panel, cx| panel.close(cx)).ok();
+            let loading = read_only.is_none();
+            return crate::modal::InspectorDrawer::new(
+                "mls-info",
+                title,
+                &self.focus,
+                move |_, cx| {
+                    this_close
+                        .update(cx, |panel, cx| {
+                            panel.close(cx);
+                            cx.emit(InspectorNav::Close);
+                        })
+                        .ok();
+                },
+            )
+            .when_back(self.can_go_back, move |_, cx| {
+                this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
             })
             .child(
-                div().id("mls-info-unknown").text_size(text_secondary()).text_color(muted).child(
-                    match read_only {
+                h_flex()
+                    .id("mls-info-unknown")
+                    .role(Role::Status)
+                    .gap(space(2.))
+                    .items_center()
+                    .text_size(text_secondary())
+                    .text_color(muted)
+                    .when(loading, |row| row.child(Spinner::new().small()))
+                    .child(match read_only {
                         Some(mls::ReadOnly::Removed) => tr("group.state.removed"),
                         Some(mls::ReadOnly::Banned) => tr("group.state.banned"),
                         Some(mls::ReadOnly::Left) => tr("group.leave.done"),
                         Some(mls::ReadOnly::Dissolved) => tr("group.state.dissolved"),
                         None => tr("list.loading"),
-                    },
-                ),
+                    }),
             )
             .render(cx);
         };
@@ -173,29 +295,78 @@ impl Render for MlsInfo {
             _ => None,
         };
         let group_for = group.clone();
+        let avatar_busy = self.avatar_busy;
+        let avatar_error = self.avatar_error.clone();
+        let member_facts = i18n::join_all(&{
+            let mut facts =
+                vec![tr_count("group.info.members", u64::from(summary.members)).to_string()];
+            if summary.agents > 0 {
+                facts.push(tr_count("group.info.agents", u64::from(summary.agents)).to_string());
+            }
+            facts
+        });
         let body = v_flex()
             .id("mls-info-body")
             .test_support()
             .gap(space(3.))
             .child(
-                div()
-                    .id("mls-info-name")
-                    .test_support()
-                    .text_size(gpui_kit::rems(
-                        ramflux_desktop_navigation::palette(cx).size_subheading / 15.0,
-                    ))
-                    .font_semibold()
-                    .child(group_name(&summary.name)),
+                h_flex()
+                    .gap(space(3.))
+                    .items_center()
+                    .child(
+                        div().id("mls-info-avatar").test_support().flex_none().child(
+                            crate::avatar::avatar_sized_with_image(
+                                group_initial(&summary.name),
+                                ramflux_desktop_navigation::generated::catalog::AvatarKind::Group,
+                                avatar_path.as_deref(),
+                                48.0,
+                                palette,
+                            ),
+                        ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(space(1.))
+                            .child(
+                                div()
+                                    .id("mls-info-name")
+                                    .test_support()
+                                    .truncate()
+                                    .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
+                                    .font_semibold()
+                                    .child(group_name(&summary.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_secondary())
+                                    .text_color(muted)
+                                    .child(member_facts),
+                            ),
+                    ),
             )
-            .child(fact(i18n::join_all(&{
-                let mut facts =
-                    vec![tr_count("group.info.members", u64::from(summary.members)).to_string()];
-                if summary.agents > 0 {
-                    facts
-                        .push(tr_count("group.info.agents", u64::from(summary.agents)).to_string());
-                }
-                facts
-            })))
+            .children(avatar_busy.then(|| {
+                h_flex()
+                    .id("mls-info-avatar-busy")
+                    .role(Role::Status)
+                    .test_support()
+                    .gap(space(2.))
+                    .items_center()
+                    .text_size(text_caption())
+                    .text_color(muted)
+                    .child(Spinner::new().small())
+                    .child(tr("group.avatar.updating"))
+            }))
+            .children(avatar_error.map(|text| {
+                div()
+                    .id("mls-info-avatar-error")
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_size(text_secondary())
+                    .text_color(danger)
+                    .child(text)
+            }))
             .children((!summary.is_ready()).then(|| {
                 div()
                     .id("mls-info-readiness")
@@ -493,9 +664,16 @@ impl Render for MlsInfo {
                         Button::new("mls-info-avatar-change")
                             .design_secondary(cx)
                             .design_label(tr("group.avatar.change"))
+                            .design_disabled(avatar_busy, cx)
                             .on_click({
                                 let group = group.clone();
                                 cx.listener(move |this, _, window, cx| {
+                                    if this.avatar_busy {
+                                        return;
+                                    }
+                                    this.avatar_picking = true;
+                                    this.avatar_error = None;
+                                    cx.notify();
                                     let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
                                         files: true,
                                         directories: false,
@@ -504,29 +682,73 @@ impl Render for MlsInfo {
                                     });
                                     let group_id = group.clone();
                                     let sink = this.sink.clone();
-                                    cx.spawn_in(window, async move |_, cx| {
-                                        if let Ok(Ok(Some(paths))) = chosen.await
-                                            && let Some(src) = paths.into_iter().next()
-                                        {
-                                            let dest = std::env::temp_dir().join(format!(
-                                                "rf-group-avatar-{}.png",
-                                                std::process::id()
-                                            ));
-                                            if ramflux_desktop_sdk::importer::avatar::write_square_avatar_png(
-                                                &src, &dest,
-                                            )
-                                            .is_ok()
-                                            {
-                                                let path = dest.to_string_lossy().into_owned();
-                                                let _ = cx.update(|window, cx| {
-                                                    sink.emit(
-                                                        UiEventKind::MlsAvatarSetPressed {
-                                                            group_id,
-                                                            path,
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    );
+                                    cx.spawn_in(window, async move |weak, cx| {
+                                        let picked = chosen.await;
+                                        let src = match picked {
+                                            Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                                            _ => None,
+                                        };
+                                        let Some(src) = src else {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.avatar_picking = false;
+                                                cx.notify();
+                                            });
+                                            return;
+                                        };
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.avatar_picking = false;
+                                            this.avatar_busy = true;
+                                            this.avatar_error = None;
+                                            this.avatar_baseline_seq = this
+                                                .store
+                                                .read(cx)
+                                                .store()
+                                                .mls_avatar_mutation_seq(&group_id);
+                                            cx.notify();
+                                        });
+                                        let staged = cx
+                                            .background_executor()
+                                            .spawn(async move {
+                                                ramflux_desktop_sdk::importer::avatar::write_temp_square_avatar_png(&src)
+                                            })
+                                            .await;
+                                        match staged {
+                                            Ok(dest) => {
+                                                let mut emitted = false;
+                                                let _ = weak.update_in(cx, |this, window, cx| {
+                                                    if this.group.as_deref()
+                                                        == Some(group_id.as_str())
+                                                    {
+                                                        this.clear_staged_avatar();
+                                                        this.avatar_staged_path =
+                                                            Some(dest.clone());
+                                                        let path =
+                                                            dest.to_string_lossy().into_owned();
+                                                        sink.emit(
+                                                            UiEventKind::MlsAvatarSetPressed {
+                                                                group_id,
+                                                                path,
+                                                            },
+                                                            window,
+                                                            cx,
+                                                        );
+                                                        emitted = true;
+                                                    }
+                                                });
+                                                if !emitted {
+                                                    ramflux_desktop_sdk::importer::avatar::remove_temp_avatar_file(&dest);
+                                                }
+                                            }
+                                            Err(err) => {
+                                                let key = if err.contains("maximum size") {
+                                                    "avatar.error.too_large"
+                                                } else {
+                                                    "avatar.error.invalid_image"
+                                                };
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    this.avatar_busy = false;
+                                                    this.avatar_error = Some(tr(key));
+                                                    cx.notify();
                                                 });
                                             }
                                         }
@@ -539,9 +761,18 @@ impl Render for MlsInfo {
                         Button::new("mls-info-avatar-clear")
                             .design_secondary(cx)
                             .design_label(tr("group.avatar.clear"))
+                            .design_disabled(avatar_busy, cx)
                             .on_click({
                                 let group = group.clone();
                                 cx.listener(move |this, _, window, cx| {
+                                    if this.avatar_busy {
+                                        return;
+                                    }
+                                    this.avatar_busy = true;
+                                    this.avatar_error = None;
+                                    this.avatar_baseline_seq =
+                                        this.store.read(cx).store().mls_avatar_mutation_seq(&group);
+                                    cx.notify();
                                     this.sink.emit(
                                         UiEventKind::MlsAvatarClearPressed {
                                             group_id: group.clone(),
@@ -618,8 +849,16 @@ impl Render for MlsInfo {
                             })),
                     ),
             );
-        crate::modal::Modal::new("mls-info", title, &self.focus, move |_, cx| {
-            this.update(cx, |panel, cx| panel.close(cx)).ok();
+        crate::modal::InspectorDrawer::new("mls-info", title, &self.focus, move |_, cx| {
+            this_close
+                .update(cx, |panel, cx| {
+                    panel.close(cx);
+                    cx.emit(InspectorNav::Close);
+                })
+                .ok();
+        })
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
         .child(body)
         .render(cx)
@@ -632,12 +871,25 @@ pub struct MlsHostNotice {
     store: Entity<StoreHandle>,
     group: Option<String>,
     focus: FocusHandle,
+    can_go_back: bool,
 }
+
+impl EventEmitter<InspectorNav> for MlsHostNotice {}
 
 impl MlsHostNotice {
     /// A closed notice.
     pub fn new(store: Entity<StoreHandle>, cx: &mut Context<Self>) -> Self {
-        Self { store, group: None, focus: cx.focus_handle() }
+        Self { store, group: None, focus: cx.focus_handle(), can_go_back: false }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Shows the notice for `group_id`.
@@ -672,20 +924,32 @@ impl Render for MlsHostNotice {
             .mls_group(&group)
             .map(|g| g.host_node.clone())
             .unwrap_or_default();
-        let this = cx.weak_entity();
+        let this_close = cx.weak_entity();
+        let this_back = cx.weak_entity();
+        let can_go_back = self.can_go_back;
         let ok = Button::new("mls-host-notice-ok")
             .design_primary(cx)
             .design_label(tr("common.close"))
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
-        crate::modal::Modal::new(
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.close(cx);
+                cx.emit(if can_go_back { InspectorNav::Back } else { InspectorNav::Close });
+            }));
+        crate::modal::InspectorDrawer::new(
             "mls-host-notice",
             tr("group.notice.host_ip.title"),
             &self.focus,
             move |_, cx| {
-                this.update(cx, |notice, cx| notice.close(cx)).ok();
+                this_close
+                    .update(cx, |notice, cx| {
+                        notice.close(cx);
+                        cx.emit(InspectorNav::Close);
+                    })
+                    .ok();
             },
         )
-        .width(crate::modal::width::NARROW)
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
+        })
         .child(
             div()
                 .id("mls-host-notice-body")

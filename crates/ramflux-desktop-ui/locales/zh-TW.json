@@ -936,6 +936,8 @@
   "group.agent.reset_title": "重設與 %{name} 的對話？",
   "group.avatar.change": "更換頭像",
   "group.avatar.clear": "移除頭像",
+  "group.avatar.failed": "無法更新群組頭像，請重試。",
+  "group.avatar.updating": "正在更新群組頭像…",
   "group.bans.empty": "沒有已封鎖的成員",
   "group.bans.title": "已封鎖成員",
   "group.bans.unban": "解除封鎖",

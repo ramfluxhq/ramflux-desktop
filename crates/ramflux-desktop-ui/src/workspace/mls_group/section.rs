@@ -361,7 +361,7 @@ impl Render for MlsGroupsSection {
                         let mut content = Row::new(entry.title.clone(), entry.preview.clone());
                         content.time = entry.time.clone();
                         content.unread = entry.unread;
-                        content.kind = AvatarKind::Person;
+                        content.kind = AvatarKind::Group;
                         content.selected = selected;
                         content.avatar_path.clone_from(&entry.avatar_path);
                         Some(

@@ -13,8 +13,10 @@ use gpui_kit::{App, FontWeight, IntoElement, SharedString, div, rems};
 /// Avatar shape is a source identity-kind fact, never a trust assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarKind {
-    /// Person or group: circular initials.
+    /// Person: circular initials.
     Person,
+    /// Group: circular initials (or users glyph when unnamed).
+    Group,
     /// Agent: rounded-square initials.
     Agent,
 }
@@ -79,14 +81,14 @@ impl Row {
     pub fn content(self, cx: &App) -> impl IntoElement {
         let colors = theme::colors(cx);
         let palette = theme::palette(cx);
-        let initial = self.glyph.clone().unwrap_or_else(|| {
+        let initial = self.glyph.clone().or_else(|| {
             self.title
                 .chars()
-                .find(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
-                .map_or_else(|| "?".into(), |c| c.to_string().into())
+                .find(|c| !matches!(c, '\u{2068}' | '\u{2069}') && !c.is_whitespace())
+                .map(|c| c.to_string().into())
         });
         let (background, foreground) = match self.kind {
-            AvatarKind::Person => (colors.avatar, colors.on_avatar),
+            AvatarKind::Person | AvatarKind::Group => (colors.avatar, colors.on_avatar),
             AvatarKind::Agent => (colors.agent, colors.on_agent),
         };
         let rem = |px: f32| rems(px / 15.0);
@@ -116,6 +118,15 @@ impl Row {
                             ),
                     )
                 } else {
+                    let placeholder = match (self.kind, initial) {
+                        (AvatarKind::Group, None) => {
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Users)
+                                .size(rem(20.0))
+                                .into_any_element()
+                        }
+                        (_, Some(text)) => text.into_any_element(),
+                        (_, None) => SharedString::from("?").into_any_element(),
+                    };
                     row.child(
                         div()
                             .flex_none()
@@ -127,7 +138,7 @@ impl Row {
                             .bg(background)
                             .text_color(foreground)
                             .font_semibold()
-                            .child(initial),
+                            .child(placeholder),
                     )
                 }
             })

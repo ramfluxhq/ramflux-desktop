@@ -936,6 +936,8 @@
   "group.agent.reset_title": "%{name} とのチャットをリセットしますか？",
   "group.avatar.change": "写真を変更",
   "group.avatar.clear": "写真を削除",
+  "group.avatar.failed": "グループ写真を更新できませんでした。もう一度お試しください。",
+  "group.avatar.updating": "グループ写真を更新中…",
   "group.bans.empty": "禁止されたメンバーはいません",
   "group.bans.title": "禁止されたメンバー",
   "group.bans.unban": "禁止を解除",

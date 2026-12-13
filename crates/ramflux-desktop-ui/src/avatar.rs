@@ -108,5 +108,10 @@ pub fn avatar_sized_with_image(
     } else {
         (theme.avatar_person, theme.on_avatar_person)
     };
-    base.flex().items_center().justify_center().bg(bg).text_color(fg).font_semibold().child(initial)
+    let content = if matches!(kind, AvatarKind::Group) && initial.is_empty() {
+        Icon::new(IconName::Users).size(design_px((size_px * 0.5).max(14.0))).into_any_element()
+    } else {
+        initial.into_any_element()
+    };
+    base.flex().items_center().justify_center().bg(bg).text_color(fg).font_semibold().child(content)
 }

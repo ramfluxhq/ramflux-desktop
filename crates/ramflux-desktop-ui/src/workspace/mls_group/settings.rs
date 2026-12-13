@@ -23,12 +23,14 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Subscription, Window,
-    div,
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role, SharedString,
+    Subscription, Window, div,
 };
 use ramflux_desktop_core::mls_group::{self as mls, AdminKind, AdminTarget, SettingsField};
 use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
+
+use super::InspectorNav;
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
@@ -43,8 +45,11 @@ pub struct MlsSettings {
     /// A local problem with the name typed (no call was made).
     local: Option<SharedString>,
     focus: FocusHandle,
+    can_go_back: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<InspectorNav> for MlsSettings {}
 
 impl MlsSettings {
     /// A closed form.
@@ -82,8 +87,19 @@ impl MlsSettings {
             name,
             local: None,
             focus: cx.focus_handle(),
+            can_go_back: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Opens the form of `group_id` with its current name.
@@ -201,15 +217,24 @@ impl Render for MlsSettings {
         if !known {
             // The group's details are not known (yet, or again after a lock):
             // nothing to edit, and nothing claimed about the group.
-            let this = cx.weak_entity();
-            return crate::modal::Modal::new(
+            let this_close = cx.weak_entity();
+            let this_back = cx.weak_entity();
+            return crate::modal::InspectorDrawer::new(
                 "mls-settings",
                 tr("group.settings.title"),
                 &self.focus,
                 move |window, cx| {
-                    this.update(cx, |form, cx| form.close(window, cx)).ok();
+                    this_close
+                        .update(cx, |form, cx| {
+                            form.close(window, cx);
+                            cx.emit(InspectorNav::Close);
+                        })
+                        .ok();
                 },
             )
+            .when_back(self.can_go_back, move |_, cx| {
+                this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
+            })
             .child(
                 div()
                     .id("mls-settings-loading")
@@ -226,7 +251,8 @@ impl Render for MlsSettings {
         let too_long = !typed.trim().is_empty() && !mls::check_name(typed.trim());
         let muted = cx.theme().muted_foreground;
         let danger = crate::tone::text(cx.theme().danger, cx);
-        let this = cx.weak_entity();
+        let this_close = cx.weak_entity();
+        let this_back = cx.weak_entity();
         let save = Button::new("mls-settings-save")
             .design_primary(cx)
             .design_label(if saving_name {
@@ -291,14 +317,22 @@ impl Render for MlsSettings {
                     .text_color(danger)
                     .child(text)
             }));
-        crate::modal::Modal::new(
+        crate::modal::InspectorDrawer::new(
             "mls-settings",
             tr("group.settings.title"),
             &self.focus,
             move |window, cx| {
-                this.update(cx, |form, cx| form.close(window, cx)).ok();
+                this_close
+                    .update(cx, |form, cx| {
+                        form.close(window, cx);
+                        cx.emit(InspectorNav::Close);
+                    })
+                    .ok();
             },
         )
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
+        })
         .child(body)
         .button(save)
         .render(cx)

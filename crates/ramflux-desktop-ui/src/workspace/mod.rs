@@ -78,14 +78,20 @@ use docks::profile::ProfileDock;
 /// Dock engine panel name of the conversation field.
 const CONVERSATION_PANEL: &str = "Conversation";
 
-/// A sheet or panel of the MLS groups that stacks over the others.
+/// Centered MLS modal flows that legitimately sit over a dimmed window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MlsLayer {
+enum MlsModalLayer {
     Create,
     Join,
-    Invites,
-    Members,
+}
+
+/// MLS group sub-views hosted inside the single non-stacking right-side
+/// Group Inspector drawer (back-navigable stack, zero stacked scrims).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MlsInspectorLayer {
     Info,
+    Members,
+    Invites,
     Requests,
     Settings,
     Notice,
@@ -93,8 +99,8 @@ enum MlsLayer {
 }
 
 /// The views of the MLS groups (MLS GUI batch M2): the list, which stands
-/// in for the group directory while the app runs on the mock source, and the
-/// sheets and dialogs it opens.
+/// in for the group directory while the app runs on the mock source, the
+/// single right-side Group Inspector stack, and the centered modal dialogs.
 struct MlsViews {
     section: Entity<mls_group::section::MlsGroupsSection>,
     create: Entity<mls_group::create::MlsCreate>,
@@ -114,9 +120,11 @@ struct MlsViews {
     /// group: the same position is not sent again while the call runs or
     /// until the group moves on or is opened again.
     marked: std::collections::BTreeMap<(Option<ramflux_desktop_core::AccountId>, String), u64>,
-    /// The stacking order of the panels, back to front: the one opened last
-    /// is in front (a confirmation is always in front of them all).
-    order: Vec<MlsLayer>,
+    /// Centered modal dialogs (`Create`, `Join`), back to front.
+    modal_order: Vec<MlsModalLayer>,
+    /// Single right-side Group Inspector navigation stack, bottom to top; only
+    /// the top layer renders so scrims and sheets never stack.
+    inspector_stack: Vec<MlsInspectorLayer>,
     /// The rendered account and its MLS epoch the open panels belong to. A
     /// lock, a removal or an account switch changes it, and every panel,
     /// dialog and confirmation closes with its state.
@@ -127,30 +135,114 @@ struct MlsViews {
 }
 
 impl MlsViews {
-    /// Brings `layer` to the front.
-    fn raise(&mut self, layer: MlsLayer) {
-        self.order.retain(|l| *l != layer);
-        self.order.push(layer);
+    /// Brings a centered modal layer (`Create` / `Join`) to the front.
+    fn raise_modal(&mut self, layer: MlsModalLayer) {
+        self.modal_order.retain(|l| *l != layer);
+        self.modal_order.push(layer);
     }
 
-    fn view(&self, layer: MlsLayer) -> gpui_kit::AnyElement {
+    fn modal_view(&self, layer: MlsModalLayer) -> gpui_kit::AnyElement {
         match layer {
-            MlsLayer::Create => self.create.clone().into_any_element(),
-            MlsLayer::Join => self.join.clone().into_any_element(),
-            MlsLayer::Invites => self.invites.clone().into_any_element(),
-            MlsLayer::Members => self.members.clone().into_any_element(),
-            MlsLayer::Info => self.info.clone().into_any_element(),
-            MlsLayer::Requests => self.requests.clone().into_any_element(),
-            MlsLayer::Settings => self.settings.clone().into_any_element(),
-            MlsLayer::Notice => self.notice.clone().into_any_element(),
-            MlsLayer::AdminAux => self.admin_aux.clone().into_any_element(),
+            MlsModalLayer::Create => self.create.clone().into_any_element(),
+            MlsModalLayer::Join => self.join.clone().into_any_element(),
         }
     }
 
-    /// Closes every panel, dialog and confirmation; each drops its state.
-    fn close_all(&self, window: &mut Window, cx: &mut App) {
-        self.create.update(cx, |d, cx| d.close(cx));
-        self.join.update(cx, |d, cx| d.close(window, cx));
+    fn is_inspector_open(&self, layer: MlsInspectorLayer, cx: &App) -> bool {
+        match layer {
+            MlsInspectorLayer::Info => self.info.read(cx).is_open(),
+            MlsInspectorLayer::Members => self.members.read(cx).is_open(),
+            MlsInspectorLayer::Invites => self.invites.read(cx).is_open(),
+            MlsInspectorLayer::Requests => self.requests.read(cx).is_open(),
+            MlsInspectorLayer::Settings => self.settings.read(cx).is_open(),
+            MlsInspectorLayer::Notice => self.notice.read(cx).is_open(),
+            MlsInspectorLayer::AdminAux => self.admin_aux.read(cx).is_open(),
+        }
+    }
+
+    fn prune_closed_inspectors(&mut self, cx: &App) {
+        let mut kept = Vec::with_capacity(self.inspector_stack.len());
+        for layer in self.inspector_stack.iter().copied() {
+            if self.is_inspector_open(layer, cx) {
+                kept.push(layer);
+            }
+        }
+        self.inspector_stack = kept;
+    }
+
+    /// Pushes (or promotes) an inspector sub-view to the top of the single
+    /// right-side Group Inspector stack.
+    fn push_inspector(&mut self, layer: MlsInspectorLayer, cx: &App) {
+        self.prune_closed_inspectors(cx);
+        self.inspector_stack.retain(|l| *l != layer);
+        self.inspector_stack.push(layer);
+    }
+
+    fn set_inspector_can_go_back(&self, layer: MlsInspectorLayer, can_go_back: bool, cx: &mut App) {
+        match layer {
+            MlsInspectorLayer::Info => {
+                self.info.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+            MlsInspectorLayer::Members => {
+                self.members.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+            MlsInspectorLayer::Invites => {
+                self.invites.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+            MlsInspectorLayer::Requests => {
+                self.requests.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+            MlsInspectorLayer::Settings => {
+                self.settings.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+            MlsInspectorLayer::Notice => {
+                self.notice.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+            MlsInspectorLayer::AdminAux => {
+                self.admin_aux.update(cx, |p, _| p.set_can_go_back(can_go_back));
+            }
+        }
+    }
+
+    fn focus_inspector(&self, layer: MlsInspectorLayer, window: &mut Window, cx: &mut App) {
+        match layer {
+            MlsInspectorLayer::Info => self.info.update(cx, |p, cx| p.focus(window, cx)),
+            MlsInspectorLayer::Members => self.members.update(cx, |p, cx| p.focus(window, cx)),
+            MlsInspectorLayer::Invites => self.invites.update(cx, |p, cx| p.focus(window, cx)),
+            MlsInspectorLayer::Requests => self.requests.update(cx, |p, cx| p.focus(window, cx)),
+            MlsInspectorLayer::Settings => self.settings.update(cx, |p, cx| p.focus(window, cx)),
+            MlsInspectorLayer::Notice => self.notice.update(cx, |p, cx| p.focus(window, cx)),
+            MlsInspectorLayer::AdminAux => self.admin_aux.update(cx, |p, cx| p.focus(window, cx)),
+        }
+    }
+
+    fn close_inspector_layer(&self, layer: MlsInspectorLayer, window: &mut Window, cx: &mut App) {
+        match layer {
+            MlsInspectorLayer::Info => self.info.update(cx, |d, cx| d.close(cx)),
+            MlsInspectorLayer::Members => self.members.update(cx, |d, cx| d.close(cx)),
+            MlsInspectorLayer::Invites => self.invites.update(cx, |d, cx| d.close(cx)),
+            MlsInspectorLayer::Requests => self.requests.update(cx, |d, cx| d.close(cx)),
+            MlsInspectorLayer::Settings => self.settings.update(cx, |d, cx| d.close(window, cx)),
+            MlsInspectorLayer::Notice => self.notice.update(cx, |d, cx| d.close(cx)),
+            MlsInspectorLayer::AdminAux => self.admin_aux.update(cx, |d, cx| d.close(cx)),
+        }
+    }
+
+    fn inspector_view(&self, layer: MlsInspectorLayer) -> gpui_kit::AnyElement {
+        match layer {
+            MlsInspectorLayer::Info => self.info.clone().into_any_element(),
+            MlsInspectorLayer::Members => self.members.clone().into_any_element(),
+            MlsInspectorLayer::Invites => self.invites.clone().into_any_element(),
+            MlsInspectorLayer::Requests => self.requests.clone().into_any_element(),
+            MlsInspectorLayer::Settings => self.settings.clone().into_any_element(),
+            MlsInspectorLayer::Notice => self.notice.clone().into_any_element(),
+            MlsInspectorLayer::AdminAux => self.admin_aux.clone().into_any_element(),
+        }
+    }
+
+    /// Closes every inspector view and clears the inspector stack.
+    fn close_inspector_all(&mut self, window: &mut Window, cx: &mut App) {
+        self.inspector_stack.clear();
         self.invites.update(cx, |d, cx| d.close(cx));
         self.members.update(cx, |d, cx| d.close(cx));
         self.info.update(cx, |d, cx| d.close(cx));
@@ -158,6 +250,13 @@ impl MlsViews {
         self.settings.update(cx, |d, cx| d.close(window, cx));
         self.notice.update(cx, |d, cx| d.close(cx));
         self.admin_aux.update(cx, |d, cx| d.close(cx));
+    }
+
+    /// Closes every panel, dialog and confirmation; each drops its state.
+    fn close_all(&mut self, window: &mut Window, cx: &mut App) {
+        self.create.update(cx, |d, cx| d.close(cx));
+        self.join.update(cx, |d, cx| d.close(window, cx));
+        self.close_inspector_all(window, cx);
         self.confirm.update(cx, |d, cx| d.close(cx));
     }
 }
@@ -257,16 +356,8 @@ impl Workspace {
                 .new(|cx| mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), cx)),
             noticed: std::collections::BTreeSet::new(),
             marked: std::collections::BTreeMap::new(),
-            order: vec![
-                MlsLayer::Create,
-                MlsLayer::Join,
-                MlsLayer::Invites,
-                MlsLayer::Members,
-                MlsLayer::Info,
-                MlsLayer::Requests,
-                MlsLayer::Settings,
-                MlsLayer::Notice,
-            ],
+            modal_order: vec![MlsModalLayer::Create, MlsModalLayer::Join],
+            inspector_stack: Vec::new(),
             scope: {
                 let handle = store.read(cx);
                 (handle.active_account().cloned(), handle.store().mls_epoch())
@@ -511,6 +602,66 @@ impl Workspace {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &mls.info,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.members,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.invites,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.requests,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.settings,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.notice,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.admin_aux,
+                window,
+                |this, _, event: &mls_group::InspectorNav, window, cx| {
+                    this.handle_mls_inspector_nav(*event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &mls.confirm,
+                window,
+                |this, _, _: &mls_group::ConfirmClosed, window, cx| {
+                    this.mls.prune_closed_inspectors(cx);
+                    if let Some(&top) = this.mls.inspector_stack.last() {
+                        this.mls.focus_inspector(top, window, cx);
+                    }
+                    cx.notify();
+                },
+            ),
             cx.observe(&mls.create, |_, _, cx| cx.notify()),
             cx.observe(&mls.join, |_, _, cx| cx.notify()),
             cx.observe(&mls.invites, |_, _, cx| cx.notify()),
@@ -520,6 +671,7 @@ impl Workspace {
             cx.observe(&mls.requests, |_, _, cx| cx.notify()),
             cx.observe(&mls.settings, |_, _, cx| cx.notify()),
             cx.observe(&mls.notice, |_, _, cx| cx.notify()),
+            cx.observe(&mls.admin_aux, |_, _, cx| cx.notify()),
             cx.observe(&strangers, |_, _, cx| cx.notify()),
             cx.observe(&contacts, |_, _, cx| cx.notify()),
             cx.subscribe_in(&contacts, window, |this, _, event: &ContactsDockEvent, window, cx| {
@@ -711,10 +863,38 @@ impl Workspace {
 
     /// Shows an MLS group: its conversation in the shared view.
     pub fn show_mls_group(&mut self, id: ContextId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.as_ref() != Some(&id) {
+            self.mls.close_inspector_all(window, cx);
+        }
         self.group_shown = true;
         self.select_context(Some(id.clone()), window, cx);
         self.mls.section.update(cx, |section, cx| section.set_selected(Some(id), cx));
         cx.notify();
+    }
+
+    fn handle_mls_inspector_nav(
+        &mut self,
+        nav: mls_group::InspectorNav,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match nav {
+            mls_group::InspectorNav::Back => {
+                self.mls.prune_closed_inspectors(cx);
+                if let Some(top) = self.mls.inspector_stack.pop() {
+                    self.mls.close_inspector_layer(top, window, cx);
+                }
+                self.mls.prune_closed_inspectors(cx);
+                if let Some(&prev) = self.mls.inspector_stack.last() {
+                    self.mls.focus_inspector(prev, window, cx);
+                }
+                cx.notify();
+            }
+            mls_group::InspectorNav::Close => {
+                self.mls.close_inspector_all(window, cx);
+                cx.notify();
+            }
+        }
     }
 
     /// A group was created: it opens, then the invite panel, then the
@@ -728,7 +908,7 @@ impl Workspace {
             return;
         }
         self.mls.invites.update(cx, |panel, cx| panel.open(group_id.clone(), window, cx));
-        self.mls.raise(MlsLayer::Invites);
+        self.mls.push_inspector(MlsInspectorLayer::Invites, cx);
         let account = self.store.read(cx).active_account().cloned();
         // What was kept for a removed account goes with it.
         {
@@ -738,7 +918,7 @@ impl Workspace {
         }
         if self.mls.noticed.insert((account, group_id.clone())) {
             self.mls.notice.update(cx, |notice, cx| notice.open(group_id, window, cx));
-            self.mls.raise(MlsLayer::Notice);
+            self.mls.push_inspector(MlsInspectorLayer::Notice, cx);
         }
     }
 
@@ -814,27 +994,27 @@ impl Workspace {
         match panel {
             MlsPanel::Create => {
                 self.mls.create.update(cx, |d, cx| d.open(window, cx));
-                self.mls.raise(MlsLayer::Create);
+                self.mls.raise_modal(MlsModalLayer::Create);
             }
             MlsPanel::Join => {
                 self.mls.join.update(cx, |d, cx| d.open(window, cx));
-                self.mls.raise(MlsLayer::Join);
+                self.mls.raise_modal(MlsModalLayer::Join);
             }
             MlsPanel::Info { group_id } => {
                 self.mls.info.update(cx, |d, cx| d.open(group_id, window, cx));
-                self.mls.raise(MlsLayer::Info);
+                self.mls.push_inspector(MlsInspectorLayer::Info, cx);
             }
             MlsPanel::Members { group_id } => {
                 self.mls.members.update(cx, |d, cx| d.open(group_id, false, window, cx));
-                self.mls.raise(MlsLayer::Members);
+                self.mls.push_inspector(MlsInspectorLayer::Members, cx);
             }
             MlsPanel::Mentions { group_id } => {
                 self.mls.members.update(cx, |d, cx| d.open(group_id, true, window, cx));
-                self.mls.raise(MlsLayer::Members);
+                self.mls.push_inspector(MlsInspectorLayer::Members, cx);
             }
             MlsPanel::Invites { group_id } => {
                 self.mls.invites.update(cx, |d, cx| d.open(group_id, window, cx));
-                self.mls.raise(MlsLayer::Invites);
+                self.mls.push_inspector(MlsInspectorLayer::Invites, cx);
             }
             confirm @ (MlsPanel::ConfirmDelete { .. }
             | MlsPanel::ConfirmLeave { .. }
@@ -857,24 +1037,24 @@ impl Workspace {
             }
             MlsPanel::Bans { group_id } => {
                 self.mls.admin_aux.update(cx, |d, cx| d.open_bans(group_id, window, cx));
-                self.mls.raise(MlsLayer::AdminAux);
+                self.mls.push_inspector(MlsInspectorLayer::AdminAux, cx);
             }
             MlsPanel::AgentGroup { group_id } => {
                 self.mls.admin_aux.update(cx, |d, cx| d.open_agents(group_id, window, cx));
-                self.mls.raise(MlsLayer::AdminAux);
+                self.mls.push_inspector(MlsInspectorLayer::AdminAux, cx);
             }
             MlsPanel::Requests { group_id } => {
                 self.mls.requests.update(cx, |d, cx| d.open(group_id, window, cx));
-                self.mls.raise(MlsLayer::Requests);
+                self.mls.push_inspector(MlsInspectorLayer::Requests, cx);
             }
             MlsPanel::Settings { group_id } => {
                 self.mls.settings.update(cx, |d, cx| d.open(group_id, window, cx));
-                self.mls.raise(MlsLayer::Settings);
+                self.mls.push_inspector(MlsInspectorLayer::Settings, cx);
             }
             // The admission hint's second action: the agents section. Nothing
             // is created there by opening it.
             MlsPanel::Agents => {
-                self.mls.info.update(cx, |d, cx| d.close(cx));
+                self.mls.close_inspector_all(window, cx);
                 self.mls.confirm.update(cx, |d, cx| d.close(cx));
                 self.navigate(WorkspaceRoute::Agents, window, cx);
             }
@@ -962,7 +1142,7 @@ impl Workspace {
     pub fn open_new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_conversation.update(cx, NewConversation::close);
         self.mls.create.update(cx, |dialog, cx| dialog.open(window, cx));
-        self.mls.raise(MlsLayer::Create);
+        self.mls.raise_modal(MlsModalLayer::Create);
         cx.notify();
     }
 
@@ -1422,6 +1602,24 @@ impl Render for Workspace {
         let rail = self.navigation_rail(cx);
         let contacts_dialog = self.contacts.update(cx, |dock, cx| dock.dialog(cx));
         let identity_dialog = identity_change::element(&self.identity_sheet);
+        self.mls.prune_closed_inspectors(cx);
+        let top_inspector = self.mls.inspector_stack.last().copied();
+        let inspector_can_go_back = self.mls.inspector_stack.len() > 1;
+        if let Some(layer) = top_inspector {
+            self.mls.set_inspector_can_go_back(layer, inspector_can_go_back, cx);
+        }
+        let dock_inspector_inline = !compact && scaled_width >= 1024.0 / 15.0;
+        let inspector_panel = top_inspector.map(|layer| {
+            gpui_kit::div()
+                .id("mls-inspector-drawer")
+                .test_support()
+                .h_full()
+                .flex_none()
+                .when(!dock_inspector_inline, |panel| {
+                    panel.absolute().top_0().bottom_0().inset_end(px(0.)).shadow_lg()
+                })
+                .child(self.mls.inspector_view(layer))
+        });
         h_flex()
             .id("workspace")
             .relative()
@@ -1499,11 +1697,13 @@ impl Render for Workspace {
                         ),
                 )
             })
+            // Single non-stacking right-side Group Inspector drawer (no scrim).
+            .children(inspector_panel)
             // Modal dialogs cover the whole workspace.
             .children(contacts_dialog)
             .child(identity_dialog)
-            // The panel opened last is in front; a confirmation above all.
-            .children(self.mls.order.iter().map(|layer| self.mls.view(*layer)))
+            // Centered MLS modal dialogs (`Create`, `Join`); confirmation above all.
+            .children(self.mls.modal_order.iter().map(|layer| self.mls.modal_view(*layer)))
             .child(self.mls.confirm.clone())
     }
 }

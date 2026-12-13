@@ -22,15 +22,15 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString,
-    Subscription, Window, div,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role,
+    SharedString, Subscription, Window, div,
 };
 use ramflux_desktop_core::mls_group::{self as mls, Invite};
 use ramflux_desktop_core::{INVITE_TTLS, INVITE_USES, Scope, Timestamp, UiEventKind, methods};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::when;
+use super::{InspectorNav, when};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -61,8 +61,11 @@ pub struct MlsInvites {
     /// The invite whose link was copied last ("Link copied").
     copied: Option<String>,
     focus: FocusHandle,
+    can_go_back: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<InspectorNav> for MlsInvites {}
 
 impl MlsInvites {
     /// A closed panel.
@@ -92,8 +95,19 @@ impl MlsInvites {
             uses: 2,
             copied: None,
             focus: cx.focus_handle(),
+            can_go_back: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Opens the panel of `group_id`, reading its invites once.
@@ -410,14 +424,22 @@ impl Render for MlsInvites {
                     .child(text)
             }))
             .children(list);
-        crate::modal::Modal::new(
+        let this_back = this.clone();
+        crate::modal::InspectorDrawer::new(
             "mls-invites",
             tr("group.invite.title"),
             &self.focus,
             move |_, cx| {
-                this.update(cx, |panel, cx| panel.close(cx)).ok();
+                this.update(cx, |panel, cx| {
+                    panel.close(cx);
+                    cx.emit(InspectorNav::Close);
+                })
+                .ok();
             },
         )
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
+        })
         .child(body)
         .render(cx)
     }

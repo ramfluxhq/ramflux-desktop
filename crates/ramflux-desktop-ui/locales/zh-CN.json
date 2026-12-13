@@ -936,6 +936,8 @@
   "group.agent.reset_title": "重置与 %{name} 的对话？",
   "group.avatar.change": "更换头像",
   "group.avatar.clear": "移除头像",
+  "group.avatar.failed": "无法更新群组头像，请重试。",
+  "group.avatar.updating": "正在更新群组头像…",
   "group.bans.empty": "暂无已封禁成员",
   "group.bans.title": "已封禁成员",
   "group.bans.unban": "解除封禁",

@@ -91,6 +91,11 @@ pub(crate) struct MlsState {
     bans: BTreeMap<String, Vec<mls::BannedRow>>,
     /// Cached local avatar paths per group (`group.avatar.get`).
     avatars: BTreeMap<String, String>,
+    /// Last group avatar error code per group (`group.avatar.{get,set,clear}`).
+    avatar_errors: BTreeMap<String, String>,
+    /// Monotonic counter incremented when a group avatar mutation settles
+    /// (`Set`, `Cleared`, or `Failed`), so views can clear busy state reliably.
+    avatar_mutation_seq: BTreeMap<String, u64>,
     /// Queued or delayed edits awaiting ordered replay (`(group_id, post_id)`).
     pending_edits: BTreeSet<(String, String)>,
     /// Queued or delayed reactions awaiting ordered replay (`(group_id, post_id, token)`).
@@ -267,6 +272,16 @@ impl Store {
     /// The cached local avatar file path of a group (`group.avatar.get`).
     pub fn mls_avatar_path(&self, group_id: &str) -> Option<&str> {
         self.mls.avatars.get(group_id).map(String::as_str)
+    }
+
+    /// The last recorded group avatar error code for `group_id`, if any.
+    pub fn mls_avatar_error(&self, group_id: &str) -> Option<&str> {
+        self.mls.avatar_errors.get(group_id).map(String::as_str)
+    }
+
+    /// Monotonic sequence number of settled group avatar mutations for `group_id`.
+    pub fn mls_avatar_mutation_seq(&self, group_id: &str) -> u64 {
+        self.mls.avatar_mutation_seq.get(group_id).copied().unwrap_or(0)
     }
 
     /// The verified display name of the owner who dissolved `group_id`.
@@ -755,9 +770,11 @@ impl Store {
                 match result {
                     mls::AvatarResult::Path { path: Some(path), .. } => {
                         self.mls.avatars.insert(group_id.clone(), path.clone());
+                        self.mls.avatar_errors.remove(group_id);
                     }
                     mls::AvatarResult::Path { path: None, .. } => {
                         self.mls.avatars.remove(group_id);
+                        self.mls.avatar_errors.remove(group_id);
                     }
                     mls::AvatarResult::Set { avatar, .. } => {
                         if let Some(summary) = self.mls.groups.get_mut(group_id)
@@ -765,14 +782,24 @@ impl Store {
                         {
                             summary.avatar = avatar.clone();
                         }
+                        self.mls.avatar_errors.remove(group_id);
+                        let seq = self.mls.avatar_mutation_seq.entry(group_id.clone()).or_insert(0);
+                        *seq = seq.wrapping_add(1);
                     }
                     mls::AvatarResult::Cleared { .. } => {
                         self.mls.avatars.remove(group_id);
                         if let Some(summary) = self.mls.groups.get_mut(group_id) {
                             summary.avatar = None;
                         }
+                        self.mls.avatar_errors.remove(group_id);
+                        let seq = self.mls.avatar_mutation_seq.entry(group_id.clone()).or_insert(0);
+                        *seq = seq.wrapping_add(1);
                     }
-                    mls::AvatarResult::Failed { .. } => {}
+                    mls::AvatarResult::Failed { code } => {
+                        self.mls.avatar_errors.insert(group_id.clone(), code.clone());
+                        let seq = self.mls.avatar_mutation_seq.entry(group_id.clone()).or_insert(0);
+                        *seq = seq.wrapping_add(1);
+                    }
                 }
                 changes.mls.insert(group_id.clone());
                 changes.mls.insert(String::new());

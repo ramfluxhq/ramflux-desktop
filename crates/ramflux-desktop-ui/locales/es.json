@@ -958,6 +958,8 @@
   "group.agent.reset_title": "¿Reiniciar el chat con %{name}?",
   "group.avatar.change": "Cambiar foto",
   "group.avatar.clear": "Quitar foto",
+  "group.avatar.failed": "No se pudo actualizar la foto del grupo. Inténtalo de nuevo.",
+  "group.avatar.updating": "Actualizando la foto del grupo…",
   "group.bans.empty": "No hay miembros expulsados",
   "group.bans.title": "Miembros expulsados",
   "group.bans.unban": "Quitar expulsión",

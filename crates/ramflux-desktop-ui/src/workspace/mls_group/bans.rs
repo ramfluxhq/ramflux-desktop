@@ -10,13 +10,15 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, FocusHandle, IntoElement, Render, Role, Window, div};
+use gpui_kit::{
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Role, Window, div,
+};
 use ramflux_desktop_core::mls_group::{self as mls, MlsPanel, OpaqueId};
 use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::name_text;
+use super::{InspectorNav, name_text};
 use crate::app::StoreHandle;
 use crate::bubble::EventSink;
 use crate::i18n::tr;
@@ -30,14 +32,17 @@ pub enum AdminAuxMode {
     Agents,
 }
 
-/// Modal panel for banned members and hosted group agents.
+/// Inspector panel for banned members and hosted group agents.
 pub struct MlsAdminAuxPanel {
     store: Entity<StoreHandle>,
     sink: EventSink,
     group: Option<String>,
     mode: AdminAuxMode,
     focus: FocusHandle,
+    can_go_back: bool,
 }
+
+impl EventEmitter<InspectorNav> for MlsAdminAuxPanel {}
 
 impl MlsAdminAuxPanel {
     /// A closed panel.
@@ -48,7 +53,18 @@ impl MlsAdminAuxPanel {
             group: None,
             mode: AdminAuxMode::Bans,
             focus: cx.focus_handle(),
+            can_go_back: false,
         }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Opens the banned members panel for `group_id` and requests the first page.
@@ -271,9 +287,18 @@ impl Render for MlsAdminAuxPanel {
             AdminAuxMode::Bans => self.render_bans(&group_id, cx),
             AdminAuxMode::Agents => self.render_agents(&group_id, cx),
         };
-        let this = cx.weak_entity();
-        crate::modal::Modal::new("mls-admin-aux", title, &self.focus, move |_, cx| {
-            this.update(cx, |panel, cx| panel.close(cx)).ok();
+        let this_close = cx.weak_entity();
+        let this_back = cx.weak_entity();
+        crate::modal::InspectorDrawer::new("mls-admin-aux", title, &self.focus, move |_, cx| {
+            this_close
+                .update(cx, |panel, cx| {
+                    panel.close(cx);
+                    cx.emit(InspectorNav::Close);
+                })
+                .ok();
+        })
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
         .child(div().id("mls-admin-aux-region").role(Role::Region).child(content))
         .render(cx)

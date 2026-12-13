@@ -969,6 +969,8 @@
   "group.agent.reset_title": null,
   "group.avatar.change": null,
   "group.avatar.clear": null,
+  "group.avatar.failed": null,
+  "group.avatar.updating": null,
   "group.bans.empty": null,
   "group.bans.title": null,
   "group.bans.unban": null,

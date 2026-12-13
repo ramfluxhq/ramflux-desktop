@@ -936,6 +936,8 @@
   "group.agent.reset_title": "%{name} 님과의 대화를 초기화할까요?",
   "group.avatar.change": "사진 변경",
   "group.avatar.clear": "사진 제거",
+  "group.avatar.failed": "그룹 사진을 업데이트할 수 없습니다. 다시 시도해 주세요.",
+  "group.avatar.updating": "그룹 사진 업데이트 중…",
   "group.bans.empty": "차단된 멤버가 없습니다",
   "group.bans.title": "차단된 멤버",
   "group.bans.unban": "차단 해제",

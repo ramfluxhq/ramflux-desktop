@@ -52,6 +52,31 @@ use crate::i18n::{self, tr};
 
 pub use chrome::MentionPick;
 
+/// Navigation actions emitted by an MLS group inspector view to its single
+/// right-side drawer host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorNav {
+    /// Step back to the previous panel in the inspector stack (or close at root).
+    Back,
+    /// Close the entire inspector drawer.
+    Close,
+}
+
+/// Emitted when the MLS confirmation modal closes so the workspace can return
+/// keyboard focus to an open inspector panel behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfirmClosed;
+
+/// Initial character of a group name, or empty when unnamed so
+/// [`crate::avatar`] renders the group glyph instead of `?`.
+pub fn group_initial(name: &str) -> SharedString {
+    if ramflux_desktop_navigation::row::list_text(name).is_empty() {
+        SharedString::default()
+    } else {
+        ramflux_desktop_navigation::row::initial(name)
+    }
+}
+
 /// The mentions picked for `group_id`, in the order picked. They live in
 /// the account's store, so a lock, a removal or an account switch never
 /// shows or sends another account's picks.

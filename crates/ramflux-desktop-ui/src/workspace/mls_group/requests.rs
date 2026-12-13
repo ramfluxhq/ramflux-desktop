@@ -31,15 +31,15 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FocusHandle, IntoElement, Pixels, Render, Role, SharedString, Size,
-    Subscription, Window, div, px, size,
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Pixels, Render, Role,
+    SharedString, Size, Subscription, Window, div, px, size,
 };
 use ramflux_desktop_core::mls_group::{self as mls, OpaqueId, RequestRow, RequestRowState};
 use ramflux_desktop_core::{Scope, Timestamp, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{name_text, when};
+use super::{InspectorNav, name_text, when};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_args};
@@ -87,8 +87,11 @@ pub struct MlsRequests {
     /// The wake for the next expiry or the end of pacing: it only redraws.
     wake: Option<(Timestamp, gpui_kit::Task<()>)>,
     focus: FocusHandle,
+    can_go_back: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<InspectorNav> for MlsRequests {}
 
 impl MlsRequests {
     /// A closed screen.
@@ -122,8 +125,19 @@ impl MlsRequests {
             asked: None,
             wake: None,
             focus: cx.focus_handle(),
+            can_go_back: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Sets whether the drawer header displays a Back button.
+    pub fn set_can_go_back(&mut self, can_go_back: bool) {
+        self.can_go_back = can_go_back;
+    }
+
+    /// Moves keyboard focus into the inspector drawer.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// Opens the screen of `group_id`. The first page is asked once, and not
@@ -590,8 +604,16 @@ impl Render for MlsRequests {
             Some(name) => crate::i18n::labeled(&tr("group.requests.title"), &name),
             None => tr("group.requests.title"),
         };
-        crate::modal::Modal::new("mls-requests", title, &self.focus, move |_, cx| {
-            this.update(cx, |screen, cx| screen.close(cx)).ok();
+        let this_back = this.clone();
+        crate::modal::InspectorDrawer::new("mls-requests", title, &self.focus, move |_, cx| {
+            this.update(cx, |screen, cx| {
+                screen.close(cx);
+                cx.emit(InspectorNav::Close);
+            })
+            .ok();
+        })
+        .when_back(self.can_go_back, move |_, cx| {
+            this_back.update(cx, |_, cx| cx.emit(InspectorNav::Back)).ok();
         })
         .children_of(notice)
         .child(body)

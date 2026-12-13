@@ -28,8 +28,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Role,
-    SharedString, Subscription, Window, div,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, Render,
+    Role, SharedString, Subscription, Window, div,
 };
 use ramflux_desktop_core::mls_group::{MlsPanel, OpaqueId, SettingsField};
 use ramflux_desktop_core::{Scope, Store, Timestamp, UiEventKind};
@@ -60,6 +60,8 @@ pub struct MlsConfirm {
     dissolve_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<super::ConfirmClosed> for MlsConfirm {}
 
 /// How the dialog reads: the title, the body paragraphs, the confirm label,
 /// and whether the confirm is the destructive style.
@@ -188,6 +190,7 @@ impl MlsConfirm {
     /// Closes the dialog with no action.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.panel.take().is_some() {
+            cx.emit(super::ConfirmClosed);
             cx.notify();
         }
     }
