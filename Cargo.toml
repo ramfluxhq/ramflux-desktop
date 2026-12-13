@@ -15,7 +15,7 @@ default-members = ["apps/ramflux-desktop"]
 [workspace.package]
 version = "0.2.6"
 edition = "2024"
-rust-version = "1.99.0"
+rust-version = "1.100.1"
 license = "AGPL-3.0-or-later"
 publish = false
 repository = "https://github.com/ramfluxhq/ramflux-desktop"
@@ -52,7 +52,6 @@ unicode-segmentation = "1.13"
 unicode-normalization = "0.1.25"
 # General_Category, to strip every format character (Cf) from text agents supply.
 unicode-general-category = "1"
-unicode-width = "0.2"
 zeroize = "1.8"
 # The product SDK (local-bus client, request types), pinned by full commit.
 ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "eec09917e04eefa5825396d885565e29b3667229" }

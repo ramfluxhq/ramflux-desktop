@@ -22,7 +22,7 @@ crates/ramflux-desktop-test         demo scenarios and mock source; fake daemon 
 
 ## Requirements
 
-Rust 1.99 (pinned in `rust-toolchain.toml`) and the GPUI platform
+Rust 1.100.1 (pinned in `rust-toolchain.toml`) and the GPUI platform
 dependencies: macOS 15 or later with Xcode Command Line Tools; Windows 10 or
 later with the MSVC toolchain; on Linux, the packages listed in the GPUI Kit
 installation guide.
