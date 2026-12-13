@@ -210,19 +210,34 @@ impl Workspace {
         // bottom. Items are 52 px squares with a 20 px icon over a caption.
         let palette = ramflux_desktop_navigation::palette(cx);
         let settings_open = self.root.read(cx).host() == crate::root::ConfirmHost::Settings;
-        let item = |id: &'static str, key: &'static str, icon: IconName, route: WorkspaceRoute| {
+        let (dm_unread, groups_unread) = {
+            let store = self.store.read(cx).store();
+            let dm = store
+                .contexts()
+                .filter(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+                .fold(0u32, |acc, c| acc.saturating_add(c.unread));
+            let groups =
+                store.mls_groups().into_iter().fold(0u32, |acc, g| acc.saturating_add(g.unread));
+            (dm, groups)
+        };
+        let item = |id: &'static str,
+                    key: &'static str,
+                    icon: IconName,
+                    route: WorkspaceRoute,
+                    unread: u32| {
             let shown = !settings_open && self.is_route_shown(route);
-            rail_item(id, key, icon, shown, cx).toggled(shown).on_click(cx.listener(
-                move |this, _, window, cx| {
+            rail_item_with_unread(id, key, icon, shown, unread, cx).toggled(shown).on_click(
+                cx.listener(move |this, _, window, cx| {
                     // A section chosen from the rail replaces settings.
                     if settings_open {
                         window.dispatch_action(Box::new(crate::actions::CloseSettings), cx);
                     }
                     this.navigate(route, window, cx)
-                },
-            ))
+                }),
+            )
         };
-        let agents = item("nav-agents", "navigation.agents", IconName::Bot, WorkspaceRoute::Agents);
+        let agents =
+            item("nav-agents", "navigation.agents", IconName::Bot, WorkspaceRoute::Agents, 0);
         let account = self.store.read(cx);
         let active = account.active_account().and_then(|id| account.store().account(id));
         // The active account by its display name ("Account" when it has
@@ -287,12 +302,14 @@ impl Workspace {
                         "navigation.messages",
                         IconName::MessagesSquare,
                         WorkspaceRoute::Messages,
+                        dm_unread,
                     ))
                     .child(item(
                         "nav-groups",
                         "navigation.groups",
                         IconName::Users,
                         WorkspaceRoute::Groups,
+                        groups_unread,
                     ))
                     .child(agents)
                     .child(
@@ -306,6 +323,7 @@ impl Workspace {
                         "navigation.contacts",
                         IconName::Contact,
                         WorkspaceRoute::Contacts,
+                        0,
                     )),
             )
             .child({
@@ -382,9 +400,34 @@ pub fn rail_item(
     selected: bool,
     cx: &gpui_kit::App,
 ) -> Button {
+    rail_item_with_unread(id, key, icon, selected, 0, cx)
+}
+
+/// Formats a rail unread badge label, capping large counts at `99+`.
+pub(crate) fn format_unread_badge(unread: u32) -> String {
+    if unread > 99 { "99+".to_owned() } else { unread.to_string() }
+}
+
+/// A rail item with an optional Vermilion unread badge pill when `unread > 0`.
+pub fn rail_item_with_unread(
+    id: &'static str,
+    key: &'static str,
+    icon: IconName,
+    selected: bool,
+    unread: u32,
+    cx: &gpui_kit::App,
+) -> Button {
     let palette = ramflux_desktop_navigation::palette(cx);
     let accent = crate::style::active_accent(cx);
     let fg = if selected { accent } else { palette.secondary };
+    let spoken = if unread > 0 {
+        crate::i18n::join(
+            &tr(key),
+            &crate::i18n::tr_args("stack.unread", &[("count", &unread.to_string())]),
+        )
+    } else {
+        tr(key)
+    };
     Button::new(id)
         .custom(crate::style::rail_button_variant(selected, cx))
         .small()
@@ -396,8 +439,8 @@ pub fn rail_item(
         .border_1()
         .border_color(crate::style::rail_button_border(selected, cx))
         .selected(selected)
-        .accessibility_label(tr(key))
-        .tooltip(tr(key))
+        .accessibility_label(spoken.clone())
+        .tooltip(spoken)
         .when(selected, |btn| {
             btn.child(
                 div()
@@ -408,6 +451,35 @@ pub fn rail_item(
                     .flex()
                     .items_center()
                     .child(crate::style::active_bar(24.0, cx)),
+            )
+        })
+        .when(unread > 0, |btn| {
+            let badge_text = format_unread_badge(unread);
+            btn.child(
+                div()
+                    .id(gpui_kit::SharedString::from(format!("{id}-badge")))
+                    .test_support()
+                    .aria_label(crate::i18n::tr_args(
+                        "stack.unread",
+                        &[("count", &unread.to_string())],
+                    ))
+                    .absolute()
+                    .top(design_px(2.0))
+                    .inset_end(design_px(2.0))
+                    .min_w(design_px(18.0))
+                    .h(design_px(16.0))
+                    .px(design_px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(gpui_kit::px(palette.radius_full))
+                    .border_1()
+                    .border_color(palette.rail)
+                    .bg(palette.badge)
+                    .text_color(palette.on_badge)
+                    .text_size(rems(palette.size_caption / 15.0))
+                    .font_bold()
+                    .child(badge_text),
             )
         })
         .child(
@@ -742,4 +814,17 @@ fn identity_popover(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_unread_badge;
+
+    #[test]
+    fn rail_unread_badge_caps_at_ninety_nine_plus() {
+        assert_eq!(format_unread_badge(1), "1");
+        assert_eq!(format_unread_badge(99), "99");
+        assert_eq!(format_unread_badge(100), "99+");
+        assert_eq!(format_unread_badge(u32::MAX), "99+");
+    }
 }

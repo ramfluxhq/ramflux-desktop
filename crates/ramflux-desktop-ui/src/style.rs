@@ -68,7 +68,15 @@ fn colours(kind: ButtonKind, cx: &App) -> Colours {
     let transparent = p.bg.opacity(0.);
     match kind {
         ButtonKind::Primary => {
-            Colours { fill: p.primary, label: p.on_primary, hover: p.accent, edge: None }
+            let hover = Hsla {
+                l: if cx.theme().is_dark() {
+                    (p.primary.l + 0.06).min(1.0)
+                } else {
+                    (p.primary.l - 0.06).max(0.0)
+                },
+                ..p.primary
+            };
+            Colours { fill: p.primary, label: p.on_primary, hover, edge: None }
         }
         ButtonKind::Secondary => {
             Colours { fill: p.surface_white, label: p.text, hover: p.selected, edge: Some(p.text) }
@@ -131,11 +139,11 @@ impl DesignStyle {
 /// The opacity of a retired agent's rows and groups (greyed out, D41–D43).
 pub const RETIRED_OPACITY: f32 = 0.55;
 
-/// The crisp brand-accent tint used for unmistakable active navigation pills,
-/// selected list rows, and inline progress highlights in both light and dark
-/// themes.
+/// The signature Ramflux Vermilion accent used for active navigation pills,
+/// selected list rows, unread emphasis, and inline progress highlights in both
+/// light (`#B43A2F`) and dark (`#E0675A`) themes.
 pub fn active_accent(cx: &App) -> Hsla {
-    ramflux_desktop_navigation::palette(cx).chart_1
+    ramflux_desktop_navigation::palette(cx).accent
 }
 
 /// Interactive fill/hover/press palette for navigation rail buttons
@@ -145,25 +153,25 @@ pub fn rail_button_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
     let accent = active_accent(cx);
     let dark = cx.theme().is_dark();
     if selected {
-        let fill = accent.opacity(if dark { 0.24 } else { 0.14 });
-        let hover = accent.opacity(if dark { 0.30 } else { 0.19 });
+        let fill = p.rail_active;
+        let hover = accent.opacity(if dark { 0.28 } else { 0.18 });
         ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(accent)
     } else {
         ButtonCustomVariant::new(cx)
             .color(p.rail.opacity(0.0))
-            .hover(p.text.opacity(if dark { 0.10 } else { 0.08 }))
-            .active(p.text.opacity(if dark { 0.16 } else { 0.14 }))
+            .hover(p.text.opacity(if dark { 0.09 } else { 0.06 }))
+            .active(p.text.opacity(if dark { 0.15 } else { 0.12 }))
             .foreground(p.secondary)
     }
 }
 
-/// Border color for a navigation rail button (visible brand accent when active,
-/// transparent when inactive so layout never shifts).
+/// Border color for a navigation rail button (visible Vermilion accent when
+/// active, transparent when inactive so layout never shifts).
 pub fn rail_button_border(selected: bool, cx: &App) -> Hsla {
     let p = ramflux_desktop_navigation::palette(cx);
     if selected {
         let dark = cx.theme().is_dark();
-        active_accent(cx).opacity(if dark { 0.48 } else { 0.34 })
+        active_accent(cx).opacity(if dark { 0.50 } else { 0.34 })
     } else {
         p.rail.opacity(0.0)
     }
@@ -176,25 +184,25 @@ pub fn list_row_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
     let accent = active_accent(cx);
     let dark = cx.theme().is_dark();
     if selected {
-        let fill = accent.opacity(if dark { 0.22 } else { 0.12 });
-        let hover = accent.opacity(if dark { 0.27 } else { 0.16 });
+        let fill = p.selected;
+        let hover = accent.opacity(if dark { 0.26 } else { 0.16 });
         ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(p.text)
     } else {
         ButtonCustomVariant::new(cx)
             .color(p.nav.opacity(0.0))
-            .hover(p.text.opacity(if dark { 0.08 } else { 0.06 }))
-            .active(p.text.opacity(if dark { 0.14 } else { 0.11 }))
+            .hover(p.text.opacity(if dark { 0.08 } else { 0.05 }))
+            .active(p.text.opacity(if dark { 0.14 } else { 0.10 }))
             .foreground(p.text)
     }
 }
 
-/// Border color for a selectable list row (crisp brand-accent outline when
+/// Border color for a selectable list row (crisp Vermilion outline when
 /// selected, transparent at rest so toggling selection never shifts text).
 pub fn list_row_border(selected: bool, cx: &App) -> Hsla {
     let p = ramflux_desktop_navigation::palette(cx);
     if selected {
         let dark = cx.theme().is_dark();
-        active_accent(cx).opacity(if dark { 0.46 } else { 0.32 })
+        active_accent(cx).opacity(if dark { 0.48 } else { 0.32 })
     } else {
         p.nav.opacity(0.0)
     }
@@ -206,14 +214,14 @@ pub fn filter_chip_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
     let accent = active_accent(cx);
     let dark = cx.theme().is_dark();
     if selected {
-        let fill = accent.opacity(if dark { 0.24 } else { 0.14 });
-        let hover = accent.opacity(if dark { 0.30 } else { 0.19 });
+        let fill = p.selected;
+        let hover = accent.opacity(if dark { 0.28 } else { 0.18 });
         ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(accent)
     } else {
         ButtonCustomVariant::new(cx)
             .color(p.nav.opacity(0.0))
-            .hover(p.text.opacity(if dark { 0.08 } else { 0.06 }))
-            .active(p.text.opacity(if dark { 0.14 } else { 0.11 }))
+            .hover(p.text.opacity(if dark { 0.08 } else { 0.05 }))
+            .active(p.text.opacity(if dark { 0.14 } else { 0.10 }))
             .foreground(p.secondary)
     }
 }
@@ -223,7 +231,7 @@ pub fn filter_chip_border(selected: bool, cx: &App) -> Hsla {
     let p = ramflux_desktop_navigation::palette(cx);
     if selected {
         let dark = cx.theme().is_dark();
-        active_accent(cx).opacity(if dark { 0.48 } else { 0.34 })
+        active_accent(cx).opacity(if dark { 0.50 } else { 0.34 })
     } else {
         p.line.opacity(0.0)
     }

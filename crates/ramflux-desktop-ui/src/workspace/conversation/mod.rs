@@ -23,8 +23,8 @@ use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerStat
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
-    StyleRefinement, Subscription, WeakEntity, Window, div,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
+    WeakEntity, Window, div,
 };
 use ramflux_desktop_core::{ContextId, Listing, MomentId, Scope, UiEvent, UiEventKind};
 
@@ -851,6 +851,10 @@ impl Render for Conversation {
                             ix.checked_sub(1).and_then(|at| rows.get(at)).is_some_and(|previous| {
                                 crate::moments::message_bubble::joins(previous, row)
                             });
+                        state.joined_next = rows
+                            .get(ix + 1)
+                            .is_some_and(|next| crate::moments::message_bubble::joins(row, next));
+                        let row_gap = if state.joined_next { space(1.) } else { space(3.) };
                         state.focus = is_highlighted.then(|| highlight_focus.clone());
                         let sink = Self::moment_sink(this.clone(), &context_sink, id);
                         // Design board 02: rows sit in a centred 880 px
@@ -858,6 +862,7 @@ impl Render for Conversation {
                         let column = ramflux_desktop_navigation::palette(cx).column_max;
                         div()
                             .w_full()
+                            .pb(row_gap)
                             .flex()
                             .justify_center()
                             .child(
@@ -870,7 +875,6 @@ impl Render for Conversation {
                     },
                 )
                 .with_jump_button_label(tr("conversation.jump_latest"))
-                .with_row_style(StyleRefinement::default().pb(space(3.)))
                 .flex_1()
                 .min_h_0()
                 .into_any_element()

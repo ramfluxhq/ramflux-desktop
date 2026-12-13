@@ -412,4 +412,52 @@ mod tests {
         let set = serde_json::json!({ "gap": { "$value": { "value": "wide" } } });
         assert!(palette_from_tokens(ThemeMode::Light, &set).is_err(), "malformed dimension");
     }
+
+    #[test]
+    fn vermilion_palette_meets_wcag_aa_contrast_and_modern_radii() {
+        fn luminance(color: Hsla) -> f64 {
+            let rgba = Rgba::from(color);
+            let lin = |c: f32| {
+                let c = f64::from(c);
+                if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(rgba.r) + 0.7152 * lin(rgba.g) + 0.0722 * lin(rgba.b)
+        }
+        fn contrast(a: Hsla, b: Hsla) -> f64 {
+            let (hi, lo) = {
+                let (la, lb) = (luminance(a), luminance(b));
+                if la >= lb { (la, lb) } else { (lb, la) }
+            };
+            (hi + 0.05) / (lo + 0.05)
+        }
+        for (mode, p) in [("light", RFTheme::light()), ("dark", RFTheme::dark())] {
+            for (name, fg, bg) in [
+                ("text/bg", p.text, p.bg),
+                ("secondary/bg", p.secondary, p.bg),
+                ("primary/bg", p.primary, p.bg),
+                ("primary/selected", p.primary, p.selected),
+                ("on_primary/primary", p.on_primary, p.primary),
+                ("on_badge/badge", p.on_badge, p.badge),
+                ("outgoing_text/outgoing", p.outgoing_text, p.outgoing),
+                ("text/incoming", p.text, p.incoming),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{mode} {name} contrast {ratio:.2}:1 < 4.5:1");
+            }
+            assert!(
+                (8.0..=10.0).contains(&p.radius_button),
+                "{mode} radius_button={} outside 8..=10",
+                p.radius_button
+            );
+            assert!(
+                (8.0..=10.0).contains(&p.radius_input),
+                "{mode} radius_input={} outside 8..=10",
+                p.radius_input
+            );
+            assert!(
+                p.radius_bubble > p.radius_bubble_joined,
+                "{mode} bubble radius must exceed joined radius"
+            );
+        }
+    }
 }

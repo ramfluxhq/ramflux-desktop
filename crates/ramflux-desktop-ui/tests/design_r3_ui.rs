@@ -195,6 +195,72 @@ fn rail_and_conversation_selection_states_track_the_active_destination(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn rail_shows_live_unread_badges_for_direct_messages_and_mls_groups(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s02_daily");
+    advance(cx, 3_000);
+    // s02_daily has unread direct messages (Lena); nav-messages carries its badge.
+    assert!(
+        exists(cx, handle, "nav-messages-badge"),
+        "direct message unread badge appears on Messages rail item"
+    );
+    assert!(
+        !exists(cx, handle, "nav-groups-badge"),
+        "Groups rail item hides its badge when no MLS groups have unread traffic"
+    );
+    let mut scenario = load_fixture("s02_daily").expect("test: scenario");
+    let group = ramflux_desktop_core::mls_group::MlsGroupSummary {
+        group_id: "g-vermilion".to_owned(),
+        name: "Design".to_owned(),
+        tier: 100,
+        members: 4,
+        leaves: 4,
+        agents: 0,
+        approval: false,
+        my_role: ramflux_desktop_core::mls_group::MlsRole::Member,
+        host_node: "n-1".to_owned(),
+        push: ramflux_desktop_core::mls_group::PushSetting::All,
+        catch_up: None,
+        privacy_delay: ramflux_desktop_core::mls_group::PrivacyDelay::None,
+        quota_post: None,
+        quota_commit: None,
+        last_log_seq: 1,
+        warnings: Vec::new(),
+        last_activity_at: None,
+        unread: 3,
+        unread_mentions: 0,
+        read_log_seq: 0,
+        last_post: None,
+        dissolved: false,
+        dissolved_at_log_seq: None,
+        owner: None,
+        closer_unverified: false,
+        avatar: None,
+        pending_requests: None,
+        head_commit_log_seq: None,
+        roster_ready: true,
+        readiness: None,
+    };
+    scenario.timeline.push((
+        3_100,
+        DomainEvent::MlsGroupsListed { rows: vec![group], cursor: None, first_page: true },
+    ));
+    let store = store_handle(cx, &shell);
+    cx.update(|cx| store.update(cx, |s, cx| s.load_scenario(&scenario, cx)));
+    advance(cx, 3_200);
+    assert!(
+        exists(cx, handle, "nav-groups-badge"),
+        "MLS group unread badge appears on Groups rail item when unread > 0"
+    );
+    let badge_label = in_window(cx, handle, |w, _| {
+        w.find("nav-groups-badge").label().map(str::to_owned).unwrap_or_default()
+    });
+    assert!(badge_label.contains('3'), "Groups badge announces unread count: {badge_label}");
+    click(cx, handle, "nav-groups");
+    assert!(exists(cx, handle, "mls-group-mls:g-vermilion"), "MLS group row renders");
+}
+
+#[gpui_kit::test]
 fn the_agents_section_opens_the_private_conversation_with_its_profile(cx: &mut TestAppContext) {
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");

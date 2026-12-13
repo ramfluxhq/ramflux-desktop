@@ -27,7 +27,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::{IconName, StyledExt as _};
-use gpui_kit::{DefiniteLength, Div, Length, Styled, TextAlign, div, px};
+use gpui_kit::{AbsoluteLength, DefiniteLength, Div, Length, Styled, TextAlign, div, px};
 
 /// Which way the interface reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -234,6 +234,50 @@ pub trait DirectionalExt: Styled + Sized {
     fn text_start_in(self, direction: LayoutDirection) -> Self {
         self.text_align(if direction.is_rtl() { TextAlign::Right } else { TextAlign::Left })
     }
+
+    /// Corner radius on the top-start corner.
+    fn rounded_top_start(mut self, radius: impl Into<AbsoluteLength>) -> Self {
+        let radius = Some(radius.into());
+        if is_rtl() {
+            self.style().corner_radii.top_right = radius;
+        } else {
+            self.style().corner_radii.top_left = radius;
+        }
+        self
+    }
+
+    /// Corner radius on the bottom-start corner.
+    fn rounded_bottom_start(mut self, radius: impl Into<AbsoluteLength>) -> Self {
+        let radius = Some(radius.into());
+        if is_rtl() {
+            self.style().corner_radii.bottom_right = radius;
+        } else {
+            self.style().corner_radii.bottom_left = radius;
+        }
+        self
+    }
+
+    /// Corner radius on the top-end corner.
+    fn rounded_top_end(mut self, radius: impl Into<AbsoluteLength>) -> Self {
+        let radius = Some(radius.into());
+        if is_rtl() {
+            self.style().corner_radii.top_left = radius;
+        } else {
+            self.style().corner_radii.top_right = radius;
+        }
+        self
+    }
+
+    /// Corner radius on the bottom-end corner.
+    fn rounded_bottom_end(mut self, radius: impl Into<AbsoluteLength>) -> Self {
+        let radius = Some(radius.into());
+        if is_rtl() {
+            self.style().corner_radii.bottom_left = radius;
+        } else {
+            self.style().corner_radii.bottom_right = radius;
+        }
+        self
+    }
 }
 
 impl<T: Styled> DirectionalExt for T {}
@@ -250,21 +294,35 @@ mod tests {
         assert!(!is_rtl());
         assert!(matches!(forward_icon(), IconName::ChevronRight));
         assert!(matches!(back_icon(), IconName::ChevronLeft));
-        let mut row = h_flex().pad_start(px(4.)).border_end_1().inset_start(px(2.));
+        let mut row = h_flex()
+            .pad_start(px(4.))
+            .border_end_1()
+            .inset_start(px(2.))
+            .rounded_top_start(px(4.))
+            .rounded_bottom_end(px(14.));
         assert_eq!(row.style().flex_direction, Some(gpui_kit::FlexDirection::Row));
         assert!(row.style().padding.left.is_some() && row.style().padding.right.is_none());
         assert!(row.style().border_widths.right.is_some());
         assert!(row.style().inset.left.is_some());
+        assert_eq!(row.style().corner_radii.top_left, Some(px(4.).into()));
+        assert_eq!(row.style().corner_radii.bottom_right, Some(px(14.).into()));
 
         set_layout_direction(LayoutDirection::RightToLeft);
         assert!(is_rtl());
         assert!(matches!(forward_icon(), IconName::ChevronLeft));
         assert!(matches!(back_icon(), IconName::ChevronRight));
-        let mut row = h_flex().pad_start(px(4.)).border_end_1().inset_start(px(2.));
+        let mut row = h_flex()
+            .pad_start(px(4.))
+            .border_end_1()
+            .inset_start(px(2.))
+            .rounded_top_start(px(4.))
+            .rounded_bottom_end(px(14.));
         assert_eq!(row.style().flex_direction, Some(gpui_kit::FlexDirection::RowReverse));
         assert!(row.style().padding.right.is_some() && row.style().padding.left.is_none());
         assert!(row.style().border_widths.left.is_some());
         assert!(row.style().inset.right.is_some());
+        assert_eq!(row.style().corner_radii.top_right, Some(px(4.).into()));
+        assert_eq!(row.style().corner_radii.bottom_left, Some(px(14.).into()));
         let mut fixed = h_flex_ltr();
         assert_eq!(fixed.style().flex_direction, Some(gpui_kit::FlexDirection::Row));
         let mut message = h_flex_in(LayoutDirection::LeftToRight);

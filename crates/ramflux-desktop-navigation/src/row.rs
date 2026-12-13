@@ -159,8 +159,16 @@ impl Row {
                             .child(
                                 div()
                                     .flex_none()
-                                    .design_text(style::caption())
-                                    .text_color(palette.secondary)
+                                    .design_text(if self.unread > 0 {
+                                        style::caption().weight(FontWeight::SEMIBOLD)
+                                    } else {
+                                        style::caption()
+                                    })
+                                    .text_color(if self.unread > 0 {
+                                        palette.accent
+                                    } else {
+                                        palette.secondary
+                                    })
                                     .child(self.time),
                             ),
                     )
@@ -212,7 +220,7 @@ impl Row {
                                         .items_center()
                                         .justify_center()
                                         .rounded(rem(palette.radius_full))
-                                        .bg(palette.chart_1)
+                                        .bg(palette.badge)
                                         .text_color(palette.on_badge)
                                         .text_size(rem(palette.size_caption))
                                         .font_bold()

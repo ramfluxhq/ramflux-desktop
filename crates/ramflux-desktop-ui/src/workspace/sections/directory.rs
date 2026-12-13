@@ -324,7 +324,6 @@ fn request_card(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let rem = |px: f32| gpui_kit::rems(px / 15.0);
     let warning = crate::tone::text(theme.warning, cx);
-    let accent = crate::style::active_accent(cx);
     let dark = cx.theme().is_dark();
     v_flex()
         .id(ElementId::from(format!("request-card-{}", row.key)))
@@ -334,9 +333,9 @@ fn request_card(
         .rounded(rem(theme.radius_card))
         .border_1()
         .border_color(crate::style::list_row_border(row.selected, cx))
-        .when(row.selected, |card| card.bg(accent.opacity(if dark { 0.22 } else { 0.12 })))
+        .when(row.selected, |card| card.bg(theme.selected))
         .when(!row.selected, |card| {
-            card.hover(move |card| card.bg(theme.text.opacity(if dark { 0.08 } else { 0.06 })))
+            card.hover(move |card| card.bg(theme.text.opacity(if dark { 0.08 } else { 0.05 })))
         })
         .cursor_pointer()
         .child(

@@ -423,6 +423,8 @@ pub struct RowState {
     pub expanded: bool,
     /// Same sender immediately precedes this row within the grouping window.
     pub joined: bool,
+    /// Same sender immediately follows this row within the grouping window.
+    pub joined_next: bool,
     /// Retained message-menu trigger focus.
     pub menu_focus: Option<FocusHandle>,
     /// Retained native text selection, cleared with the current body's lifetime.

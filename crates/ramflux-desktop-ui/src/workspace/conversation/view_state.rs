@@ -79,6 +79,7 @@ impl ViewState {
         RowState {
             expanded: self.expanded.contains(id),
             joined: false,
+            joined_next: false,
             menu_focus: self.selection.focus(id),
             message_text: self.selection.text(id).cloned(),
             highlighted,

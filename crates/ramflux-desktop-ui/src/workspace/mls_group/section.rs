@@ -58,6 +58,7 @@ struct Entry {
     preview: SharedString,
     time: SharedString,
     unread: u32,
+    avatar_path: Option<String>,
 }
 
 /// The list view.
@@ -188,6 +189,7 @@ impl MlsGroupsSection {
                     preview,
                     time,
                     unread: g.unread,
+                    avatar_path: store.mls_avatar_path(&g.group_id).map(str::to_owned),
                 }
             })
             .collect()
@@ -361,6 +363,7 @@ impl Render for MlsGroupsSection {
                         content.unread = entry.unread;
                         content.kind = AvatarKind::Person;
                         content.selected = selected;
+                        content.avatar_path.clone_from(&entry.avatar_path);
                         Some(
                             div()
                                 .pb(gpui_kit::rems(16.0 / 15.0))

@@ -7,6 +7,13 @@ Versioning.
 
 ## [Unreleased]
 
+- Official `ramflux.org` Editorial Paper + Ink + Vermilion theme and Desktop Wave 2 polish:
+  - Adopted the unified `ramflux.org` Paper + Ink + Vermilion Light (`#FAF8F3` canvas, `#F2EEE4` nav/rail, `#ECE6D8` surface, `#0F0E0C` ink, `#B43A2F` Vermilion primary/accent/badge/focus, `#F4E1DC` active selection, `#1C1916` outgoing bubble) and Dark (`#0E0D0C` canvas, `#151311` nav, `#1C1916` surface, `#F4EFE6` ink, `#E0675A` Vermilion primary/accent/badge/focus, `#2E1E1B` active selection, `#2D2622` outgoing bubble) palette across `design/pencil/variables.json`, `design/tokens/rf-tokens.json`, `rf_tokens.rs`, `light.json`/`dark.json`, and `style.rs` / `row.rs`, verifying `>= 4.5:1` WCAG AA+ contrast in both modes and recomputing all design manifests (`check-rf-design.py`).
+  - Upgraded control and bubble corner radii (`radius_button = 8`, `radius_input = 8`, `radius_chip = 8`, `radius_card = 10`, `radius_bubble = 14`, `radius_bubble_joined = 4`).
+  - Added live Vermilion unread count badge pills (`nav-messages-badge`, `nav-groups-badge`, capped at `99+`, with accessible unread labels) to the left navigation rail (`workspace/navigation.rs`) and colored unread timestamps in Vermilion accent (`row.rs`).
+  - Wired real MLS group avatars (`store.mls_avatar_path`) with deterministic monogram fallback onto every row in `MlsGroupsSection` (`workspace/mls_group/section.rs`).
+  - Wired direction-aware joined bubble corner radii (`DirectionalExt::rounded_{top,bottom}_{start,end}`, `BubbleJoin`, `message_shell_grouped`) and tighter intra-turn vertical rhythm (`4 px` joined vs `12 px` new turn) across consecutive same-speaker messages, with unit and GPUI integration tests.
+
 - Desktop active-selection highlights, hover polish, and account-creation progress feedback:
   - Upgraded the left navigation rail (`nav-messages`, `nav-groups`, `nav-agents`, `nav-contacts`, `nav-settings`) with unmistakable brand-accent active pills, start-edge indicator bars, tinted active icons and semibold labels, and responsive hover/press surfaces on inactive buttons across both light and dark themes.
   - Upgraded DM conversation rows (`ContextStack`), MLS group rows (`MlsGroupsSection`), agent roster rows (`AgentRoster`), contacts directory categories (`ContactsDirectory`), stranger request cards (`request_card`), message filter chips (`All` / `Unread`), and Settings sidebar navigation items with brand-tinted active containers, crisp borders, leading vertical accent bars, semibold selected/unread titles, responsive hover/press states, and high-contrast pill unread badges.

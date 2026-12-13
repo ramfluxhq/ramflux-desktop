@@ -15,6 +15,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, ElementId, Stateful, div};
+use ramflux_desktop_navigation::direction::DirectionalExt as _;
 use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style};
 
 /// Whose message a bubble holds.
@@ -29,6 +30,16 @@ pub enum BubbleKind {
     Joined,
 }
 
+/// How a bubble connects to adjacent messages from the same speaker within the
+/// turn-grouping window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BubbleJoin {
+    /// Same speaker immediately precedes this bubble.
+    pub prev: bool,
+    /// Same speaker immediately follows this bubble.
+    pub next: bool,
+}
+
 /// The bubble's inset above and below its content.
 const INSET_PX: f32 = 8.0;
 
@@ -39,10 +50,38 @@ pub fn message_shell(
     content: impl IntoElement,
     cx: &App,
 ) -> Stateful<Div> {
+    message_shell_grouped(
+        id,
+        kind,
+        BubbleJoin { prev: kind == BubbleKind::Joined, next: false },
+        content,
+        cx,
+    )
+}
+
+/// A message bubble around `content` with speaker-edge joined corners
+/// (`radius_bubble_joined`) for consecutive messages in the same turn.
+pub fn message_shell_grouped(
+    id: impl Into<ElementId>,
+    kind: BubbleKind,
+    join: BubbleJoin,
+    content: impl IntoElement,
+    cx: &App,
+) -> Stateful<Div> {
     let p = ramflux_desktop_navigation::palette(cx);
     let (fill, ink) = match kind {
         BubbleKind::Own => (p.outgoing, p.outgoing_text),
         BubbleKind::Peer | BubbleKind::Joined => (p.incoming, p.text),
+    };
+    let full = design_px(p.radius_bubble);
+    let tight = design_px(p.radius_bubble_joined);
+    let (top_start, bottom_start, top_end, bottom_end) = match kind {
+        BubbleKind::Own => {
+            (full, full, if join.prev { tight } else { full }, if join.next { tight } else { full })
+        }
+        BubbleKind::Peer | BubbleKind::Joined => {
+            (if join.prev { tight } else { full }, if join.next { tight } else { full }, full, full)
+        }
     };
     div()
         .id(id)
@@ -51,7 +90,10 @@ pub fn message_shell(
         .min_w_0()
         .py(design_px(INSET_PX))
         .px(space(3.))
-        .rounded(design_px(p.radius_bubble))
+        .rounded_top_start(top_start)
+        .rounded_bottom_start(bottom_start)
+        .rounded_top_end(top_end)
+        .rounded_bottom_end(bottom_end)
         .bg(fill)
         .text_color(ink)
         .child(content)
@@ -81,3 +123,71 @@ pub fn message_avatar(initial: gpui_kit::SharedString, agent: bool, cx: &App) ->
 
 /// The avatar beside a bubble.
 pub const AVATAR_PX: f32 = 32.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use ramflux_desktop_navigation::direction::{LayoutDirection, set_layout_direction};
+
+    #[gpui_kit::test]
+    fn joined_bubbles_tighten_only_speaker_side_corners(cx: &mut TestAppContext) {
+        set_layout_direction(LayoutDirection::LeftToRight);
+        cx.update(gpui_kit::component::init);
+        cx.update(|cx| {
+            let p = ramflux_desktop_navigation::palette(cx);
+            let full = Some(design_px(p.radius_bubble).into());
+            let tight = Some(design_px(p.radius_bubble_joined).into());
+
+            // Peer first in a turn: bottom-start tight, others full.
+            let mut peer_first = message_shell_grouped(
+                "p1",
+                BubbleKind::Peer,
+                BubbleJoin { prev: false, next: true },
+                div(),
+                cx,
+            );
+            assert_eq!(peer_first.style().corner_radii.top_left, full);
+            assert_eq!(peer_first.style().corner_radii.bottom_left, tight);
+            assert_eq!(peer_first.style().corner_radii.top_right, full);
+            assert_eq!(peer_first.style().corner_radii.bottom_right, full);
+
+            // Peer middle in a turn: both start corners tight.
+            let mut peer_mid = message_shell_grouped(
+                "p2",
+                BubbleKind::Joined,
+                BubbleJoin { prev: true, next: true },
+                div(),
+                cx,
+            );
+            assert_eq!(peer_mid.style().corner_radii.top_left, tight);
+            assert_eq!(peer_mid.style().corner_radii.bottom_left, tight);
+            assert_eq!(peer_mid.style().corner_radii.top_right, full);
+            assert_eq!(peer_mid.style().corner_radii.bottom_right, full);
+
+            // Own middle in a turn: both end corners tight.
+            let mut own_mid = message_shell_grouped(
+                "o2",
+                BubbleKind::Own,
+                BubbleJoin { prev: true, next: true },
+                div(),
+                cx,
+            );
+            assert_eq!(own_mid.style().corner_radii.top_left, full);
+            assert_eq!(own_mid.style().corner_radii.bottom_left, full);
+            assert_eq!(own_mid.style().corner_radii.top_right, tight);
+            assert_eq!(own_mid.style().corner_radii.bottom_right, tight);
+
+            // Own last in a turn: top-end tight, bottom-end full.
+            let mut own_last = message_shell_grouped(
+                "o3",
+                BubbleKind::Own,
+                BubbleJoin { prev: true, next: false },
+                div(),
+                cx,
+            );
+            assert_eq!(own_last.style().corner_radii.top_right, tight);
+            assert_eq!(own_last.style().corner_radii.bottom_right, full);
+        });
+    }
+}

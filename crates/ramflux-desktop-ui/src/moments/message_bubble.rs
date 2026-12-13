@@ -22,7 +22,7 @@ use ramflux_desktop_navigation::scale::{
 };
 
 use super::{MomentRow, RowState};
-use crate::message_shell::{BubbleKind, message_shell};
+use crate::message_shell::{BubbleJoin, BubbleKind, message_shell_grouped};
 use crate::{
     bubble::EventSink,
     i18n::{self, tr},
@@ -275,9 +275,10 @@ pub(crate) fn render(
                     .children(receipt_meta(payload, row.outbound)),
             ),
     );
-    let shell = message_shell(
+    let shell = message_shell_grouped(
         gpui_kit::ElementId::Name(format!("{}:bubble", row.moment.id).into()),
         kind,
+        BubbleJoin { prev: state.joined, next: state.joined_next },
         content,
         cx,
     );
