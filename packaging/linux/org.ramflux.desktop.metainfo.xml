@@ -71,6 +71,11 @@
   </content_rating>
 
   <releases>
+    <release version="0.2.7" date="2026-12-13">
+      <description>
+        <p>Hotfix release pinning Core f63c577c56cd to prevent offline 1:1 DM loss when a sender re-signs their device record before the recipient comes online.</p>
+      </description>
+    </release>
     <release version="0.2.6" date="2026-11-23">
       <description>
         <p>Release metadata aligned with product version 0.2.6.</p>

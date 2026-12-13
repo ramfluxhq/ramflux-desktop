@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const PINNED_REV: &str = "eec09917e04eefa5825396d885565e29b3667229";
+const PINNED_REV: &str = "f63c577c56cd36dd152c29a6b0c08d021807cd1d";
 const PRODUCT_SOURCE: &str = "git+https://github.com/ramfluxhq/ramflux.git";
 const PRODUCT_CRATES: [&str; 15] = [
     "ramflux-card",
