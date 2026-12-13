@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `cas-pin/8b96ca6888a4` (`8b96ca6888a461808e6b27d86169cd903f78ea66`, Rust `1.100.1`), bringing 1.55× faster account creation (`RFCORE-172`), device-lease expiry message hold (`RFCORE-170`), per-sender typing isolation on held messages (`RFCORE-177`), and `STOP-WELCOME-FLUSH-01`.
+
 - Structured MLS Group Inspector sections, `ProfileDock` MLS group summary, viewport-adaptive lists, and inspector polish:
   - Refactored `MlsInfo` (`workspace/mls_group/info.rs`) from a flat wrapped button list into structured Grok Titanium inspector cards (`Hero` with inline group photo controls, `Details`, `Moderation and admin`, and `Danger zone`) while preserving all accessibility and test selectors.
   - Added `ContextKind::MlsGroup` support to `ProfileDock` (`workspace/docks/profile.rs`), displaying the group avatar, name, member/agent counts, approval mode, Technical details disclosure, and quick-open actions for Group Info and Members instead of an empty placeholder, and aligned `ContextStack` group rows to `AvatarKind::Group`.

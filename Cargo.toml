@@ -54,13 +54,13 @@ unicode-normalization = "0.1.25"
 unicode-general-category = "1"
 zeroize = "1.8"
 # The product SDK (local-bus client, request types), pinned by full commit.
-ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
-ramflux-protocol = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
-ramflux-crypto = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
+ramflux-sdk = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
+ramflux-protocol = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
+ramflux-crypto = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
 # PRX agent names derived from anchors (the same rev as the product SDK).
-ramflux-prx-client = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
+ramflux-prx-client = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
 # The standalone card runtime: only the test-build card gallery (feature `card-gallery`).
-ramflux-card = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
+ramflux-card = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
 # Only on the SDK bridge thread; never in GPUI tasks or core.
 tokio = { version = "1.42", default-features = false, features = ["rt", "net", "sync", "time", "macros", "io-util"] }
 ramflux-desktop-core = { path = "crates/ramflux-desktop-core" }
@@ -73,6 +73,6 @@ ramflux-desktop-ui = { path = "crates/ramflux-desktop-ui", default-features = fa
 
 # Vendored WebRTC crates carried in the pinned core repo.
 [patch.crates-io]
-rtc-rtp = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
-rtc-media = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
-webrtc = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "f63c577c56cd36dd152c29a6b0c08d021807cd1d" }
+rtc-rtp = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
+rtc-media = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
+webrtc = { git = "https://github.com/ramfluxhq/ramflux.git", rev = "8b96ca6888a461808e6b27d86169cd903f78ea66" }
