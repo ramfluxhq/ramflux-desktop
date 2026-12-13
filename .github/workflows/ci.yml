@@ -156,7 +156,7 @@ jobs:
     # flaky tests; any failing repeat fails the workflow.
     name: test linux (repeat ${{ matrix.repeat }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     env:
       # Line tables keep backtraces with line numbers at a fraction of the
       # debuginfo size, so the test build fits on the hosted runner disk.
@@ -238,13 +238,22 @@ jobs:
         timeout-minutes: 15
         run: python3 scripts/check-bus-align-tests.py
 
+      # Compile all workspace test binaries outside the Test step's execution
+      # budget so a cold cache on repeat 2 (which skips the bus-alignment
+      # pre-build above) does not time out during the final test binaries.
+      - name: Build workspace test binaries
+        timeout-minutes: 35
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo test --locked --workspace --no-run
+
       # A passing repeat took about 18 minutes here; repeat 1 hit the old
-      # 25 minute limit. 35 minutes leaves roughly 40 % over a 25 minute run.
+      # 25 minute limit. 35 minutes leaves ample headroom once binaries are built.
       - name: Test
         timeout-minutes: 35
         env:
           CARGO_NET_OFFLINE: "true"
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --locked --workspace --no-fail-fast
 
   macos:
     # GPUI tests use the headless test platform and the media tests use

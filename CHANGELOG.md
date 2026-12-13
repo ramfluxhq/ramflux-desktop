@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- CI (`.github/workflows/ci.yml`): split `cargo test --locked --workspace --no-run` into a dedicated `Build workspace test binaries` step before `Test` and raised the Linux test job timeout to 75 minutes so cold-cache `repeat 2` runs do not exhaust the 35-minute test-execution step budget.
+
 - Live Public Beta endpoints (`crates/ramflux-desktop-sdk/data/{builtin-nodes.json,username-center.json}`): switched the built-in onboarding preset node to `https://node.ramflux.org` (`"Ramflux official node"`, operator pin `x_AtpDTRzkXMiGpcy7qdUQzFf_A1hDdSaatA4HTBwlc`) and updated the bundled username-directory trust pin to `https://central.ramflux.org:59484` (`central.ramflux.org`, public key `sEP574F1CJ8KhfWo15eXFah7tOPxP3wU9Bx5mWzq4RI`, generation `1`), along with their SDK unit test assertions.
 
 - Brand & app icons: replaced the desktop brand mark (`packaging/brand/ramflux-mark.svg`, `ramflux-mark-symbolic.svg`) with the new vermilion-dot, flux-wave, and open-ring vector logo and regenerated macOS `AppIcon.icns`, Windows `ramflux.ico`, and all Linux `hicolor` PNG/SVG/symbolic icons.
