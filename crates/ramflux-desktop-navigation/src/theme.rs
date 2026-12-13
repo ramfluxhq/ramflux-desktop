@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn vermilion_palette_meets_wcag_aa_contrast_and_modern_radii() {
+    fn grok_titanium_palette_meets_wcag_aa_contrast_and_modern_radii() {
         fn luminance(color: Hsla) -> f64 {
             let rgba = Rgba::from(color);
             let lin = |c: f32| {
@@ -431,18 +431,23 @@ mod tests {
             (hi + 0.05) / (lo + 0.05)
         }
         for (mode, p) in [("light", RFTheme::light()), ("dark", RFTheme::dark())] {
-            for (name, fg, bg) in [
-                ("text/bg", p.text, p.bg),
-                ("secondary/bg", p.secondary, p.bg),
-                ("primary/bg", p.primary, p.bg),
-                ("primary/selected", p.primary, p.selected),
-                ("on_primary/primary", p.on_primary, p.primary),
-                ("on_badge/badge", p.on_badge, p.badge),
-                ("outgoing_text/outgoing", p.outgoing_text, p.outgoing),
-                ("text/incoming", p.text, p.incoming),
+            for (name, fg, bg, min_ratio) in [
+                ("text/bg", p.text, p.bg, 4.5),
+                ("secondary/bg", p.secondary, p.bg, 4.5),
+                ("primary/bg", p.primary, p.bg, 4.5),
+                ("primary/selected", p.primary, p.selected, 13.0),
+                ("on_primary/primary", p.on_primary, p.primary, 18.0),
+                ("on_badge/badge", p.on_badge, p.badge, 15.0),
+                ("outgoing_text/outgoing", p.outgoing_text, p.outgoing, 4.5),
+                ("text/incoming", p.text, p.incoming, 4.5),
+                ("on_danger/danger", p.on_danger, p.danger, 4.5),
+                ("on_success/success", p.on_success, p.success, 4.5),
             ] {
                 let ratio = contrast(fg, bg);
-                assert!(ratio >= 4.5, "{mode} {name} contrast {ratio:.2}:1 < 4.5:1");
+                assert!(
+                    ratio >= min_ratio,
+                    "{mode} {name} contrast {ratio:.2}:1 < {min_ratio:.1}:1"
+                );
             }
             assert!(
                 (8.0..=10.0).contains(&p.radius_button),

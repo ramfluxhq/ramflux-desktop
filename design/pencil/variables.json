@@ -11,323 +11,323 @@
    "name": "rf-bg",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#F7F8FA",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-nav",
    "type": "color",
    "themed": true,
-   "light": "#F2EEE4",
-   "dark": "#151311"
+   "light": "#EFF1F5",
+   "dark": "#111318"
   },
   {
    "name": "rf-rail",
    "type": "color",
    "themed": true,
-   "light": "#F2EEE4",
-   "dark": "#12110F"
+   "light": "#EFF1F5",
+   "dark": "#111318"
   },
   {
    "name": "rf-rail-active",
    "type": "color",
    "themed": true,
-   "light": "#F4E1DC",
-   "dark": "#2E1E1B"
+   "light": "#DFE4EC",
+   "dark": "#262B36"
   },
   {
    "name": "rf-surface",
    "type": "color",
    "themed": true,
-   "light": "#ECE6D8",
-   "dark": "#1C1916"
+   "light": "#E7EAF0",
+   "dark": "#181B22"
   },
   {
    "name": "rf-surface-white",
    "type": "color",
    "themed": true,
    "light": "#FFFFFF",
-   "dark": "#221F1B"
+   "dark": "#1E222B"
   },
   {
    "name": "rf-selected",
    "type": "color",
    "themed": true,
-   "light": "#F4E1DC",
-   "dark": "#2E1E1B"
+   "light": "#DFE4EC",
+   "dark": "#262B36"
   },
   {
    "name": "rf-overlay",
    "type": "color",
    "themed": true,
    "light": "#FFFFFF",
-   "dark": "#221F1B"
+   "dark": "#1E222B"
   },
   {
    "name": "rf-overlay-border",
    "type": "color",
    "themed": true,
-   "light": "#DFD8C9",
-   "dark": "#36312B"
+   "light": "#D2D8E3",
+   "dark": "#323846"
   },
   {
    "name": "rf-input",
    "type": "color",
    "themed": true,
    "light": "#FFFFFF",
-   "dark": "#1A1815"
+   "dark": "#151820"
   },
   {
    "name": "rf-input-border",
    "type": "color",
    "themed": true,
-   "light": "#948D82",
-   "dark": "#6A645B"
+   "light": "#7E8696",
+   "dark": "#626B7D"
   },
   {
    "name": "rf-text",
    "type": "color",
    "themed": true,
-   "light": "#0F0E0C",
-   "dark": "#F4EFE6"
+   "light": "#0F1115",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-secondary",
    "type": "color",
    "themed": true,
-   "light": "#4C4843",
-   "dark": "#AAA295"
+   "light": "#525866",
+   "dark": "#98A0AE"
   },
   {
    "name": "rf-control",
    "type": "color",
    "themed": true,
-   "light": "#6E685F",
-   "dark": "#918A7F"
+   "light": "#666D7C",
+   "dark": "#8B93A3"
   },
   {
    "name": "rf-focus",
    "type": "color",
    "themed": true,
-   "light": "#B43A2F",
-   "dark": "#E0675A"
+   "light": "#0F1115",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-line",
    "type": "color",
    "themed": true,
-   "light": "#E3DDD0",
-   "dark": "#2A2622"
+   "light": "#D5DBE5",
+   "dark": "#272C37"
   },
   {
    "name": "rf-line-soft",
    "type": "color",
    "themed": true,
-   "light": "#EFECE4",
-   "dark": "#1E1B18"
+   "light": "#E6EAF1",
+   "dark": "#1C2029"
   },
   {
    "name": "rf-line-strong",
    "type": "color",
    "themed": true,
-   "light": "#C9C1B2",
-   "dark": "#433D37"
+   "light": "#BAC2D0",
+   "dark": "#3E4554"
   },
   {
    "name": "rf-line-nav",
    "type": "color",
    "themed": true,
-   "light": "#DFD8C9",
-   "dark": "#26221E"
+   "light": "#D2D8E3",
+   "dark": "#222732"
   },
   {
    "name": "rf-primary",
    "type": "color",
    "themed": true,
-   "light": "#B43A2F",
-   "dark": "#E0675A"
+   "light": "#0F1115",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-on-primary",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-accent",
    "type": "color",
    "themed": true,
-   "light": "#B43A2F",
-   "dark": "#E0675A"
+   "light": "#0F1115",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-on-accent",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-badge",
    "type": "color",
    "themed": true,
-   "light": "#B43A2F",
-   "dark": "#E0675A"
+   "light": "#1F2430",
+   "dark": "#E6EAF2"
   },
   {
    "name": "rf-on-badge",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-tooltip",
    "type": "color",
    "themed": true,
-   "light": "#1C1916",
-   "dark": "#F4EFE6"
+   "light": "#1B1E26",
+   "dark": "#EDF0F5"
   },
   {
    "name": "rf-on-tooltip",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-incoming",
    "type": "color",
    "themed": true,
-   "light": "#F2EEE4",
-   "dark": "#1C1916"
+   "light": "#ECEFF4",
+   "dark": "#181B22"
   },
   {
    "name": "rf-incoming-meta",
    "type": "color",
    "themed": true,
-   "light": "#5C564F",
-   "dark": "#9E968A"
+   "light": "#5C6373",
+   "dark": "#8F98A8"
   },
   {
    "name": "rf-incoming-quote",
    "type": "color",
    "themed": true,
-   "light": "#E5DFD2",
-   "dark": "#282420"
+   "light": "#DFE4ED",
+   "dark": "#232833"
   },
   {
    "name": "rf-outgoing",
    "type": "color",
    "themed": true,
-   "light": "#1C1916",
-   "dark": "#2D2622"
+   "light": "#161920",
+   "dark": "#252A36"
   },
   {
    "name": "rf-outgoing-text",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#F4EFE6"
+   "light": "#F7F8FA",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-outgoing-meta",
    "type": "color",
    "themed": true,
-   "light": "#B8B0A4",
-   "dark": "#ACA498"
+   "light": "#A7AEBC",
+   "dark": "#9CA4B3"
   },
   {
    "name": "rf-outgoing-quote",
    "type": "color",
    "themed": true,
-   "light": "#2D2823",
-   "dark": "#3D342E"
+   "light": "#242934",
+   "dark": "#343B4B"
   },
   {
    "name": "rf-agent-av",
    "type": "color",
    "themed": true,
-   "light": "#1C1916",
-   "dark": "#F4EFE6"
+   "light": "#161920",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-on-agent-av",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-avatar-person",
    "type": "color",
    "themed": true,
-   "light": "#E9E2D4",
-   "dark": "#2B2723"
+   "light": "#E2E7F0",
+   "dark": "#262B36"
   },
   {
    "name": "rf-on-avatar-person",
    "type": "color",
    "themed": true,
-   "light": "#161412",
-   "dark": "#F4EFE6"
+   "light": "#14171F",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-success",
    "type": "color",
    "themed": true,
-   "light": "#1F7A4D",
-   "dark": "#3CC07A"
+   "light": "#16794F",
+   "dark": "#34C77B"
   },
   {
    "name": "rf-success-bg",
    "type": "color",
    "themed": true,
-   "light": "#E5F2EB",
-   "dark": "#13261C"
+   "light": "#E6F4EC",
+   "dark": "#11261B"
   },
   {
    "name": "rf-on-success",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-warning",
    "type": "color",
    "themed": true,
-   "light": "#B5620A",
-   "dark": "#E79B3C"
+   "light": "#B25E09",
+   "dark": "#F0A33A"
   },
   {
    "name": "rf-warning-bg",
    "type": "color",
    "themed": true,
-   "light": "#FBF0DE",
-   "dark": "#2B2112"
+   "light": "#FDF2E2",
+   "dark": "#2B2010"
   },
   {
    "name": "rf-danger",
    "type": "color",
    "themed": true,
-   "light": "#B92C23",
-   "dark": "#EE5C52"
+   "light": "#C62828",
+   "dark": "#F05252"
   },
   {
    "name": "rf-danger-bg",
    "type": "color",
    "themed": true,
-   "light": "#FBE9E7",
-   "dark": "#2E1716"
+   "light": "#FDECEC",
+   "dark": "#2E1618"
   },
   {
    "name": "rf-on-danger",
    "type": "color",
    "themed": true,
-   "light": "#FAF8F3",
-   "dark": "#0E0D0C"
+   "light": "#FFFFFF",
+   "dark": "#0A0B0E"
   },
   {
    "name": "rf-scrim",
@@ -347,15 +347,15 @@
    "name": "rf-chart-1",
    "type": "color",
    "themed": true,
-   "light": "#2864A8",
-   "dark": "#66A3E8"
+   "light": "#2A78D6",
+   "dark": "#3987E5"
   },
   {
    "name": "rf-chart-2",
    "type": "color",
    "themed": true,
-   "light": "#B43A2F",
-   "dark": "#E0675A"
+   "light": "#EB6834",
+   "dark": "#D95926"
   },
   {
    "name": "rf-chart-3",

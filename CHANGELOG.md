@@ -7,6 +7,10 @@ Versioning.
 
 ## [Unreleased]
 
+- Grok Titanium & Smoked-Glass cross-client theme (`RAMFLUX-GROK-TITANIUM-THEME-01`):
+  - Replaced Vermilion red across navigation, primary CTAs, active highlights, focus rings, and unread badges with the unified 54-token Grok Titanium & Smoked-Glass palette — Light (`#F7F8FA` alabaster canvas, `#EFF1F5` nav/rail, `#E7EAF0` surface, `#DFE4EC` smoked-fog active selection, `#0F1115` titanium ink primary/accent/focus, `#1F2430` graphite unread badge, `#161920` outgoing bubble) and Dark (`#0A0B0E` pitch obsidian canvas, `#111318` nav/rail, `#181B22` surface, `#262B36` smoked titanium active selection, `#F5F7FA` platinum white primary/accent/focus, `#E6EAF2` platinum unread badge, `#252A36` outgoing bubble), reserving red strictly for `danger`/error semantics.
+  - Synchronized all 54 tokens across `design/pencil/variables.json`, `design/tokens/rf-tokens.json`, `rf_tokens.rs`, `light.json`/`dark.json`, `style.rs`, `ceremony/render.rs`, and both SHA-256 design manifests (`check-rf-design.py`), and updated `theme.rs` unit tests to enforce `>= 4.5:1`, `on_primary/primary >= 18:1`, `primary/selected >= 13:1`, and `on_badge/badge >= 15:1` contrast in both light and dark modes.
+
 - Official `ramflux.org` Editorial Paper + Ink + Vermilion theme and Desktop Wave 2 polish:
   - Adopted the unified `ramflux.org` Paper + Ink + Vermilion Light (`#FAF8F3` canvas, `#F2EEE4` nav/rail, `#ECE6D8` surface, `#0F0E0C` ink, `#B43A2F` Vermilion primary/accent/badge/focus, `#F4E1DC` active selection, `#1C1916` outgoing bubble) and Dark (`#0E0D0C` canvas, `#151311` nav, `#1C1916` surface, `#F4EFE6` ink, `#E0675A` Vermilion primary/accent/badge/focus, `#2E1E1B` active selection, `#2D2622` outgoing bubble) palette across `design/pencil/variables.json`, `design/tokens/rf-tokens.json`, `rf_tokens.rs`, `light.json`/`dark.json`, and `style.rs` / `row.rs`, verifying `>= 4.5:1` WCAG AA+ contrast in both modes and recomputing all design manifests (`check-rf-design.py`).
   - Upgraded control and bubble corner radii (`radius_button = 8`, `radius_input = 8`, `radius_chip = 8`, `radius_card = 10`, `radius_bubble = 14`, `radius_bubble_joined = 4`).

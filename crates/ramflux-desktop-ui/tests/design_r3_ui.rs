@@ -210,7 +210,7 @@ fn rail_shows_live_unread_badges_for_direct_messages_and_mls_groups(cx: &mut Tes
     );
     let mut scenario = load_fixture("s02_daily").expect("test: scenario");
     let group = ramflux_desktop_core::mls_group::MlsGroupSummary {
-        group_id: "g-vermilion".to_owned(),
+        group_id: "g-titanium".to_owned(),
         name: "Design".to_owned(),
         tier: 100,
         members: 4,
@@ -257,7 +257,7 @@ fn rail_shows_live_unread_badges_for_direct_messages_and_mls_groups(cx: &mut Tes
     });
     assert!(badge_label.contains('3'), "Groups badge announces unread count: {badge_label}");
     click(cx, handle, "nav-groups");
-    assert!(exists(cx, handle, "mls-group-mls:g-vermilion"), "MLS group row renders");
+    assert!(exists(cx, handle, "mls-group-mls:g-titanium"), "MLS group row renders");
 }
 
 #[gpui_kit::test]

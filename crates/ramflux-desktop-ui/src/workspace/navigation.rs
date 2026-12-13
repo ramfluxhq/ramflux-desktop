@@ -408,7 +408,7 @@ pub(crate) fn format_unread_badge(unread: u32) -> String {
     if unread > 99 { "99+".to_owned() } else { unread.to_string() }
 }
 
-/// A rail item with an optional Vermilion unread badge pill when `unread > 0`.
+/// A rail item with an optional high-contrast unread badge pill when `unread > 0`.
 pub fn rail_item_with_unread(
     id: &'static str,
     key: &'static str,
