@@ -4,8 +4,8 @@
 //! UI integration tests of the interactions the design alignment added: the
 //! identity popover (switch, window commands), the Unread chip, the people
 //! table and its keyboard cursor, the dock tabs and section tools, the
-//! Appearance mode control, the Tasks and Agents sections, and the status
-//! banner's source alarm.
+//! Appearance mode control, the Agents section, and the status banner's source
+//! alarm.
 
 mod common;
 
@@ -147,40 +147,12 @@ fn the_appearance_mode_control_sets_light_dark_and_follow_system(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn the_tasks_section_lists_categories_and_starts_a_proposal(cx: &mut TestAppContext) {
+fn the_navigation_rail_omits_the_removed_tasks_entry(cx: &mut TestAppContext) {
     let _locale = locale_guard();
-    let (handle, shell) = open(cx, "s10_ai_participant");
-    advance(cx, 200);
-    show_context(cx, handle, &shell, "c-launch");
-    type_into(cx, handle, "composer-input", "@Orbit can you check the launch checklist?");
-    click(cx, handle, "composer-send");
-    advance(cx, 1_100);
-    navigate(cx, handle, &shell, WorkspaceRoute::Tasks);
-    for id in ["tasks-category-needs_me", "tasks-category-all", "tasks-category-running"] {
-        assert!(exists(cx, handle, id), "{id}");
-    }
-    assert!(exists(cx, handle, "task-card-t-launch"), "the proposal waits for me");
-    assert!(exists(cx, handle, "task-scope-t-launch"), "the missing scope is said, not invented");
-    click(cx, handle, "task-start-t-launch");
-    advance(cx, 1_400);
-    let state = with_store(cx, &shell, |s| {
-        s.task(&ramflux_desktop_core::TaskId::new("t-launch")).map(|t| t.state)
-    });
-    assert_ne!(
-        state,
-        Some(ramflux_desktop_core::TaskState::Proposed),
-        "Confirm and start starts it"
-    );
-    click(cx, handle, "tasks-category-all");
-    click(cx, handle, "task-open-t-launch");
-    assert_eq!(
-        {
-            let w = workspace(cx, &shell);
-            cx.update(|cx| w.read(cx).route())
-        },
-        WorkspaceRoute::Messages,
-        "View details opens the task in its conversation"
-    );
+    let (handle, _shell) = open(cx, "s02_daily");
+    advance(cx, 1_000);
+    assert!(!exists(cx, handle, "nav-tasks"), "standalone Tasks rail entry was removed");
+    assert!(!exists(cx, handle, "tasks-area"), "standalone Tasks section was removed");
 }
 
 #[gpui_kit::test]

@@ -224,11 +224,6 @@ fn settings_board(run: &mut Run, section: SettingsSection) -> Step {
     Ok(())
 }
 
-fn tasks(run: &mut Run) -> Step {
-    daily(run)?;
-    run.route(WorkspaceRoute::Tasks)
-}
-
 /// The board world without devices; devices listed at 2 s, offline at 3 s,
 /// back with a failed `device.list` at 4 s (desk_settings.rs).
 fn device_states(run: &mut Run, ms: u64) -> Step {
@@ -691,22 +686,9 @@ pub fn plan(key: &str) -> Option<Plan> {
         "D41" | "D42" | "D43" => {
             Plan::Skip("absent: the agent roster has no loading, offline or failed state")
         }
-        // Tasks.
-        "06" => capture!(
-            S02,
-            "board_zh tasks: Nova's proposal waiting for the user",
-            ["tasks-area"],
-            tasks
-        ),
-        "E01" => capture!(S02, "board_zh tasks, All filter", ["tasks-area"], |run| {
-            tasks(run)?;
-            run.click("tasks-category-all")
-        }),
-        "E05" => {
-            capture!(S02, "board_zh tasks, the reference task selected", ["tasks-detail"], |run| {
-                tasks(run)?;
-                run.click("task-card-t-reference")
-            })
+        // Tasks (removed: approvals live in in-chat cards).
+        "06" | "E01" | "E05" => {
+            Plan::Skip("absent: the standalone Tasks section was removed; approvals live in chat")
         }
         // Contacts.
         "07" => capture!(S02, "board_zh contacts section", ["contacts-table"], |run| {

@@ -600,19 +600,6 @@ mod shots {
             Some(&|window: &mut Window, cx: &mut gpui_kit::App| window.click("nav-account", cx)),
         );
 
-        // Board 06: tasks, a proposal waiting for the user.
-        let mut tasks = Run::open("s10_ai_participant", &out);
-        tasks.advance(200);
-        tasks.show("c-launch");
-        tasks.window(|window, cx| {
-            window.click("composer-input", cx);
-            window.input("@Orbit can you check the launch checklist?", cx);
-        });
-        tasks.window(|window, cx| window.click("composer-send", cx));
-        tasks.advance(1_100);
-        tasks.route(WorkspaceRoute::Tasks);
-        tasks.shot("06_tasks", &["tasks-area", "tasks-category-needs_me", "task-card-t-launch"]);
-
         // Board A01: first run, the local service step.
         let mut entry = Run::open_entry(&out);
         for _ in 0..10 {

@@ -25,11 +25,10 @@ use ramflux_desktop_core::projection::conversations::{
     ConversationRow, Preview, is_visible, row, strangers,
 };
 use ramflux_desktop_core::{
-    ContactLink, ContextId, ContextKind, Listing, MomentKind, ParticipantId, ParticipantKind,
-    Store, selectors,
+    ContactLink, ContextId, ContextKind, Listing, ParticipantId, ParticipantKind, Store, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
-use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
+use ramflux_desktop_navigation::scale::{space, text_secondary};
 use ramflux_desktop_navigation::{
     row::{AvatarKind, Row},
     theme,
@@ -59,8 +58,6 @@ pub enum ListFilter {
     Messages,
     /// Groups only.
     Groups,
-    /// Conversations with existing task moments.
-    Tasks,
 }
 
 struct Entry {
@@ -336,21 +333,7 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
                 .and_then(|g| store.mls_group(g))
         })
         .flatten();
-    let has_task = || {
-        store
-            .context_moments(&row.context.id)
-            .any(|m| matches!(m.kind, MomentKind::TaskProgress(_) | MomentKind::TaskEvent(_)))
-    };
-    // The directory has no task count or history-complete fact. Keep unknown rows
-    // visible rather than asserting that an unloaded conversation has no tasks.
-    let task_unknown = filter == ListFilter::Tasks && !has_task();
-    let preview = if task_unknown {
-        tr(if store.context_moment_count(&row.context.id) == 0 {
-            "navigation.tasks_not_loaded"
-        } else {
-            "navigation.tasks_none_loaded"
-        })
-    } else if mls_summary.is_some_and(|g| g.dissolved) {
+    let preview = if mls_summary.is_some_and(|g| g.dissolved) {
         tr("group.state.dissolved")
     } else {
         match row.preview {
@@ -594,7 +577,6 @@ impl Render for ContextStack {
                             .child(tr(match self.filter {
                                 ListFilter::Messages => "navigation.messages",
                                 ListFilter::Groups => "navigation.groups",
-                                ListFilter::Tasks => "navigation.tasks",
                             })),
                     )
                     .child(new_menu),
@@ -683,19 +665,6 @@ impl Render for ContextStack {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ContextStackEvent::Strangers)))
                         .child(row.content(cx))
                 })
-            })
-            .when(self.filter == ListFilter::Tasks, |pane| {
-                pane.child(
-                    div()
-                        .id("tasks-history-notice")
-                        .role(gpui_kit::Role::Status)
-                        .test_support()
-                        .px(space(3.))
-                        .pb(space(2.))
-                        .text_size(text_caption())
-                        .text_color(cx.theme().muted_foreground)
-                        .child(tr("navigation.tasks_history_notice")),
-                )
             })
             .children(placeholder)
             .when(self.query_invalid, |pane| {

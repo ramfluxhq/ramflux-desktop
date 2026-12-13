@@ -304,8 +304,8 @@ impl Render for StatusStrip {
             })
             .collect();
         // Design B38: only a connection or failure state is a banner; other
-        // accounts' attention is in the identity popover, what needs me in
-        // Tasks.
+        // accounts' attention is in the identity popover, and interactive
+        // approvals live in their conversations.
         let shown = !healthy_title || !chips.is_empty();
         // The connection state stays a status region even while it is fine,
         // so assistive technology can always read it.

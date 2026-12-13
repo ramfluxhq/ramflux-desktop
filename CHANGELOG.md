@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Removed the dead standalone Tasks navigation rail entry and workspace section (`WorkspaceRoute::Tasks`, `sections::tasks::TasksArea`, and unreachable `ListFilter::Tasks` filtering), keeping all in-chat task/approval cards, SDK/core task handling, and backup categories intact, and synced all 15 locale catalogues and `docs/i18n-coverage.md`.
+
 - Release `0.2.7` hotfix: bumped Desktop version (`0.2.6` -> `0.2.7`, including AUR `PKGBUILD`/`.SRCINFO` and Linux AppStream metainfo) and pinned Core to `f63c577c56cd36dd152c29a6b0c08d021807cd1d` (from `eec09917e04eefa5825396d885565e29b3667229`; `cas-pin/f63c577c56cd`), fixing offline 1:1 DM loss when the sender re-signs their device record more than 300 s after sending (such as during new device pairing or ~12h automatic re-signing) before the recipient comes online.
   - Note: Messages already lost on earlier versions cannot be recovered and must be resent by the sender.
   - Note: Upgrade all devices on the same account before pairing new devices or syncing history, as older devices syncing history will permanently skip affected messages.

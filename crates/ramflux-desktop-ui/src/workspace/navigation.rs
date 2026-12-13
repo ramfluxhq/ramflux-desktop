@@ -24,8 +24,6 @@ pub enum WorkspaceRoute {
     Messages,
     /// Group conversations.
     Groups,
-    /// Conversations containing existing tasks.
-    Tasks,
     /// Existing contacts feature.
     Contacts,
     /// Existing incoming-request feature; no implied acceptance.
@@ -68,10 +66,6 @@ impl Workspace {
             WorkspaceRoute::Strangers => {
                 self.close_dock(window, cx);
                 self.strangers.update(cx, |area, cx| area.focus_search(window, cx));
-            }
-            WorkspaceRoute::Tasks => {
-                self.close_dock(window, cx);
-                self.tasks_area.update(cx, |area, cx| area.focus_search(window, cx));
             }
             WorkspaceRoute::Agents => {
                 let current = self.current.clone();
@@ -117,7 +111,6 @@ impl Workspace {
             WorkspaceRoute::Groups => self.mls.section.clone().into_any_element(),
             WorkspaceRoute::Contacts => self.contact_directory.clone().into_any_element(),
             WorkspaceRoute::Strangers => self.strangers.clone().into_any_element(),
-            WorkspaceRoute::Tasks => self.tasks_area.clone().into_any_element(),
             WorkspaceRoute::Agents => self.agent_roster.clone().into_any_element(),
             WorkspaceRoute::Messages => self.stack.clone().into_any_element(),
         }
@@ -161,9 +154,6 @@ impl Workspace {
             WorkspaceRoute::Strangers => {
                 Some(self.strangers.update(cx, |area, cx| area.detail(window, cx)))
             }
-            WorkspaceRoute::Tasks => {
-                Some(self.tasks_area.update(cx, |area, cx| area.detail(None, window, cx)))
-            }
             WorkspaceRoute::Agents if self.agent_roster.read(cx).selected().is_none() => {
                 Some(super::sections::directory::placeholder(
                     "agents-detail-empty",
@@ -204,9 +194,6 @@ impl Workspace {
             WorkspaceRoute::Strangers => {
                 self.strangers.update(cx, |area, cx| area.focus_search(window, cx));
             }
-            WorkspaceRoute::Tasks => {
-                self.tasks_area.update(cx, |area, cx| area.focus_search(window, cx));
-            }
             WorkspaceRoute::Agents => {
                 self.agent_roster.update(cx, |roster, cx| roster.focus_search(window, cx));
             }
@@ -219,7 +206,7 @@ impl Workspace {
 
     pub(super) fn navigation_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         // Design board 02: monogram, Messages / Groups / Agents, a short
-        // divider, Contacts / Tasks, then Settings and the account at the
+        // divider, Contacts, then Settings and the account at the
         // bottom. Items are 52 px squares with a 20 px icon over a caption.
         let palette = ramflux_desktop_navigation::palette(cx);
         let settings_open = self.root.read(cx).host() == crate::root::ConfirmHost::Settings;
@@ -319,12 +306,6 @@ impl Workspace {
                         "navigation.contacts",
                         IconName::Contact,
                         WorkspaceRoute::Contacts,
-                    ))
-                    .child(item(
-                        "nav-tasks",
-                        "navigation.tasks",
-                        IconName::SquareCheck,
-                        WorkspaceRoute::Tasks,
                     )),
             )
             .child(

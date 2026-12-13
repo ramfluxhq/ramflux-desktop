@@ -190,7 +190,6 @@ pub struct Workspace {
     contact_directory: Entity<ContactsDirectory>,
     contact_profile: Entity<ContactProfile>,
     strangers: Entity<StrangersArea>,
-    tasks_area: Entity<sections::tasks::TasksArea>,
     agent_roster: Entity<sections::agents::AgentRoster>,
     /// A group was chosen in the group directory since it was opened.
     group_shown: bool,
@@ -293,8 +292,6 @@ impl Workspace {
             cx.new(|cx| ContactsDirectory::new(store.clone(), sink.clone(), window, cx));
         let contact_profile = cx.new(|cx| ContactProfile::new(store.clone(), sink.clone(), cx));
         let strangers = cx.new(|cx| StrangersArea::new(store.clone(), sink.clone(), window, cx));
-        let tasks_area =
-            cx.new(|cx| sections::tasks::TasksArea::new(store.clone(), sink.clone(), window, cx));
         let agent_roster =
             cx.new(|cx| sections::agents::AgentRoster::new(store.clone(), window, cx));
         let contents: [(DockTool, gpui_kit::AnyView); 4] = [
@@ -408,28 +405,6 @@ impl Workspace {
                     }
                 }
             }),
-            cx.subscribe_in(
-                &tasks_area,
-                window,
-                |this, _, event: &sections::tasks::TasksEvent, window, cx| {
-                    let sections::tasks::TasksEvent::Open(context, moment) = event else {
-                        // A chosen category shows its tasks (in place of the
-                        // list at compact widths).
-                        this.list_visible = false;
-                        cx.notify();
-                        return;
-                    };
-                    this.navigate(WorkspaceRoute::Messages, window, cx);
-                    this.select_context(Some(context.clone()), window, cx);
-                    if let Some(moment) = moment {
-                        this.conversation.update(cx, |field, cx| field.focus_moment(moment, cx));
-                    } else {
-                        this.composer.update(cx, |composer, cx| composer.focus(window, cx));
-                    }
-                    this.list_visible = false;
-                    cx.notify();
-                },
-            ),
             cx.subscribe_in(
                 &agent_roster,
                 window,
@@ -547,7 +522,6 @@ impl Workspace {
             cx.observe(&mls.notice, |_, _, cx| cx.notify()),
             cx.observe(&strangers, |_, _, cx| cx.notify()),
             cx.observe(&contacts, |_, _, cx| cx.notify()),
-            cx.observe(&tasks_area, |_, _, cx| cx.notify()),
             cx.subscribe_in(&contacts, window, |this, _, event: &ContactsDockEvent, window, cx| {
                 let ContactsDockEvent::MessageRequested(participant) = event;
                 // From the Contacts section the chat takes the window.
@@ -648,7 +622,6 @@ impl Workspace {
             contact_directory,
             contact_profile,
             strangers,
-            tasks_area,
             agent_roster,
             group_shown: false,
             open_tool: None,
@@ -714,11 +687,6 @@ impl Workspace {
     /// its content column.
     pub fn set_status(&mut self, status: Entity<StatusStrip>) {
         self.status = Some(status);
-    }
-
-    /// The tasks area (tasks route).
-    pub fn tasks_area(&self) -> &Entity<sections::tasks::TasksArea> {
-        &self.tasks_area
     }
 
     /// The agent roster (agents route).
@@ -1454,7 +1422,6 @@ impl Render for Workspace {
         let rail = self.navigation_rail(cx);
         let contacts_dialog = self.contacts.update(cx, |dock, cx| dock.dialog(cx));
         let identity_dialog = identity_change::element(&self.identity_sheet);
-        let task_dialog = self.tasks_area.update(cx, |area, cx| area.dialog(cx));
         h_flex()
             .id("workspace")
             .relative()
@@ -1534,7 +1501,6 @@ impl Render for Workspace {
             })
             // Modal dialogs cover the whole workspace.
             .children(contacts_dialog)
-            .children(task_dialog)
             .child(identity_dialog)
             // The panel opened last is in front; a confirmation above all.
             .children(self.mls.order.iter().map(|layer| self.mls.view(*layer)))

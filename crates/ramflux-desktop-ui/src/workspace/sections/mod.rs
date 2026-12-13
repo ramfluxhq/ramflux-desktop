@@ -19,7 +19,6 @@ pub mod contacts;
 pub(crate) mod directory;
 pub(crate) mod stranger_detail;
 pub mod strangers;
-pub mod tasks;
 
 pub use contacts::{ContactsDirectory, ContactsDirectoryEvent};
 pub use strangers::{StrangersArea, StrangersEvent};

@@ -295,7 +295,7 @@ fn resize_and_context_selection_cancel_a_pending_confirmation(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn bounded_previews_tasks_unknown_history_and_compact_return_are_visible(cx: &mut TestAppContext) {
+fn bounded_previews_and_compact_return_are_visible(cx: &mut TestAppContext) {
     let _locale = locale_guard();
     let (handle, shell) = open_width(cx, "s02_daily", 640.);
     let mut scenario = load_fixture("s02_daily").expect("test: source scenario");
@@ -307,9 +307,6 @@ fn bounded_previews_tasks_unknown_history_and_compact_return_are_visible(cx: &mu
             payload.text = format!("مرحبا\u{202e} first line\n{}", "x".repeat(LARGE_BODY_BYTES));
         }
     }
-    let unknown = serde_json::from_value(serde_json::json!({"id":"unloaded-task","title":"Unloaded","kind":"Direct","last_activity":2000000})).expect("test: unloaded directory row");
-    scenario.timeline.push((0, DomainEvent::ContextUpserted(unknown)));
-    scenario.timeline.sort_by_key(|(at, _)| *at);
     let store = store_handle(cx, &shell);
     cx.update(|cx| store.update(cx, |s, cx| s.load_scenario(&scenario, cx)));
     advance(cx, 3000);
@@ -319,18 +316,8 @@ fn bounded_previews_tasks_unknown_history_and_compact_return_are_visible(cx: &mu
             "multiline hostile text must not change fixed row height"
         );
     });
-    click(cx, handle, "nav-tasks");
-    assert!(
-        exists(cx, handle, "tasks-history-notice"),
-        "the route must disclose incomplete task history"
-    );
-    // Compact: choosing a category shows its tasks in place of the list.
-    click(cx, handle, "tasks-category-all");
-    assert!(
-        exists(cx, handle, "tasks-context-unloaded-task"),
-        "unloaded task contexts cannot silently disappear"
-    );
-    click(cx, handle, "tasks-context-unloaded-task");
+    assert!(!exists(cx, handle, "nav-tasks"), "standalone Tasks navigation was removed");
+    click(cx, handle, "stack-c-team");
     in_window(cx, handle, |w, cx| w.press("secondary-[", cx));
     assert!(
         exists(cx, handle, "conversation-search"),
@@ -339,9 +326,7 @@ fn bounded_previews_tasks_unknown_history_and_compact_return_are_visible(cx: &mu
 }
 
 #[gpui_kit::test]
-fn body_search_reuses_normalized_source_documents_and_tasks_describe_loaded_history(
-    cx: &mut TestAppContext,
-) {
+fn body_search_reuses_normalized_source_documents(cx: &mut TestAppContext) {
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 3000);
@@ -361,16 +346,6 @@ fn body_search_reuses_normalized_source_documents_and_tasks_describe_loaded_hist
     in_window(cx, handle, |w, cx| {
         w.press("secondary-a", cx);
         w.press("backspace", cx);
-    });
-    click(cx, handle, "nav-tasks");
-    click(cx, handle, "tasks-category-all");
-    in_window(cx, handle, |w, _| {
-        let row = w.find("tasks-context-c-lena");
-        assert!(
-            row.label().is_some_and(|label| label
-                .contains(&*ramflux_desktop_ui::i18n::tr("navigation.tasks_none_loaded"))),
-            "loaded history without tasks must not be called unloaded"
-        );
     });
 }
 
