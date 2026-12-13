@@ -124,6 +124,8 @@ impl CeremonyPanel {
 
     fn name_screen(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let typed = !self.name.read(cx).value().trim().is_empty();
+        let starting =
+            matches!(self.pending, Some(Pending::Begin | Pending::Node)) || self.is_abandoned();
         v_flex()
             .id("ceremony-name")
             .test_support()
@@ -154,6 +156,30 @@ impl CeremonyPanel {
                         .aria_label(tr("ceremony.name.label")),
                 ),
             )
+            .when(starting, |col| {
+                let accent = crate::style::active_accent(cx);
+                let dark = cx.theme().is_dark();
+                col.child(announced(
+                    "ceremony-starting-status",
+                    Role::Status,
+                    tr("ceremony.name.starting"),
+                    h_flex()
+                        .gap(space(2.))
+                        .items_center()
+                        .px(space(3.))
+                        .py(space(2.))
+                        .rounded(cx.theme().radius)
+                        .bg(accent.opacity(if dark { 0.18 } else { 0.10 }))
+                        .border_1()
+                        .border_color(accent.opacity(if dark { 0.42 } else { 0.28 }))
+                        .text_size(text_secondary())
+                        .text_color(cx.theme().foreground)
+                        .child(div().text_color(accent).child(Spinner::new().small()))
+                        .child(
+                            div().flex_1().whitespace_normal().child(tr("ceremony.name.starting")),
+                        ),
+                ))
+            })
             .child(
                 h_flex()
                     .justify_row_end()
@@ -163,16 +189,14 @@ impl CeremonyPanel {
                         self.sending(
                             Button::new("ceremony-continue")
                                 .design_primary(cx)
+                                .when(starting, |btn| btn.child(Spinner::new().small()))
                                 .design_label(tr("ceremony.continue"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.begin(window, cx);
                                 })),
                             Pending::Begin,
                         )
-                        .loading(
-                            matches!(self.pending, Some(Pending::Begin | Pending::Node))
-                                || self.is_abandoned(),
-                        )
+                        .loading(starting)
                         .disabled(
                             self.pending.is_some()
                                 || self.is_abandoned()
@@ -490,6 +514,7 @@ impl CeremonyPanel {
                 Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
             ))
         };
+        let creating = self.pending == Some(Pending::Confirm);
         v_flex()
             .id("ceremony-passphrase")
             .test_support()
@@ -524,6 +549,33 @@ impl CeremonyPanel {
                     })),
             )
             .child(self.countdown(ceremony, cx))
+            .when(creating, |col| {
+                let accent = crate::style::active_accent(cx);
+                let dark = cx.theme().is_dark();
+                col.child(announced(
+                    "ceremony-creating-status",
+                    Role::Status,
+                    tr("ceremony.confirm.creating"),
+                    h_flex()
+                        .gap(space(2.))
+                        .items_center()
+                        .px(space(3.))
+                        .py(space(2.))
+                        .rounded(cx.theme().radius)
+                        .bg(accent.opacity(if dark { 0.18 } else { 0.10 }))
+                        .border_1()
+                        .border_color(accent.opacity(if dark { 0.42 } else { 0.28 }))
+                        .text_size(text_secondary())
+                        .text_color(cx.theme().foreground)
+                        .child(div().text_color(accent).child(Spinner::new().small()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .whitespace_normal()
+                                .child(tr("ceremony.confirm.creating")),
+                        ),
+                ))
+            })
             .child(
                 h_flex()
                     .justify_row_end()
@@ -533,7 +585,12 @@ impl CeremonyPanel {
                         self.sending(
                             Button::new("ceremony-confirm-submit")
                                 .design_primary(cx)
-                                .design_label(tr("ceremony.passphrase.submit"))
+                                .when(creating, |btn| btn.child(Spinner::new().small()))
+                                .design_label(tr(if creating {
+                                    "ceremony.confirm.creating_button"
+                                } else {
+                                    "ceremony.passphrase.submit"
+                                }))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.confirm(window, cx);
                                 })),
@@ -757,7 +814,9 @@ impl Render for CeremonyPanel {
                     };
                     (screen, self.phrase_screen(&ceremony, window, cx))
                 }
-                CeremonyPhase::Challenged { positions } if self.typed.is_none() => {
+                CeremonyPhase::Challenged { positions }
+                    if self.typed.is_none() && self.pending != Some(Pending::Confirm) =>
+                {
                     (Screen::Words, self.words_screen(&ceremony, positions, window, cx))
                 }
                 CeremonyPhase::Challenged { .. } => {

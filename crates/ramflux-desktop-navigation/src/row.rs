@@ -47,6 +47,8 @@ pub struct Row {
     pub marker: Option<SharedString>,
     /// Optional cached local PNG path for the row avatar; falls back to initials.
     pub avatar_path: Option<String>,
+    /// Whether this row is the currently open/selected conversation or group.
+    pub selected: bool,
 }
 
 impl Row {
@@ -65,6 +67,7 @@ impl Row {
             avatar: true,
             marker: None,
             avatar_path: None,
+            selected: false,
         }
     }
 
@@ -140,7 +143,13 @@ impl Row {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .design_text(style::body().weight(FontWeight::MEDIUM))
+                                    .design_text(style::body().weight(
+                                        if self.selected || self.unread > 0 {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        },
+                                    ))
                                     .text_color(palette.text)
                                     .child(self.title),
                             )
@@ -164,7 +173,13 @@ impl Row {
                                     .min_w_0()
                                     .truncate()
                                     .design_text(style::secondary())
-                                    .text_color(palette.secondary)
+                                    .text_color(if self.unread > 0 {
+                                        palette.text.opacity(0.84)
+                                    } else if self.selected {
+                                        palette.text.opacity(0.76)
+                                    } else {
+                                        palette.secondary
+                                    })
                                     .child(self.preview),
                             )
                             .when(self.warning, |row| {
@@ -190,12 +205,14 @@ impl Row {
                                 row.child(
                                     div()
                                         .flex_none()
-                                        .min_w(rem(16.0))
-                                        .px(rem(4.0))
+                                        .min_w(rem(18.0))
+                                        .h(rem(18.0))
+                                        .px(rem(5.0))
                                         .flex()
+                                        .items_center()
                                         .justify_center()
-                                        .rounded(rem(palette.radius_md))
-                                        .bg(palette.badge)
+                                        .rounded(rem(palette.radius_full))
+                                        .bg(palette.chart_1)
                                         .text_color(palette.on_badge)
                                         .text_size(rem(palette.size_caption))
                                         .font_bold()

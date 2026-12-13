@@ -308,20 +308,40 @@ impl Workspace {
                         WorkspaceRoute::Contacts,
                     )),
             )
-            .child(
+            .child({
+                let accent = crate::style::active_accent(cx);
                 Button::new("nav-settings")
-                    .ghost()
+                    .custom(crate::style::rail_button_variant(settings_open, cx))
                     .small()
+                    .relative()
                     .w_full()
                     .h(rems(40.0 / 15.0))
-                    .rounded(gpui_kit::px(palette.radius_sm))
+                    .rounded(gpui_kit::px(palette.radius_md))
+                    .border_1()
+                    .border_color(crate::style::rail_button_border(settings_open, cx))
                     .selected(settings_open)
                     .toggled(settings_open)
-                    .child(Icon::new(IconName::Settings).with_size(gpui_kit::px(20.)))
+                    .when(settings_open, |btn| {
+                        btn.child(
+                            div()
+                                .absolute()
+                                .inset_start(gpui_kit::px(0.0))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(crate::style::active_bar(18.0, cx)),
+                        )
+                    })
+                    .child(
+                        Icon::new(IconName::Settings)
+                            .with_size(gpui_kit::px(20.))
+                            .text_color(if settings_open { accent } else { palette.secondary }),
+                    )
                     .accessibility_label(tr("settings.title"))
                     .tooltip(tr("settings.title"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
-            )
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx))
+            })
             .child({
                 // Design B01: the avatar opens the identity popover (switch
                 // account; no lock, see `identity_popover`).
@@ -363,23 +383,40 @@ pub fn rail_item(
     cx: &gpui_kit::App,
 ) -> Button {
     let palette = ramflux_desktop_navigation::palette(cx);
+    let accent = crate::style::active_accent(cx);
+    let fg = if selected { accent } else { palette.secondary };
     Button::new(id)
-        .ghost()
+        .custom(crate::style::rail_button_variant(selected, cx))
         .small()
+        .relative()
         .p_0()
         .w_full()
         .h(design_px(RAIL_ITEM_PX))
         .rounded(gpui_kit::px(palette.radius_md))
+        .border_1()
+        .border_color(crate::style::rail_button_border(selected, cx))
         .selected(selected)
         .accessibility_label(tr(key))
         .tooltip(tr(key))
+        .when(selected, |btn| {
+            btn.child(
+                div()
+                    .absolute()
+                    .inset_start(gpui_kit::px(0.0))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(crate::style::active_bar(24.0, cx)),
+            )
+        })
         .child(
             v_flex()
                 .w_full()
                 .min_w_0()
                 .items_center()
                 .gap(space(1.))
-                .child(Icon::new(icon).with_size(gpui_kit::px(RAIL_ICON_PX)))
+                .child(Icon::new(icon).with_size(gpui_kit::px(RAIL_ICON_PX)).text_color(fg))
                 .child(
                     // The caption may use the rail's own inset on both sides
                     // (centred, wider than the item), so "Messages" fits; a
@@ -389,7 +426,12 @@ pub fn rail_item(
                         .w(design_px(RAIL_LABEL_PX))
                         .text_center()
                         .truncate()
-                        .design_text(text_style::caption())
+                        .design_text(if selected {
+                            text_style::caption().weight(gpui_kit::FontWeight::SEMIBOLD)
+                        } else {
+                            text_style::caption()
+                        })
+                        .text_color(fg)
                         .child(tr(key)),
                 ),
         )

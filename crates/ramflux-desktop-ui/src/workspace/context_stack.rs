@@ -504,15 +504,24 @@ impl Render for ContextStack {
                         content.warning = entry.identity_changed;
                         content.kind = entry.kind;
                         content.avatar_path.clone_from(&entry.avatar_path);
+                        content.selected = selected;
                         // The AI marker after an agent's name (D-8).
                         content.marker =
                             (entry.kind == AvatarKind::Agent).then(|| tr("stack.ai_marker"));
+                        let keyboard_active = ix == this.active
+                            && this.query.read(cx).focus_handle(cx).is_focused(window);
+                        let border = if keyboard_active {
+                            cx.theme().ring
+                        } else {
+                            crate::style::list_row_border(selected, cx)
+                        };
                         Some(
                             div()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
                                 .child(
                                     Button::new(domain_id("stack", &id))
-                                        .ghost()
+                                        .custom(crate::style::list_row_variant(selected, cx))
+                                        .relative()
                                         .w_full()
                                         .h(gpui_kit::rems(theme::ROW_REM))
                                         .px(space(3.))
@@ -520,19 +529,22 @@ impl Render for ContextStack {
                                         .rounded(gpui_kit::px(
                                             ramflux_desktop_navigation::palette(cx).radius_md,
                                         ))
+                                        .border_1()
+                                        .border_color(border)
                                         .selected(selected)
                                         .accessibility_label(accessible_name(entry))
-                                        .when(
-                                            ix == this.active
-                                                && this
-                                                    .query
-                                                    .read(cx)
-                                                    .focus_handle(cx)
-                                                    .is_focused(window),
-                                            |button| {
-                                                button.border_1().border_color(cx.theme().ring)
-                                            },
-                                        )
+                                        .when(selected, |btn| {
+                                            btn.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_start(gpui_kit::px(0.0))
+                                                    .top_0()
+                                                    .bottom_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(crate::style::active_bar(30.0, cx)),
+                                            )
+                                        })
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(ContextStackEvent::Selected(id.clone()))
                                         }))
@@ -608,11 +620,14 @@ impl Render for ContextStack {
             .when(self.filter == ListFilter::Messages, |pane| {
                 let chip = |id: &'static str, key: &'static str, on: bool, unread: bool| {
                     Button::new(id)
-                        .ghost()
+                        .custom(crate::style::filter_chip_variant(on, cx))
                         .xsmall()
                         .h(gpui_kit::rems(28.0 / 15.0))
                         .px(gpui_kit::rems(10.0 / 15.0))
                         .rounded(gpui_kit::px(palette.radius_chip))
+                        .border_1()
+                        .border_color(crate::style::filter_chip_border(on, cx))
+                        .when(on, |b| b.font_semibold())
                         .selected(on)
                         .toggled(on)
                         .label(tr(key))
@@ -653,11 +668,13 @@ impl Render for ContextStack {
                     row.glyph = Some("?".into());
                     row.unread = u32::try_from(request_count).unwrap_or(u32::MAX);
                     Button::new("strangers-entry")
-                        .ghost()
+                        .custom(crate::style::list_row_variant(false, cx))
                         .w_full()
                         .h(gpui_kit::rems(theme::ROW_REM))
                         .px(space(3.))
                         .rounded(gpui_kit::px(palette.radius_md))
+                        .border_1()
+                        .border_color(crate::style::list_row_border(false, cx))
                         .accessibility_label(tr_args(
                             "navigation.strangers_count",
                             &[("count", &request_count.to_string())],

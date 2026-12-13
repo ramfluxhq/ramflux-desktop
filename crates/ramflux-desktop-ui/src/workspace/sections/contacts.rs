@@ -15,7 +15,6 @@
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::{Selectable as _, Sizable as _, v_flex};
@@ -544,13 +543,28 @@ impl Render for ContactsDirectory {
                         event: ContactsDirectoryEvent| {
             let row = ramflux_desktop_navigation::row::Row::new(tr(key), detail);
             Button::new(id)
-                .ghost()
+                .custom(crate::style::list_row_variant(selected, cx))
+                .relative()
                 .w_full()
                 .h(gpui_kit::rems(ramflux_desktop_navigation::theme::ROW_REM))
                 .px(space(3.))
-                .rounded(gpui_kit::px(palette.radius_sm))
+                .rounded(gpui_kit::px(palette.radius_md))
+                .border_1()
+                .border_color(crate::style::list_row_border(selected, cx))
                 .selected(selected)
                 .toggled(selected)
+                .when(selected, |btn| {
+                    btn.child(
+                        div()
+                            .absolute()
+                            .inset_start(gpui_kit::px(0.0))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(crate::style::active_bar(28.0, cx)),
+                    )
+                })
                 .accessibility_label(tr(key))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
                 .child(
@@ -559,13 +573,21 @@ impl Render for ContactsDirectory {
                         .child(
                             div()
                                 .text_size(gpui_kit::rems(palette.size_body / 15.0))
-                                .font_medium()
+                                .font_weight(if selected {
+                                    gpui_kit::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui_kit::FontWeight::MEDIUM
+                                })
                                 .child(row.title),
                         )
                         .child(
                             div()
                                 .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
-                                .text_color(palette.secondary)
+                                .text_color(if selected {
+                                    palette.text.opacity(0.76)
+                                } else {
+                                    palette.secondary
+                                })
                                 .child(row.preview),
                         ),
                 )

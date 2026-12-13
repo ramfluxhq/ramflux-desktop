@@ -324,14 +324,20 @@ fn request_card(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let rem = |px: f32| gpui_kit::rems(px / 15.0);
     let warning = crate::tone::text(theme.warning, cx);
+    let accent = crate::style::active_accent(cx);
+    let dark = cx.theme().is_dark();
     v_flex()
         .id(ElementId::from(format!("request-card-{}", row.key)))
         .w_full()
         .gap(space(2.))
         .p(rem(12.0))
         .rounded(rem(theme.radius_card))
-        .when(row.selected, |card| card.bg(theme.selected))
-        .when(!row.selected, |card| card.hover(|card| card.bg(theme.selected.opacity(0.5))))
+        .border_1()
+        .border_color(crate::style::list_row_border(row.selected, cx))
+        .when(row.selected, |card| card.bg(accent.opacity(if dark { 0.22 } else { 0.12 })))
+        .when(!row.selected, |card| {
+            card.hover(move |card| card.bg(theme.text.opacity(if dark { 0.08 } else { 0.06 })))
+        })
         .cursor_pointer()
         .child(
             h_flex()
@@ -348,7 +354,11 @@ fn request_card(
                         .child(
                             div()
                                 .text_size(rem(theme.size_body))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .font_weight(if row.selected {
+                                    gpui_kit::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui_kit::FontWeight::MEDIUM
+                                })
                                 .truncate()
                                 .child(row.title.clone()),
                         )

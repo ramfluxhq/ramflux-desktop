@@ -747,30 +747,48 @@ impl Render for SettingsPage {
             .children(
                 SettingsSection::ALL.into_iter().filter(|s| *s != SettingsSection::Agents).map(
                     |section| {
+                        let selected = self.section == section;
+                        let accent = crate::style::active_accent(cx);
                         Button::new(SharedString::from(format!(
                             "settings-section-{}",
                             section.key()
                         )))
-                        .ghost()
+                        .custom(crate::style::list_row_variant(selected, cx))
+                        .relative()
+                        .border_1()
+                        .border_color(crate::style::list_row_border(selected, cx))
                         .when(!compact, |button| {
                             button
                                 .w_full()
                                 .justify_row_start()
                                 .px(space(3.))
                                 .h(gpui_kit::rems(40.0 / 15.0))
-                                .rounded(gpui_kit::px(palette.radius_sm))
+                                .rounded(gpui_kit::px(palette.radius_md))
                                 .text_size(gpui_kit::rems(palette.size_body / 15.0))
                         })
                         .when(compact, |button| button.small())
-                        .selected(self.section == section)
+                        .when(selected && !compact, |button| {
+                            button.child(
+                                div()
+                                    .absolute()
+                                    .inset_start(gpui_kit::px(0.0))
+                                    .top_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(crate::style::active_bar(20.0, cx)),
+                            )
+                        })
+                        .selected(selected)
                         // The current section is exposed to assistive technology,
                         // not only drawn as selected.
-                        .toggled(self.section == section)
+                        .toggled(selected)
                         .accessibility_label(tr(&format!("settings.section.{}", section.key())))
                         .child(
                             div()
                                 .flex_1()
                                 .when(compact, |label| label.flex_none())
+                                .when(selected, |label| label.font_semibold().text_color(accent))
                                 .child(tr(&format!("settings.section.{}", section.key()))),
                         )
                         // Focus stays on the pressed button, so keyboard users keep

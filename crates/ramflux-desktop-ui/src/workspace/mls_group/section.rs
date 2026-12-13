@@ -360,19 +360,35 @@ impl Render for MlsGroupsSection {
                         content.time = entry.time.clone();
                         content.unread = entry.unread;
                         content.kind = AvatarKind::Person;
+                        content.selected = selected;
                         Some(
                             div()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
                                 .child(
                                     Button::new(domain_id("mls-group", &id))
-                                        .ghost()
+                                        .custom(crate::style::list_row_variant(selected, cx))
+                                        .relative()
                                         .w_full()
                                         .h(gpui_kit::rems(theme::ROW_REM))
                                         .px(space(3.))
                                         .rounded(gpui_kit::px(
                                             ramflux_desktop_navigation::palette(cx).radius_md,
                                         ))
+                                        .border_1()
+                                        .border_color(crate::style::list_row_border(selected, cx))
                                         .selected(selected)
+                                        .when(selected, |btn| {
+                                            btn.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_start(gpui_kit::px(0.0))
+                                                    .top_0()
+                                                    .bottom_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(crate::style::active_bar(30.0, cx)),
+                                            )
+                                        })
                                         .accessibility_label(if entry.unread > 0 {
                                             i18n::join(
                                                 &entry.title,

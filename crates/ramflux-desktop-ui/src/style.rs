@@ -131,6 +131,110 @@ impl DesignStyle {
 /// The opacity of a retired agent's rows and groups (greyed out, D41–D43).
 pub const RETIRED_OPACITY: f32 = 0.55;
 
+/// The crisp brand-accent tint used for unmistakable active navigation pills,
+/// selected list rows, and inline progress highlights in both light and dark
+/// themes.
+pub fn active_accent(cx: &App) -> Hsla {
+    ramflux_desktop_navigation::palette(cx).chart_1
+}
+
+/// Interactive fill/hover/press palette for navigation rail buttons
+/// (Messages, Groups, Agents, Contacts, Settings).
+pub fn rail_button_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
+    let p = ramflux_desktop_navigation::palette(cx);
+    let accent = active_accent(cx);
+    let dark = cx.theme().is_dark();
+    if selected {
+        let fill = accent.opacity(if dark { 0.24 } else { 0.14 });
+        let hover = accent.opacity(if dark { 0.30 } else { 0.19 });
+        ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(accent)
+    } else {
+        ButtonCustomVariant::new(cx)
+            .color(p.rail.opacity(0.0))
+            .hover(p.text.opacity(if dark { 0.10 } else { 0.08 }))
+            .active(p.text.opacity(if dark { 0.16 } else { 0.14 }))
+            .foreground(p.secondary)
+    }
+}
+
+/// Border color for a navigation rail button (visible brand accent when active,
+/// transparent when inactive so layout never shifts).
+pub fn rail_button_border(selected: bool, cx: &App) -> Hsla {
+    let p = ramflux_desktop_navigation::palette(cx);
+    if selected {
+        let dark = cx.theme().is_dark();
+        active_accent(cx).opacity(if dark { 0.48 } else { 0.34 })
+    } else {
+        p.rail.opacity(0.0)
+    }
+}
+
+/// Interactive fill/hover/press palette for selectable sidebar list rows
+/// (DM chats, MLS groups, agents, contacts categories, settings sections).
+pub fn list_row_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
+    let p = ramflux_desktop_navigation::palette(cx);
+    let accent = active_accent(cx);
+    let dark = cx.theme().is_dark();
+    if selected {
+        let fill = accent.opacity(if dark { 0.22 } else { 0.12 });
+        let hover = accent.opacity(if dark { 0.27 } else { 0.16 });
+        ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(p.text)
+    } else {
+        ButtonCustomVariant::new(cx)
+            .color(p.nav.opacity(0.0))
+            .hover(p.text.opacity(if dark { 0.08 } else { 0.06 }))
+            .active(p.text.opacity(if dark { 0.14 } else { 0.11 }))
+            .foreground(p.text)
+    }
+}
+
+/// Border color for a selectable list row (crisp brand-accent outline when
+/// selected, transparent at rest so toggling selection never shifts text).
+pub fn list_row_border(selected: bool, cx: &App) -> Hsla {
+    let p = ramflux_desktop_navigation::palette(cx);
+    if selected {
+        let dark = cx.theme().is_dark();
+        active_accent(cx).opacity(if dark { 0.46 } else { 0.32 })
+    } else {
+        p.nav.opacity(0.0)
+    }
+}
+
+/// Interactive fill/hover/press palette for compact filter chips (`All` / `Unread`).
+pub fn filter_chip_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
+    let p = ramflux_desktop_navigation::palette(cx);
+    let accent = active_accent(cx);
+    let dark = cx.theme().is_dark();
+    if selected {
+        let fill = accent.opacity(if dark { 0.24 } else { 0.14 });
+        let hover = accent.opacity(if dark { 0.30 } else { 0.19 });
+        ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(accent)
+    } else {
+        ButtonCustomVariant::new(cx)
+            .color(p.nav.opacity(0.0))
+            .hover(p.text.opacity(if dark { 0.08 } else { 0.06 }))
+            .active(p.text.opacity(if dark { 0.14 } else { 0.11 }))
+            .foreground(p.secondary)
+    }
+}
+
+/// Border color for a compact filter chip.
+pub fn filter_chip_border(selected: bool, cx: &App) -> Hsla {
+    let p = ramflux_desktop_navigation::palette(cx);
+    if selected {
+        let dark = cx.theme().is_dark();
+        active_accent(cx).opacity(if dark { 0.48 } else { 0.34 })
+    } else {
+        p.line.opacity(0.0)
+    }
+}
+
+/// Leading vertical brand-accent indicator pill placed at the start edge of an
+/// active rail button or selected list row.
+pub fn active_bar(height_px: f32, cx: &App) -> gpui_kit::Div {
+    div().flex_none().w(px(3.0)).h(design_px(height_px)).rounded(px(2.0)).bg(active_accent(cx))
+}
+
 /// The design's button geometry and colours for a Kit [`Button`].
 pub trait DesignButton: Sized {
     /// A prepared design style.

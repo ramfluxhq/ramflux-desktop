@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Desktop active-selection highlights, hover polish, and account-creation progress feedback:
+  - Upgraded the left navigation rail (`nav-messages`, `nav-groups`, `nav-agents`, `nav-contacts`, `nav-settings`) with unmistakable brand-accent active pills, start-edge indicator bars, tinted active icons and semibold labels, and responsive hover/press surfaces on inactive buttons across both light and dark themes.
+  - Upgraded DM conversation rows (`ContextStack`), MLS group rows (`MlsGroupsSection`), agent roster rows (`AgentRoster`), contacts directory categories (`ContactsDirectory`), stranger request cards (`request_card`), message filter chips (`All` / `Unread`), and Settings sidebar navigation items with brand-tinted active containers, crisp borders, leading vertical accent bars, semibold selected/unread titles, responsive hover/press states, and high-contrast pill unread badges.
+  - Added immediate inline progress feedback (`#ceremony-creating-status` with spinner and localized status text, plus button spinner/copy) during `account.create.confirm` (Argon2id key derivation) and `account.create` startup, upgraded the onboarding Create/Restore segmented tabs to distinct primary/secondary styling, synced all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), 15 catalogues, and `docs/i18n-coverage.md`, and added GPUI regression tests.
+
 - Removed the dead standalone Tasks navigation rail entry and workspace section (`WorkspaceRoute::Tasks`, `sections::tasks::TasksArea`, and unreachable `ListFilter::Tasks` filtering), keeping all in-chat task/approval cards, SDK/core task handling, and backup categories intact, and synced all 15 locale catalogues and `docs/i18n-coverage.md`.
 
 - Release `0.2.7` hotfix: bumped Desktop version (`0.2.6` -> `0.2.7`, including AUR `PKGBUILD`/`.SRCINFO` and Linux AppStream metainfo) and pinned Core to `f63c577c56cd36dd152c29a6b0c08d021807cd1d` (from `eec09917e04eefa5825396d885565e29b3667229`; `cas-pin/f63c577c56cd`), fixing offline 1:1 DM loss when the sender re-signs their device record more than 300 s after sending (such as during new device pairing or ~12h automatic re-signing) before the recipient comes online.

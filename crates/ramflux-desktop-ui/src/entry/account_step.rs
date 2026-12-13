@@ -759,15 +759,16 @@ impl EntryPage {
             .gap(space(1.))
             .children(options.iter().enumerate().map(|(ix, (value, label))| {
                 let value = *value;
-                Button::new(domain_id(id, &ix))
-                    .small()
-                    .design_secondary(cx)
-                    .selected(value == selected)
-                    .design_label(label.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                let active = value == selected;
+                let button = Button::new(domain_id(id, &ix)).small();
+                let button =
+                    if active { button.design_primary(cx) } else { button.design_secondary(cx) };
+                button.selected(active).toggled(active).design_label(label.clone()).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         set(this, value);
                         cx.notify();
-                    }))
+                    }),
+                )
             }))
             .into_any_element()
     }

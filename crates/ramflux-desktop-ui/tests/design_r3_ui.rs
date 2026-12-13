@@ -156,6 +156,45 @@ fn the_navigation_rail_omits_the_removed_tasks_entry(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn rail_and_conversation_selection_states_track_the_active_destination(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s02_daily");
+    advance(cx, 3_000);
+
+    let toggled = |cx: &mut TestAppContext, id: &'static str| {
+        in_window(cx, handle, move |w, _| w.find(id).checked())
+    };
+    assert_eq!(toggled(cx, "nav-messages"), Some(true), "Messages starts active");
+    assert_eq!(toggled(cx, "nav-groups"), Some(false));
+    assert_eq!(toggled(cx, "nav-agents"), Some(false));
+    assert_eq!(toggled(cx, "nav-contacts"), Some(false));
+    assert_eq!(toggled(cx, "nav-settings"), Some(false));
+
+    click(cx, handle, "stack-c-lena");
+    let current = |cx: &mut TestAppContext| {
+        let w = workspace(cx, &shell);
+        cx.update(|cx| w.read(cx).current_context().cloned())
+    };
+    assert_eq!(current(cx), Some(ramflux_desktop_core::ContextId::new("c-lena")));
+    click(cx, handle, "stack-c-team");
+    assert_eq!(current(cx), Some(ramflux_desktop_core::ContextId::new("c-team")));
+
+    click(cx, handle, "nav-groups");
+    assert_eq!(toggled(cx, "nav-groups"), Some(true), "Groups rail item becomes active");
+    assert_eq!(toggled(cx, "nav-messages"), Some(false));
+
+    click(cx, handle, "nav-settings");
+    assert_eq!(toggled(cx, "nav-settings"), Some(true), "Settings rail item becomes active");
+    assert_eq!(toggled(cx, "nav-groups"), Some(false));
+    click(cx, handle, "settings-section-appearance");
+    assert_eq!(
+        toggled(cx, "settings-section-appearance"),
+        Some(true),
+        "Appearance settings item becomes active"
+    );
+}
+
+#[gpui_kit::test]
 fn the_agents_section_opens_the_private_conversation_with_its_profile(cx: &mut TestAppContext) {
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");

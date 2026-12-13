@@ -1173,3 +1173,33 @@ fn without_a_confirmed_node_the_account_cannot_begin_and_says_why(cx: &mut TestA
     assert_eq!(count(cx, &shell, "node.set_default"), 0);
     let _ = handle;
 }
+
+#[gpui_kit::test]
+fn fresh_launch_gates_into_onboarding_and_confirm_shows_progress_status(cx: &mut TestAppContext) {
+    let (handle, shell) = offered(cx);
+    // Fresh launch with no accounts never mounts the workspace or navigation rail.
+    assert_eq!(page(cx, &shell), Page::Entry(EntryStep::Account));
+    assert!(!exists(cx, handle, "workspace"), "workspace stays unmounted without accounts");
+    assert!(!exists(cx, handle, "navigation-rail"), "rail stays unmounted without accounts");
+
+    challenged(cx, handle);
+    to_passphrase(cx, handle);
+    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
+    assert!(!exists(cx, handle, "ceremony-creating-status"), "idle before confirm");
+
+    click(cx, handle, "ceremony-confirm-submit");
+    assert_eq!(panel_pending(cx, &shell), Some(Pending::Confirm));
+    assert!(
+        exists(cx, handle, "ceremony-creating-status"),
+        "progress feedback renders immediately while account.create.confirm runs"
+    );
+    let (role, label) = in_window(cx, handle, |window, _| {
+        let node = window.find("ceremony-creating-status");
+        (node.role(), node.label().map(str::to_owned).unwrap_or_default())
+    });
+    assert_eq!(role, Some(Role::Status));
+    assert_eq!(label, tr("ceremony.confirm.creating").to_string());
+
+    advance(cx, 200);
+    assert!(exists(cx, handle, "ceremony-done"), "confirm completes to done screen");
+}

@@ -382,17 +382,34 @@ impl Render for AgentRoster {
                     .children(entries.into_iter().enumerate().map(|(ix, entry)| {
                         let selected = self.selected.as_ref() == Some(&entry.id);
                         let pick = entry.id.clone();
+                        let border = if active == Some(ix) {
+                            palette.focus
+                        } else {
+                            crate::style::list_row_border(selected, cx)
+                        };
                         Button::new(SharedString::from(format!("agent-{}", entry.id)))
-                            .ghost()
+                            .custom(crate::style::list_row_variant(selected, cx))
+                            .relative()
                             .w_full()
                             .h_auto()
                             .px(space(3.))
                             .py(space(3.))
-                            .rounded(gpui_kit::px(palette.radius_sm))
+                            .rounded(gpui_kit::px(palette.radius_md))
+                            .border_1()
+                            .border_color(border)
                             .selected(selected)
                             .toggled(selected)
-                            .when(active == Some(ix), |row| {
-                                row.border_1().border_color(palette.focus)
+                            .when(selected, |btn| {
+                                btn.child(
+                                    div()
+                                        .absolute()
+                                        .inset_start(gpui_kit::px(0.0))
+                                        .top_0()
+                                        .bottom_0()
+                                        .flex()
+                                        .items_center()
+                                        .child(crate::style::active_bar(30.0, cx)),
+                                )
                             })
                             .accessibility_label(entry.name.clone())
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -424,7 +441,11 @@ impl Render for AgentRoster {
                                                 div()
                                                     .truncate()
                                                     .text_size(rem(palette.size_body))
-                                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                    .font_weight(if selected {
+                                                        gpui_kit::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui_kit::FontWeight::MEDIUM
+                                                    })
                                                     .child(entry.name.clone()),
                                             )
                                             .child(
