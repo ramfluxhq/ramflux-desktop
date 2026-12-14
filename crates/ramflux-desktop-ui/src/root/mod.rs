@@ -588,10 +588,10 @@ impl IntentRoot {
         }
     }
 
-    /// The system woke: the window's state is read again, as after a change
-    /// of its visibility (a window shown after the wake reports `foreground`;
-    /// one still hidden behind the lock screen reports nothing new).
+    /// The system woke: notify the bridge to reset reconnect backoffs and probe
+    /// live links immediately, then re-read the window's visibility state.
     fn system_woke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.read(cx).system_woke();
         self.on_window_visibility(window, cx);
     }
     /// Creates a root dispatching to `store` and wires the strip's events,

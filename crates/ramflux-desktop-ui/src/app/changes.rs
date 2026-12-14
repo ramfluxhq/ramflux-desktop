@@ -81,26 +81,168 @@ impl ChangeSet {
     }
 
     /// Whether what rows of `context_id` reference (participants, grants,
-    /// objects, tasks, the context itself, the task event lines of its
+    /// objects, tasks, calls, the context itself, or task event lines of its
     /// timeline) or their bodies changed, so its rows must be rebuilt rather
-    /// than patched. A task card names who ended the task from the task
-    /// event lines that follow it, so a new line changes a row that is not
-    /// itself among the changed moments.
+    /// than patched. Scoped strictly to `context_id` so unrelated avatar,
+    /// file-progress, or call updates elsewhere never wipe selection or rebuild
+    /// the open conversation.
     pub fn touches_row_refs(&self, store: &Store, context_id: &ContextId) -> bool {
         self.reset
             || (self.clock_moved && store.context_moments(context_id).any(|m| matches!(&m.kind, MomentKind::Message(p) if matches!(p.receipt, ramflux_desktop_core::Receipt::WaitingForNode { .. }))))
             || self.changes.bodies_cleared
             || self.changes.contexts.contains(context_id)
-            || !self.changes.participants.is_empty()
-            || !self.changes.grants.is_empty()
-            || !self.changes.objects.is_empty()
-            || !self.changes.tasks.is_empty()
-            || !self.changes.calls.is_empty()
+            || self.touches_context_refs(store, context_id)
             || self.changes.moments.iter().any(|id| {
                 store.moment(id).is_some_and(|m| {
                     &m.context_id == context_id && matches!(m.kind, MomentKind::TaskEvent(_))
                 })
             })
+    }
+
+    /// Whether any changed participant, object, call, grant, or task in this
+    /// batch actually belongs to `context_id`.
+    fn touches_context_refs(&self, store: &Store, context_id: &ContextId) -> bool {
+        let has_participants = !self.changes.participants.is_empty();
+        let has_objects = !self.changes.objects.is_empty();
+        let has_calls = !self.changes.calls.is_empty();
+        let has_grants = !self.changes.grants.is_empty();
+        let has_tasks = !self.changes.tasks.is_empty();
+        if !has_participants && !has_objects && !has_calls && !has_grants && !has_tasks {
+            return false;
+        }
+        if has_participants {
+            if ramflux_desktop_core::selectors::self_participant(store)
+                .is_some_and(|me| self.changes.participants.contains(&me))
+            {
+                return true;
+            }
+            if store.context(context_id).is_some_and(|ctx| {
+                ctx.participants.iter().any(|p| self.changes.participants.contains(p))
+            }) {
+                return true;
+            }
+        }
+        if has_calls
+            && self
+                .changes
+                .calls
+                .iter()
+                .any(|id| store.call(id).is_some_and(|c| &c.context_id == context_id))
+        {
+            return true;
+        }
+        if has_tasks
+            && self
+                .changes
+                .tasks
+                .iter()
+                .any(|id| store.task(id).is_some_and(|t| &t.context_id == context_id))
+        {
+            return true;
+        }
+        for moment in store.context_moments(context_id) {
+            if has_participants && self.changes.participants.contains(&moment.origin) {
+                return true;
+            }
+            match &moment.kind {
+                MomentKind::Message(p) if has_objects => {
+                    if p.attachment.as_ref().is_some_and(|id| self.changes.objects.contains(id))
+                        || p.media.iter().any(|m| self.changes.objects.contains(&m.object_id))
+                    {
+                        return true;
+                    }
+                }
+                MomentKind::ObjectTransfer(p)
+                    if has_objects && self.changes.objects.contains(&p.object_id) =>
+                {
+                    return true;
+                }
+                MomentKind::Conflict(p)
+                    if has_objects && self.changes.objects.contains(&p.object_id) =>
+                {
+                    return true;
+                }
+                MomentKind::Intervention(p)
+                    if has_grants && self.changes.grants.contains(&p.grant_id) =>
+                {
+                    return true;
+                }
+                MomentKind::Call(p) => {
+                    if has_calls && self.changes.calls.contains(&p.call_id) {
+                        return true;
+                    }
+                    if has_participants
+                        && store
+                            .call(&p.call_id)
+                            .is_some_and(|c| self.changes.participants.contains(&c.peer))
+                    {
+                        return true;
+                    }
+                }
+                MomentKind::NameChange(p)
+                    if has_participants
+                        && self.changes.participants.contains(&p.participant_id) =>
+                {
+                    return true;
+                }
+                MomentKind::IdentityChange(p)
+                    if has_participants
+                        && self.changes.participants.contains(&p.participant_id) =>
+                {
+                    return true;
+                }
+                MomentKind::ContactRequest(p)
+                    if has_participants && self.changes.participants.contains(&p.from) =>
+                {
+                    return true;
+                }
+                MomentKind::Handoff(p)
+                    if has_participants
+                        && (self.changes.participants.contains(&p.from_device)
+                            || p.to_device
+                                .as_ref()
+                                .is_some_and(|id| self.changes.participants.contains(id))) =>
+                {
+                    return true;
+                }
+                MomentKind::PrivacyReveal(p)
+                    if has_participants
+                        && p.revealed.iter().any(|r| self.changes.participants.contains(&r.by)) =>
+                {
+                    return true;
+                }
+                MomentKind::TaskProgress(p) => {
+                    if has_tasks && self.changes.tasks.contains(&p.task_id) {
+                        return true;
+                    }
+                    if let Some(task) = store.task(&p.task_id) {
+                        if has_grants && task.step_grants().any(|g| self.changes.grants.contains(g))
+                        {
+                            return true;
+                        }
+                        if has_participants
+                            && (self.changes.participants.contains(&task.assignee)
+                                || match &task.requester {
+                                    ramflux_desktop_core::Actor::Agent(id)
+                                    | ramflux_desktop_core::Actor::Member(id) => {
+                                        self.changes.participants.contains(id)
+                                    }
+                                    ramflux_desktop_core::Actor::Human => false,
+                                })
+                        {
+                            return true;
+                        }
+                    }
+                }
+                MomentKind::TaskEvent(p)
+                    if has_tasks && self.changes.tasks.contains(&p.task_id) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Directory rows affected by this batch. `None` requires a fresh account snapshot.
@@ -203,10 +345,7 @@ impl ChangeSet {
         self.reset
             || self.changes.bodies_cleared
             || self.changes.contexts.contains(context_id)
-            || !self.changes.participants.is_empty()
-            || !self.changes.grants.is_empty()
-            || !self.changes.objects.is_empty()
-            || !self.changes.tasks.is_empty()
+            || self.touches_context_refs(store, context_id)
             || self
                 .changes
                 .moments
@@ -340,5 +479,100 @@ mod tests {
         assert!(line.touches_row_refs(&store, &here), "who ended a task is read from its lines");
         assert!(!line.touches_row_refs(&store, &ContextId::new("c-b")));
         assert!(!text.touches_row_refs(&store, &here), "a message is patched in place");
+    }
+
+    #[test]
+    fn touches_row_refs_ignores_unrelated_participant_object_and_call_changes() {
+        use ramflux_desktop_core::{
+            Call, CallDirection, CallId, CallState, Object, ObjectId, Participant,
+        };
+
+        let mut store = Store::new();
+        let mut seq = 0_u64;
+        let mut apply = |store: &mut Store, event: DomainEvent| {
+            seq += 1;
+            let at = i64::try_from(seq).unwrap_or(1);
+            store.apply(&EventEnvelope::new(seq, Timestamp(at), event)).expect("apply")
+        };
+        let mut ctx_a = context("c-a");
+        ctx_a.participants = vec![ParticipantId::new("p-a")];
+        let mut ctx_b = context("c-b");
+        ctx_b.participants = vec![ParticipantId::new("p-b")];
+        apply(&mut store, DomainEvent::ContextUpserted(ctx_a));
+        apply(&mut store, DomainEvent::ContextUpserted(ctx_b));
+
+        // Participant change belonging only to c-b.
+        let bob: Participant = serde_json::from_value(serde_json::json!({
+            "id": "p-b",
+            "kind": "Human",
+            "display": "Bob",
+        }))
+        .expect("participant");
+        let mut p_set = ChangeSet::default();
+        p_set.merge(apply(&mut store, DomainEvent::ParticipantUpserted(bob)));
+        assert!(!p_set.touches_row_refs(&store, &ContextId::new("c-a")));
+        assert!(!p_set.touches_context(&store, &ContextId::new("c-a")));
+        assert!(p_set.touches_row_refs(&store, &ContextId::new("c-b")));
+
+        // Object change referenced only by a message in c-b.
+        apply(
+            &mut store,
+            DomainEvent::MomentAdded(Box::new(Moment {
+                journal: None,
+                order: None,
+                id: MomentId::new("m-b-obj"),
+                context_id: ContextId::new("c-b"),
+                origin: ParticipantId::new("p-b"),
+                at: Timestamp(10),
+                kind: MomentKind::Message(MessagePayload {
+                    attachment: Some(ObjectId::new("obj-b")),
+                    ..Default::default()
+                }),
+                lifecycle: Lifecycle::Done,
+            })),
+        );
+        let obj: Object = serde_json::from_value(serde_json::json!({
+            "id": "obj-b",
+            "name": "file.png",
+            "size": 12,
+            "direction": "Inbound",
+            "transfer": "Complete",
+        }))
+        .expect("object");
+        let mut o_set = ChangeSet::default();
+        o_set.merge(apply(&mut store, DomainEvent::ObjectUpserted(obj)));
+        assert!(!o_set.touches_row_refs(&store, &ContextId::new("c-a")));
+        assert!(o_set.touches_row_refs(&store, &ContextId::new("c-b")));
+
+        // Call change belonging only to c-b.
+        let mut c_set = ChangeSet::default();
+        c_set.merge(apply(
+            &mut store,
+            DomainEvent::CallUpserted(Call {
+                id: CallId::new("call-b"),
+                context_id: ContextId::new("c-b"),
+                peer: ParticipantId::new("p-b"),
+                caller: ParticipantId::new("p-b"),
+                direction: CallDirection::Incoming,
+                state: CallState::IncomingRinging,
+                version: 1,
+                started_at: Timestamp(20),
+                answered_at: None,
+                ended_at: None,
+                failure_reason: None,
+                video_offered: false,
+                video_negotiated: false,
+                local_video_enabled: false,
+                peer_video_enabled: false,
+                local_receive_enabled: false,
+                peer_receive_enabled: false,
+                local_revision: 0,
+                peer_revision: 0,
+                max_rung: 0,
+                order: None,
+            }),
+        ));
+        assert!(!c_set.touches_row_refs(&store, &ContextId::new("c-a")));
+        assert!(c_set.touches_row_refs(&store, &ContextId::new("c-b")));
     }
 }

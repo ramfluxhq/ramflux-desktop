@@ -128,6 +128,8 @@ pub(crate) enum Command {
         request: BusRequest,
         reply: std_mpsc::Sender<Result<serde_json::Value, BusError>>,
     },
+    /// The host woke from sleep: reset reconnect backoffs and probe live links immediately.
+    SystemWoke,
 }
 
 /// Handle to the bridge thread. Dropping every handle stops it.
@@ -144,11 +146,26 @@ impl Bridge {
     ///
     /// Returns the I/O error when the thread or its runtime cannot start.
     pub fn start(config: SdkConfig) -> std::io::Result<Self> {
-        let mut builder = tokio::runtime::Builder::new_current_thread();
-        builder.enable_all();
         #[cfg(feature = "test-support")]
-        builder.start_paused(config.pause_test_time);
-        let runtime = builder.build()?;
+        let paused = config.pause_test_time;
+        #[cfg(not(feature = "test-support"))]
+        let paused = false;
+        let runtime = if paused {
+            let mut builder = tokio::runtime::Builder::new_current_thread();
+            builder.enable_all();
+            #[cfg(feature = "test-support")]
+            builder.start_paused(true);
+            builder.build()?
+        } else {
+            // Bounded 2-worker runtime so disk fsync / avatar file I/O on one
+            // worker never stalls 10 ms PCM / 16 ms H.264 call pumps or live
+            // event dispatch on the other.
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("ramflux-sdk-bridge-worker")
+                .enable_all()
+                .build()?
+        };
         let (commands, inbox) = mpsc::unbounded_channel();
         #[cfg(feature = "test-support")]
         crate::test_support::register_bridge(&config.socket_path, &commands);
@@ -332,6 +349,11 @@ async fn serve(
                     let answer = client.call(&request).await;
                     let _ = reply.send(answer);
                 });
+            }
+            Command::SystemWoke => {
+                for tx in scopes.values() {
+                    let _ = tx.send(scope::ScopeCommand::SystemWoke);
+                }
             }
         }
     }

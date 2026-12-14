@@ -94,6 +94,36 @@ pub(crate) enum ScopeCommand {
     AccountsLive(bool),
     RefreshDaemon,
     ConnectionStatus(SourceStatus),
+    /// The host woke from sleep: reset backoff timers and probe live links.
+    SystemWoke,
+}
+
+/// Cap for exponential reconnect and lost-stream retries (`1s -> 2s -> 4s -> 8s -> 16s -> 30s`).
+pub(super) const RECONNECT_BACKOFF_CAP: Duration = Duration::from_secs(30);
+
+/// Cap for exponential retries when the daemon reports stream unsupported.
+pub(super) const UNSUPPORTED_BACKOFF_CAP: Duration = Duration::from_secs(60);
+
+/// Capped exponential backoff with deterministic bounded jitter (up to +12.5%
+/// of the raw exponential delay, capped at `cap`). Pass `jitter_seed == 0` for
+/// exact unjittered delays.
+pub(super) fn exponential_backoff(
+    base: Duration,
+    streak: u32,
+    cap: Duration,
+    jitter_seed: u64,
+) -> Duration {
+    let shift = streak.min(6);
+    let cap = cap.max(base);
+    let raw = base.saturating_mul(1_u32 << shift).min(cap);
+    let jitter_max_ms = raw.as_millis() / 8;
+    let jitter_ms = if jitter_seed == 0 || jitter_max_ms == 0 {
+        0
+    } else {
+        let mixed = jitter_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(27);
+        u64::try_from(u128::from(mixed) % (jitter_max_ms + 1)).unwrap_or(0)
+    };
+    raw.saturating_add(Duration::from_millis(jitter_ms)).min(cap)
 }
 
 /// What the schema gate holds, for tests.
@@ -256,7 +286,7 @@ pub(super) struct Task {
     /// pending, a completion is an older epoch's.
     pending_markers: u32,
     /// Snapshot batches of this epoch still in flight.
-    batch_pending: u32,
+    pub(super) batch_pending: u32,
     /// The creation requests whose `agent.operation.get` is in flight: a
     /// new read of one waits for the answer to the previous one.
     pub(super) operations_in_flight: super::effects::ReadsInFlight,
@@ -275,7 +305,7 @@ pub(super) struct Task {
     recovered_generation: u64,
     /// A snapshot has asked for a connection and no recovery has run since
     /// (cleared by every recovery, whichever handler ran it).
-    attach_pending: bool,
+    pub(super) attach_pending: bool,
     /// The generation of every recovery run, in order (tests).
     #[cfg(any(test, feature = "test-support"))]
     pub(super) recoveries: Vec<u64>,
@@ -283,6 +313,8 @@ pub(super) struct Task {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) guard_violations: u32,
     pub(super) reconnect_at: Instant,
+    /// Consecutive `Link::Lost` retries since the last live connection or wake.
+    pub(super) reconnect_streak: u32,
     pub(super) alive: bool,
     /// Numbers listings' first pages in the order they are sent.
     pub(super) listings_sent: Arc<AtomicU64>,
@@ -480,6 +512,7 @@ pub(super) fn build(
         claim_job: None,
         resolve_job: None,
         reconnect_at: start,
+        reconnect_streak: 0,
         alive: true,
         listings_sent: Arc::new(AtomicU64::new(0)),
         listing_applied: BTreeMap::new(),
@@ -1045,13 +1078,16 @@ impl Task {
     /// The generation check, run on entry to every handler and on every
     /// notification: a request connection newer than the last one recovered
     /// is recovered, whatever the state of any status or notification.
-    pub(super) fn observe_connection(&mut self) {
+    /// Returns `true` when this call ran [`Self::recover_connection`].
+    pub(super) fn observe_connection(&mut self) -> bool {
         if !self.gate.enabled() || matches!(self.link, Link::Locked | Link::Lost) {
-            return;
+            return false;
         }
         if self.client.connections_opened() > self.recovered_generation {
             self.recover_connection();
+            return true;
         }
+        false
     }
 
     /// A new epoch's reads: its status, the local account state at once, the
@@ -1147,7 +1183,67 @@ impl Task {
             self.sync.mode = ramflux_desktop_core::SyncMode::Connecting;
             self.show_sync(true);
         }
-        self.reconnect_at = Instant::now() + self.config.reconnect_backoff;
+        let wait = exponential_backoff(
+            self.config.reconnect_backoff,
+            self.reconnect_streak,
+            RECONNECT_BACKOFF_CAP,
+            self.backoff_jitter_seed(self.reconnect_streak),
+        );
+        self.reconnect_streak = self.reconnect_streak.saturating_add(1);
+        self.reconnect_at = Instant::now() + wait;
+    }
+
+    /// Deterministic per-scope jitter seed (0 when paused test time is enabled
+    /// so deterministic fake-clock tests see exact exponential boundaries).
+    pub(super) fn backoff_jitter_seed(&self, streak: u32) -> u64 {
+        #[cfg(feature = "test-support")]
+        if self.config.pause_test_time {
+            return 0;
+        }
+        let mut h: u64 = 0x517C_C1B7_2722_0A95 ^ u64::from(streak).wrapping_add(1);
+        if let Some(account) = self.scope.account() {
+            for b in account.as_str().bytes() {
+                h = h.wrapping_mul(0x1000_0000_01B3) ^ u64::from(b);
+            }
+        }
+        h.max(1)
+    }
+
+    /// Resets reconnect backoffs on host wake and immediately probes live links.
+    pub(super) fn system_woke(&mut self) {
+        self.reconnect_streak = 0;
+        self.sync.lost_streak = 0;
+        self.sync.unsupported_streak = 0;
+        self.sync.locked_streak = 0;
+        self.sync.dropped_streak = 0;
+        self.observe_connection();
+        match self.link {
+            Link::Lost => {
+                self.reconnect_at = Instant::now();
+                self.snapshot();
+            }
+            Link::Live => {
+                if self.sync.task.is_none()
+                    && !self.sync.terminated
+                    && self.scope.account().is_some()
+                {
+                    self.sync.open_at = Some(Instant::now());
+                    self.open_stream();
+                }
+                if self.jobs_open_at.is_some() {
+                    self.jobs_open_at = Some(Instant::now());
+                    self.open_jobs();
+                }
+                let due = self.app_lock_watch.take_due(Instant::now(), crate::clock::since_boot());
+                if !due.is_empty() {
+                    self.request_reads(due.into_iter().map(Fetch::AppLock).collect());
+                }
+                if self.scope == Scope::Daemon {
+                    self.refresh_daemon();
+                }
+            }
+            Link::Attaching | Link::Locked => {}
+        }
     }
 
     pub(super) fn locked(&mut self) {
@@ -1353,6 +1449,7 @@ impl Task {
                 }
                 if self.link == Link::Attaching && matches!(fetch, Fetch::AccountStatus(_)) {
                     self.link = Link::Live;
+                    self.reconnect_streak = 0;
                     if result.is_ok() {
                         // This local reply proves the daemon is reachable before
                         // unrelated snapshot lists (including backup jobs) finish.
@@ -1449,6 +1546,7 @@ impl Task {
             return;
         }
         self.link = Link::Live;
+        self.reconnect_streak = 0;
         for (fetch, number, result) in results {
             let finished = last_page(&fetch, &result);
             if !self.outdated(&fetch, number, &result) {
@@ -1525,8 +1623,8 @@ impl Task {
             self.spawn_fetches(vec![Fetch::Messages(context.clone())]);
             return false;
         }
-        if let (Fetch::MessagesBefore(context, _), Err(_)) = (fetch, &result) {
-            self.translator.older_failed(context);
+        if let (Fetch::MessagesBefore(context, before), Err(_)) = (fetch, &result) {
+            self.translator.older_failed(context, before);
         }
         // A daemon without a provisioned username directory refuses the
         // status: that is the honest state of the feature, not an error of
@@ -1891,6 +1989,7 @@ impl Task {
             ScopeCommand::AccountsLive(live) => self.accounts_live(live),
             ScopeCommand::RefreshDaemon => self.refresh_daemon(),
             ScopeCommand::ConnectionStatus(status) => self.connection_status(status),
+            ScopeCommand::SystemWoke => self.system_woke(),
         }
     }
 }

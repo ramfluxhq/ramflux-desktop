@@ -91,7 +91,7 @@ impl SdkConfig {
             socket_path: socket_path.into(),
             connect_timeout: Duration::from_secs(2),
             deadlines: Deadlines::standard(),
-            reconnect_backoff: Duration::from_secs(2),
+            reconnect_backoff: Duration::from_secs(1),
             settings_path: None,
             local_network_retry_ms: LOCAL_NETWORK_RETRY_MS,
             call_api: true,

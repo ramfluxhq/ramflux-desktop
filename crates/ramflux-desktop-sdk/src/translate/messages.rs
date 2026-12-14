@@ -58,8 +58,14 @@ impl Translator {
         value: &Value,
         now: Timestamp,
     ) -> Translated {
-        let older = matches!(fetch, Fetch::MessagesBefore(..));
-        if older {
+        let page_cursor = match fetch {
+            Fetch::MessagesBefore(_, before) => Some(before.clone()),
+            _ => None,
+        };
+        let older = page_cursor.is_some();
+        let is_pagination =
+            older && self.older.get(context).and_then(Option::as_deref) == page_cursor.as_deref();
+        if is_pagination {
             self.older_reading.remove(context);
         }
         if !self.contexts.contains_key(context) || text(value, "schema") != READ_MODEL_SCHEMA {
@@ -74,7 +80,7 @@ impl Translator {
             Value::Null => None,
             before => Some(before.to_string()),
         };
-        if older || !self.older.contains_key(context) {
+        if is_pagination || !self.older.contains_key(context) {
             self.older.insert(context.clone(), next);
         }
         // Oldest first, so moments are added in the order they were written.
@@ -87,6 +93,15 @@ impl Translator {
             .into_iter()
             .collect();
         events.extend(self.message_rows(context, &rows, !older, now));
+        for row in &rows {
+            let id = text(row, "id");
+            if !id.is_empty() {
+                let moment_id = message_moment_id(context, self.local_id(id));
+                if self.moments.contains_key(&moment_id) {
+                    self.moment_page_cursor.insert(moment_id, page_cursor.clone());
+                }
+            }
+        }
         Translated { events, follow: Vec::new() }
     }
 
@@ -129,9 +144,12 @@ impl Translator {
     }
 
     /// The older page of `context` could not be read: it may be asked for
-    /// again.
-    pub fn older_failed(&mut self, context: &ContextId) {
-        self.older_reading.remove(context);
+    /// again (only clears the pagination guard when `before` matches the
+    /// active pagination cursor, so body-reload failures leave pagination intact).
+    pub fn older_failed(&mut self, context: &ContextId, before: &str) {
+        if self.older.get(context).and_then(Option::as_deref) == Some(before) {
+            self.older_reading.remove(context);
+        }
     }
 
     /// The change cursor of `context` is no longer usable (pruned, or
@@ -140,6 +158,8 @@ impl Translator {
         self.read_cursors.remove(context);
         self.older.remove(context);
         self.older_reading.remove(context);
+        let prefix = message_moment_id(context, "");
+        self.moment_page_cursor.retain(|id, _| !id.as_str().starts_with(prefix.as_str()));
     }
 
     /// Projects read-model rows (oldest first) of a known context; with
@@ -1022,5 +1042,71 @@ mod tests {
                 moment.kind
             );
         }
+    }
+
+    #[test]
+    fn request_bodies_reloads_older_page_without_clobbering_pagination_cursor() {
+        let mut translator = translator_with_dm("dm-ana");
+        let context = ContextId::new("dm-ana");
+        let row = |id: &str, text: &str, ms: u64| {
+            json!({
+                "id": id,
+                "is_own": false,
+                "state": "content",
+                "kind": "message",
+                "text": text,
+                "hlc_ms": ms,
+                "journal_sequence": ms,
+                "receipts": [],
+                "author": { "device_id": "dev-peer" }
+            })
+        };
+        let newest = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 10,
+            "next_before": { "cursor": "p1" },
+            "messages": [row("m-new", "newest", 300)]
+        });
+        let page1 = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 10,
+            "next_before": { "cursor": "p2" },
+            "messages": [row("m-old-1", "older page 1", 200)]
+        });
+        let page2 = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 10,
+            "next_before": { "cursor": "p3" },
+            "messages": [row("m-old-2", "older page 2", 100)]
+        });
+
+        translator.fetched(&Fetch::Messages(context.clone()), &newest, Timestamp(1));
+        let fetch_p1 = translator.older_read(&context).expect("cursor p1");
+        let Fetch::MessagesBefore(_, cursor_p1) = fetch_p1.clone() else {
+            panic!("expected MessagesBefore");
+        };
+        translator.fetched(&fetch_p1, &page1, Timestamp(2));
+        let fetch_p2 = translator.older_read(&context).expect("cursor p2");
+        translator.fetched(&fetch_p2, &page2, Timestamp(3));
+
+        // Now ask to reload an evicted body from page 1.
+        let m_old_1 = super::message_moment_id(&context, "m-old-1");
+        let reloads = translator.request_bodies(std::slice::from_ref(&m_old_1));
+        assert_eq!(reloads, vec![Fetch::MessagesBefore(context.clone(), cursor_p1.clone())]);
+
+        // Re-fetching page 1 for body reload re-emits m-old-1's body...
+        let reloaded = translator.fetched(&reloads[0], &page1, Timestamp(4));
+        assert!(
+            reloaded.events.iter().any(|e| matches!(
+                e,
+                DomainEvent::MomentUpdated { moment_id, kind: Some(MomentKind::Message(p)), .. }
+                    if moment_id == &m_old_1 && p.text == "older page 1"
+            )),
+            "evicted older-page body must be re-emitted: {:?}",
+            reloaded.events
+        );
+        // ...and MUST NOT overwrite the pagination cursor (which is already at p3).
+        let next_older = translator.older_read(&context).expect("cursor p3 intact");
+        assert_eq!(next_older, Fetch::MessagesBefore(context, "{\"cursor\":\"p3\"}".to_owned()));
     }
 }

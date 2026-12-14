@@ -91,6 +91,12 @@ impl SdkHub {
         self.bridge.send(Command::PairingCall { request, reply });
         PairingCall { answer }
     }
+
+    /// Notifies every attached scope that the host woke from sleep, resetting
+    /// reconnect backoff timers immediately and probing live links.
+    pub fn system_woke(&self) {
+        self.bridge.send(Command::SystemWoke);
+    }
 }
 
 /// A pending `device.pair.*` request on the bridge runtime.

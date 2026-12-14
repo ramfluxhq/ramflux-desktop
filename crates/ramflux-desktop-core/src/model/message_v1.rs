@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ContextId, MomentId, ObjectId, ParticipantId};
 
 /// Reference to the message a message replies to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReplyRef {
     /// Replied-to message.
     pub message_id: MomentId,
 }
 
 /// Origin of a forwarded message.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ForwardRef {
     /// Conversation the message was forwarded from, when disclosed.
     #[serde(default)]
@@ -32,7 +32,7 @@ pub struct ForwardRef {
 }
 
 /// One reaction chip: a single grapheme token and how many reacted with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReactionCount {
     /// The reaction token (one grapheme).
     pub token: String,
@@ -44,7 +44,7 @@ pub struct ReactionCount {
 }
 
 /// Formatting kind of a [`TextSpan`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SpanKind {
     /// Bold text.
     Bold,
@@ -72,7 +72,7 @@ pub enum SpanKind {
 
 /// A formatted range of the message text. Offsets count Unicode scalar
 /// values, never UTF-8 bytes or UTF-16 units.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextSpan {
     /// First scalar of the range.
     pub offset: u32,
@@ -83,7 +83,7 @@ pub struct TextSpan {
 }
 
 /// Availability of a media attachment.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MediaState {
     /// Can be opened or downloaded.
     #[default]
@@ -95,7 +95,7 @@ pub enum MediaState {
 }
 
 /// A decoded inline thumbnail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Thumbnail {
     /// Width in pixels.
     pub width: u32,
@@ -106,7 +106,7 @@ pub struct Thumbnail {
 }
 
 /// A media row of a message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MediaView {
     /// Backing object.
     pub object_id: ObjectId,
@@ -133,7 +133,7 @@ pub struct MediaView {
 
 /// What a sender declared about a media file: its pixels, its duration and
 /// whether it is animated. Every field is optional (a plain file has none).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MediaFacts {
     /// Width in pixels.
     #[serde(default)]
@@ -166,7 +166,7 @@ impl MediaFacts {
 }
 
 /// Who a delete applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeleteScope {
     /// Removed for every participant.
     Everyone,
@@ -175,7 +175,7 @@ pub enum DeleteScope {
 }
 
 /// Why a message is shown as a placeholder instead of its content.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UnsupportedInfo {
     /// Content kind the local build does not understand.
     pub kind: String,

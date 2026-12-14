@@ -15,8 +15,12 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
+use ramflux_desktop_core::source::SourceWake;
 
 use super::app_log;
 
@@ -138,11 +142,31 @@ fn set_child_log(child: &mut Command, inherited: Option<std::ffi::OsString>) {
     child.env("RUST_LOG", inherited.unwrap_or_else(|| "warn,ramflux_sdk=info".into()));
 }
 
+#[derive(Debug)]
+struct ExitState {
+    /// `Some(code)` once the child has exited (`code` is `None` when ended by a signal).
+    exited: Option<Option<i32>>,
+}
+
+#[derive(Debug)]
+struct SharedExit {
+    state: Mutex<ExitState>,
+    condvar: Condvar,
+    wake: SourceWake,
+}
+
 /// A running daemon child process.
+///
+/// A single lightweight waiter thread blocks on `child.wait()` and signals
+/// [`DaemonProcess::exit_wake`] the moment the process exits, so callers
+/// never need a periodic UI-thread timer to detect daemon exit.
 #[derive(Debug)]
 pub struct DaemonProcess {
-    child: Option<Child>,
     pid: u32,
+    shared: Arc<SharedExit>,
+    /// Owned fallback handle for non-Unix platforms without `kill(1)`.
+    #[cfg(not(unix))]
+    kill_tx: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 impl DaemonProcess {
@@ -157,13 +181,59 @@ impl DaemonProcess {
             Some((out, err)) => (Stdio::from(out), Stdio::from(err)),
             None => (Stdio::null(), Stdio::null()),
         };
-        let child = child_command(command)
+        let mut child = child_command(command)
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .map_err(|e| LaunchError::Spawn(e.to_string()))?;
         let pid = child.id();
-        Ok(Self { child: Some(child), pid })
+        let shared = Arc::new(SharedExit {
+            state: Mutex::new(ExitState { exited: None }),
+            condvar: Condvar::new(),
+            wake: SourceWake::default(),
+        });
+        let shared_wait = shared.clone();
+        #[cfg(unix)]
+        {
+            let _ =
+                std::thread::Builder::new().name("rf-daemon-wait".to_owned()).spawn(move || {
+                    let code = match child.wait() {
+                        Ok(status) => status.code(),
+                        Err(_) => None,
+                    };
+                    {
+                        let mut state = shared_wait.state.lock();
+                        state.exited = Some(code);
+                        shared_wait.condvar.notify_all();
+                    }
+                    shared_wait.wake.notify();
+                });
+            Ok(Self { pid, shared })
+        }
+        #[cfg(not(unix))]
+        {
+            let (kill_tx, kill_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            let _ =
+                std::thread::Builder::new().name("rf-daemon-wait".to_owned()).spawn(move || {
+                    let code = loop {
+                        if kill_rx.try_recv().is_ok() {
+                            let _ = child.kill();
+                        }
+                        match child.try_wait() {
+                            Ok(Some(status)) => break status.code(),
+                            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                            Err(_) => break None,
+                        }
+                    };
+                    {
+                        let mut state = shared_wait.state.lock();
+                        state.exited = Some(code);
+                        shared_wait.condvar.notify_all();
+                    }
+                    shared_wait.wake.notify();
+                });
+            Ok(Self { pid, shared, kill_tx: Some(kill_tx) })
+        }
     }
 
     /// The process id.
@@ -171,20 +241,20 @@ impl DaemonProcess {
         self.pid
     }
 
+    /// Event-driven wake signalled once the daemon process exits.
+    pub fn exit_wake(&self) -> SourceWake {
+        self.shared.wake.clone()
+    }
+
     /// The exit code once the process has exited (`Some(None)` when it was
     /// ended by a signal); `None` while it runs.
     pub fn exit_code(&mut self) -> Option<Option<i32>> {
-        let child = self.child.as_mut()?;
-        match child.try_wait() {
-            Ok(Some(status)) => Some(status.code()),
-            Ok(None) => None,
-            Err(_) => Some(None),
-        }
+        self.shared.state.lock().exited
     }
 
     /// Asks the process to exit (a terminate signal); returns at once.
     pub fn terminate(&mut self) {
-        if self.child.is_some() && self.exit_code().is_none() {
+        if self.exit_code().is_none() {
             #[cfg(unix)]
             {
                 let _ = Command::new("kill")
@@ -198,11 +268,22 @@ impl DaemonProcess {
         }
     }
 
-    /// Ends the process by force and reaps it.
+    /// Ends the process by force and waits for the waiter thread to reap it.
     pub fn kill(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if self.exit_code().is_none() {
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &self.pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            #[cfg(not(unix))]
+            if let Some(tx) = self.kill_tx.take() {
+                let _ = tx.try_send(());
+            }
+            let _ = self.wait_exit(Duration::from_secs(2));
         }
     }
 
@@ -210,15 +291,13 @@ impl DaemonProcess {
     /// did. Blocks the caller for at most `limit`.
     pub fn wait_exit(&mut self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
-        loop {
-            if self.child.is_none() || self.exit_code().is_some() {
-                return true;
+        let mut state = self.shared.state.lock();
+        while state.exited.is_none() {
+            if self.shared.condvar.wait_until(&mut state, deadline).timed_out() {
+                return state.exited.is_some();
             }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(25));
         }
+        true
     }
 
     /// Terminates the process and waits up to `grace` for it to exit, then
@@ -232,7 +311,7 @@ impl DaemonProcess {
 
 impl Drop for DaemonProcess {
     fn drop(&mut self) {
-        if self.child.is_some() {
+        if self.exit_code().is_none() {
             self.stop(STOP_GRACE);
         }
     }

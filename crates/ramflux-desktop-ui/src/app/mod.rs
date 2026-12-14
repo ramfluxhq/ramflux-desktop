@@ -117,6 +117,22 @@ struct CardWait {
     waited_ms: u64,
 }
 
+/// An incoming ringing call across any unlocked session (active or background).
+pub struct IncomingRingingCall<'a> {
+    /// The account receiving the call (`None` for single-store daemon/scenario views).
+    pub account: Option<&'a AccountId>,
+    /// Display label of the receiving account when it is a background account.
+    pub account_label: Option<String>,
+    /// The store holding the call and its peer metadata.
+    pub store: &'a Store,
+    /// The earliest ringing call.
+    pub call: &'a ramflux_desktop_core::Call,
+    /// Whether this call belongs to a background (non-active) unlocked account.
+    pub is_background: bool,
+    /// Additional ringing calls across all unlocked sessions.
+    pub more: usize,
+}
+
 /// Owns every account session and is the only path to the store and source.
 pub struct StoreHandle {
     /// Whether the active account was locked at the last publish (a lock
@@ -604,6 +620,82 @@ impl StoreHandle {
     /// The current call's audio, while a call is answered.
     pub fn call_audio(&self) -> Option<CallAudioView> {
         self.call.as_ref().map(call_audio::CallLink::view)
+    }
+
+    /// The incoming ringing call to show in the workspace card across all
+    /// unlocked sessions (preferring the active account, then falling back to
+    /// background unlocked accounts so they never ghost-ring silently).
+    /// Returns `None` while any unlocked session already has an active/outgoing call.
+    pub fn incoming_ringing_call(&self) -> Option<IncomingRingingCall<'_>> {
+        if self.sessions.is_empty() {
+            let store = self.store();
+            if selectors::current_call(store).is_some() {
+                return None;
+            }
+            let ringing = selectors::ringing_calls(store);
+            let call = ringing.first().copied()?;
+            return Some(IncomingRingingCall {
+                account: None,
+                account_label: None,
+                store,
+                call,
+                is_background: false,
+                more: ringing.len().saturating_sub(1),
+            });
+        }
+        let entry = self.entry_store();
+        let is_session_unlocked = |id: &AccountId, sess: &AccountSession| {
+            !entry.app_locked(id)
+                && !sess.store().app_locked(id)
+                && entry.account(id).is_none_or(|a| a.lock_state == LockState::Unlocked)
+        };
+        let any_current = self.sessions.iter().any(|(id, sess)| {
+            is_session_unlocked(id, sess) && selectors::current_call(sess.store()).is_some()
+        });
+        if any_current {
+            return None;
+        }
+        let mut total = 0_usize;
+        let mut active_pick: Option<(&AccountId, &Store, &ramflux_desktop_core::Call)> = None;
+        let mut bg_pick: Option<(&AccountId, &Store, &ramflux_desktop_core::Call)> = None;
+        for (id, sess) in &self.sessions {
+            if !is_session_unlocked(id, sess) {
+                continue;
+            }
+            let ringing = selectors::ringing_calls(sess.store());
+            total = total.saturating_add(ringing.len());
+            if let Some(&call) = ringing.first() {
+                if self.active.as_ref() == Some(id) {
+                    active_pick = Some((id, sess.store(), call));
+                } else if bg_pick.is_none_or(|(_, _, cur)| {
+                    (call.started_at, &call.id) < (cur.started_at, &cur.id)
+                }) {
+                    bg_pick = Some((id, sess.store(), call));
+                }
+            }
+        }
+        let (account, store, call, is_background) = match (active_pick, bg_pick) {
+            (Some((id, store, call)), _) => (id, store, call, false),
+            (None, Some((id, store, call))) => (id, store, call, true),
+            (None, None) => return None,
+        };
+        let account_label = is_background.then(|| {
+            entry
+                .account(account)
+                .or_else(|| store.account(account))
+                .map(|a| a.label.trim())
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| account.as_str())
+                .to_owned()
+        });
+        Some(IncomingRingingCall {
+            account: Some(account),
+            account_label,
+            store,
+            call,
+            is_background,
+            more: total.saturating_sub(1),
+        })
     }
 
     /// Mutes or unmutes the current call's microphone.

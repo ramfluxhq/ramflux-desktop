@@ -137,11 +137,12 @@ pub(crate) struct Reported {
     message: bool,
 }
 
-/// A stable digest of a payload, for change detection only.
+/// A stable structural digest of a payload, for change detection only
+/// (zero heap allocations).
 pub(crate) fn digest(kind: &ramflux_desktop_core::MomentKind) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::hash::DefaultHasher::new();
-    format!("{kind:?}").hash(&mut hasher);
+    kind.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -182,6 +183,10 @@ pub struct Translator {
     pins: Vec<ContextId>,
     pins_changed: bool,
     moments: BTreeMap<MomentId, Reported>,
+    /// The `before` cursor of the `message.read` page each moment was last
+    /// projected from (`None` = newest page, `Some(before)` = older page), so
+    /// evicted bodies on older pages can be reloaded from their own page.
+    moment_page_cursor: BTreeMap<MomentId, Option<String>>,
     resend: BTreeSet<MomentId>,
     plaintext: BodyCache,
     grants: BTreeMap<GrantId, GrantState>,
@@ -336,6 +341,7 @@ impl Translator {
             pins: Vec::new(),
             pins_changed: false,
             moments: BTreeMap::new(),
+            moment_page_cursor: BTreeMap::new(),
             resend: BTreeSet::new(),
             plaintext: BodyCache::with_capacity(PLAINTEXT_CAPACITY),
             grants: BTreeMap::new(),
@@ -705,33 +711,47 @@ impl Translator {
     }
 
     /// The view asked for these messages' bodies again (its store evicted
-    /// them): they are re-emitted by the next read of their contexts, which
-    /// this returns.
+    /// them): they are re-emitted by the next read of their page (either the
+    /// newest page or the older page cursor they came from), which this returns.
     pub fn request_bodies(&mut self, moments: &[MomentId]) -> Vec<Fetch> {
-        let mut contexts = BTreeSet::new();
+        let mut newest_contexts = BTreeSet::new();
+        let mut older_pages: BTreeSet<(ContextId, String)> = BTreeSet::new();
         for id in moments {
             let Some(context) = self
                 .contexts
                 .keys()
                 .find(|c| id.as_str().starts_with(conversation::message_moment_id(c, "").as_str()))
+                .cloned()
             else {
                 continue;
             };
             if self.moments.contains_key(id) {
                 self.resend.insert(id.clone());
-                contexts.insert(context.clone());
+                match self.moment_page_cursor.get(id).and_then(Option::as_ref) {
+                    Some(before) => {
+                        older_pages.insert((context, before.clone()));
+                    }
+                    None => {
+                        newest_contexts.insert(context);
+                    }
+                }
             }
         }
-        contexts
-            .into_iter()
-            .filter(|id| self.contexts.contains_key(id))
-            .flat_map(|id| {
+        let mut fetches = Vec::new();
+        for (context, before) in older_pages {
+            if self.contexts.contains_key(&context) {
+                fetches.push(Fetch::MessagesBefore(context, before));
+            }
+        }
+        for id in newest_contexts {
+            if self.contexts.contains_key(&id) {
                 // Bodies come again with a page, not with the changes.
                 let mut reads = self.messages_read(&id);
                 reads[0] = Fetch::Messages(id);
-                reads
-            })
-            .collect()
+                fetches.extend(reads);
+            }
+        }
+        fetches
     }
 
     /// Translates one pushed event.

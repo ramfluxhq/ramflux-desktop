@@ -16,8 +16,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use parking_lot::Mutex;
 use ramflux_desktop_core::{AccountId, ContextId};
 use serde::{Deserialize, Serialize};
+
+/// Process-wide lock serializing every read-modify-write cycle of the desktop
+/// settings file so concurrent writers (cursors, pins, renames, appearance)
+/// never clobber one another's updates.
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 
 use super::appearance::AppearanceSettings;
 use super::launch::LaunchSettings;
@@ -99,6 +105,7 @@ fn read_any(path: &Path) -> Option<DesktopSettings> {
 /// [`SettingsError::NewerSchema`] when a newer build wrote the file (it
 /// is left untouched), [`SettingsError::Io`] when it cannot be written.
 pub fn update(path: &Path, change: impl FnOnce(&mut DesktopSettings)) -> Result<(), SettingsError> {
+    let _guard = SETTINGS_LOCK.lock();
     let mut settings = match read_any(path) {
         Some(settings) if settings.schema > SETTINGS_SCHEMA => {
             return Err(SettingsError::NewerSchema(settings.schema));
@@ -222,6 +229,41 @@ mod tests {
         let link = dir.join("link-settings.json");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert_eq!(read(&link), None, "symlinks are refused");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn concurrent_updates_preserve_every_writers_field() {
+        let dir = dir("concurrent");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("desktop-settings.json");
+        let threads = 8_usize;
+        std::thread::scope(|scope| {
+            for idx in 0..threads {
+                let path = path.clone();
+                scope.spawn(move || {
+                    for iter in 0..4_u64 {
+                        update(&path, |s| {
+                            s.stream_cursors
+                                .entry(format!("sock-{idx}"))
+                                .or_default()
+                                .insert(AccountId::new(format!("acct-{idx}")), iter + 1);
+                        })
+                        .expect("serialized settings update");
+                    }
+                });
+            }
+        });
+        let final_settings = read(&path).expect("readable after concurrent updates");
+        assert_eq!(final_settings.stream_cursors.len(), threads);
+        for idx in 0..threads {
+            let cursor = final_settings
+                .stream_cursors
+                .get(&format!("sock-{idx}"))
+                .and_then(|m| m.get(&AccountId::new(format!("acct-{idx}"))))
+                .copied();
+            assert_eq!(cursor, Some(4), "writer {idx} update preserved");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

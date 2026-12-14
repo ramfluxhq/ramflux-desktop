@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::grant::Risk;
 
 /// An action offered by a surface. Invoking it becomes an intent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SurfaceAction {
     /// Action id, unique within its surface.
     pub id: String,

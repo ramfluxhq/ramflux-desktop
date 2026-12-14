@@ -907,6 +907,43 @@ impl Store {
         }
     }
 
+    /// Bounded sliding-window eviction for inactive direct-message timelines:
+    /// trims every non-MLS conversation other than `active` down to its newest
+    /// `keep` moments (preserving `NeedsMe` and `InProgress` items).
+    pub fn evict_inactive_dm_moments(
+        &mut self,
+        active: Option<&ContextId>,
+        keep: usize,
+    ) -> Vec<MomentId> {
+        let mut to_evict = Vec::new();
+        for (context_id, timeline) in &self.index.timeline {
+            if Some(context_id) == active
+                || context_id.as_str().starts_with(crate::mls_group::CONTEXT_PREFIX)
+                || timeline.len() <= keep
+            {
+                continue;
+            }
+            let excess = timeline.len() - keep;
+            let mut count = 0_usize;
+            for (_, _, id) in timeline {
+                if count >= excess {
+                    break;
+                }
+                if self.moments.get(id).is_some_and(|m| {
+                    !matches!(m.lifecycle, Lifecycle::NeedsMe | Lifecycle::InProgress)
+                }) {
+                    to_evict.push(id.clone());
+                    count += 1;
+                }
+            }
+        }
+        let mut changes = Changes::default();
+        for id in &to_evict {
+            self.remove_moment(id, &mut changes);
+        }
+        to_evict
+    }
+
     pub(super) fn add_moment(
         &mut self,
         at: Timestamp,
@@ -1045,5 +1082,105 @@ fn check_transition(
         Ok(())
     } else {
         Err(ApplyError::IllegalTransition { entity: entity(), from, to })
+    }
+}
+
+#[cfg(test)]
+mod evict_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::event::EventEnvelope;
+    use crate::ids::ParticipantId;
+    use crate::model::{Context, ContextKind, MessagePayload};
+
+    fn add_ctx(store: &mut Store, seq: &mut u64, id: &str, kind: ContextKind) {
+        *seq += 1;
+        store
+            .apply(&EventEnvelope::new(
+                *seq,
+                Timestamp(1),
+                DomainEvent::ContextUpserted(Context {
+                    id: ContextId::new(id),
+                    kind,
+                    title: id.to_owned(),
+                    participants: Vec::new(),
+                    unread: 0,
+                    last_activity: Some(Timestamp(1)),
+                    muted: false,
+                    pinned: false,
+                    disappearing_secs: None,
+                    roles: BTreeMap::new(),
+                    epoch: None,
+                    preview: None,
+                }),
+            ))
+            .expect("ctx");
+    }
+
+    fn add_msg(
+        store: &mut Store,
+        seq: &mut u64,
+        ctx: &str,
+        id: &str,
+        at: i64,
+        lifecycle: Lifecycle,
+    ) {
+        *seq += 1;
+        store
+            .apply(&EventEnvelope::new(
+                *seq,
+                Timestamp(at),
+                DomainEvent::MomentAdded(Box::new(Moment {
+                    journal: None,
+                    order: None,
+                    id: MomentId::new(id),
+                    context_id: ContextId::new(ctx),
+                    origin: ParticipantId::new("p-1"),
+                    at: Timestamp(at),
+                    kind: MomentKind::Message(MessagePayload {
+                        text: format!("body-{id}"),
+                        ..Default::default()
+                    }),
+                    lifecycle,
+                })),
+            ))
+            .expect("msg");
+    }
+
+    #[test]
+    fn evict_inactive_dm_moments_trims_inactive_dm_and_preserves_active_mls_and_in_progress() {
+        let mut store = Store::new();
+        let mut seq = 0;
+        add_ctx(&mut store, &mut seq, "dm-active", ContextKind::Direct);
+        add_ctx(&mut store, &mut seq, "dm-inactive", ContextKind::Direct);
+        add_ctx(&mut store, &mut seq, "mls:g-1", ContextKind::MlsGroup);
+
+        for i in 0..5_i64 {
+            add_msg(&mut store, &mut seq, "dm-active", &format!("a-{i}"), i + 1, Lifecycle::Done);
+            add_msg(&mut store, &mut seq, "mls:g-1", &format!("g-{i}"), i + 1, Lifecycle::Done);
+        }
+        // Inactive DM: oldest is InProgress (kept), next two are Done (evicted),
+        // fourth is NeedsMe (kept), newest two are Done (kept when keep == 4? No, keep == 2).
+        add_msg(&mut store, &mut seq, "dm-inactive", "i-0-prog", 1, Lifecycle::InProgress);
+        add_msg(&mut store, &mut seq, "dm-inactive", "i-1-done", 2, Lifecycle::Done);
+        add_msg(&mut store, &mut seq, "dm-inactive", "i-2-done", 3, Lifecycle::Done);
+        add_msg(&mut store, &mut seq, "dm-inactive", "i-3-need", 4, Lifecycle::NeedsMe);
+        add_msg(&mut store, &mut seq, "dm-inactive", "i-4-done", 5, Lifecycle::Done);
+        add_msg(&mut store, &mut seq, "dm-inactive", "i-5-done", 6, Lifecycle::Done);
+
+        let evicted = store.evict_inactive_dm_moments(Some(&ContextId::new("dm-active")), 3);
+        assert_eq!(
+            evicted,
+            vec![MomentId::new("i-1-done"), MomentId::new("i-2-done"), MomentId::new("i-4-done")]
+        );
+        // Active DM and MLS group are completely untouched.
+        assert_eq!(store.context_moments(&ContextId::new("dm-active")).count(), 5);
+        assert_eq!(store.context_moments(&ContextId::new("mls:g-1")).count(), 5);
+        // InProgress, NeedsMe, and newest Done survive in inactive DM.
+        assert!(store.moment(&MomentId::new("i-0-prog")).is_some());
+        assert!(store.moment(&MomentId::new("i-3-need")).is_some());
+        assert!(store.moment(&MomentId::new("i-5-done")).is_some());
+        assert!(store.moment(&MomentId::new("i-1-done")).is_none());
     }
 }

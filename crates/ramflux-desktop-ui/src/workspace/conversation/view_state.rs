@@ -50,20 +50,31 @@ fn sync_field(
     }
 }
 
-/// Per-row view-local state. Cloning is cheap (shared maps of handles),
-/// so the row renderer gets a snapshot per frame.
+/// Per-row view-local state. Every collection is wrapped in `Rc` with
+/// copy-on-write mutation so cloning a snapshot for each frame costs only
+/// five reference-count increments (zero `BTreeMap`/`BTreeSet` allocations).
 #[derive(Clone, Default)]
 pub struct ViewState {
-    expanded: BTreeSet<MomentId>,
-    pub(super) selection: super::selection::Cache,
+    expanded: Rc<BTreeSet<MomentId>>,
+    selection: Rc<super::selection::Cache>,
     /// Text field drafts of each card, by node key.
-    inputs: BTreeMap<MomentId, Inputs>,
+    inputs: Rc<BTreeMap<MomentId, Inputs>>,
     /// Tabs, modal and list presentation of each card.
-    locals: BTreeMap<MomentId, Local>,
-    diffs: BTreeMap<MomentId, Entity<DiffState>>,
+    locals: Rc<BTreeMap<MomentId, Local>>,
+    diffs: Rc<BTreeMap<MomentId, Entity<DiffState>>>,
 }
 
 impl ViewState {
+    /// Read-only access to the selection cache.
+    pub(super) fn selection(&self) -> &super::selection::Cache {
+        &self.selection
+    }
+
+    /// Mutable access to the selection cache (copy-on-write only when shared).
+    pub(super) fn selection_mut(&mut self) -> &mut super::selection::Cache {
+        Rc::make_mut(&mut self.selection)
+    }
+
     /// Whether a row is expanded.
     pub fn is_expanded(&self, id: &MomentId) -> bool {
         self.expanded.contains(id)
@@ -71,7 +82,8 @@ impl ViewState {
 
     /// Sets a row's disclosure; returns whether it changed.
     pub fn set_expanded(&mut self, id: &MomentId, expanded: bool) -> bool {
-        if expanded { self.expanded.insert(id.clone()) } else { self.expanded.remove(id) }
+        let set = Rc::make_mut(&mut self.expanded);
+        if expanded { set.insert(id.clone()) } else { set.remove(id) }
     }
 
     /// The state handed to a row renderer.
@@ -111,7 +123,8 @@ impl ViewState {
             let id = &row.moment.id;
             match &row.moment.kind {
                 MomentKind::AgentSurface(_) => {
-                    let local = self.locals.entry(id.clone()).or_default().clone();
+                    let local =
+                        Rc::make_mut(&mut self.locals).entry(id.clone()).or_default().clone();
                     let record = row.card.as_ref().and_then(|c| c.record.as_ref());
                     let fields: Vec<&CardNode> = record
                         .and_then(|r| r.tree.as_ref())
@@ -167,7 +180,7 @@ impl ViewState {
                     if inputs.len() != current.len()
                         || inputs.keys().any(|k| !current.contains_key(k))
                     {
-                        self.inputs.insert(id.clone(), Rc::new(inputs));
+                        Rc::make_mut(&mut self.inputs).insert(id.clone(), Rc::new(inputs));
                     }
                 }
                 MomentKind::Conflict(conflict) if !self.diffs.contains_key(id) => {
@@ -184,7 +197,7 @@ impl ViewState {
                     if let Ok(files) = DiffFile::parse(&patch) {
                         let diff =
                             cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
-                        self.diffs.insert(id.clone(), diff);
+                        Rc::make_mut(&mut self.diffs).insert(id.clone(), diff);
                     }
                 }
                 _ => {}

@@ -893,6 +893,7 @@ mod tests {
             daemon: Some(entry),
             own: [(account.clone(), own.clone())].into(),
             active: false,
+            active_account: None,
             held: if held { [account.clone()].into() } else { Default::default() },
             boot: Some(T0),
         };

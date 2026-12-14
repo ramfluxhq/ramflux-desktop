@@ -448,11 +448,7 @@ impl Render for ContextStack {
         } else {
             None
         };
-        let contacts: Vec<(ParticipantId, String)> = selectors::contacts(store)
-            .into_iter()
-            .filter(|p| p.link_state() == ContactLink::Accepted)
-            .map(|p| (p.id.clone(), p.display.clone()))
-            .collect();
+        let store_handle = self.store.clone();
         let this = cx.weak_entity();
         let new_menu = Button::new("stack-new")
             .ghost()
@@ -460,7 +456,15 @@ impl Render for ContextStack {
             .icon(IconName::Plus)
             .accessibility_label(tr("stack.new"))
             .tooltip(tr("stack.new"))
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, _, cx| {
+                // Collect contacts lazily when the '+' menu actually opens
+                // instead of cloning every contact on every frame.
+                let store = store_handle.read(cx).store();
+                let contacts: Vec<(ParticipantId, String)> = selectors::contacts(store)
+                    .into_iter()
+                    .filter(|p| p.link_state() == ContactLink::Accepted)
+                    .map(|p| (p.id.clone(), p.display.clone()))
+                    .collect();
                 let emit = |event: ContextStackEvent| {
                     let this = this.clone();
                     move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {

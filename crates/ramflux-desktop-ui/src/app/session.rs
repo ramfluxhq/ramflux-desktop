@@ -430,6 +430,12 @@ impl AccountSession {
     /// Tells the source which context the user looks at.
     pub fn focus(&mut self, context: Option<&ContextId>) {
         self.focused_context = context.cloned();
+        let evicted = self
+            .store
+            .evict_inactive_dm_moments(context, ramflux_desktop_core::MAX_INACTIVE_DM_MOMENTS);
+        for id in evicted {
+            self.requested.remove(&id);
+        }
         self.source_mut().focus(context);
     }
 

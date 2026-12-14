@@ -727,7 +727,7 @@ pub struct Post {
 }
 
 /// Why a post waits in the SDK queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum QueueReason {
     /// The device catches up.
     CatchingUp,
@@ -740,7 +740,7 @@ pub enum QueueReason {
 }
 
 /// Why a post was not sent. Nothing is resent by itself: only Retry sends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NotSentReason {
     /// The limit was reached.
     RateLimited {
@@ -978,7 +978,7 @@ pub enum ReadOnly {
 }
 
 /// A name in a service line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MlsName {
     /// The display name; `None` shows "Member".
     pub display: Option<String>,
@@ -987,7 +987,7 @@ pub struct MlsName {
 }
 
 /// A service line of an MLS group timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MlsServiceLine {
     /// Members joined (a collapsed run, up to 500 names).
     Joined {
@@ -1065,7 +1065,7 @@ pub enum MlsServiceLine {
 }
 
 /// The "Undo this change" entry of the head commit row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UndoOffer {
     /// No entry.
     No,

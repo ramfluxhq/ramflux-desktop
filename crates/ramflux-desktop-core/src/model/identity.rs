@@ -59,7 +59,7 @@ pub enum SecurityState {
 }
 
 /// A warning on a conversation's security.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SecurityWarning {
     /// The encryption was re-established after a fork: some messages may
     /// not have arrived.

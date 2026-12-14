@@ -81,6 +81,10 @@ pub const MAX_AUDIT: usize = 512;
 /// Maximum number of failed effects kept for display.
 pub const MAX_FAILURES: usize = 32;
 
+/// Maximum number of moments kept in memory per inactive direct-message
+/// conversation (sliding window; `NeedsMe` and `InProgress` moments are kept).
+pub const MAX_INACTIVE_DM_MOMENTS: usize = 1_000;
+
 /// Normalized domain state.
 ///
 /// Moment rows hold metadata; message text lives in a bounded body cache

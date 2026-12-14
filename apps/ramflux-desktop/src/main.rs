@@ -89,7 +89,19 @@ fn main() {
     if let Some(log) = log {
         app_log::info(&format!("log: {}", log.display()));
     }
-    application().with_assets(ramflux_desktop_ui::AppAssets).run(move |cx| {
+    let app = application().with_assets(ramflux_desktop_ui::AppAssets);
+    // On macOS, closing the main window hides the app into the Dock so the
+    // local daemon, event streams, incoming calls and notifications keep
+    // running; clicking the Dock icon brings the window back. Explicit Quit
+    // (Cmd+Q / menu) still runs full shutdown via `on_app_quit`.
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|cx| {
+        cx.activate(true);
+        if let Some(window) = cx.windows().first().copied() {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+    });
+    app.run(move |cx| {
         init(cx);
         ramflux_desktop_ui::init(cx);
         if let Err(err) = ramflux_desktop_ui::assets::load_fonts(cx) {
@@ -97,6 +109,7 @@ fn main() {
         }
         // Theme and language as chosen on this device (unset: the system's).
         ramflux_desktop_ui::preferences::install(AppearanceStore::default_location(), cx);
+        #[cfg(not(target_os = "macos"))]
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
         let options = WindowOptions {
@@ -122,6 +135,11 @@ fn main() {
             return;
         }
         let opened = open_window(options, cx, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            window.on_window_should_close(cx, |_, cx| {
+                cx.hide();
+                false
+            });
             cx.new(|cx| Shell::application(source.clone(), window, cx))
         });
         match opened {

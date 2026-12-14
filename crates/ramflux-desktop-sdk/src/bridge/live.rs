@@ -45,6 +45,10 @@ pub(super) struct SyncState {
     pub(super) reload_on_open: bool,
     /// Failed attempts since the stream was last open.
     failures: u32,
+    /// Consecutive `StreamEnd::Lost` disconnects (drives exponential backoff).
+    pub(super) lost_streak: u32,
+    /// Consecutive `StreamEnd::Unsupported` responses (backs off up to 60s).
+    pub(super) unsupported_streak: u32,
     /// Refusals of the stream by the app lock in a row (the retry backs off).
     pub(super) locked_streak: u32,
     /// Subscriptions the daemon dropped in a row with no event delivered
@@ -81,6 +85,8 @@ impl SyncState {
             saved_at: now,
             reload_on_open: false,
             failures: 0,
+            lost_streak: 0,
+            unsupported_streak: 0,
             locked_streak: 0,
             dropped_streak: 0,
             terminated: false,
@@ -184,9 +190,9 @@ impl Task {
     }
 
     pub(super) fn on_streamed(&mut self, streamed: Streamed) {
-        self.observe_connection();
+        let recovered_here = self.observe_connection();
         match streamed {
-            Streamed::Opened { head_seq, .. } => self.stream_opened(head_seq),
+            Streamed::Opened { head_seq, .. } => self.stream_opened(head_seq, recovered_here),
             Streamed::Event { seq, at, topic, body } => self.stream_event(seq, at, &topic, &body),
             Streamed::Ended(end) => self.stream_ended(end),
         }
@@ -198,10 +204,11 @@ impl Task {
     /// `Disconnected` and left the account "connected" to a dead daemon.
     /// Re-attach instead; the request connection's observer reports live
     /// when that connection actually is.
-    fn stream_opened(&mut self, head_seq: u64) {
+    fn stream_opened(&mut self, head_seq: u64, recovered_here: bool) {
+        let mut recovered = recovered_here;
         if self.transport_disconnected {
             if self.scope.account().is_some() && self.link == Link::Live {
-                self.observe_connection();
+                recovered |= self.observe_connection();
                 self.spawn_attach(false);
             }
         } else {
@@ -211,12 +218,23 @@ impl Task {
         self.sync.mode = SyncMode::Stream;
         self.sync.reason = None;
         self.sync.failures = 0;
+        self.sync.lost_streak = 0;
+        self.sync.unsupported_streak = 0;
         self.sync.locked_streak = 0;
+        self.reconnect_streak = 0;
 
         if std::mem::take(&mut self.sync.reload_on_open) {
             self.sync.cursor = Some(head_seq);
             self.save_cursor(true);
-            self.reload();
+            // Avoid double-snapshot on reconnect: if `observe_connection`
+            // just started a fresh epoch recovery on this wake, or the request
+            // connection is still down / re-attaching (`transport_disconnected`
+            // or `attach_pending`), that recovery already owns the post-open
+            // snapshot. Otherwise run head recovery (which joins queued reads
+            // and refreshes lists read before `bus.subscribe` opened).
+            if !recovered && !self.transport_disconnected && !self.attach_pending {
+                self.reload();
+            }
         }
         self.show_sync(true);
         // The daemon is reachable again: sends that waited for it, and those
@@ -399,14 +417,30 @@ impl Task {
             StreamEnd::Terminated { locked_account_id } => {
                 self.stream_terminated(locked_account_id)
             }
-            StreamEnd::Unsupported(reason) => self.fall_back(reason),
+            StreamEnd::Unsupported(reason) => {
+                let wait = super::scope::exponential_backoff(
+                    self.config.reconnect_backoff,
+                    self.sync.unsupported_streak,
+                    super::scope::UNSUPPORTED_BACKOFF_CAP,
+                    self.backoff_jitter_seed(self.sync.unsupported_streak),
+                );
+                self.sync.unsupported_streak = self.sync.unsupported_streak.saturating_add(1);
+                self.fall_back(reason, wait);
+            }
             StreamEnd::Lost(error) => {
                 self.sync.failures += 1;
+                let wait = super::scope::exponential_backoff(
+                    self.config.reconnect_backoff,
+                    self.sync.lost_streak,
+                    super::scope::RECONNECT_BACKOFF_CAP,
+                    self.backoff_jitter_seed(self.sync.lost_streak),
+                );
+                self.sync.lost_streak = self.sync.lost_streak.saturating_add(1);
                 if self.sync.failures >= STREAM_ATTEMPTS {
-                    self.fall_back(lost_reason(&error));
+                    self.fall_back(lost_reason(&error), wait);
                 } else {
                     self.sync.mode = SyncMode::Connecting;
-                    self.sync.open_at = Some(now + self.config.reconnect_backoff);
+                    self.sync.open_at = Some(now + wait);
                     self.show_sync(true);
                 }
             }
@@ -463,11 +497,11 @@ impl Task {
     }
 
     /// Retry subscription failures with bounded backoff, without data polls.
-    fn fall_back(&mut self, reason: String) {
+    fn fall_back(&mut self, reason: String, wait: Duration) {
         self.sync.stop();
         self.sync.failures = 0;
         self.sync.reason = Some(reason);
-        self.sync.open_at = Some(Instant::now() + self.config.reconnect_backoff);
+        self.sync.open_at = Some(Instant::now() + wait);
         self.sync.mode = SyncMode::Off;
         self.show_sync(true);
     }
@@ -498,6 +532,8 @@ impl Task {
     }
 
     /// Writes the cursor (at most every two seconds unless `force`).
+    /// Periodic saves are offloaded to Tokio's blocking pool so disk `fsync`
+    /// never stalls call pumps or event dispatch.
     pub(super) fn save_cursor(&mut self, force: bool) {
         let (Some(account), Some(cursor)) = (self.scope.account(), self.sync.cursor) else {
             return;
@@ -507,7 +543,13 @@ impl Task {
         {
             return;
         }
-        self.cursors.save(account, cursor);
+        if force {
+            self.cursors.save(account, cursor);
+        } else {
+            let cursors = self.cursors.clone();
+            let account = account.clone();
+            tokio::task::spawn_blocking(move || cursors.save(&account, cursor));
+        }
         self.sync.saved = Some(cursor);
         self.sync.saved_at = Instant::now();
     }

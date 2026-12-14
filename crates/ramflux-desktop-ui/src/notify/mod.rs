@@ -536,8 +536,15 @@ impl Ledger {
         let tag = match existing {
             Some(tag) => tag,
             None => {
+                // Calls are exempt from MAX_LIVE eviction: never evict a live
+                // incoming call to make room for a busy chat, and prefer
+                // evicting the oldest non-call slot when at capacity.
                 if self.slots.len() >= MAX_LIVE
-                    && let Some(oldest) = self.slots.keys().next().copied()
+                    && let Some(oldest) = self
+                        .slots
+                        .iter()
+                        .find(|(_, slot)| slot.kind != NoticeKind::Call)
+                        .map(|(tag, _)| *tag)
                 {
                     commands.extend(self.forget(&[oldest]));
                 }
@@ -568,7 +575,8 @@ impl Ledger {
 
     /// The next candidate the cool-down and the rate cap let go at `now`,
     /// taken out of its slot (so it is never returned twice), with its tag
-    /// and account.
+    /// and account. Incoming calls bypass `RATE_CAP` and `COOL_DOWN` and are
+    /// always prioritized ahead of ordinary messages.
     pub fn next_ready(&mut self, now: Instant) -> Option<(Tag, AccountId, Candidate)> {
         while self
             .recent
@@ -576,6 +584,14 @@ impl Ledger {
             .is_some_and(|at| now.saturating_duration_since(*at) >= RATE_WINDOW)
         {
             self.recent.pop_front();
+        }
+        if let Some((tag, slot)) = self
+            .slots
+            .iter_mut()
+            .find(|(_, slot)| slot.kind == NoticeKind::Call && slot.pending.is_some())
+        {
+            let candidate = slot.pending.take()?;
+            return Some((*tag, slot.account.clone(), candidate));
         }
         if self.recent.len() >= RATE_CAP {
             return None;
@@ -588,14 +604,16 @@ impl Ledger {
         Some((*tag, slot.account.clone(), candidate))
     }
 
-    /// `tag` was handed to the platform with `moment` at `now`: only this
-    /// counts against the rate cap.
+    /// `tag` was handed to the platform with `moment` at `now`: only
+    /// non-call presentations count against the message rate cap.
     pub fn presented(&mut self, tag: Tag, moment: MomentId, now: Instant) {
         if let Some(slot) = self.slots.get_mut(&tag) {
             slot.delivered = true;
             slot.shown_at = Some(now);
             slot.last_moment = Some(moment);
-            self.recent.push_back(now);
+            if slot.kind != NoticeKind::Call {
+                self.recent.push_back(now);
+            }
             if let Some(residue) = self.residue.get_mut(&slot.account) {
                 residue.retain(|t| *t != tag);
             }
@@ -627,6 +645,9 @@ impl Ledger {
             .values()
             .filter(|slot| slot.pending.is_some())
             .map(|slot| {
+                if slot.kind == NoticeKind::Call {
+                    return Instant::now();
+                }
                 let cool = slot.shown_at.map(|at| at + COOL_DOWN);
                 match (cool, rate) {
                     (Some(a), Some(b)) => a.max(b),
@@ -961,6 +982,7 @@ fn open(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::Context<Shell>,
 ) {
+    cx.activate(true);
     window.activate_window();
     let store = shell.store().clone();
     let route = {
@@ -1932,5 +1954,76 @@ mod tests {
         assert_eq!(click_route(&locks, Some(&a), Some(&a), false, false, &b), ClickRoute::Drop);
         // A lock page of another account holds the window: wait.
         assert_eq!(click_route(&locks, Some(&a), Some(&a), true, true, &a), ClickRoute::Wait);
+    }
+
+    #[test]
+    fn call_notice_bypasses_rate_cap_cool_down_and_max_live_eviction() {
+        let mut ledger = Ledger::default();
+        let t0 = Instant::now();
+        let acct = a();
+
+        // Offer a live call first (oldest slot) and present it.
+        let call_cand = Candidate {
+            kind: NoticeKind::Call,
+            conversation: ContextId::new("c-call"),
+            moment: MomentId::new("call:1"),
+        };
+        assert!(ledger.offer(&acct, call_cand).is_empty());
+        let (call_tag, _, taken) = ledger.next_ready(t0).expect("call ready immediately");
+        assert_eq!(taken.kind, NoticeKind::Call);
+        ledger.presented(call_tag, taken.moment, t0);
+        // Presenting a call must NOT consume the message RATE_CAP budget.
+        assert!(ledger.recent.is_empty());
+
+        // Saturate RATE_CAP with ordinary messages.
+        for i in 0..RATE_CAP {
+            let c = Candidate {
+                kind: NoticeKind::Message,
+                conversation: ContextId::new(format!("c-rate-{i}")),
+                moment: MomentId::new(format!("m-rate-{i}")),
+            };
+            ledger.offer(&acct, c);
+            let (tag, _, m) = ledger.next_ready(t0).expect("within rate cap");
+            ledger.presented(tag, m.moment, t0);
+        }
+        // Next ordinary message is rate-capped.
+        ledger.offer(
+            &acct,
+            Candidate {
+                kind: NoticeKind::Message,
+                conversation: ContextId::new("c-throttled"),
+                moment: MomentId::new("m-throttled"),
+            },
+        );
+        assert!(ledger.next_ready(t0).is_none(), "messages respect RATE_CAP");
+
+        // Re-offering a call inside COOL_DOWN while RATE_CAP is saturated MUST still fire at once.
+        let call_cand2 = Candidate {
+            kind: NoticeKind::Call,
+            conversation: ContextId::new("c-call"),
+            moment: MomentId::new("call:2"),
+        };
+        ledger.offer(&acct, call_cand2);
+        let (tag2, _, taken2) = ledger
+            .next_ready(t0 + Duration::from_secs(1))
+            .expect("call bypasses RATE_CAP & COOL_DOWN");
+        assert_eq!(tag2, call_tag);
+        assert_eq!(taken2.moment, MomentId::new("call:2"));
+        ledger.presented(tag2, taken2.moment, t0 + Duration::from_secs(1));
+
+        // Fill slots past MAX_LIVE: eviction must drop the oldest NON-call slot, never the live call.
+        for i in 0..=MAX_LIVE {
+            let c = Candidate {
+                kind: NoticeKind::Message,
+                conversation: ContextId::new(format!("c-fill-{i}")),
+                moment: MomentId::new(format!("m-fill-{i}")),
+            };
+            let cmds = ledger.offer(&acct, c);
+            for cmd in cmds {
+                let Command::Withdraw(tags) = cmd;
+                assert!(!tags.contains(&call_tag), "live call slot must never be evicted");
+            }
+        }
+        assert!(ledger.slots.contains_key(&call_tag), "call slot survived MAX_LIVE pressure");
     }
 }

@@ -99,6 +99,14 @@ impl StoreHandle {
         self.live.as_ref().map(|link| link.hub.pairing_call(request))
     }
 
+    /// Tells the live SDK bridge that the computer woke from sleep so
+    /// reconnect backoffs reset immediately and live links are probed.
+    pub fn system_woke(&self) {
+        if let Some(link) = self.live.as_ref() {
+            link.hub.system_woke();
+        }
+    }
+
     pub(super) fn advance_live(&mut self, ms: u64, cx: &mut Context<Self>) {
         let Some(link) = self.live.as_mut() else { return };
         let applied = link.daemon.advance(ms);

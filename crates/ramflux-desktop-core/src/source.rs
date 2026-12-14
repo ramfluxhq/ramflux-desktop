@@ -84,6 +84,12 @@ pub trait Source {
 #[derive(Clone, Default)]
 pub struct SourceWake(std::sync::Arc<parking_lot::Mutex<WakeState>>);
 
+impl std::fmt::Debug for SourceWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceWake").finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 struct WakeState {
     ready: bool,

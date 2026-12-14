@@ -442,7 +442,7 @@ fn sticker_section(
                 .into_any_element(),
         ),
         (None, Some((_, image))) => Some(
-            gpui_kit::img(std::sync::Arc::new(image))
+            gpui_kit::img(image)
                 .size_full()
                 .object_fit(gpui_kit::ObjectFit::Contain)
                 .into_any_element(),
@@ -677,7 +677,7 @@ fn visual_box(
                 .into_any_element(),
         ),
         (None, Some((_, image))) => Some(
-            gpui_kit::img(std::sync::Arc::new(image))
+            gpui_kit::img(image)
                 .size_full()
                 .object_fit(gpui_kit::ObjectFit::Cover)
                 .into_any_element(),
@@ -1325,7 +1325,7 @@ fn media_row(index: usize, row: &MediaView, cx: &App) -> impl IntoElement {
             .id(SharedString::from(format!("message-media-thumbnail-{index}")))
             .aria_label(tr_args("moment.message.media.thumbnail", &[("name", &name)]))
             .child(
-                gpui_kit::img(std::sync::Arc::new(image))
+                gpui_kit::img(image)
                     .max_w(gpui_kit::px(f32::from(u16::try_from(thumbnail.width).unwrap_or(512))))
                     .max_h(gpui_kit::px(f32::from(u16::try_from(thumbnail.height).unwrap_or(512)))),
             )
@@ -1397,12 +1397,61 @@ fn file_row(
         .child(trailing)
 }
 
-/// The thumbnail of a row and its image. It is decoded as what its own bytes
-/// are, not as the file's type: a JPEG attachment can carry a PNG preview.
-fn thumbnail_image(row: &MediaView) -> Option<(&ramflux_desktop_core::Thumbnail, gpui_kit::Image)> {
+/// Maximum inline message thumbnails cached in memory (FIFO eviction).
+const THUMBNAIL_CACHE_CAP: usize = 256;
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct ThumbnailCacheKey {
+    object_id: ObjectId,
+    bytes_hash: u64,
+    bytes_len: usize,
+}
+
+struct ThumbnailCache {
+    map: std::collections::HashMap<ThumbnailCacheKey, std::sync::Arc<gpui_kit::Image>>,
+    order: std::collections::VecDeque<ThumbnailCacheKey>,
+}
+
+static THUMBNAIL_CACHE: parking_lot::Mutex<Option<ThumbnailCache>> = parking_lot::Mutex::new(None);
+
+fn thumbnail_cache_key(object_id: &ObjectId, bytes: &[u8]) -> ThumbnailCacheKey {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    ThumbnailCacheKey {
+        object_id: object_id.clone(),
+        bytes_hash: hasher.finish(),
+        bytes_len: bytes.len(),
+    }
+}
+
+/// The thumbnail of a row and its cached `Arc<Image>`. It is decoded as what
+/// its own bytes are, not as the file's type: a JPEG attachment can carry a
+/// PNG preview. Caching avoids cloning `Vec<u8>` and allocating `Image` every
+/// frame.
+fn thumbnail_image(
+    row: &MediaView,
+) -> Option<(&ramflux_desktop_core::Thumbnail, std::sync::Arc<gpui_kit::Image>)> {
     let thumbnail = row.thumbnail.as_ref()?;
     let format = image_format(&thumbnail.bytes)?;
-    Some((thumbnail, gpui_kit::Image::from_bytes(format, thumbnail.bytes.clone())))
+    let key = thumbnail_cache_key(&row.object_id, &thumbnail.bytes);
+    let mut guard = THUMBNAIL_CACHE.lock();
+    let cache = guard.get_or_insert_with(|| ThumbnailCache {
+        map: std::collections::HashMap::new(),
+        order: std::collections::VecDeque::new(),
+    });
+    if let Some(cached) = cache.map.get(&key) {
+        return Some((thumbnail, std::sync::Arc::clone(cached)));
+    }
+    let image = std::sync::Arc::new(gpui_kit::Image::from_bytes(format, thumbnail.bytes.clone()));
+    while cache.order.len() >= THUMBNAIL_CACHE_CAP {
+        if let Some(evicted) = cache.order.pop_front() {
+            cache.map.remove(&evicted);
+        }
+    }
+    cache.order.push_back(key.clone());
+    cache.map.insert(key, std::sync::Arc::clone(&image));
+    Some((thumbnail, image))
 }
 
 /// The codec of encoded image bytes, from their signature.
@@ -1515,5 +1564,25 @@ mod tests {
         assert!(matches!(image_format(REAL_PNG), Some(gpui_kit::ImageFormat::Png)));
         assert!(matches!(image_format(REAL_JPEG), Some(gpui_kit::ImageFormat::Jpeg)));
         assert!(image_format(b"not an image").is_none());
+    }
+
+    #[test]
+    fn thumbnail_image_returns_cached_arc_for_same_object_and_bytes() {
+        let row = MediaView {
+            object_id: ramflux_desktop_core::ObjectId::new("o-cached-arc"),
+            name: "photo.png".to_owned(),
+            mime: "image/png".to_owned(),
+            size: 5,
+            state: MediaState::Available,
+            thumbnail: Some(ramflux_desktop_core::Thumbnail {
+                width: 1,
+                height: 1,
+                bytes: REAL_PNG.to_vec(),
+            }),
+            facts: ramflux_desktop_core::MediaFacts::default(),
+        };
+        let (_, first) = thumbnail_image(&row).expect("first");
+        let (_, second) = thumbnail_image(&row).expect("second");
+        assert!(Arc::ptr_eq(&first, &second), "cached thumbnail Arc reused across frames");
     }
 }

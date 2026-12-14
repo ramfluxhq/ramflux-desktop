@@ -37,15 +37,15 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use gpui_kit::{BackgroundExecutor, Task};
-use mac_usernotifications::{AuthorizationStatus, Notification};
+use mac_usernotifications::{AuthorizationStatus, InterruptionLevel, Notification};
 use parking_lot::Mutex;
 use ramflux_desktop_sdk::local::app_log;
 use ramflux_desktop_sdk::local::identity::APP_ID;
 
-use super::{Admitted, EventSink, Finish, Notifier, Permission, PlatformEvent, Tag};
+use super::{Admitted, EventSink, Finish, Notifier, Permission, PlatformEvent, Tag, Urgency};
 
 /// The prefix of every request identifier this app gives.
 fn prefix() -> String {
@@ -105,6 +105,8 @@ pub struct MacNotifier {
     gate: Arc<Mutex<Gate>>,
     /// The task waiting for each live notification's click or dismissal.
     live: RefCell<HashMap<Tag, Task<()>>>,
+    /// Dedicated background worker channel so `withdraw` never blocks GPUI UI frames.
+    withdraw_tx: mpsc::Sender<Vec<String>>,
 }
 
 impl MacNotifier {
@@ -116,11 +118,23 @@ impl MacNotifier {
             sink.send(PlatformEvent::Permission(Permission::Unavailable));
             return Box::new(super::NoopNotifier);
         }
+        let (withdraw_tx, withdraw_rx) = mpsc::channel::<Vec<String>>();
+        let _ = std::thread::Builder::new().name("rf-macos-notify-withdraw".to_owned()).spawn(
+            move || {
+                while let Ok(ids) = withdraw_rx.recv() {
+                    for id in ids {
+                        mac_usernotifications::blocking::cancel_pending(&id);
+                        mac_usernotifications::blocking::close_delivered(&id);
+                    }
+                }
+            },
+        );
         let notifier = Self {
             sink: sink.clone(),
             executor: executor.clone(),
             gate: Arc::default(),
             live: RefCell::default(),
+            withdraw_tx,
         };
         let gate = notifier.gate.clone();
         executor
@@ -182,11 +196,15 @@ impl Notifier for MacNotifier {
         let shown = admitted.shown();
         let gate = self.gate.clone();
         let sink = self.sink.clone();
-        let notification = Notification::new()
+        let mut notification = Notification::new()
             .title(&shown.title)
             .maybe_subtitle(shown.subtitle.as_deref())
             .message(&shown.body)
             .id(&identifier(tag));
+        if shown.urgency == Urgency::Critical {
+            notification =
+                notification.default_sound().interruption_level(InterruptionLevel::TimeSensitive);
+        }
         let task = self.executor.spawn(async move {
             if !allowed(&gate, &sink).await {
                 return;
@@ -214,14 +232,18 @@ impl Notifier for MacNotifier {
     }
 
     fn withdraw(&self, tags: &[Tag]) {
+        if tags.is_empty() {
+            return;
+        }
         let mut live = self.live.borrow_mut();
+        let mut ids = Vec::with_capacity(tags.len());
         for tag in tags {
             // Dropping the task stops waiting and releases its handle.
             live.remove(tag);
-            let id = identifier(*tag);
-            mac_usernotifications::blocking::cancel_pending(&id);
-            mac_usernotifications::blocking::close_delivered(&id);
+            ids.push(identifier(*tag));
         }
+        // Dispatch Objective-C Notification Center removals off the UI thread.
+        let _ = self.withdraw_tx.send(ids);
     }
 
     fn finish(&self) -> Finish {

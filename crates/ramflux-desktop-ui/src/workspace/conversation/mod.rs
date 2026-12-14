@@ -230,7 +230,8 @@ impl Conversation {
     /// Retained message-selection entries, created entities, and rows examined
     /// by the latest source delta; counters expose the virtualization contract.
     pub fn message_selection_counts(&self) -> (usize, usize, usize) {
-        (self.view.selection.len(), self.view.selection.created, self.view.selection.last_touched)
+        let sel = self.view.selection();
+        (sel.len(), sel.created, sel.last_touched)
     }
 
     /// Auto-pulls a trusted inbound sticker (<= 512 KiB) at most once so it
@@ -367,14 +368,14 @@ impl Conversation {
             .rows
             .position(id)
             .and_then(|ix| self.rows.as_slice().get(ix))
-            .is_some_and(|row| self.view.selection.ensure(row, visible, window, cx));
+            .is_some_and(|row| self.view.selection_mut().ensure(row, visible, window, cx));
         if created {
-            if let Some(input) = self.view.selection.text(id).cloned() {
+            if let Some(input) = self.view.selection().text(id).cloned() {
                 let id = id.clone();
                 let observed_id = id.clone();
                 let subscription =
                     cx.observe(&input, move |this, _, cx| this.remeasure(&observed_id, cx));
-                self.view.selection.observe(&id, subscription);
+                self.view.selection_mut().observe(&id, subscription);
             }
             self.remeasure(id, cx);
         }
@@ -537,16 +538,16 @@ impl Conversation {
                 .then_some(added)
             })
             .flatten();
-        self.view.selection.last_touched = 0;
+        self.view.selection_mut().last_touched = 0;
         match &update {
-            RowUpdate::Reset => self.view.selection.clear(),
+            RowUpdate::Reset => self.view.selection_mut().clear(),
             RowUpdate::Patched { changed, appended } => {
                 for ix in changed.iter().copied().chain(
                     self.rows.as_slice().len().saturating_sub(*appended)
                         ..self.rows.as_slice().len(),
                 ) {
                     if let Some(row) = self.rows.as_slice().get(ix) {
-                        self.view.selection.changed(row);
+                        self.view.selection_mut().changed(row);
                     }
                 }
             }
@@ -885,6 +886,42 @@ impl Render for Conversation {
                                     })
                                     .ok();
                             });
+                            // Verify completed sticker bytes on a background thread
+                            // (once per `(ObjectId, path)`) so `MomentRow::build_with`
+                            // never opens files on the GPUI UI thread.
+                            if let [single] = payload.media.as_slice()
+                                && ramflux_desktop_core::is_sticker_attachment(single)
+                                && let Some(obj) = row.refs.objects.get(&single.object_id)
+                                && matches!(
+                                    obj.transfer,
+                                    ramflux_desktop_core::TransferState::Complete
+                                )
+                                && let Some(path) = obj.local_path.as_deref()
+                                && crate::moments::claim_sticker_verification(
+                                    &single.object_id,
+                                    path,
+                                )
+                            {
+                                let object_id = single.object_id.clone();
+                                let path = path.to_owned();
+                                let this_verify = this.clone();
+                                cx.spawn(async move |cx| {
+                                    let ok = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            crate::moments::verify_sticker_file_blocking(
+                                                object_id, path,
+                                            )
+                                        })
+                                        .await;
+                                    if !ok {
+                                        let _ = this_verify.update(cx, |field, cx| {
+                                            field.sync_rows(None, cx);
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }
                             // Auto-pull trusted inbound stickers <= 512 KiB once
                             // (untrusted senders still obey manual tap-to-download).
                             if !row.outbound

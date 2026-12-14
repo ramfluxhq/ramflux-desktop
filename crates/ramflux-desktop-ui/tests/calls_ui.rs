@@ -621,7 +621,7 @@ fn unlocked_background_account_rings_while_another_account_is_active(cx: &mut Te
     use ramflux_desktop_core::{Call, CallDirection, DomainEvent, ParticipantId, Timestamp};
 
     let _locale = locale_guard();
-    let (_handle, shell) = open(cx, "s09_multi_account_day");
+    let (handle, shell) = open(cx, "s09_multi_account_day");
     let audio = FakeAudio::default();
     let installed = audio.clone();
     let store = store_handle(cx, &shell);
@@ -688,5 +688,23 @@ fn unlocked_background_account_rings_while_another_account_is_active(cx: &mut Te
     assert!(
         audio.0.borrow().ringing,
         "unlocked background account with IncomingRinging call must ring while another account is active"
+    );
+    // The IncomingCall card must also surface for the background unlocked account (no ghost ringing),
+    // naming the background account and switching to it when the user clicks Decline.
+    assert!(
+        exists(cx, handle, "incoming-call"),
+        "incoming call card visible for background account"
+    );
+    assert!(
+        exists(cx, handle, "incoming-call-account"),
+        "background account label shown on incoming call card"
+    );
+    click(cx, handle, "incoming-decline");
+    advance(cx, 100);
+    let active_after = cx.update(|cx| store.read(cx).active_account().cloned());
+    assert_eq!(
+        active_after.as_ref(),
+        Some(&first),
+        "declining a background account call switches active account to that account"
     );
 }

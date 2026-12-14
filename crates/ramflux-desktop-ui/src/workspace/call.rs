@@ -108,9 +108,12 @@ impl IncomingCall {
     /// A card reading `store`, emitting through `sink` (the root sink).
     pub fn new(store: Entity<StoreHandle>, sink: EventSink, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
-            if let StoreEvent::Changed(changes) = event
-                && changes.touches_calls()
-            {
+            let relevant = match event {
+                StoreEvent::Changed(changes) => changes.touches_calls(),
+                StoreEvent::BackgroundChanged(_) => true,
+                StoreEvent::CallAudio | StoreEvent::Inspected => false,
+            };
+            if relevant {
                 cx.notify();
             }
         });
@@ -129,18 +132,26 @@ impl IncomingCall {
 
 impl Render for IncomingCall {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store = self.store.read(cx).store();
-        let Some(call) = Self::shown(store) else {
+        let handle = self.store.read(cx);
+        let Some(incoming) = handle.incoming_ringing_call() else {
             return div().id("incoming-call").into_any_element();
         };
+        let store = incoming.store;
+        let call = incoming.call;
         let name = peer_name(store, call);
         let peer_avatar = store.contact_avatar_path(&call.peer).map(str::to_owned);
         let palette = ramflux_desktop_navigation::palette(cx);
-        let more = selectors::ringing_calls(store).len().saturating_sub(1);
+        let more = incoming.more;
         let answer_blocked = i18n::unsupported(store, methods::CALL_ANSWER);
         let is_video = call.video_offered || call.video_negotiated;
+        let switch_account = incoming.is_background.then(|| incoming.account.cloned()).flatten();
+        let account_label = incoming.account_label;
         let (decline, answer_audio, answer_video) =
             (self.sink.clone(), self.sink.clone(), self.sink.clone());
+        let (decline_store, answer_audio_store, answer_video_store) =
+            (self.store.clone(), self.store.clone(), self.store.clone());
+        let (decline_account, answer_audio_account, answer_video_account) =
+            (switch_account.clone(), switch_account.clone(), switch_account);
         let (decline_id, answer_audio_id, answer_video_id) =
             (call.id.clone(), call.id.clone(), call.id.clone());
         v_flex()
@@ -190,7 +201,18 @@ impl Render for IncomingCall {
                                     .truncate()
                                     .child(name.clone())
                                     .test_support(),
-                            ),
+                            )
+                            .when_some(account_label, |col, label| {
+                                col.child(
+                                    div()
+                                        .id("incoming-call-account")
+                                        .text_size(text_caption())
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .child(label)
+                                        .test_support(),
+                                )
+                            }),
                     ),
             )
             .when(more > 0, |card| {
@@ -213,6 +235,15 @@ impl Render for IncomingCall {
                             .icon(IconName::PhoneOff)
                             .design_label(tr("call.decline"))
                             .on_click(move |_, window, cx| {
+                                if let Some(account) = decline_account.as_ref() {
+                                    let switched = decline_store.update(cx, |handle, cx| {
+                                        handle.set_active_account(account, cx);
+                                        handle.active_account() == Some(account)
+                                    });
+                                    if !switched {
+                                        return;
+                                    }
+                                }
                                 decline.emit(
                                     UiEventKind::CallAnswered {
                                         call_id: decline_id.clone(),
@@ -239,6 +270,15 @@ impl Render for IncomingCall {
                                 button.tooltip(reason)
                             })
                             .on_click(move |_, window, cx| {
+                                if let Some(account) = answer_audio_account.as_ref() {
+                                    let switched = answer_audio_store.update(cx, |handle, cx| {
+                                        handle.set_active_account(account, cx);
+                                        handle.active_account() == Some(account)
+                                    });
+                                    if !switched {
+                                        return;
+                                    }
+                                }
                                 answer_audio.emit(
                                     UiEventKind::CallAnswered {
                                         call_id: answer_audio_id.clone(),
@@ -262,6 +302,16 @@ impl Render for IncomingCall {
                                     button.tooltip(reason)
                                 })
                                 .on_click(move |_, window, cx| {
+                                    if let Some(account) = answer_video_account.as_ref() {
+                                        let switched =
+                                            answer_video_store.update(cx, |handle, cx| {
+                                                handle.set_active_account(account, cx);
+                                                handle.active_account() == Some(account)
+                                            });
+                                        if !switched {
+                                            return;
+                                        }
+                                    }
                                     answer_video.emit(
                                         UiEventKind::CallAnswered {
                                             call_id: answer_video_id.clone(),

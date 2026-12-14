@@ -259,7 +259,66 @@ pub(crate) fn is_chromeless_sticker(
         && ramflux_desktop_core::is_sticker_message(row.body.as_deref(), payload)
 }
 
+/// Bounded cache of downloaded sticker header sniffs so `MomentRow::build_with`
+/// NEVER performs filesystem I/O on the GPUI UI thread.
+const STICKER_VERIFY_CAPACITY: usize = 512;
+
+#[derive(Default)]
+struct StickerVerifyCache {
+    results: std::collections::BTreeMap<(ObjectId, String), bool>,
+    order: std::collections::VecDeque<(ObjectId, String)>,
+    in_flight: std::collections::BTreeSet<(ObjectId, String)>,
+}
+
+static STICKER_VERIFY_CACHE: parking_lot::Mutex<StickerVerifyCache> =
+    parking_lot::Mutex::new(StickerVerifyCache {
+        results: std::collections::BTreeMap::new(),
+        order: std::collections::VecDeque::new(),
+        in_flight: std::collections::BTreeSet::new(),
+    });
+
+/// Returns the cached sticker header verification result (`Some(true)` = valid
+/// PNG/static WebP, `Some(false)` = rejected, `None` = not yet verified).
+/// Pure in-memory lookup; never opens a file.
+pub(crate) fn cached_sticker_verification(object_id: &ObjectId, path: &str) -> Option<bool> {
+    STICKER_VERIFY_CACHE.lock().results.get(&(object_id.clone(), path.to_owned())).copied()
+}
+
+/// Marks `(object_id, path)` as in-flight for background verification; returns
+/// `true` if the caller should spawn the background sniff (not cached and not
+/// already in-flight).
+pub(crate) fn claim_sticker_verification(object_id: &ObjectId, path: &str) -> bool {
+    let key = (object_id.clone(), path.to_owned());
+    let mut cache = STICKER_VERIFY_CACHE.lock();
+    if cache.results.contains_key(&key) || cache.in_flight.contains(&key) {
+        return false;
+    }
+    cache.in_flight.insert(key);
+    true
+}
+
+/// Sniffs up to 21 header bytes of a downloaded sticker file on a background
+/// thread and caches the result. Returns `false` if the file exists and is
+/// neither PNG nor static WebP.
+pub(crate) fn verify_sticker_file_blocking(object_id: ObjectId, path: String) -> bool {
+    let ok = downloaded_sticker_bytes_ok(&path);
+    let key = (object_id, path);
+    let mut cache = STICKER_VERIFY_CACHE.lock();
+    cache.in_flight.remove(&key);
+    if !cache.results.contains_key(&key) {
+        while cache.order.len() >= STICKER_VERIFY_CAPACITY {
+            if let Some(evicted) = cache.order.pop_front() {
+                cache.results.remove(&evicted);
+            }
+        }
+        cache.order.push_back(key.clone());
+    }
+    cache.results.insert(key, ok);
+    ok
+}
+
 /// Sniffs up to 21 header bytes of a downloaded sticker file on disk.
+/// Must ONLY be called from a background thread (never the GPUI UI thread).
 /// Returns `false` if the file exists and is neither PNG nor static WebP.
 fn downloaded_sticker_bytes_ok(path: &str) -> bool {
     use std::io::Read as _;
@@ -340,7 +399,7 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
                 && let Some(obj) = refs.objects.get(&single.object_id)
                 && matches!(obj.transfer, ramflux_desktop_core::TransferState::Complete)
                 && let Some(path) = obj.local_path.as_deref()
-                && !downloaded_sticker_bytes_ok(path)
+                && cached_sticker_verification(&single.object_id, path) == Some(false)
             {
                 refs.sticker_bytes_rejected = true;
             }
@@ -836,4 +895,37 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
         .when_some(marker, |header, (label, color)| {
             header.child(div().id("row-state").text_color(color).child(label).test_support())
         })
+}
+
+#[cfg(test)]
+mod sticker_verify_tests {
+    use super::*;
+
+    #[test]
+    fn sticker_verification_cache_claims_once_and_caches_disk_sniff() {
+        let dir = std::env::temp_dir().join(format!("rf-sticker-verify-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let good = dir.join("good.png");
+        let bad = dir.join("bad.bin");
+        std::fs::write(&good, b"\x89PNG\r\n\x1a\nrest-of-png").expect("write png");
+        std::fs::write(&bad, b"NOT_AN_IMAGE_HEADER_BYTES").expect("write bad");
+
+        let good_path = good.to_string_lossy().into_owned();
+        let bad_path = bad.to_string_lossy().into_owned();
+        let id_good = ObjectId::new("obj-sticker-good-test");
+        let id_bad = ObjectId::new("obj-sticker-bad-test");
+
+        assert_eq!(cached_sticker_verification(&id_good, &good_path), None);
+        assert!(claim_sticker_verification(&id_good, &good_path));
+        assert!(!claim_sticker_verification(&id_good, &good_path), "already in flight");
+        assert!(verify_sticker_file_blocking(id_good.clone(), good_path.clone()));
+        assert_eq!(cached_sticker_verification(&id_good, &good_path), Some(true));
+        assert!(!claim_sticker_verification(&id_good, &good_path), "already cached");
+
+        assert!(claim_sticker_verification(&id_bad, &bad_path));
+        assert!(!verify_sticker_file_blocking(id_bad.clone(), bad_path.clone()));
+        assert_eq!(cached_sticker_verification(&id_bad, &bad_path), Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

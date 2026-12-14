@@ -59,7 +59,7 @@ impl Lifecycle {
 }
 
 /// Payload of a [`MomentKind::Message`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MessagePayload {
     /// Body text.
     pub text: String,
@@ -135,7 +135,7 @@ pub struct PendingSend {
 }
 
 /// Delivery receipt of an outbound message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Receipt {
     /// Not yet accepted by the node.
     Sending,
@@ -169,7 +169,7 @@ pub enum Receipt {
 
 /// Payload of a [`MomentKind::AgentSurface`]: the card's fallback text and
 /// the actions the author offers. The card itself is held by the store.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AgentSurfacePayload {
     /// Surface id (the daemon's `surface_ref`).
     pub surface_id: SurfaceId,
@@ -182,14 +182,14 @@ pub struct AgentSurfacePayload {
 }
 
 /// Payload of a [`MomentKind::ObjectTransfer`]. Transfer state lives on the object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ObjectTransferPayload {
     /// Transferred object.
     pub object_id: ObjectId,
 }
 
 /// Payload of a [`MomentKind::Intervention`]: an approval bound to a grant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct InterventionPayload {
     /// The grant the decision applies to.
     pub grant_id: GrantId,
@@ -200,7 +200,7 @@ pub struct InterventionPayload {
 }
 
 /// What happened to a participant's identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IdentityChangeKind {
     /// The identity changed.
     Changed,
@@ -209,7 +209,7 @@ pub enum IdentityChangeKind {
 }
 
 /// Payload of a [`MomentKind::IdentityChange`]: a service line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IdentityChangePayload {
     /// Affected participant.
     pub participant_id: ParticipantId,
@@ -218,7 +218,7 @@ pub struct IdentityChangePayload {
 }
 
 /// Payload of a [`MomentKind::SecurityNotice`]: a service line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SecurityNoticePayload {
     /// The warning.
     pub warning: super::identity::SecurityWarning,
@@ -227,7 +227,7 @@ pub struct SecurityNoticePayload {
 }
 
 /// Payload of a [`MomentKind::ContactRequest`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContactRequestPayload {
     /// Requesting participant.
     pub from: ParticipantId,
@@ -237,14 +237,14 @@ pub struct ContactRequestPayload {
 }
 
 /// Payload of a [`MomentKind::TaskProgress`]. Steps live on the task.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskProgressPayload {
     /// Presented task.
     pub task_id: TaskId,
 }
 
 /// What a member did to a task, as one of its signed task events says.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TaskEventKind {
     /// Accepted the task (the assignee a started task, or the requester a
     /// proposal).
@@ -268,7 +268,7 @@ pub enum TaskEventKind {
 /// Payload of a [`MomentKind::TaskEvent`]: a compact line in the timeline
 /// for one signed event of a task (its card shows the task itself). The
 /// moment's origin is the member who signed it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskEventPayload {
     /// The task.
     pub task_id: TaskId,
@@ -292,7 +292,7 @@ pub struct TaskEventPayload {
 /// changed through its root-signed profile (an authenticated rename, as the
 /// source announced it). The moment's origin is the participant. Shown
 /// with the principal id, so a new name cannot pass for someone else.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NameChangePayload {
     /// The renamed participant.
     pub participant_id: ParticipantId,
@@ -304,14 +304,14 @@ pub struct NameChangePayload {
 
 /// Payload of a [`MomentKind::Call`]: a voice call's record in its
 /// conversation. The call (state, times, outcome) lives in the store.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CallPayload {
     /// The call.
     pub call_id: CallId,
 }
 
 /// One side of a version conflict.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConflictSide {
     /// Version or hash label.
     pub version: String,
@@ -323,7 +323,7 @@ pub struct ConflictSide {
 }
 
 /// How a conflict was resolved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConflictResolution {
     /// Keep the local side.
     KeepLocal,
@@ -334,7 +334,7 @@ pub enum ConflictResolution {
 }
 
 /// Payload of a [`MomentKind::Conflict`] (CAS version mismatch).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConflictPayload {
     /// Conflicting object.
     pub object_id: ObjectId,
@@ -348,7 +348,7 @@ pub struct ConflictPayload {
 }
 
 /// Audit record of a privacy reveal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RevealRecord {
     /// Who revealed.
     pub by: ParticipantId,
@@ -357,7 +357,7 @@ pub struct RevealRecord {
 }
 
 /// Payload of a [`MomentKind::PrivacyReveal`]: masked content plus audited reveal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PrivacyRevealPayload {
     /// Label shown over the masked content.
     pub label: String,
@@ -370,7 +370,7 @@ pub struct PrivacyRevealPayload {
 }
 
 /// Payload of a [`MomentKind::Handoff`] (continue on another device).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HandoffPayload {
     /// Device that offers the handoff.
     pub from_device: ParticipantId,
@@ -382,7 +382,7 @@ pub struct HandoffPayload {
 }
 
 /// Payload of a [`MomentKind::Fallback`] (capability downgrade notice).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FallbackPayload {
     /// Why the original content cannot be shown.
     pub reason: String,
@@ -405,7 +405,7 @@ pub mod history_erase {
 }
 
 /// Severity of a system moment.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SystemLevel {
     /// Informational.
     #[default]
@@ -417,7 +417,7 @@ pub enum SystemLevel {
 }
 
 /// Payload of a [`MomentKind::System`] (device or node status note).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SystemPayload {
     /// Severity.
     #[serde(default)]
@@ -427,7 +427,7 @@ pub struct SystemPayload {
 }
 
 /// Every inline moment kind. Each variant carries its own payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MomentKind {
     /// Text message.
     Message(MessagePayload),

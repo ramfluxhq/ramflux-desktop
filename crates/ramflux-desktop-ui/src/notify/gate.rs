@@ -70,6 +70,8 @@ pub(crate) trait ShowView {
     fn boot_now(&self) -> Option<Duration>;
     /// Whether the window is the active one.
     fn window_active(&self) -> bool;
+    /// The account currently rendered in the active window, if any.
+    fn active_account(&self) -> Option<&AccountId>;
     /// The store of `account`'s own open session, if it has one.
     fn own(&self, account: &AccountId) -> Option<&Store>;
     /// Whether the window waits for the daemon about `account` after it
@@ -102,6 +104,9 @@ impl ShowView for HandleView<'_> {
     fn window_active(&self) -> bool {
         self.active
     }
+    fn active_account(&self) -> Option<&AccountId> {
+        self.handle.active_account()
+    }
     fn own(&self, account: &AccountId) -> Option<&Store> {
         self.handle.account_store(account)
     }
@@ -124,6 +129,9 @@ impl ShowView for NoView {
     }
     fn window_active(&self) -> bool {
         false
+    }
+    fn active_account(&self) -> Option<&AccountId> {
+        None
     }
     fn own(&self, _: &AccountId) -> Option<&Store> {
         None
@@ -170,7 +178,11 @@ pub(crate) fn admit(
     candidate: &Candidate,
     last: Option<&MomentId>,
 ) -> Option<Shown> {
-    if view.window_active() || !allows(view, account) {
+    // Background unlocked accounts must still notify for incoming calls while
+    // the window is focused on another account (never ghost-ring silently).
+    let background_call =
+        candidate.kind == NoticeKind::Call && view.active_account() != Some(account);
+    if (view.window_active() && !background_call) || !allows(view, account) {
         return None;
     }
     if last == Some(&candidate.moment) {
@@ -262,6 +274,7 @@ pub(crate) mod testing {
         pub(crate) daemon: Option<Store>,
         pub(crate) own: BTreeMap<AccountId, Store>,
         pub(crate) active: bool,
+        pub(crate) active_account: Option<AccountId>,
         pub(crate) held: BTreeSet<AccountId>,
         /// Now, on the sleep-counting clock.
         pub(crate) boot: Option<Duration>,
@@ -276,6 +289,9 @@ pub(crate) mod testing {
         }
         fn window_active(&self) -> bool {
             self.active
+        }
+        fn active_account(&self) -> Option<&AccountId> {
+            self.active_account.as_ref()
         }
         fn own(&self, account: &AccountId) -> Option<&Store> {
             self.own.get(account)
@@ -428,6 +444,7 @@ pub(crate) mod testing {
             daemon: Some(daemon),
             own,
             active: false,
+            active_account: None,
             held: BTreeSet::new(),
             boot: Some(T0),
         }
@@ -440,6 +457,7 @@ pub(crate) mod testing {
             daemon: None,
             own: BTreeMap::new(),
             active: true,
+            active_account: None,
             held: BTreeSet::new(),
             boot: None,
         }
@@ -1068,5 +1086,66 @@ mod tests {
                 assert!(!text.contains(call), "{} calls show", path.display());
             }
         }
+    }
+
+    #[test]
+    fn background_account_call_is_admitted_while_window_is_active_on_another_account() {
+        use ramflux_desktop_core::{
+            Call as DomainCall, CallDirection, CallId, CallState, ContextId, DomainEvent,
+            ParticipantId, Timestamp,
+        };
+
+        let mut view = allowed();
+        view.active = true;
+        view.active_account = Some(b());
+
+        // Ordinary message on background account A is still suppressed when window is active.
+        let msg = view.say(&a(), "c1", "m-bg", "hello");
+        assert!(
+            admit(&view, PreviewLevel::SenderAndText, &a(), &msg, None).is_none(),
+            "ordinary background message stays suppressed while window is active"
+        );
+
+        // Incoming ringing call on background account A IS admitted even though window is active on B.
+        let call_id = CallId::new("call-bg-active-win");
+        let ringing = DomainCall {
+            id: call_id.clone(),
+            context_id: ContextId::new("c1"),
+            peer: ParticipantId::new("mira"),
+            caller: ParticipantId::new("mira"),
+            direction: CallDirection::Incoming,
+            state: CallState::IncomingRinging,
+            version: 1,
+            started_at: Timestamp(1_000),
+            answered_at: None,
+            ended_at: None,
+            failure_reason: None,
+            video_offered: false,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
+            local_receive_enabled: false,
+            peer_receive_enabled: false,
+            local_revision: 0,
+            peer_revision: 0,
+            max_rung: 0,
+            order: None,
+        };
+        put(view.store(&a()), DomainEvent::CallUpserted(ringing));
+        let call_cand = Candidate {
+            kind: NoticeKind::Call,
+            conversation: ContextId::new("c1"),
+            moment: DomainCall::moment_id(&call_id),
+        };
+        let shown = admit(&view, PreviewLevel::SenderAndText, &a(), &call_cand, None)
+            .expect("background account call admitted while another account is active");
+        assert_eq!(shown.urgency, crate::notify::Urgency::Critical);
+
+        // Once account A itself becomes the active account, the active window suppresses OS notice.
+        view.active_account = Some(a());
+        assert!(
+            admit(&view, PreviewLevel::SenderAndText, &a(), &call_cand, None).is_none(),
+            "active account call uses in-window card instead of duplicate OS notice"
+        );
     }
 }

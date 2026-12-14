@@ -99,8 +99,16 @@ async fn failed_stream_only_reopens_subscription_without_data_polls() {
     pump(&mut task, &mut inbox, |t| t.sync.mode == SyncMode::Off && t.sync.open_at.is_some()).await;
     settle(&mut task, &mut inbox).await;
     let mark = fake.seen().len();
+    let mut prev_wait =
+        task.sync.open_at.expect("scheduled").saturating_duration_since(Instant::now());
+    let base = task.config.reconnect_backoff;
+    assert!(
+        prev_wait >= base && prev_wait <= base + base / 8,
+        "initial unsupported wait uses backoff base: {prev_wait:?}"
+    );
     for attempt in 1..=5 {
-        tokio::time::advance(Duration::from_millis(1999)).await;
+        let before_due = prev_wait.saturating_sub(Duration::from_millis(1));
+        tokio::time::advance(before_due).await;
         task.tick();
         tokio::task::yield_now().await;
         assert_eq!(fake.seen().len() - mark, attempt - 1, "no attempt before backoff");
@@ -109,9 +117,17 @@ async fn failed_stream_only_reopens_subscription_without_data_polls() {
         pump(&mut task, &mut inbox, |t| t.sync.open_at.is_some()).await;
         assert_eq!(fake.seen().len() - mark, attempt);
         assert_eq!(data_count(&fake, mark), 0, "refusals never start data polls");
+        let next_wait =
+            task.sync.open_at.expect("rescheduled").saturating_duration_since(Instant::now());
+        assert!(
+            next_wait > prev_wait,
+            "unsupported backoff must grow: {prev_wait:?} -> {next_wait:?}"
+        );
+        assert!(next_wait <= UNSUPPORTED_BACKOFF_CAP, "capped at 60s: {next_wait:?}");
+        prev_wait = next_wait;
     }
     fake.enable_stream();
-    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::advance(prev_wait).await;
     task.tick();
     pump(&mut task, &mut inbox, |t| {
         t.sync.mode == SyncMode::Stream && t.read_recovery.running.is_empty()
@@ -124,9 +140,14 @@ async fn failed_stream_only_reopens_subscription_without_data_polls() {
     settle(&mut task, &mut inbox).await;
     assert_eq!(data_count(&fake, mark), 0);
     assert_eq!(fake.seen().len() - mark, 0);
-    // Connection loss follows the same two-second subscription-only policy.
+    // Connection loss resets to exponential base (1s..1.125s with bounded jitter).
     task.on_streamed(Streamed::Ended(StreamEnd::Lost(BusError::Timeout)));
-    assert_eq!(task.sync.open_at, Some(Instant::now() + Duration::from_secs(2)));
+    let lost_wait =
+        task.sync.open_at.expect("lost retry").saturating_duration_since(Instant::now());
+    assert!(
+        lost_wait >= base && lost_wait <= base + base / 8,
+        "first lost wait starts at exponential base: {lost_wait:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -200,14 +221,19 @@ async fn ordinary_disconnect_is_observed_without_data_requests() {
             .any(|d| matches!(d.event, DomainEvent::SourceStatusChanged(SourceStatus::Connected))),
         "late pre-EOF reply cannot restore connectivity"
     );
+    let mut prev_wait = daemon.reconnect_at.saturating_duration_since(Instant::now());
     for _ in 0..3 {
-        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::advance(prev_wait).await;
         daemon.tick();
-        pump(&mut daemon, &mut inbox, |t| t.link == Link::Lost).await;
+        pump(&mut daemon, &mut inbox, |t| t.link == Link::Lost && t.snapshot_task.is_none()).await;
         assert_eq!(sent.load(Ordering::SeqCst), before, "down daemon receives no frames");
+        let next_wait = daemon.reconnect_at.saturating_duration_since(Instant::now());
+        assert!(next_wait > prev_wait, "reconnect backoff grows: {prev_wait:?} -> {next_wait:?}");
+        assert!(next_wait <= RECONNECT_BACKOFF_CAP, "reconnect backoff is capped: {next_wait:?}");
+        prev_wait = next_wait;
     }
     let restarted = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
-    tokio::time::advance(Duration::from_millis(1999)).await;
+    tokio::time::advance(prev_wait.saturating_sub(Duration::from_millis(1))).await;
     daemon.tick();
     assert!(restarted.seen().is_empty(), "reconnect respects backoff");
     tokio::time::advance(Duration::from_millis(1)).await;
@@ -260,16 +286,26 @@ async fn daemon_eof_with_only_locked_account_reconnects_and_refreshes_nodes_with
     fake.shutdown();
     pump(&mut daemon, &mut inbox, |t| t.transport_disconnected && t.link == Link::Lost).await;
     assert_eq!(daemon.link, Link::Lost);
-    assert_eq!(daemon.reconnect_at, Instant::now() + Duration::from_secs(2));
-    // Failed reconnects are bounded and send no frames while rfd is down.
+    let base = daemon.config.reconnect_backoff;
+    assert!(
+        daemon.reconnect_at >= Instant::now() + base
+            && daemon.reconnect_at <= Instant::now() + base + base / 8,
+        "first reconnect wait follows exponential backoff base"
+    );
+    // Failed reconnects back off exponentially (base -> 2*base -> 4*base) and send no frames while rfd is down.
+    let mut prev_wait = daemon.reconnect_at.saturating_duration_since(Instant::now());
     for _ in 0..2 {
-        tokio::time::advance(Duration::from_millis(1999)).await;
+        let before_due = prev_wait.saturating_sub(Duration::from_millis(1));
+        tokio::time::advance(before_due).await;
         daemon.tick();
         assert_eq!(daemon.link, Link::Lost);
         tokio::time::advance(Duration::from_millis(1)).await;
         daemon.tick();
         pump(&mut daemon, &mut inbox, |t| t.link == Link::Lost && t.snapshot_task.is_none()).await;
         assert_eq!(sent.load(Ordering::SeqCst), count);
+        let next_wait = daemon.reconnect_at.saturating_duration_since(Instant::now());
+        assert!(next_wait > prev_wait, "backoff must grow: {prev_wait:?} -> {next_wait:?}");
+        prev_wait = next_wait;
     }
     let mut second = frames;
     second.get_mut("node.list").expect("nodes")["nodes"][0]["node_id"] = json!("n-restarted");
@@ -277,7 +313,7 @@ async fn daemon_eof_with_only_locked_account_reconnects_and_refreshes_nodes_with
     let restarted = FakeBus::start(&path, move |method, _, _| {
         Reply::Ok(second.get(method).cloned().unwrap_or(json!({})))
     });
-    tokio::time::advance(Duration::from_millis(1999)).await;
+    tokio::time::advance(prev_wait.saturating_sub(Duration::from_millis(1))).await;
     daemon.tick();
     assert!(restarted.seen().is_empty());
     tokio::time::advance(Duration::from_millis(1)).await;
@@ -375,4 +411,87 @@ async fn disposes_read_after_the_source_went_away_still_reach_the_daemon() {
         assert!(std::time::Instant::now() < deadline, "disposes seen: {:?}", disposed());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[test]
+fn exponential_backoff_grows_caps_and_bounds_jitter() {
+    let base = Duration::from_secs(1);
+    let expected = [1, 2, 4, 8, 16, 30, 30];
+    for (streak, secs) in expected.iter().enumerate() {
+        let streak = u32::try_from(streak).unwrap_or(0);
+        assert_eq!(
+            exponential_backoff(base, streak, RECONNECT_BACKOFF_CAP, 0),
+            Duration::from_secs(*secs),
+            "unjittered streak {streak}"
+        );
+        let jittered = exponential_backoff(base, streak, RECONNECT_BACKOFF_CAP, 0xCAFE_BABE);
+        let raw = Duration::from_secs(*secs);
+        assert!(jittered >= raw, "jitter never shrinks below raw");
+        assert!(jittered <= RECONNECT_BACKOFF_CAP, "jitter never exceeds cap");
+        assert!(
+            jittered <= raw.saturating_add(raw / 8).min(RECONNECT_BACKOFF_CAP),
+            "jitter stays within +12.5%: {jittered:?}"
+        );
+    }
+    assert_eq!(exponential_backoff(base, 10, UNSUPPORTED_BACKOFF_CAP, 0), UNSUPPORTED_BACKOFF_CAP);
+}
+
+#[tokio::test(start_paused = true)]
+async fn system_woke_resets_backoff_and_probes_lost_link_immediately() {
+    let path = socket_path("wake-resets-backoff");
+    let fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    let (mut daemon, mut inbox, _delivered) = task(&path, Scope::Daemon);
+    daemon.config.backup_api = false;
+    daemon.snapshot();
+    pump(&mut daemon, &mut inbox, |t| {
+        t.link == Link::Live && t.snapshot_task.is_none() && t.read_recovery.running.is_empty()
+    })
+    .await;
+
+    // Drop the daemon and accumulate a long exponential backoff (>10s).
+    fake.shutdown();
+    pump(&mut daemon, &mut inbox, |t| t.transport_disconnected && t.link == Link::Lost).await;
+    for _ in 0..4 {
+        let wait = daemon.reconnect_at.saturating_duration_since(Instant::now());
+        tokio::time::advance(wait).await;
+        daemon.tick();
+        pump(&mut daemon, &mut inbox, |t| t.link == Link::Lost && t.snapshot_task.is_none()).await;
+    }
+    assert!(
+        daemon.reconnect_at.saturating_duration_since(Instant::now()) >= Duration::from_secs(16),
+        "backoff grew before wake"
+    );
+
+    // Bring daemon back and fire system_woke: reconnect happens immediately without advancing time.
+    let _restarted = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    daemon.system_woke();
+    assert_eq!(daemon.reconnect_streak, 0);
+    pump(&mut daemon, &mut inbox, |t| t.link == Link::Live && t.snapshot_task.is_none()).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_opened_while_request_connection_is_disconnected_does_not_double_snapshot() {
+    let path = socket_path("stream-open-no-double-snap");
+    let fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({})));
+    fake.enable_stream();
+    let (mut account, mut inbox, _delivered) =
+        task(&path, Scope::Account(AccountId::new("acct-main")));
+    account.snapshot();
+    pump(&mut account, &mut inbox, |t| {
+        t.sync.mode == SyncMode::Stream && t.read_recovery.running.is_empty()
+    })
+    .await;
+    settle(&mut account, &mut inbox).await;
+    let mark = fake.seen().len();
+
+    // Simulate request connection disconnected while a stale/racing Streamed::Opened arrives.
+    account.transport_disconnected = true;
+    account.sync.reload_on_open = true;
+    account.on_streamed(Streamed::Opened { head_seq: 42, floor_seq: 1 });
+    // `stream_opened` must NOT have fired an immediate `resync()` while disconnected.
+    assert_eq!(
+        fake.seen()[mark..].iter().filter(|r| r.method == "node.list").count(),
+        0,
+        "no duplicate snapshot while request connection is still disconnected"
+    );
 }

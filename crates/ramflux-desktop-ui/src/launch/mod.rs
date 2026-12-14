@@ -27,10 +27,11 @@ pub mod choice;
 pub mod stopping;
 pub mod version;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Context, Entity, Task};
+use gpui_kit::{App, Context, Entity, Subscription, Task};
 use ramflux_desktop_core::SourceStatus;
 use ramflux_desktop_sdk::DaemonStop;
 use ramflux_desktop_sdk::local::{
@@ -38,11 +39,37 @@ use ramflux_desktop_sdk::local::{
     OwnedDaemon, OwnedDaemonFile, SourceKind, app_log, daemon_process, paths,
 };
 
-use crate::app::StoreHandle;
+use crate::app::{StoreEvent, StoreHandle};
 use stopping::{GRACEFUL_POLLS, StopSequence, StopStep};
 
-/// Interval at which a started daemon is checked.
+/// Interval at which a stopping sequence steps its shutdown timeouts.
 pub const POLL: Duration = Duration::from_millis(250);
+
+/// Maximum automatic restarts of a previously running desktop-owned daemon
+/// within [`AUTO_RESTART_WINDOW`] before transitioning to `LaunchState::Failed`.
+pub const AUTO_RESTART_MAX: usize = 3;
+
+/// Rolling window for [`AUTO_RESTART_MAX`].
+pub const AUTO_RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// Backoff delays before each bounded auto-restart attempt (1s, 2s, 4s).
+pub const AUTO_RESTART_BACKOFFS: [Duration; AUTO_RESTART_MAX] =
+    [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+
+/// Maximum time `on_app_quit` waits asynchronously for the background daemon
+/// shutdown thread before yielding back to GPUI shutdown.
+const QUIT_ASYNC_BOUND: Duration = Duration::from_secs(6);
+
+/// How long `on_app_quit` waits on its background thread for the daemon's
+/// graceful stop answer before falling back to `SIGTERM` + `SIGKILL`.
+const QUIT_ON_QUIT_ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// How long `on_app_quit` waits on its background thread for exit after a
+/// graceful stop answer before signalling.
+const QUIT_ON_QUIT_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Grace period after `SIGTERM` during `on_app_quit` before `SIGKILL`.
+const QUIT_ON_QUIT_STOP_GRACE: Duration = Duration::from_secs(1);
 
 /// How long quitting waits for the daemon's answer to a graceful stop: the
 /// daemon answers after its shutdown ran (bounded by its own 4.5 s watchdog).
@@ -118,7 +145,16 @@ pub struct DaemonLauncher {
     stopping: Option<StopSequence>,
     stopping_left_behind: Option<LeftBehindStop>,
     last_stop_graceful: Option<bool>,
+    /// Short step timer active ONLY while stopping an owned or left-behind daemon.
     poll: Option<Task<()>>,
+    /// Event-driven waiter that wakes GPUI only when the owned child actually exits.
+    exit_watcher: Option<Task<()>>,
+    /// Scheduled delayed restart after an unexpected crash of a running daemon.
+    auto_restart: Option<Task<()>>,
+    /// Recent unexpected crash timestamps within [`AUTO_RESTART_WINDOW`].
+    crash_times: VecDeque<Instant>,
+    /// Store subscription for immediate `Starting -> Running` transition without polling.
+    _store_sub: Subscription,
     /// The PRX state directory the daemon adopts (set after an install or
     /// a restart of the runtime).
     runtime_state_dir: Option<PathBuf>,
@@ -182,12 +218,21 @@ fn prepare_socket_dir(socket: &std::path::Path, default: &paths::SocketChoice) {
 impl DaemonLauncher {
     /// A launcher for the daemon `store` watches, set up by `options`.
     pub fn new(store: Entity<StoreHandle>, options: LaunchOptions, cx: &mut Context<Self>) -> Self {
-        // A daemon the desktop owns stops with the application.
-        cx.on_app_quit(|this: &mut Self, cx| {
-            this.stop_now(cx);
-            async {}
-        })
-        .detach();
+        // A daemon the desktop owns stops with the application off the GPUI
+        // main thread so quitting never freezes rendering for up to 13 s.
+        cx.on_app_quit(|this: &mut Self, cx| this.stop_on_quit(cx)).detach();
+        let store_sub = cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
+            if let StoreEvent::Changed(_) = event {
+                let attached = store.read(cx).store().source_status() != SourceStatus::Disconnected;
+                if let LaunchState::Starting { pid } = this.state
+                    && attached
+                {
+                    app_log::info(&format!("local daemon answering pid={pid}"));
+                    this.state = LaunchState::Running { pid };
+                    cx.notify();
+                }
+            }
+        });
         Self {
             store,
             settings: options.store.load(),
@@ -204,6 +249,10 @@ impl DaemonLauncher {
             stopping_left_behind: None,
             last_stop_graceful: None,
             poll: None,
+            exit_watcher: None,
+            auto_restart: None,
+            crash_times: VecDeque::new(),
+            _store_sub: store_sub,
             runtime_state_dir: None,
             restart_pending: false,
             runtime_adoptions: 0,
@@ -313,18 +362,30 @@ impl DaemonLauncher {
         if !self.can_start(cx) {
             return;
         }
+        self.auto_restart = None;
+        self.spawn_owned(cx);
+    }
+
+    fn spawn_owned(&mut self, cx: &mut Context<Self>) {
         let Some(socket) = self.socket(cx) else { return };
         let result =
             self.command(socket.clone()).and_then(|command| DaemonProcess::spawn(&command));
         match result {
             Ok(process) => {
                 let pid = process.pid();
+                let exit_wake = process.exit_wake();
                 app_log::info(&format!("local daemon started on request pid={pid}"));
                 self.owned_file.record(&OwnedDaemon { pid, socket: socket.clone() });
                 self.left_behind = None;
                 self.process = Some(process);
-                self.state = LaunchState::Starting { pid };
-                self.watch(cx);
+                let attached =
+                    self.store.read(cx).store().source_status() != SourceStatus::Disconnected;
+                self.state = if attached {
+                    LaunchState::Running { pid }
+                } else {
+                    LaunchState::Starting { pid }
+                };
+                self.watch_exit(exit_wake, cx);
             }
             Err(error) => {
                 app_log::warn(&format!("local daemon not started: {error}"));
@@ -368,6 +429,7 @@ impl DaemonLauncher {
     /// behind to stop. Never touches a daemon the user started without the
     /// desktop.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.auto_restart = None;
         if !self.can_stop(cx) {
             return;
         }
@@ -382,13 +444,55 @@ impl DaemonLauncher {
             self.stopping_left_behind = Some(LeftBehindStop { request, accepted: false, polls: 0 });
             self.state = LaunchState::Stopping { pid };
         }
-        self.watch(cx);
+        self.watch_stop(cx);
         cx.notify();
     }
 
-    /// Stops a daemon the desktop started and waits for it (application
-    /// quit): a graceful request first, then the bounded fallback.
+    /// Non-blocking quit handler: detaches the blocking graceful stop onto a
+    /// background thread and awaits it asynchronously up to [`QUIT_ASYNC_BOUND`]
+    /// so GPUI's main thread never stalls during application quit while still
+    /// guaranteeing the owned daemon is terminated cleanly.
+    fn stop_on_quit(&mut self, cx: &App) -> Task<()> {
+        self.auto_restart = None;
+        self.exit_watcher = None;
+        self.poll = None;
+        let Some(mut process) = self.process.take() else {
+            return cx.background_executor().spawn(async {});
+        };
+        let pid = process.pid();
+        let request = self.store.read(cx).request_daemon_stop();
+        self.owned_file.clear();
+        self.stopping = None;
+        self.state = LaunchState::Idle;
+        let done = ramflux_desktop_core::source::SourceWake::default();
+        let done_bg = done.clone();
+        let _ = std::thread::Builder::new().name("rf-daemon-quit".to_owned()).spawn(move || {
+            let accepted = request
+                .and_then(|mut req| req.wait(QUIT_ON_QUIT_ANSWER_WAIT))
+                .is_some_and(|answer| answer.is_ok());
+            let graceful = accepted && process.wait_exit(QUIT_ON_QUIT_EXIT_WAIT);
+            if graceful {
+                app_log::info(&format!("local daemon stopped gracefully on quit pid={pid}"));
+            } else {
+                app_log::info(&format!("local daemon terminated on quit pid={pid}"));
+                process.stop(QUIT_ON_QUIT_STOP_GRACE);
+            }
+            done_bg.notify();
+        });
+        let executor = cx.background_executor().clone();
+        cx.background_executor().spawn(async move {
+            let timer = executor.timer(QUIT_ASYNC_BOUND);
+            let notified = done.notified();
+            futures_race(notified, timer).await;
+        })
+    }
+
+    /// Stops a daemon the desktop started and waits for it (synchronous
+    /// fallback for tests): a graceful request first, then the bounded fallback.
     pub fn stop_now(&mut self, cx: &App) {
+        self.auto_restart = None;
+        self.exit_watcher = None;
+        self.poll = None;
         let Some(mut process) = self.process.take() else { return };
         let pid = process.pid();
         let accepted = self
@@ -410,14 +514,85 @@ impl DaemonLauncher {
         self.state = LaunchState::Idle;
     }
 
-    fn watch(&mut self, cx: &mut Context<Self>) {
+    /// Event-driven exit watcher: wakes GPUI only when the owned daemon exits
+    /// (zero periodic UI polling while the daemon is healthy).
+    fn watch_exit(
+        &mut self,
+        exit_wake: ramflux_desktop_core::source::SourceWake,
+        cx: &mut Context<Self>,
+    ) {
+        self.exit_watcher = Some(cx.spawn(async move |this, cx| {
+            exit_wake.notified().await;
+            let _ = this.update(cx, |this, cx| this.on_owned_exited(cx));
+        }));
+    }
+
+    fn on_owned_exited(&mut self, cx: &mut Context<Self>) {
+        self.exit_watcher = None;
+        let Some(mut process) = self.process.take() else { return };
+        let pid = process.pid();
+        let code = process.exit_code().unwrap_or(None);
+        self.owned_file.clear();
+        self.poll = None;
+        let was_running = matches!(self.state, LaunchState::Running { .. });
+        let stopping = self.stopping.take();
+        match stopping {
+            Some(sequence) => {
+                self.last_stop_graceful = Some(sequence.graceful());
+                let how = if sequence.graceful() { "gracefully" } else { "after a signal" };
+                app_log::info(&format!("local daemon stopped {how} pid={pid}"));
+                self.state = LaunchState::Idle;
+                cx.notify();
+                if self.restart_pending {
+                    self.restart_pending = false;
+                    self.start(cx);
+                }
+            }
+            None => {
+                let status = code.map_or_else(|| "signal".to_owned(), |c| c.to_string());
+                app_log::write(
+                    supervision_level(self.scenario_process),
+                    &format!("local daemon exited pid={pid} status {status}"),
+                );
+                if was_running && let Some(delay) = self.next_auto_restart_delay(Instant::now()) {
+                    app_log::warn(&format!(
+                        "local daemon crashed unexpectedly; scheduling restart in {}s",
+                        delay.as_secs()
+                    ));
+                    self.state = LaunchState::Idle;
+                    self.auto_restart = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.auto_restart = None;
+                            if this.process.is_none() && this.stopping.is_none() {
+                                this.spawn_owned(cx);
+                            }
+                        });
+                    }));
+                } else {
+                    self.state = LaunchState::Failed(LaunchFailure::Exited(code));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Computes the next bounded auto-restart backoff delay (1s, 2s, 4s) for up
+    /// to [`AUTO_RESTART_MAX`] crashes within [`AUTO_RESTART_WINDOW`]; returns
+    /// `None` once the budget is exhausted.
+    pub(crate) fn next_auto_restart_delay(&mut self, now: Instant) -> Option<Duration> {
+        next_auto_restart_delay_in(&mut self.crash_times, now)
+    }
+
+    /// Short step timer active ONLY while stopping an owned or left-behind daemon.
+    fn watch_stop(&mut self, cx: &mut Context<Self>) {
         if self.poll.is_some() {
             return;
         }
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let watching = this.update(cx, |this, cx| this.check(cx)).unwrap_or(false);
+                let watching = this.update(cx, |this, cx| this.check_stop(cx)).unwrap_or(false);
                 if !watching {
                     break;
                 }
@@ -425,11 +600,13 @@ impl DaemonLauncher {
         }));
     }
 
-    /// One check of the started (or stopping) daemon; returns whether to
-    /// keep watching.
-    fn check(&mut self, cx: &mut Context<Self>) -> bool {
-        let watching =
-            if self.process.is_some() { self.check_owned(cx) } else { self.check_left_behind(cx) };
+    /// One step of an active stop sequence; returns whether to keep stepping.
+    fn check_stop(&mut self, cx: &mut Context<Self>) -> bool {
+        let watching = if self.process.is_some() {
+            self.check_owned_stop(cx)
+        } else {
+            self.check_left_behind(cx)
+        };
         if !watching {
             self.poll = None;
             cx.notify();
@@ -441,29 +618,11 @@ impl DaemonLauncher {
         watching
     }
 
-    fn check_owned(&mut self, cx: &mut Context<Self>) -> bool {
+    fn check_owned_stop(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(process) = self.process.as_mut() else { return false };
         let pid = process.pid();
-        if let Some(code) = process.exit_code() {
-            self.process = None;
-            self.owned_file.clear();
-            let stopping = self.stopping.take();
-            self.state = match stopping {
-                Some(sequence) => {
-                    self.last_stop_graceful = Some(sequence.graceful());
-                    let how = if sequence.graceful() { "gracefully" } else { "after a signal" };
-                    app_log::info(&format!("local daemon stopped {how} pid={pid}"));
-                    LaunchState::Idle
-                }
-                None => {
-                    let status = code.map_or_else(|| "signal".to_owned(), |c| c.to_string());
-                    app_log::write(
-                        supervision_level(self.scenario_process),
-                        &format!("local daemon exited pid={pid} status {status}"),
-                    );
-                    LaunchState::Failed(LaunchFailure::Exited(code))
-                }
-            };
+        if process.exit_code().is_some() {
+            self.on_owned_exited(cx);
             return false;
         }
         if let Some(sequence) = self.stopping.as_mut() {
@@ -471,8 +630,6 @@ impl DaemonLauncher {
                 StopStep::Wait => {}
                 StopStep::Terminate => {
                     let why = sequence.refused().unwrap_or("no exit in time").to_owned();
-                    // Scenario launchers exercise fallback with stand-in
-                    // processes; retain the diagnostic without a warning.
                     let level = supervision_level(self.scenario_process);
                     app_log::write(level, &format!("local daemon terminated pid={pid}: {why}"));
                     process.terminate();
@@ -482,6 +639,7 @@ impl DaemonLauncher {
                     app_log::write(level, &format!("local daemon killed after no exit pid={pid}"));
                     process.kill();
                     self.process = None;
+                    self.exit_watcher = None;
                     self.stopping = None;
                     self.last_stop_graceful = Some(false);
                     self.owned_file.clear();
@@ -491,15 +649,7 @@ impl DaemonLauncher {
             }
             return true;
         }
-        let attached = self.store.read(cx).store().source_status() != SourceStatus::Disconnected;
-        if let LaunchState::Starting { pid } = self.state
-            && attached
-        {
-            app_log::info(&format!("local daemon answering pid={pid}"));
-            self.state = LaunchState::Running { pid };
-            cx.notify();
-        }
-        true
+        false
     }
 
     fn check_left_behind(&mut self, cx: &mut Context<Self>) -> bool {
@@ -558,6 +708,43 @@ impl DaemonLauncher {
     }
 }
 
+/// Computes the next bounded auto-restart delay for `crash_times` at `now`.
+fn next_auto_restart_delay_in(
+    crash_times: &mut VecDeque<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    while crash_times
+        .front()
+        .is_some_and(|at| now.saturating_duration_since(*at) >= AUTO_RESTART_WINDOW)
+    {
+        crash_times.pop_front();
+    }
+    if crash_times.len() >= AUTO_RESTART_MAX {
+        return None;
+    }
+    let attempt = crash_times.len();
+    crash_times.push_back(now);
+    Some(AUTO_RESTART_BACKOFFS[attempt.min(AUTO_RESTART_BACKOFFS.len() - 1)])
+}
+
+/// Resolves as soon as either `first` or `second` completes (zero extra deps).
+async fn futures_race<A, B>(first: A, second: B)
+where
+    A: std::future::Future<Output = ()>,
+    B: std::future::Future<Output = ()>,
+{
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    std::future::poll_fn(|cx| {
+        if first.as_mut().poll(cx).is_ready() || second.as_mut().poll(cx).is_ready() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,5 +781,36 @@ mod tests {
         prepare_socket_dir(&legacy.path, &legacy);
         assert!(!root.join("cli").exists(), "the CLI socket folder is the daemon's");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auto_restart_budget_allows_three_crashes_in_window_then_stops_and_recovers() {
+        let mut times: VecDeque<Instant> = VecDeque::new();
+        let t0 = Instant::now();
+        assert_eq!(next_auto_restart_delay_in(&mut times, t0), Some(Duration::from_secs(1)));
+        assert_eq!(
+            next_auto_restart_delay_in(&mut times, t0 + Duration::from_secs(5)),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            next_auto_restart_delay_in(&mut times, t0 + Duration::from_secs(10)),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            next_auto_restart_delay_in(&mut times, t0 + Duration::from_secs(15)),
+            None,
+            "budget exhausted at 3"
+        );
+        // After the rolling 60s window expires for the oldest crash, budget recovers.
+        assert_eq!(
+            next_auto_restart_delay_in(&mut times, t0 + AUTO_RESTART_WINDOW),
+            Some(Duration::from_secs(4)),
+            "rolling window frees one slot"
+        );
+        assert_eq!(
+            next_auto_restart_delay_in(&mut times, t0 + AUTO_RESTART_WINDOW * 2),
+            Some(Duration::from_secs(1)),
+            "fully expired window resets to initial 1s backoff"
+        );
     }
 }
