@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `cas-pin/472e90de5b0e` (`472e90de5b0eca39f8a75ee0c01927479113a6b4`, Rust `1.100.1`), bringing paced MLS scope ticks, replay courier wake skipping, in-flight command protection across preempts and bounded stop-exchange Welcome flushes, slow-uplink send resilience, post-pairing self-group history sync improvements, call ICE restart hardening, router index leak fix, and PRX `reply.surface` to `rf-card` 1.0 mapping.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `cas-pin/8b96ca6888a4` (`8b96ca6888a461808e6b27d86169cd903f78ea66`, Rust `1.100.1`), bringing 1.55× faster account creation (`RFCORE-172`), device-lease expiry message hold (`RFCORE-170`), per-sender typing isolation on held messages (`RFCORE-177`), and `STOP-WELCOME-FLUSH-01`.
 
 - Structured MLS Group Inspector sections, `ProfileDock` MLS group summary, viewport-adaptive lists, and inspector polish:
