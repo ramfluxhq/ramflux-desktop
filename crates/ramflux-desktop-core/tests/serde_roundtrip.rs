@@ -175,6 +175,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::StartConversation { .. } => "StartConversation",
         IntentKind::AttachObject { .. } => "AttachObject",
         IntentKind::AttachMedia { .. } => "AttachMedia",
+        IntentKind::SendSticker { .. } => "SendSticker",
         IntentKind::SurfaceAction { .. } => "SurfaceAction",
         IntentKind::RequestSurfaceUpdate { .. } => "RequestSurfaceUpdate",
         IntentKind::CardOpen { .. } => "CardOpen",
@@ -325,7 +326,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 148;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 149;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -345,6 +346,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::StartConversationRequested { .. } => "StartConversationRequested",
         UiEventKind::AttachFile { .. } => "AttachFile",
         UiEventKind::AttachMedia { .. } => "AttachMedia",
+        UiEventKind::SendSticker { .. } => "SendSticker",
         UiEventKind::ActionInvoked { .. } => "ActionInvoked",
         UiEventKind::SurfaceUpdateRequested => "SurfaceUpdateRequested",
         UiEventKind::CardInteracted { .. } => "CardInteracted",
@@ -441,7 +443,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::CallAlwaysRelaySwitched { .. } => "CallAlwaysRelaySwitched",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 110;
+const UI_EVENT_KIND_VARIANTS: usize = 111;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -1308,6 +1310,16 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             paths: vec!["/tmp/a.jpg".into(), "/tmp/b.gif".into()],
             caption: "two".into(),
         },
+        IntentKind::SendSticker {
+            context_id: ContextId::new("c-1"),
+            file_name: "rf-sticker-fluent3d-rofl.webp".into(),
+            payload_base64: "UklGRg".into(),
+            thumb_base64: "UklGRg".into(),
+            width: 256,
+            height: 256,
+            thumb_width: 192,
+            thumb_height: 192,
+        },
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
@@ -1451,6 +1463,15 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         },
         UiEventKind::AttachFile { path: "/tmp/a.txt".into() },
         UiEventKind::AttachMedia { paths: vec!["/tmp/a.jpg".into()], caption: String::new() },
+        UiEventKind::SendSticker {
+            file_name: "rf-sticker-fluent3d-rofl.webp".into(),
+            payload_base64: "UklGRg".into(),
+            thumb_base64: "UklGRg".into(),
+            width: 256,
+            height: 256,
+            thumb_width: 192,
+            thumb_height: 192,
+        },
         UiEventKind::ActionInvoked {
             action_id: "run".into(),
             values: json!(null),

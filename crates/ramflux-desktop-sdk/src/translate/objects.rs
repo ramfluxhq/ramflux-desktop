@@ -381,7 +381,10 @@ impl Translator {
         let mut events = Vec::new();
         for item in &job.items {
             self.media.insert(item.object.clone(), MediaRef::Outgoing(Box::new(job.clone())));
-            self.media_files.insert(item.object.clone(), item.source.clone());
+            let local_path = (!item.source.as_os_str().is_empty()).then(|| {
+                self.media_files.insert(item.object.clone(), item.source.clone());
+                item.source.display().to_string()
+            });
             self.upload_marks.remove(&item.object);
             let object = Object {
                 id: item.object.clone(),
@@ -392,7 +395,7 @@ impl Translator {
                 saved_to: None,
                 preview: None,
                 mime: Some(item.mime.clone()),
-                local_path: Some(item.source.display().to_string()),
+                local_path,
                 playable: false,
             };
             events.extend(self.put_object(object));
@@ -431,8 +434,19 @@ impl Translator {
                         mime: item.mime.clone(),
                         size: item.size,
                         state: MediaState::Available,
-                        thumbnail: None,
-                        facts: MediaFacts::default(),
+                        thumbnail: item.prebaked.as_ref().map(|p| Thumbnail {
+                            width: p.thumb_width,
+                            height: p.thumb_height,
+                            bytes: p.thumb_bytes.clone(),
+                        }),
+                        facts: item.prebaked.as_ref().map_or_else(MediaFacts::default, |p| {
+                            MediaFacts {
+                                width: Some(p.width),
+                                height: Some(p.height),
+                                duration_ms: None,
+                                animated: Some(false),
+                            }
+                        }),
                     })
                     .collect(),
                 ..Default::default()
@@ -565,14 +579,24 @@ impl Translator {
         answer: &Value,
         now: Timestamp,
     ) -> Vec<DomainEvent> {
-        if let Some(daemon) = answer["message_id"].as_str().filter(|id| !id.is_empty()) {
+        if let Some(daemon) = answer["message_id"]
+            .as_str()
+            .or_else(|| answer["post_id"].as_str())
+            .filter(|id| !id.is_empty())
+        {
             self.sent_as(&job.message, daemon);
         }
         if answer["delivery_state"].as_str() == Some("pending") {
             return Vec::new();
         }
         self.sending.remove(&job.message);
-        if answer["delivery_state"].as_str() == Some("submitted") {
+        let mls_submitted =
+            job.context.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+                && matches!(
+                    answer["state"].as_str(),
+                    Some("posted" | "queued" | "delayed_privacy" | "committed")
+                );
+        if answer["delivery_state"].as_str() == Some("submitted") || mls_submitted {
             let mut events = Vec::new();
             for object in job.objects() {
                 self.upload_marks.remove(object);
@@ -920,6 +944,7 @@ mod tests {
                     mime: "image/jpeg".to_owned(),
                     size: 1_000,
                     kind: MediaKind::Image,
+                    prebaked: None,
                 })
                 .collect(),
             caption: "three".to_owned(),

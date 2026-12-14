@@ -17,7 +17,7 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     MessagesSquare, Contact, SquareCheck,
     MessageSquare, UserPlus, ListChecks, ShieldCheck, Reply, Flag, Pencil,
     Paperclip, Clock, CheckCheck, ScrollText, FileCode,
-    AtSign, Link, LockKeyhole, Trash,
+    AtSign, Link, LockKeyhole, Trash, FaceSlightlySmiling, Sticker,
 ]);
 
 /// GPUI Kit's default icons and [`ExtraIcons`].
@@ -138,6 +138,7 @@ mod tests {
             I::Ellipsis,
             I::Eye,
             I::EyeOff,
+            I::FaceSlightlySmiling,
             I::File,
             I::FileCode,
             I::FileText,
@@ -189,6 +190,7 @@ mod tests {
             I::SquareCheck,
             I::Star,
             I::StarOff,
+            I::Sticker,
             I::Sun,
             I::Trash,
             I::TriangleAlert,

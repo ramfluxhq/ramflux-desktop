@@ -101,6 +101,8 @@ pub struct SendItem {
     pub size: u64,
     /// The kind it was chosen as (a file is always a file).
     pub kind: MediaKind,
+    /// Pre-baked static WebP sticker bytes and inline thumbnail (bypasses `still::reencode`).
+    pub prebaked: Option<importer::PrebakedSticker>,
 }
 
 /// A send of one message with one or more files.
@@ -228,6 +230,9 @@ pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
         }
         None => return refuse_invalid("unknown conversation"),
     };
+    if let Some(sticker) = body.get("sticker").and_then(Value::as_object) {
+        return plan_sticker(context, group, sticker);
+    }
     let (paths, as_media): (Vec<PathBuf>, bool) = match body["paths"].as_array() {
         Some(paths) => (paths.iter().filter_map(Value::as_str).map(PathBuf::from).collect(), true),
         None => (vec![PathBuf::from(text(body, "path"))], false),
@@ -300,7 +305,92 @@ fn item(path: &Path, object: ObjectId, as_media: bool) -> Result<SendItem, Strin
         mime: sniffed.mime.to_owned(),
         size,
         kind: if as_media { sniffed.kind } else { MediaKind::File },
+        prebaked: None,
     })
+}
+
+/// Validates and plans a direct pre-baked static WebP sticker send.
+fn plan_sticker(
+    context: ContextId,
+    group: Option<String>,
+    sticker: &serde_json::Map<String, Value>,
+) -> Plan {
+    let file_name = sticker.get("file_name").and_then(Value::as_str).unwrap_or_default();
+    if !ramflux_desktop_core::is_sticker_filename(file_name) {
+        return refuse_invalid("invalid sticker file name");
+    }
+    let width = sticker.get("width").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    let height = sticker.get("height").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    let (Some(width), Some(height)) = (width, height) else {
+        return refuse_invalid("missing sticker dimensions");
+    };
+    if !ramflux_desktop_core::is_sticker_dimensions(Some(width), Some(height)) {
+        return refuse_invalid("invalid sticker dimensions");
+    }
+    let thumb_width =
+        sticker.get("thumb_width").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    let thumb_height =
+        sticker.get("thumb_height").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    let (Some(thumb_width), Some(thumb_height)) = (thumb_width, thumb_height) else {
+        return refuse_invalid("missing sticker thumbnail dimensions");
+    };
+    let payload_b64 = sticker.get("payload_base64").and_then(Value::as_str).unwrap_or_default();
+    let thumb_b64 = sticker.get("thumb_base64").and_then(Value::as_str).unwrap_or_default();
+    let Ok(bytes) = ramflux_protocol::decode_base64url(payload_b64) else {
+        return refuse_invalid("invalid sticker payload encoding");
+    };
+    let Ok(thumb_bytes) = ramflux_protocol::decode_base64url(thumb_b64) else {
+        return refuse_invalid("invalid sticker thumbnail encoding");
+    };
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if bytes.len() < 21
+        || size > ramflux_desktop_core::STICKER_MAX_BYTES
+        || &bytes[..4] != b"RIFF"
+        || &bytes[8..12] != b"WEBP"
+        || (&bytes[12..16] == b"VP8X" && bytes[20] & 0x02 != 0)
+    {
+        return refuse_invalid("invalid static WebP sticker payload");
+    }
+    if !importer::received::thumbnail_drawable(
+        "image/webp",
+        &thumb_bytes,
+        thumb_width,
+        thumb_height,
+    ) {
+        return refuse_invalid("invalid static WebP sticker thumbnail");
+    }
+    let message = match super::message::fresh_id("desk-msg-") {
+        Ok(id) => id,
+        Err(error) => return refuse_invalid(&error),
+    };
+    let operation = match super::message::fresh_id("desk-media-") {
+        Ok(id) => id,
+        Err(error) => return refuse_invalid(&error),
+    };
+    Plan::Media(Job::Send(Box::new(SendJob {
+        items: vec![SendItem {
+            object: object_id(&message, 0),
+            source: PathBuf::new(),
+            name: file_name.to_owned(),
+            mime: "image/webp".to_owned(),
+            size,
+            kind: MediaKind::Image,
+            prebaked: Some(importer::PrebakedSticker {
+                bytes,
+                thumb_bytes,
+                width,
+                height,
+                thumb_width,
+                thumb_height,
+            }),
+        }],
+        message,
+        context,
+        group,
+        caption: String::new(),
+        as_media: true,
+        operation,
+    })))
 }
 
 /// Whether the picture or video at `path` goes out cleaned: in an album only
@@ -486,5 +576,82 @@ mod tests {
         assert_eq!(cleanable(&webm, true), Err(importer::NOT_CLEANED_REASON));
         assert_eq!(cleanable(&webm, false), Err(importer::NOT_CLEANED_REASON));
         let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn sticker_plan_works_for_direct_and_mls_group_and_rejects_bad_inputs() {
+        struct ContextFake(ContextKind);
+        impl Known for ContextFake {
+            fn context_kind(&self, _: &ContextId) -> Option<ContextKind> {
+                Some(self.0)
+            }
+            fn self_device(&self) -> Option<&str> {
+                None
+            }
+            fn daemon_grant_id(&self, _: &str) -> Option<&str> {
+                None
+            }
+        }
+        let mut main_webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut main_webp)
+            .encode(&[10, 20, 30, 255].repeat(4 * 4), 4, 4, image::ExtendedColorType::Rgba8)
+            .expect("main webp");
+        let mut thumb_webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut thumb_webp)
+            .encode(&[10, 20, 30, 255].repeat(2 * 2), 2, 2, image::ExtendedColorType::Rgba8)
+            .expect("thumb webp");
+        let payload_b64 = ramflux_desktop_core::encode_base64url(&main_webp);
+        let thumb_b64 = ramflux_desktop_core::encode_base64url(&thumb_webp);
+
+        let body = serde_json::json!({
+            "context_id": "c-dm",
+            "sticker": {
+                "file_name": "rf-sticker-fluent3d-rofl.webp",
+                "payload_base64": payload_b64,
+                "thumb_base64": thumb_b64,
+                "width": 256,
+                "height": 256,
+                "thumb_width": 2,
+                "thumb_height": 2,
+            }
+        });
+        match send(&body, &ContextFake(ContextKind::Direct)) {
+            Plan::Media(Job::Send(job)) => {
+                assert_eq!(job.group, None);
+                assert!(job.caption.is_empty());
+                assert_eq!(job.items.len(), 1);
+                assert_eq!(job.items[0].name, "rf-sticker-fluent3d-rofl.webp");
+                assert_eq!(job.items[0].mime, "image/webp");
+                assert!(job.items[0].prebaked.is_some());
+            }
+            other => panic!("expected direct sticker job: {other:?}"),
+        }
+
+        let mls_body = serde_json::json!({
+            "context_id": "mls:grp-1",
+            "sticker": {
+                "file_name": "rf-sticker-blobs-happy.webp",
+                "payload_base64": payload_b64,
+                "thumb_base64": thumb_b64,
+                "width": 256,
+                "height": 256,
+                "thumb_width": 2,
+                "thumb_height": 2,
+            }
+        });
+        match send(&mls_body, &ContextFake(ContextKind::MlsGroup)) {
+            Plan::Media(Job::Send(job)) => {
+                assert_eq!(job.group.as_deref(), Some("grp-1"));
+                assert!(job.caption.is_empty());
+                assert_eq!(job.items[0].name, "rf-sticker-blobs-happy.webp");
+                assert!(job.items[0].prebaked.is_some());
+            }
+            other => panic!("expected mls sticker job: {other:?}"),
+        }
+
+        // Invalid filename is refused.
+        let mut bad = body.clone();
+        bad["sticker"]["file_name"] = serde_json::json!("not-a-sticker.webp");
+        assert!(matches!(send(&bad, &ContextFake(ContextKind::Direct)), Plan::Refuse { .. }));
     }
 }

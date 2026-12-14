@@ -117,6 +117,42 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
+        IntentKind::SendSticker {
+            context_id,
+            file_name,
+            payload_base64,
+            thumb_base64,
+            width,
+            height,
+            thumb_width,
+            thumb_height,
+        } => p.context(context_id).and_then(|_| {
+            if !crate::is_sticker_filename(file_name) {
+                return Err(IntentError::Empty("sticker file name"));
+            }
+            if payload_base64.trim().is_empty() || thumb_base64.trim().is_empty() {
+                return Err(IntentError::Empty("sticker payload"));
+            }
+            if !crate::is_sticker_dimensions(Some(*width), Some(*height)) {
+                return Err(IntentError::Empty("sticker dimensions"));
+            }
+            supported_in(p, context_id, methods::ATTACH_OBJECT)?;
+            Ok(Decision::Call(
+                methods::ATTACH_OBJECT,
+                json!({
+                    "context_id": context_id,
+                    "sticker": {
+                        "file_name": file_name,
+                        "payload_base64": payload_base64,
+                        "thumb_base64": thumb_base64,
+                        "width": width,
+                        "height": height,
+                        "thumb_width": thumb_width,
+                        "thumb_height": thumb_height,
+                    },
+                }),
+            ))
+        }),
         IntentKind::PinContext { context_id } | IntentKind::UnpinContext { context_id } => {
             let pin = matches!(kind, IntentKind::PinContext { .. });
             p.context(context_id).and_then(|context| {

@@ -26,6 +26,7 @@
 pub mod assignee;
 pub mod attachment;
 mod drafts;
+pub mod expression;
 
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
@@ -51,6 +52,7 @@ use crate::bubble::EventSink;
 use crate::file_dialog;
 use crate::i18n::{tr, tr_args};
 use attachment::Staged;
+use expression::{EmojiCategorySelection, ExpressionState, ExpressionTab, StickerPackSelection};
 
 /// What the composer submits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,7 @@ pub struct Composer {
     unavailable: Unavailable,
     staged: Option<Staged>,
     action: Option<MessageAction>,
+    expression: ExpressionState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,6 +190,7 @@ impl Composer {
             unavailable: Unavailable::default(),
             staged: None,
             action: None,
+            expression: ExpressionState::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -213,6 +217,7 @@ impl Composer {
         self.picked = None;
         self.draft = None;
         self.staged = None;
+        self.expression.open = false;
         self.set_mode(ComposerMode::Message, window, cx);
         self.set_placeholder(window, cx);
         cx.notify();
@@ -238,6 +243,7 @@ impl Composer {
         self.picked = None;
         self.draft = Some(draft);
         self.staged = None;
+        self.expression.open = false;
         self.set_mode(ComposerMode::Message, window, cx);
         self.set_placeholder(window, cx);
         cx.notify();
@@ -497,6 +503,115 @@ impl Composer {
         }
     }
 
+    /// Whether the Expression Popover (Stickers / Emoji) is currently open.
+    pub fn expression_open(&self) -> bool {
+        self.expression.open
+    }
+
+    /// Opens or closes the Expression Popover.
+    pub fn set_expression_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        let next = open && self.sink.is_some();
+        if self.expression.open != next {
+            self.expression.open = next;
+            cx.notify();
+        }
+    }
+
+    /// Toggles the Expression Popover open or closed.
+    pub fn toggle_expression(&mut self, cx: &mut Context<Self>) {
+        self.set_expression_open(!self.expression.open, cx);
+    }
+
+    /// Active Expression Popover tab.
+    pub fn expression_tab(&self) -> ExpressionTab {
+        self.expression.tab
+    }
+
+    /// Switches the active Expression Popover tab (`Stickers` or `Emoji`).
+    pub fn set_expression_tab(&mut self, tab: ExpressionTab, cx: &mut Context<Self>) {
+        if self.expression.tab != tab {
+            self.expression.tab = tab;
+            cx.notify();
+        }
+    }
+
+    /// Switches the active sticker pack selector in the Expression Popover.
+    pub fn set_sticker_pack(&mut self, pack: StickerPackSelection, cx: &mut Context<Self>) {
+        if self.expression.sticker_pack != pack {
+            self.expression.sticker_pack = pack;
+            cx.notify();
+        }
+    }
+
+    /// Switches the active emoji category in the Expression Popover.
+    pub fn set_emoji_category(&mut self, category: EmojiCategorySelection, cx: &mut Context<Self>) {
+        if self.expression.emoji_category != category {
+            self.expression.emoji_category = category;
+            cx.notify();
+        }
+    }
+
+    /// Recently sent `(pack_id, sticker_id)` pairs, most recent first.
+    pub fn recent_stickers(&self) -> &[(String, String)] {
+        self.expression.recent_stickers.items()
+    }
+
+    /// Recently inserted Unicode emojis, most recent first.
+    pub fn recent_emojis(&self) -> &[String] {
+        self.expression.recent_emojis.items()
+    }
+
+    /// Inserts `emoji` at the composer cursor and records it in recent emojis.
+    pub fn insert_emoji(&mut self, emoji: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if emoji.is_empty() || self.sink.is_none() {
+            return;
+        }
+        self.expression.recent_emojis.record(emoji.to_owned());
+        self.input.update(cx, |input, cx| input.insert(emoji.to_owned(), window, cx));
+        cx.notify();
+    }
+
+    /// Sends a curated bundled sticker immediately, bypassing the attachment
+    /// staging bar, and records it in recent stickers.
+    pub fn send_sticker(
+        &mut self,
+        pack_id: &str,
+        sticker_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sink) = self.sink.clone() else {
+            return;
+        };
+        if self.draft.is_some()
+            || self.mode != ComposerMode::Message
+            || self.unavailable.message.is_some()
+            || self.unavailable.attach.is_some()
+        {
+            return;
+        }
+        let Some(entry) = crate::stickers::StickerCatalog::bundled().sticker(pack_id, sticker_id)
+        else {
+            return;
+        };
+        self.expression.recent_stickers.record((pack_id.to_owned(), sticker_id.to_owned()));
+        self.expression.open = false;
+        sink.emit(
+            UiEventKind::SendSticker {
+                file_name: entry.wire_file_name(),
+                payload_base64: ramflux_desktop_core::encode_base64url(entry.bytes()),
+                thumb_base64: ramflux_desktop_core::encode_base64url(entry.thumb_bytes()),
+                width: entry.width,
+                height: entry.height,
+                thumb_width: crate::stickers::STICKER_THUMB_WIDTH,
+                thumb_height: crate::stickers::STICKER_THUMB_HEIGHT,
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
     /// Emits the staged file (if ready), then the current text as a
     /// message or a task request, and clears the input. In a draft, emits
     /// the first message and keeps the text.
@@ -748,6 +863,44 @@ impl Render for Composer {
                     )
                 })
         });
+        let expression_state = self.expression.clone();
+        let can_send_sticker =
+            can_send && !in_draft && attach_reason.is_none() && self.mode == ComposerMode::Message;
+        let sticker_disabled_reason = if self.mode == ComposerMode::Task {
+            Some(tr("composer.expression.stickers_unavailable"))
+        } else {
+            attach_reason.clone().or_else(|| reason.clone())
+        };
+        let expression_this = cx.weak_entity();
+        let expression_toggle = cx.weak_entity();
+        let expression_popover =
+            gpui_kit::component::popover::Popover::new("composer-expression-popover")
+                .anchor(gpui_kit::Anchor::BottomLeft)
+                .offset(gpui_kit::px(8.0))
+                .open(self.expression.open && enabled)
+                .on_open_change(move |open, _, cx| {
+                    expression_toggle
+                        .update(cx, |composer, cx| composer.set_expression_open(*open, cx))
+                        .ok();
+                })
+                .trigger(
+                    Button::new("composer-expression")
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::assets::IconName::FaceSlightlySmiling)
+                        .accessibility_label(tr("composer.expression.label"))
+                        .tooltip(tr("composer.expression.label"))
+                        .disabled(!enabled),
+                )
+                .content(move |_, _, cx| {
+                    expression::render_panel(
+                        &expression_this,
+                        &expression_state,
+                        can_send_sticker,
+                        sticker_disabled_reason.clone(),
+                        cx,
+                    )
+                });
         let row = h_flex()
             .items_center()
             .w_full()
@@ -764,6 +917,7 @@ impl Render for Composer {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
             )
+            .child(expression_popover)
             .children(mode_icon)
             .child(
                 div().id("composer-input").test_support().flex_1().min_w_0().child(
@@ -893,9 +1047,14 @@ impl Render for Composer {
             .id("composer")
             .test_support()
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.action.is_some() {
-                    this.cancel_action(window, cx);
-                    cx.stop_propagation();
+                if event.keystroke.key == "escape" {
+                    if this.expression.open {
+                        this.set_expression_open(false, cx);
+                        cx.stop_propagation();
+                    } else if this.action.is_some() {
+                        this.cancel_action(window, cx);
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .w_full()

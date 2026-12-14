@@ -183,6 +183,29 @@ pub fn render(
         .get(&row.moment.origin)
         .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent || p.ai_flag);
     let body_size = gpui_kit::rems(ramflux_desktop_navigation::palette(cx).size_body / 15.0);
+    let is_sticker = super::is_chromeless_sticker(row, payload);
+    let mls_react_target = row
+        .moment
+        .id
+        .as_str()
+        .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+        .then(|| {
+            if !crate::root::intent_map::mls_posted(&row.moment.id) || refs.mls_deleting {
+                return None;
+            }
+            let group_id =
+                ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
+            let post_id = row
+                .moment
+                .id
+                .as_str()
+                .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)?
+                .split_once(':')?
+                .1
+                .to_owned();
+            Some((group_id, post_id))
+        })
+        .flatten();
     v_flex()
         .id("message-body")
         .gap(space(1.))
@@ -263,6 +286,25 @@ pub fn render(
                         };
                         let label =
                             i18n::tr_args(key, &[("token", &chip.token), ("count", &count)]);
+                        let react_toggle = mls_react_target.clone().map(|(group_id, post_id)| {
+                            let sink = sink.clone();
+                            let token = chip.token.clone();
+                            let remove = chip.mine;
+                            move |_: &gpui_kit::ClickEvent,
+                                  window: &mut gpui_kit::Window,
+                                  cx: &mut App| {
+                                sink.emit(
+                                    UiEventKind::MlsMessageReactPressed {
+                                        group_id: group_id.clone(),
+                                        post_id: post_id.clone(),
+                                        token: token.clone(),
+                                        remove,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
                         div()
                             .id(SharedString::from(format!("message-reaction-{}", chip.token)))
                             .aria_label(label.clone())
@@ -277,13 +319,20 @@ pub fn render(
                             .rounded(cx.theme().radius)
                             .text_size(text_caption())
                             .text_color(cx.theme().foreground)
+                            .when_some(react_toggle, |el, handler| {
+                                el.cursor_pointer().on_click(handler)
+                            })
                             .child(label)
                             .test_support()
                     })),
             )
         })
         .when(!payload.media.is_empty(), |col| {
-            col.child(media_section(payload, refs, outbound, sink, cx))
+            if is_sticker && let Some(media) = payload.media.first() {
+                col.child(sticker_section(media, refs, (outbound, refs.download_pause), sink, cx))
+            } else {
+                col.child(media_section(payload, refs, outbound, sink, cx))
+            }
         })
 }
 
@@ -360,6 +409,136 @@ fn media_section(
         });
     }
     col
+}
+
+/// Chromeless transparent 160x160 sticker rendering (`STICKER-MEDIA-SPEC-01` §4.4):
+/// - Transparent background (no `incoming_quote` fill, no 280 px forced width).
+/// - `ObjectFit::Contain` inside 160x160 px.
+/// - Immediately shows inline WebP thumbnail before full download finishes.
+/// - Hides `file_row` (filename/size/Save buttons) when ready or inline-previewed.
+/// - Obeys `MediaPolicy` tap-to-download for untrusted senders without thumbnails.
+fn sticker_section(
+    row: &MediaView,
+    refs: &super::RowRefs,
+    (outbound, download_pause): (bool, bool),
+    sink: &EventSink,
+    cx: &App,
+) -> impl IntoElement {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let object = refs.objects.get(&row.object_id);
+    let local = object
+        .filter(|o| {
+            matches!(o.transfer, TransferState::Complete) || o.direction == Direction::Outbound
+        })
+        .and_then(|o| o.local_path.clone())
+        .filter(|path| !path.is_empty());
+    let thumb = thumbnail_image(row);
+    let has_preview = local.is_some() || thumb.is_some();
+    let picture = match (local, thumb) {
+        (Some(path), _) => Some(
+            gpui_kit::img(std::path::PathBuf::from(path))
+                .size_full()
+                .object_fit(gpui_kit::ObjectFit::Contain)
+                .into_any_element(),
+        ),
+        (None, Some((_, image))) => Some(
+            gpui_kit::img(std::sync::Arc::new(image))
+                .size_full()
+                .object_fit(gpui_kit::ObjectFit::Contain)
+                .into_any_element(),
+        ),
+        (None, None) => None,
+    };
+    let size = gpui_kit::px(ramflux_desktop_core::STICKER_DISPLAY_PX);
+    let aria = tr("moment.message.media.sticker");
+    let mut visual_el = div()
+        .id("message-sticker-visual")
+        .test_support()
+        .aria_label(aria)
+        .flex_none()
+        .w(size)
+        .h(size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(picture.is_none(), |el| {
+            el.rounded(gpui_kit::rems(palette.radius_md / 15.0))
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    Icon::new(gpui_kit::assets::IconName::Sticker)
+                        .with_size(gpui_kit::px(36.0))
+                        .text_color(palette.secondary),
+                )
+        })
+        .children(picture);
+
+    // Tap-to-download when queued inbound (both untrusted tap-to-reveal and
+    // manual pull while thumbnail is shown).
+    if let Some(obj) = object.filter(|o| {
+        o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
+    }) {
+        let action_sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
+        let object_id = obj.id.clone();
+        visual_el = visual_el.cursor_pointer().on_click(move |_, window, cx| {
+            action_sink.emit(
+                UiEventKind::ObjectActionPressed {
+                    object_id: object_id.clone(),
+                    action: ObjectAction::Pull,
+                },
+                window,
+                cx,
+            );
+        });
+    }
+
+    let failure = object.and_then(|o| match &o.transfer {
+        TransferState::Failed { reason } => Some(reason.clone()),
+        _ => None,
+    });
+    let show_controls = object.is_some_and(|o| {
+        matches!(
+            o.transfer,
+            TransferState::Failed { .. }
+                | TransferState::Paused { .. }
+                | TransferState::NotDeleted { .. }
+                | TransferState::SendStopped
+        ) || (!has_preview
+            && o.direction == Direction::Inbound
+            && matches!(o.transfer, TransferState::Queued))
+    });
+
+    v_flex()
+        .id("message-sticker")
+        .test_support()
+        .gap(space(1.))
+        .child(visual_el)
+        .when_some(failure, |col, reason| {
+            let text = if outbound {
+                i18n::tr_args(
+                    "moment.message.media.not_sent",
+                    &[("reason", &i18n::backend_text(&reason))],
+                )
+            } else {
+                i18n::backend_text(&reason)
+            };
+            col.child(
+                div()
+                    .id("message-sticker-failure")
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(text.clone())
+                    .text_size(text_caption())
+                    .line_height(gpui_kit::relative(CAPTION_LINE))
+                    .text_color(crate::tone::text(cx.theme().danger, cx))
+                    .child(text)
+                    .test_support(),
+            )
+        })
+        .when(show_controls, |col| {
+            col.when_some(object, |col, obj| {
+                col.child(transfer_actions("sticker", obj, (outbound, download_pause), sink, cx))
+            })
+        })
 }
 
 /// The share a transfer shows, as a whole percent rounded down.

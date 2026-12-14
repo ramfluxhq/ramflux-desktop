@@ -22,7 +22,9 @@ use ramflux_desktop_navigation::scale::{
 };
 
 use super::{MomentRow, RowState};
-use crate::message_shell::{BubbleJoin, BubbleKind, message_shell_grouped};
+use crate::message_shell::{
+    BubbleJoin, BubbleKind, chromeless_message_shell, message_shell_grouped,
+};
 use crate::{
     bubble::EventSink,
     i18n::{self, tr},
@@ -94,76 +96,88 @@ pub(crate) fn render(
             .body
             .as_deref()
             .is_some_and(|b| super::markdown::should_render_markdown(b, is_agent_sender));
-    let body_width =
-        row.body.as_ref().filter(|_| state.message_text.is_some() && !is_markdown).map(|body| {
-            let style = window.text_style();
-            // Measured in the face the body paints with (the window's text style
-            // is not the shell's while rendering).
-            let font = crate::assets::design_font(gpui_kit::FontWeight::NORMAL);
-            // Bodies use the design's body size (15 px on a 15 px rem).
-            let size = window.rem_size() * (theme.size_body / 15.0);
-            let mut width = gpui_kit::px(0.0);
-            let attachment = payload
-                .attachment
-                .as_ref()
-                .and_then(|id| row.refs.objects.get(id))
-                .and_then(|object| object.name.as_deref());
-            let quote =
-                row.refs.reply_excerpt.as_deref().map(ramflux_desktop_navigation::row::list_text);
-            let author = ramflux_desktop_navigation::row::list_text(&row.author);
-            let attachment = attachment.map(ramflux_desktop_navigation::row::list_text);
-            for line in body
-                .split('\n')
-                .chain(std::iter::once(author.as_ref()))
-                .chain(quote.as_deref())
-                .chain(attachment.as_deref())
-            {
-                let line: gpui_kit::SharedString = line.to_owned().into();
+    let is_sticker = super::is_chromeless_sticker(row, payload);
+    let body_width = (!is_sticker)
+        .then(|| {
+            row.body.as_ref().filter(|_| state.message_text.is_some() && !is_markdown).map(|body| {
+                let style = window.text_style();
+                // Measured in the face the body paints with (the window's text style
+                // is not the shell's while rendering).
+                let font = crate::assets::design_font(gpui_kit::FontWeight::NORMAL);
+                // Bodies use the design's body size (15 px on a 15 px rem).
+                let size = window.rem_size() * (theme.size_body / 15.0);
+                let mut width = gpui_kit::px(0.0);
+                let attachment = payload
+                    .attachment
+                    .as_ref()
+                    .and_then(|id| row.refs.objects.get(id))
+                    .and_then(|object| object.name.as_deref());
+                let quote = row
+                    .refs
+                    .reply_excerpt
+                    .as_deref()
+                    .map(ramflux_desktop_navigation::row::list_text);
+                let author = ramflux_desktop_navigation::row::list_text(&row.author);
+                let attachment = attachment.map(ramflux_desktop_navigation::row::list_text);
+                for line in body
+                    .split('\n')
+                    .chain(std::iter::once(author.as_ref()))
+                    .chain(quote.as_deref())
+                    .chain(attachment.as_deref())
+                {
+                    let line: gpui_kit::SharedString = line.to_owned().into();
+                    let run = gpui_kit::TextRun {
+                        len: line.len(),
+                        font: font.clone(),
+                        color: style.color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    width =
+                        width.max(window.text_system().shape_line(line, size, &[run], None).width);
+                    if width >= window.rem_size() * (theme.bubble_max / REM_PX) {
+                        break;
+                    }
+                }
+                // A file or image keeps its own width (its row and 4:3 box).
+                if !payload.media.is_empty() {
+                    width = width.max(gpui_kit::px(super::message::MEDIA_WIDTH_PX));
+                }
+                // The time sits at the end of the body line (design `RF / Bubble`):
+                // reserve its width and the 8 px gap before it.
+                let time: gpui_kit::SharedString = i18n::time_of_day(row.moment.at).into();
                 let run = gpui_kit::TextRun {
-                    len: line.len(),
+                    len: time.len(),
                     font: font.clone(),
                     color: style.color,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
                 };
-                width = width.max(window.text_system().shape_line(line, size, &[run], None).width);
-                if width >= window.rem_size() * (theme.bubble_max / REM_PX) {
-                    break;
-                }
-            }
-            // A file or image keeps its own width (its row and 4:3 box).
-            if !payload.media.is_empty() {
-                width = width.max(gpui_kit::px(super::message::MEDIA_WIDTH_PX));
-            }
-            // The time sits at the end of the body line (design `RF / Bubble`):
-            // reserve its width and the 8 px gap before it.
-            let time: gpui_kit::SharedString = i18n::time_of_day(row.moment.at).into();
-            let run = gpui_kit::TextRun {
-                len: time.len(),
-                font: font.clone(),
-                color: style.color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let meta = window
-                .text_system()
-                .shape_line(time, window.rem_size() * (theme.size_caption / 15.0), &[run], None)
-                .width;
-            // Shell padding plus a small caret/glyph rounding allowance. Metadata
-            // and attachment/quote content retain their own intrinsic minimum.
-            // The selectable body keeps Kit's 4 px editor inset on each side.
-            width += window.rem_size() * (8.0 / 15.0);
-            // An own message also shows its receipt icon (12 px and a 4 px gap).
-            let receipt = if row.outbound {
-                window.rem_size() * ((RECEIPT_PX + 4.0) / 15.0)
-            } else {
-                gpui_kit::px(0.)
-            };
-            (width + meta + receipt + window.rem_size() * (8.0 / 15.0) + window.rem_size() * 2.0)
-                .max(window.rem_size() * 8.0)
-        });
+                let meta = window
+                    .text_system()
+                    .shape_line(time, window.rem_size() * (theme.size_caption / 15.0), &[run], None)
+                    .width;
+                // Shell padding plus a small caret/glyph rounding allowance. Metadata
+                // and attachment/quote content retain their own intrinsic minimum.
+                // The selectable body keeps Kit's 4 px editor inset on each side.
+                width += window.rem_size() * (8.0 / 15.0);
+                // An own message also shows its receipt icon (12 px and a 4 px gap).
+                let receipt = if row.outbound {
+                    window.rem_size() * ((RECEIPT_PX + 4.0) / 15.0)
+                } else {
+                    gpui_kit::px(0.)
+                };
+                (width
+                    + meta
+                    + receipt
+                    + window.rem_size() * (8.0 / 15.0)
+                    + window.rem_size() * 2.0)
+                    .max(window.rem_size() * 8.0)
+            })
+        })
+        .flatten();
     let agent =
         row.refs.people.get(&row.moment.origin).is_some_and(|p| p.kind == ParticipantKind::Agent);
     let kind = if row.outbound {
@@ -223,6 +237,7 @@ pub(crate) fn render(
     let invite_link = (!mls && !payload.tombstone)
         .then(|| row.body.as_deref().and_then(ramflux_desktop_core::mls_group::extract_invite_link))
         .flatten();
+    let has_invite = invite_link.is_some();
     let rendered_body: AnyElement = if let Some(link) = invite_link {
         let join_sink = sink.clone();
         v_flex()
@@ -247,41 +262,65 @@ pub(crate) fn render(
     } else {
         body
     };
-    let content = content.child(
-        // The body and its time follow the message's own direction, not
-        // the interface's.
-        h_flex_in(super::body_direction(row))
-            .w_full()
-            .min_w_0()
-            .items_end()
-            .gap(space(2.))
-            .child(div().flex_1().min_w_0().child(rendered_body))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .items_center()
-                    .relative()
-                    .top(design_px(1.))
-                    .gap(space(1.))
-                    // The time shares the body line's 24 px box, so it
-                    // sits on the line's middle as on the boards.
-                    .design_text(style::caption().line(24.0))
-                    .text_color(if row.outbound {
-                        theme.outgoing_meta
-                    } else {
-                        theme.incoming_meta
-                    })
-                    .child(i18n::time_of_day(row.moment.at))
-                    .children(receipt_meta(payload, row.outbound)),
-            ),
-    );
-    let shell = message_shell_grouped(
-        gpui_kit::ElementId::Name(format!("{}:bubble", row.moment.id).into()),
-        kind,
-        BubbleJoin { prev: state.joined, next: state.joined_next },
-        content,
-        cx,
-    );
+    let is_sticker = is_sticker && !has_invite;
+    let content = if is_sticker {
+        let meta_pill = h_flex().w_full().when(row.outbound, |line| line.justify_row_end()).child(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(space(1.))
+                .px(design_px(6.0))
+                .py(design_px(1.0))
+                .rounded_full()
+                .bg(theme.surface.opacity(0.85))
+                .design_text(style::caption().line(18.0))
+                .text_color(theme.secondary)
+                .child(i18n::time_of_day(row.moment.at))
+                .children(receipt_meta(payload, row.outbound)),
+        );
+        content.child(rendered_body).child(meta_pill)
+    } else {
+        content.child(
+            // The body and its time follow the message's own direction, not
+            // the interface's.
+            h_flex_in(super::body_direction(row))
+                .w_full()
+                .min_w_0()
+                .items_end()
+                .gap(space(2.))
+                .child(div().flex_1().min_w_0().child(rendered_body))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .relative()
+                        .top(design_px(1.))
+                        .gap(space(1.))
+                        // The time shares the body line's 24 px box, so it
+                        // sits on the line's middle as on the boards.
+                        .design_text(style::caption().line(24.0))
+                        .text_color(if row.outbound {
+                            theme.outgoing_meta
+                        } else {
+                            theme.incoming_meta
+                        })
+                        .child(i18n::time_of_day(row.moment.at))
+                        .children(receipt_meta(payload, row.outbound)),
+                ),
+        )
+    };
+    let shell_id = gpui_kit::ElementId::Name(format!("{}:bubble", row.moment.id).into());
+    let shell = if is_sticker {
+        chromeless_message_shell(shell_id, content, cx)
+    } else {
+        message_shell_grouped(
+            shell_id,
+            kind,
+            BubbleJoin { prev: state.joined, next: state.joined_next },
+            content,
+            cx,
+        )
+    };
     let copy_enabled = !payload.tombstone && row.body.is_some();
     let own = row.outbound;
     let deleted = payload.tombstone;
@@ -323,6 +362,12 @@ pub(crate) fn render(
         mls_edit: posted && editable && !row.refs.mls_deleting,
         mls_group_id,
         mls_post_id,
+        mine_reactions: payload
+            .reactions
+            .iter()
+            .filter(|r| r.mine)
+            .map(|r| r.token.clone())
+            .collect(),
         reply_gated: row.refs.reply_gated,
         edit_gated: row.refs.edit_gated,
         delete_gated: row.refs.delete_gated,
@@ -346,7 +391,8 @@ pub(crate) fn render(
         })
         .child(Icon::new(IconName::Ellipsis).small());
     let dropdown = actions.clone();
-    let menu = MenuTrigger(trigger).dropdown_menu(move |menu, _, _| dropdown.build(menu));
+    let menu = MenuTrigger(trigger)
+        .dropdown_menu(move |menu, window, cx| dropdown.build(menu, window, cx));
     let menu = menu.on_open_change(move |open, window, cx| {
         if !open && let Some(focus) = menu_focus.as_ref() {
             window.focus(focus, cx);
@@ -419,7 +465,7 @@ pub(crate) fn render(
                                         .test_support()
                                         .context_menu({
                                             let actions = actions.clone();
-                                            move |menu, _, _| actions.build(menu)
+                                            move |menu, window, cx| actions.build(menu, window, cx)
                                         })
                                         .min_w_0()
                                         .max_w(design_px(theme.bubble_max))
@@ -471,13 +517,20 @@ struct MenuActions {
     mls_group_id: Option<String>,
     /// The MLS post id, when `mls` is true.
     mls_post_id: Option<String>,
+    /// Reaction tokens the local account has already added on this message.
+    mine_reactions: Vec<String>,
     reply_gated: bool,
     edit_gated: bool,
     delete_gated: bool,
 }
 
 impl MenuActions {
-    fn build(&self, menu: PopupMenu) -> PopupMenu {
+    fn build(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<PopupMenu>,
+    ) -> PopupMenu {
         if self.deleted {
             return menu.item(PopupMenuItem::new(tr("moment.message.deleted")).disabled(true));
         }
@@ -505,17 +558,39 @@ impl MenuActions {
                 menu = item(menu, "group.message.edit", self.mls_edit, UiEventKind::EditPressed);
             }
             if let (Some(group_id), Some(post_id)) = (&self.mls_group_id, &self.mls_post_id) {
-                menu = item(
-                    menu,
-                    "group.message.react",
-                    self.mls_delete,
-                    UiEventKind::MlsMessageReactPressed {
-                        group_id: group_id.clone(),
-                        post_id: post_id.clone(),
-                        token: "\u{1F44D}".to_owned(),
-                        remove: false,
-                    },
-                );
+                if self.mls_delete {
+                    let group_id = group_id.clone();
+                    let post_id = post_id.clone();
+                    let sink = self.sink.clone();
+                    let mine = self.mine_reactions.clone();
+                    menu = menu.submenu(
+                        tr("group.message.react"),
+                        window,
+                        cx,
+                        move |mut sub, _, _| {
+                            for emoji in crate::emoji::QUICK_REACTIONS {
+                                let already = mine.iter().any(|t| t == emoji);
+                                let sink = sink.clone();
+                                let kind = UiEventKind::MlsMessageReactPressed {
+                                    group_id: group_id.clone(),
+                                    post_id: post_id.clone(),
+                                    token: (*emoji).to_owned(),
+                                    remove: already,
+                                };
+                                sub = sub.item(
+                                    PopupMenuItem::new(gpui_kit::SharedString::from(*emoji))
+                                        .checked(already)
+                                        .on_click(move |_, window, cx| {
+                                            sink.emit(kind.clone(), window, cx);
+                                        }),
+                                );
+                            }
+                            sub
+                        },
+                    );
+                } else {
+                    menu = menu.item(PopupMenuItem::new(tr("group.message.react")).disabled(true));
+                }
             }
             return item(
                 menu,

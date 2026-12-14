@@ -37,3 +37,15 @@ glyph outlines are as instanced, not edited. Under the OFL they are Modified
 Versions. They keep the family names Hanken Grotesk and Noto Sans SC, which
 are not Reserved Font Names, and no Reserved Font Name ('Source') is used in
 any of their names.
+
+This product also bundles curated static WebP sticker packs derived from the
+following open-source emoji repositories (full license texts and attribution
+in THIRD_PARTY_NOTICES.txt and licenses/Stickers-Notices.txt):
+
+- Microsoft Fluent Emoji (pack "fluent3d", 24 stickers), Copyright (c)
+  Microsoft Corporation (https://github.com/microsoft/fluentui-emoji).
+  Licensed under the MIT License.
+- Blobmoji / Google Noto Color Emoji lineage (pack "blobs", 24 stickers),
+  Copyright Google Inc. and Blobmoji contributors
+  (https://github.com/C1710/blobmoji).
+  Licensed under the Apache License, Version 2.0.

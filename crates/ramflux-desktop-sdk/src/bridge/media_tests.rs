@@ -509,6 +509,7 @@ impl World {
                     source,
                     mime: "application/octet-stream".to_owned(),
                     kind: MediaKind::File,
+                    prebaked: None,
                 }
             })
             .collect();
@@ -3077,4 +3078,80 @@ async fn send_02_media_delete_replay_polls_send_status_until_completed_or_failed
         assert!(w.calls("conversation.delete").is_empty());
         w.end();
     }
+}
+
+#[tokio::test]
+async fn direct_sticker_staging_preserves_webp_filename_and_thumbnail_without_reencoding() {
+    let mut w = World::new("sticker-direct");
+    let mut main_webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut main_webp)
+        .encode(&[255, 0, 128, 128].repeat(4 * 4), 4, 4, image::ExtendedColorType::Rgba8)
+        .expect("main webp");
+    let mut thumb_webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut thumb_webp)
+        .encode(&[255, 0, 128, 128].repeat(2 * 2), 2, 2, image::ExtendedColorType::Rgba8)
+        .expect("thumb webp");
+    let sticker_job = SendJob {
+        message: "desk-msg-1".to_owned(),
+        context: ContextId::new("c-ana"),
+        group: None,
+        items: vec![SendItem {
+            object: crate::plan::media::object_id("desk-msg-1", 0),
+            source: PathBuf::new(),
+            name: "rf-sticker-fluent3d-rofl.webp".to_owned(),
+            mime: "image/webp".to_owned(),
+            size: main_webp.len() as u64,
+            kind: MediaKind::Image,
+            prebaked: Some(crate::importer::PrebakedSticker {
+                bytes: main_webp.clone(),
+                thumb_bytes: thumb_webp.clone(),
+                width: 256,
+                height: 256,
+                thumb_width: 192,
+                thumb_height: 192,
+            }),
+        }],
+        caption: String::new(),
+        as_media: true,
+        operation: "op-sticker".to_owned(),
+    };
+    w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
+        "message_id": "m-sticker-1",
+        "delivery_state": "submitted",
+        "deliveries": []
+    }))));
+    w.task.media(Job::Send(Box::new(sticker_job)));
+    w.until("sticker send complete", |w| matches!(w.state(0), Some(TransferState::Complete))).await;
+
+    let begins = w.calls("attachment.prepare.begin");
+    assert_eq!(begins.len(), 1);
+    assert_eq!(begins[0].body["file_name"], "rf-sticker-fluent3d-rofl.webp");
+    assert_eq!(begins[0].body["mime"], "image/webp");
+
+    let chunks = w.calls("attachment.prepare.chunk");
+    assert_eq!(chunks.len(), 1);
+    let sent_bytes = ramflux_protocol::decode_base64url(
+        chunks[0].body["data_base64"].as_str().expect("chunk data"),
+    )
+    .expect("decode chunk");
+    assert_eq!(sent_bytes, main_webp, "sticker bytes sent verbatim without re-encoding");
+
+    let finishes = w.calls("attachment.prepare.finish");
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0].body["width"], 256);
+    assert_eq!(finishes[0].body["height"], 256);
+    assert_eq!(finishes[0].body["animated"], false);
+    assert_eq!(finishes[0].body["thumbnail"]["mime_type"], "image/webp");
+    assert_eq!(finishes[0].body["thumbnail"]["width"], 192);
+    assert_eq!(finishes[0].body["thumbnail"]["height"], 192);
+    let sent_thumb = ramflux_protocol::decode_base64url(
+        finishes[0].body["thumbnail"]["encoded_image_base64"].as_str().expect("thumb data"),
+    )
+    .expect("decode thumb");
+    assert_eq!(sent_thumb, thumb_webp, "sticker thumbnail sent verbatim");
+
+    let sends = w.calls("conversation.send");
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].body["text"], "");
+    w.end();
 }

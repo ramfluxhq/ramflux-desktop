@@ -516,6 +516,7 @@ pub(super) mod tests {
                     mime: "image/png".to_owned(),
                     size: 10,
                     kind: MediaKind::Image,
+                    prebaked: None,
                 },
                 SendItem {
                     object: ObjectId::new("desk-msg-1#1"),
@@ -524,6 +525,7 @@ pub(super) mod tests {
                     mime: "application/pdf".to_owned(),
                     size: 3,
                     kind: MediaKind::File,
+                    prebaked: None,
                 },
             ],
             caption: CAPTION.to_owned(),

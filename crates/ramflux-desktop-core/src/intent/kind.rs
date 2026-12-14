@@ -200,6 +200,25 @@ pub enum IntentKind {
         /// The caption (may be empty).
         caption: String,
     },
+    /// Send a pre-baked static WebP sticker directly without re-encoding.
+    SendSticker {
+        /// Target context (1:1 DM or MLS group).
+        context_id: ContextId,
+        /// Deterministic wire filename (`rf-sticker-<pack>-<id>.webp`).
+        file_name: String,
+        /// Main static RGBA WebP payload encoded as unpadded base64url.
+        payload_base64: String,
+        /// Inline static RGBA WebP thumbnail encoded as unpadded base64url.
+        thumb_base64: String,
+        /// Main image width in pixels.
+        width: u32,
+        /// Main image height in pixels.
+        height: u32,
+        /// Thumbnail width in pixels.
+        thumb_width: u32,
+        /// Thumbnail height in pixels.
+        thumb_height: u32,
+    },
     /// Pin a context to the stack.
     PinContext {
         /// Context.

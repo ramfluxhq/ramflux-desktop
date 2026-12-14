@@ -107,7 +107,7 @@ pub enum ImportError {
 /// A thumbnail for `attachment.prepare.finish`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThumbnailOut {
-    /// Always `image/jpeg`.
+    /// `image/jpeg` for normal photos, or `image/webp` for pre-baked transparent stickers.
     pub mime: &'static str,
     /// Width in pixels.
     pub width: u32,
@@ -115,6 +115,23 @@ pub struct ThumbnailOut {
     pub height: u32,
     /// The encoded bytes (≤ 16 KiB).
     pub bytes: Vec<u8>,
+}
+
+/// Pre-baked static WebP sticker bytes and inline thumbnail that bypass photo re-encoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrebakedSticker {
+    /// Static RGBA WebP main payload (`<= 512 KiB`).
+    pub bytes: Vec<u8>,
+    /// Static RGBA WebP inline thumbnail (`<= 16 KiB`).
+    pub thumb_bytes: Vec<u8>,
+    /// Main image width in pixels.
+    pub width: u32,
+    /// Main image height in pixels.
+    pub height: u32,
+    /// Inline thumbnail width in pixels.
+    pub thumb_width: u32,
+    /// Inline thumbnail height in pixels.
+    pub thumb_height: u32,
 }
 
 /// One file as it goes to the daemon.
@@ -354,6 +371,53 @@ pub fn prepare(
         return Err(ImportError::Cancelled);
     }
     result
+}
+
+/// Stages a pre-baked static RGBA WebP sticker directly into the outbox
+/// without calling `still::reencode`, preserving its alpha channel, `image/webp`
+/// MIME type, `rf-sticker-*` filename, dimensions, and pre-baked `image/webp`
+/// inline thumbnail verbatim.
+///
+/// # Errors
+///
+/// The outbox cannot be written, or `cancel` was set.
+pub fn prepare_sticker(
+    sticker: &PrebakedSticker,
+    name: &str,
+    target: Target<'_>,
+    cancel: &AtomicBool,
+) -> Result<Prepared, ImportError> {
+    check_target(target.outbox, cancel)?;
+    private_folder(target.outbox)?;
+    let path = target.outbox.join(format!("{}.webp", target.index));
+    std::fs::write(&path, &sticker.bytes)?;
+    restrict(&path, 0o600);
+    if let Err(ImportError::Cancelled) = check_target(target.outbox, cancel) {
+        let _ = std::fs::remove_file(&path);
+        if crate::bridge::media_gate::erasing(target.outbox) {
+            let _ = std::fs::remove_dir_all(target.outbox);
+        }
+        return Err(ImportError::Cancelled);
+    }
+    Ok(Prepared {
+        path,
+        name: name.to_owned(),
+        mime: "image/webp".to_owned(),
+        size: u64::try_from(sticker.bytes.len()).unwrap_or(u64::MAX),
+        kind: MediaKind::Image,
+        facts: MediaFacts {
+            width: Some(sticker.width),
+            height: Some(sticker.height),
+            duration_ms: None,
+            animated: Some(false),
+        },
+        thumbnail: Some(ThumbnailOut {
+            mime: "image/webp",
+            width: sticker.thumb_width,
+            height: sticker.thumb_height,
+            bytes: sticker.thumb_bytes.clone(),
+        }),
+    })
 }
 
 fn prepare_media(
@@ -773,6 +837,45 @@ mod tests {
         media_gate::end_erasure(&media);
         assert!(left.is_empty(), "left in an erased folder: {left:?}");
         assert!(!media.exists(), "the media folder is not recreated");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_sticker_preserves_webp_filename_and_thumbnail_verbatim() {
+        let dir = dir("sticker");
+        let outbox = dir.join("outbox");
+        let mut main_webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut main_webp)
+            .encode(&[0, 255, 0, 128].repeat(4 * 4), 4, 4, image::ExtendedColorType::Rgba8)
+            .expect("encode main webp");
+        let mut thumb_webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut thumb_webp)
+            .encode(&[0, 255, 0, 128].repeat(2 * 2), 2, 2, image::ExtendedColorType::Rgba8)
+            .expect("encode thumb webp");
+        let sticker = PrebakedSticker {
+            bytes: main_webp.clone(),
+            thumb_bytes: thumb_webp.clone(),
+            width: 256,
+            height: 256,
+            thumb_width: 192,
+            thumb_height: 192,
+        };
+        let never = AtomicBool::new(false);
+        let target = Target { outbox: &outbox, index: 0, stem: "IMG_ignored" };
+        let prepared = prepare_sticker(&sticker, "rf-sticker-fluent3d-rofl.webp", target, &never)
+            .expect("prepared sticker");
+        assert_eq!(prepared.name, "rf-sticker-fluent3d-rofl.webp");
+        assert_eq!(prepared.mime, "image/webp");
+        assert_eq!(prepared.kind, MediaKind::Image);
+        assert_eq!(prepared.size, main_webp.len() as u64);
+        assert_eq!(prepared.facts.width, Some(256));
+        assert_eq!(prepared.facts.height, Some(256));
+        assert_eq!(prepared.facts.animated, Some(false));
+        assert_eq!(std::fs::read(&prepared.path).expect("read outbox copy"), main_webp);
+        let thumb = prepared.thumbnail.expect("sticker thumbnail");
+        assert_eq!(thumb.mime, "image/webp");
+        assert_eq!((thumb.width, thumb.height), (192, 192));
+        assert_eq!(thumb.bytes, thumb_webp);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

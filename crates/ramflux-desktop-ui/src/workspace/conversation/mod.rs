@@ -73,6 +73,8 @@ pub struct Conversation {
     /// placeholder of the messages this device could not read): the
     /// workspace asks for the older pages, then the row is scrolled to.
     seek: Option<Seek>,
+    /// Inbound trusted sticker objects already auto-pulled this session (prevents retry loops).
+    auto_pulled_stickers: std::collections::BTreeSet<ramflux_desktop_core::ObjectId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -180,6 +182,7 @@ impl Conversation {
             highlight_focus: cx.focus_handle().tab_stop(true),
             open_tool: None,
             status: None,
+            auto_pulled_stickers: std::collections::BTreeSet::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -228,6 +231,36 @@ impl Conversation {
     /// by the latest source delta; counters expose the virtualization contract.
     pub fn message_selection_counts(&self) -> (usize, usize, usize) {
         (self.view.selection.len(), self.view.selection.created, self.view.selection.last_touched)
+    }
+
+    /// Auto-pulls a trusted inbound sticker (<= 512 KiB) at most once so it
+    /// upgrades seamlessly from its inline WebP thumbnail to full resolution.
+    fn auto_pull_sticker(
+        &mut self,
+        moment_id: MomentId,
+        object_id: ramflux_desktop_core::ObjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.auto_pulled_stickers.insert(object_id.clone()) {
+            return;
+        }
+        let Some(context_id) = self.context_id.clone() else {
+            return;
+        };
+        let sink = self
+            .root_sink
+            .scoped(Scope::Context(context_id))
+            .scoped(Scope::Moment(moment_id))
+            .scoped(Scope::Block(ramflux_desktop_core::BlockId::new("object-actions")));
+        sink.emit(
+            UiEventKind::ObjectActionPressed {
+                object_id,
+                action: ramflux_desktop_core::ObjectAction::Pull,
+            },
+            window,
+            cx,
+        );
     }
 
     /// The wait for a used-up daily limit ended: the composer and Retry come
@@ -835,15 +868,55 @@ impl Render for Conversation {
                                 store.update(cx, |store, cx| store.card_retain(&loaded, cx)).ok();
                             });
                         }
-                        if matches!(row.moment.kind, ramflux_desktop_core::MomentKind::Message(_)) {
+                        if let ramflux_desktop_core::MomentKind::Message(payload) = &row.moment.kind
+                        {
                             visible.borrow_mut().insert(id.clone());
-                            let (this, id, visible) = (this.clone(), id.clone(), visible.clone());
+                            let (this_vis, id_vis, visible_vis) =
+                                (this.clone(), id.clone(), visible.clone());
                             window.defer(cx, move |window, cx| {
-                                this.update(cx, |field, cx| {
-                                    field.ensure_visible_message(&id, &visible.borrow(), window, cx)
-                                })
-                                .ok();
+                                this_vis
+                                    .update(cx, |field, cx| {
+                                        field.ensure_visible_message(
+                                            &id_vis,
+                                            &visible_vis.borrow(),
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .ok();
                             });
+                            // Auto-pull trusted inbound stickers <= 512 KiB once
+                            // (untrusted senders still obey manual tap-to-download).
+                            if !row.outbound
+                                && crate::moments::is_chromeless_sticker(row, payload)
+                                && row
+                                    .refs
+                                    .people
+                                    .get(&row.moment.origin)
+                                    .is_some_and(|p| p.contact)
+                                && let Some(media) = payload.media.first()
+                                && media.size <= ramflux_desktop_core::STICKER_MAX_BYTES
+                                && row.refs.objects.get(&media.object_id).is_some_and(|obj| {
+                                    obj.direction == ramflux_desktop_core::Direction::Inbound
+                                        && matches!(
+                                            obj.transfer,
+                                            ramflux_desktop_core::TransferState::Queued
+                                        )
+                                })
+                            {
+                                let this_pull = this.clone();
+                                let moment_id = id.clone();
+                                let object_id = media.object_id.clone();
+                                window.defer(cx, move |window, cx| {
+                                    this_pull
+                                        .update(cx, |field, cx| {
+                                            field.auto_pull_sticker(
+                                                moment_id, object_id, window, cx,
+                                            );
+                                        })
+                                        .ok();
+                                });
+                            }
                         }
                         let is_highlighted = highlighted.as_ref() == Some(id);
                         let mut state = view.row_state(id, is_highlighted);

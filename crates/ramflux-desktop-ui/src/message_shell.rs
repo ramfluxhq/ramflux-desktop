@@ -99,6 +99,26 @@ pub fn message_shell_grouped(
         .child(content)
 }
 
+/// A chromeless transparent container for sticker messages (`STICKER-MEDIA-SPEC-01`):
+/// omits the opaque bubble fill and corner clipping while preserving alignment
+/// and interactive chrome (hover menu, context menu, focus ring).
+pub fn chromeless_message_shell(
+    id: impl Into<ElementId>,
+    content: impl IntoElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = ramflux_desktop_navigation::palette(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .py(design_px(4.0))
+        .px(space(1.))
+        .text_color(p.text)
+        .child(content)
+}
+
 /// The author's avatar beside a bubble (boards 00B, 02): 32 px, a circle
 /// for a person and a rounded square for an agent, the initial in 13 px
 /// semibold.

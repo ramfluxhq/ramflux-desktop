@@ -115,6 +115,9 @@ pub struct RowRefs {
     pub edit_gated: bool,
     /// Deleting this message is gated by the backend for its conversation kind.
     pub delete_gated: bool,
+    /// Set when a downloaded sticker's on-disk bytes failed image header sniffing
+    /// (anti-spoofing guard: falls back to standard image/file rendering).
+    pub sticker_bytes_rejected: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -246,6 +249,46 @@ fn is_mls(moment: &Moment) -> bool {
     moment.context_id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
 }
 
+/// Whether `row` should render in chromeless transparent sticker mode
+/// (`STICKER-MEDIA-SPEC-01` §3).
+pub(crate) fn is_chromeless_sticker(
+    row: &MomentRow,
+    payload: &ramflux_desktop_core::MessagePayload,
+) -> bool {
+    !row.refs.sticker_bytes_rejected
+        && ramflux_desktop_core::is_sticker_message(row.body.as_deref(), payload)
+}
+
+/// Sniffs up to 21 header bytes of a downloaded sticker file on disk.
+/// Returns `false` if the file exists and is neither PNG nor static WebP.
+fn downloaded_sticker_bytes_ok(path: &str) -> bool {
+    use std::io::Read as _;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut header = [0_u8; 21];
+    let mut filled = 0;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return false,
+        }
+    }
+    let bytes = &header[..filled];
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return true;
+    }
+    if bytes.len() >= 21 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return match &bytes[12..16] {
+            b"VP8 " | b"VP8L" => true,
+            b"VP8X" => bytes[20] & 0x02 == 0,
+            _ => false,
+        };
+    }
+    false
+}
+
 fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
     let mut refs = RowRefs::default();
     let grant = |id: &GrantId, refs: &mut RowRefs| {
@@ -291,6 +334,15 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             }
             for media in &p.media {
                 object(&media.object_id, &mut refs);
+            }
+            if let [single] = p.media.as_slice()
+                && ramflux_desktop_core::is_sticker_attachment(single)
+                && let Some(obj) = refs.objects.get(&single.object_id)
+                && matches!(obj.transfer, ramflux_desktop_core::TransferState::Complete)
+                && let Some(path) = obj.local_path.as_deref()
+                && !downloaded_sticker_bytes_ok(path)
+            {
+                refs.sticker_bytes_rejected = true;
             }
             refs.reply_excerpt = p.reply_to.as_ref().and_then(|reply| {
                 let target = store

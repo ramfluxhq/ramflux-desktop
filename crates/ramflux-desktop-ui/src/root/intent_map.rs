@@ -36,6 +36,24 @@ fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::AttachMedia { paths, caption } => {
             IntentKind::AttachMedia { context_id, paths: paths.clone(), caption: caption.clone() }
         }
+        UiEventKind::SendSticker {
+            file_name,
+            payload_base64,
+            thumb_base64,
+            width,
+            height,
+            thumb_width,
+            thumb_height,
+        } => IntentKind::SendSticker {
+            context_id,
+            file_name: file_name.clone(),
+            payload_base64: payload_base64.clone(),
+            thumb_base64: thumb_base64.clone(),
+            width: *width,
+            height: *height,
+            thumb_width: *thumb_width,
+            thumb_height: *thumb_height,
+        },
         UiEventKind::TaskRequested { assignee, text } => {
             IntentKind::StartTask { context_id, assignee: assignee.clone(), text: text.clone() }
         }

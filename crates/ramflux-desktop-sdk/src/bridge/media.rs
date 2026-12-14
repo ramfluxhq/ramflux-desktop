@@ -1841,7 +1841,15 @@ impl Task {
                 }
                 run.pending_submit = false;
                 run.settled_failed = false;
-                let submitted = state == Some("submitted");
+                let mls_submitted = job
+                    .context
+                    .as_str()
+                    .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+                    && matches!(
+                        answer["state"].as_str(),
+                        Some("posted" | "queued" | "delayed_privacy" | "committed")
+                    );
+                let submitted = state == Some("submitted") || mls_submitted;
                 let events = self.translator.media_sent(&job, &answer, now());
                 if submitted {
                     self.forget_send(account, &run);
@@ -2133,10 +2141,17 @@ impl Task {
 
     /// Reads the conversation of a send again once it answered.
     fn refresh_send(&mut self, job: &SendJob) {
-        self.spawn_fetches(vec![
-            crate::plan::fetch::Fetch::Messages(job.context.clone()),
-            crate::plan::fetch::Fetch::first(crate::plan::fetch::Paged::Conversations),
-        ]);
+        if job.context.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX) {
+            self.spawn_fetches(vec![
+                crate::plan::fetch::Fetch::GroupHistory(job.context.clone()),
+                crate::plan::fetch::Fetch::first(crate::plan::fetch::Paged::Groups),
+            ]);
+        } else {
+            self.spawn_fetches(vec![
+                crate::plan::fetch::Fetch::Messages(job.context.clone()),
+                crate::plan::fetch::Fetch::first(crate::plan::fetch::Paged::Conversations),
+            ]);
+        }
     }
 
     fn forget_send(&mut self, account: &str, run: &SendRun) {
@@ -2659,7 +2674,12 @@ async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prep
         for (index, item) in items.iter().enumerate() {
             let stem = if items.len() > 1 { format!("{stem}_{}", index + 1) } else { stem.clone() };
             let target = importer::Target { outbox: &outbox, index, stem: &stem };
-            prepared.push(importer::prepare(&item.source, &item.name, as_media, target, &cancel)?);
+            let prepared_item = if let Some(sticker) = &item.prebaked {
+                importer::prepare_sticker(sticker, &item.name, target, &cancel)?
+            } else {
+                importer::prepare(&item.source, &item.name, as_media, target, &cancel)?
+            };
+            prepared.push(prepared_item);
         }
         importer::fit_thumbnails(&mut prepared, &caption);
         Ok::<_, importer::ImportError>(prepared)

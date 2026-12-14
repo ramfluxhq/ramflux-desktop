@@ -644,6 +644,7 @@ fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
         source,
         mime: mime.to_owned(),
         kind: ramflux_desktop_core::MediaKind::Image,
+        prebaked: None,
     };
     SendJob {
         message: "desk-msg-album".to_owned(),

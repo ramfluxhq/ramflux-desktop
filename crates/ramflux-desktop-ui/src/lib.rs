@@ -50,6 +50,7 @@ pub mod confirm;
 pub mod controls;
 #[cfg(feature = "demo")]
 pub mod dev;
+pub mod emoji;
 pub mod entry;
 pub mod file_dialog;
 pub mod gate;
@@ -72,6 +73,7 @@ pub mod secret_field;
 pub mod settings;
 pub mod shell;
 pub mod status;
+pub mod stickers;
 pub mod style;
 pub mod tone;
 pub mod workspace;

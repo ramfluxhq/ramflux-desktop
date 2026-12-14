@@ -53,6 +53,7 @@ mod order;
 mod protected;
 mod recovery_ceremony;
 mod schema_gate;
+pub mod sticker;
 mod surface;
 mod task;
 mod vault;
@@ -128,6 +129,11 @@ pub use order::OrderKey;
 pub use protected::Protected;
 pub use recovery_ceremony::{RecoveryCeremony, RecoveryPhase};
 pub use schema_gate::SchemaGate;
+pub use sticker::{
+    STICKER_DISPLAY_PX, STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, STICKER_THUMB_MAX_BYTES,
+    encode_base64url, is_sticker_attachment, is_sticker_dimensions, is_sticker_filename,
+    is_sticker_message, is_sticker_mime,
+};
 pub use surface::SurfaceAction;
 pub use task::{
     NeedsMe, StepState, Task, TaskActor, TaskActors, TaskAnswer, TaskFlags, TaskRefusal, TaskRole,
