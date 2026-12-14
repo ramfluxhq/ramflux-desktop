@@ -61,9 +61,15 @@ fn call(id: &str, direction: CallDirection, state: CallState, version: u64) -> C
         answered_at: matches!(state, CallState::Active).then_some(Timestamp(5_000)),
         ended_at: None,
         failure_reason: None,
+        video_offered: false,
         video_negotiated: false,
         local_video_enabled: false,
         peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
         order: None,
     }
 }
@@ -124,8 +130,9 @@ fn stale_illegal_and_identity_changing_updates_are_refused() {
     feed.ok(2, upsert(call("k1", CallDirection::Outgoing, CallState::OutgoingRinging, 5)));
     let stale = feed.push(3, upsert(call("k1", CallDirection::Outgoing, CallState::Connecting, 5)));
     assert!(matches!(stale, Err(ApplyError::StaleCallVersion { current: 5, found: 5, .. })));
-    let skip = feed.push(3, upsert(call("k1", CallDirection::Outgoing, CallState::Active, 6)));
-    assert!(matches!(skip, Err(ApplyError::IllegalCallTransition { .. })), "{skip:?}");
+    let illegal =
+        feed.push(3, upsert(call("k1", CallDirection::Outgoing, CallState::IncomingRinging, 6)));
+    assert!(matches!(illegal, Err(ApplyError::IllegalCallTransition { .. })), "{illegal:?}");
     let mut other = call("k1", CallDirection::Outgoing, CallState::Connecting, 6);
     other.peer = ParticipantId::new("p-cy");
     assert_eq!(
@@ -152,6 +159,37 @@ fn stale_illegal_and_identity_changing_updates_are_refused() {
     // A lifecycle update from a source does not move a call's record.
     let _ = feed.push(6, set_lifecycle("call:k1", Lifecycle::Failed));
     assert_eq!(record(&feed.store, "k1").lifecycle, Lifecycle::Done);
+}
+
+#[test]
+fn direct_ringing_to_active_transitions_and_ended_summary_without_seq_succeed() {
+    let mut feed = feed();
+    // OutgoingRinging -> Active directly (without an intermediate Connecting row).
+    feed.ok(2, upsert(call("out-1", CallDirection::Outgoing, CallState::OutgoingRinging, 1)));
+    feed.ok(3, upsert(call("out-1", CallDirection::Outgoing, CallState::Active, 2)));
+    assert_eq!(feed.store.call(&CallId::new("out-1")).unwrap().state, CallState::Active);
+
+    // Terminal ended summary row without seq (version 0) transitions Active -> Ended cleanly
+    // and synthesizes version = current + 1 so repeated summaries are rejected as stale.
+    let ended_summary = Call {
+        state: CallState::Ended(CallEndReason::Completed),
+        version: 0,
+        ended_at: Some(Timestamp(9_000)),
+        ..call("out-1", CallDirection::Outgoing, CallState::Active, 0)
+    };
+    feed.ok(4, upsert(ended_summary.clone()));
+    let stored = feed.store.call(&CallId::new("out-1")).unwrap();
+    assert_eq!(stored.state, CallState::Ended(CallEndReason::Completed));
+    assert_eq!(stored.version, 3);
+    assert!(matches!(
+        feed.push(5, upsert(ended_summary)),
+        Err(ApplyError::StaleCallVersion { current: 3, found: 0, .. })
+    ));
+
+    // IncomingRinging -> Active directly.
+    feed.ok(6, upsert(call("in-1", CallDirection::Incoming, CallState::IncomingRinging, 1)));
+    feed.ok(7, upsert(call("in-1", CallDirection::Incoming, CallState::Active, 2)));
+    assert_eq!(feed.store.call(&CallId::new("in-1")).unwrap().state, CallState::Active);
 }
 
 #[test]
@@ -355,6 +393,7 @@ fn video_call_policy_and_iron_camera_security_rule() {
     feed.ok(
         2,
         upsert(Call {
+            video_offered: true,
             video_negotiated: true,
             local_video_enabled: true, // Must be stripped by iron rule while still ringing!
             peer_video_enabled: true,
@@ -362,6 +401,7 @@ fn video_call_policy_and_iron_camera_security_rule() {
         }),
     );
     let stored = feed.store.call(&CallId::new("vid-1")).unwrap();
+    assert!(stored.video_offered);
     assert!(stored.video_negotiated);
     assert!(!stored.local_video_enabled, "local camera must never activate while ringing");
     assert!(stored.peer_video_enabled);
@@ -386,6 +426,7 @@ fn video_call_policy_and_iron_camera_security_rule() {
     feed.ok(
         3,
         upsert(Call {
+            video_offered: true,
             video_negotiated: true,
             ..call("vid-1", CallDirection::Incoming, CallState::Connecting, 2)
         }),
@@ -393,6 +434,7 @@ fn video_call_policy_and_iron_camera_security_rule() {
     feed.ok(
         4,
         upsert(Call {
+            video_offered: true,
             video_negotiated: true,
             local_video_enabled: false,
             peer_video_enabled: true,
@@ -406,7 +448,7 @@ fn video_call_policy_and_iron_camera_security_rule() {
         "peer_video_enabled: true must NEVER activate local camera"
     );
 
-    // Explicit human SetCallVideo(true) on active + video_negotiated call succeeds.
+    // Explicit human SetCallVideo(true) on active + video_offered call succeeds.
     let enable = human(
         &feed.store,
         IntentKind::SetCallVideo { call_id: CallId::new("vid-1"), enabled: true },
@@ -415,10 +457,31 @@ fn video_call_policy_and_iron_camera_security_rule() {
     assert_eq!(enable[0].method(), Some(methods::CALL_SET_VIDEO));
     assert_eq!(enable[0].body().unwrap()["enabled"], true);
 
-    // Audio-only active call refuses SetCallVideo(true).
+    // Audio-only answer to a video-offered call (video_offered: true, video_negotiated: false)
+    // still permits explicit human upgrade via SetCallVideo(true).
     feed.ok(
         5,
         upsert(Call {
+            video_offered: true,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
+            ..call("vid-upgrade-1", CallDirection::Incoming, CallState::Active, 1)
+        }),
+    );
+    let upgrade = human(
+        &feed.store,
+        IntentKind::SetCallVideo { call_id: CallId::new("vid-upgrade-1"), enabled: true },
+    )
+    .expect("upgrade audio-only answer when video was offered");
+    assert_eq!(upgrade[0].method(), Some(methods::CALL_SET_VIDEO));
+    assert_eq!(upgrade[0].body().unwrap()["enabled"], true);
+
+    // Audio-only active call (video_offered: false) refuses SetCallVideo(true).
+    feed.ok(
+        6,
+        upsert(Call {
+            video_offered: false,
             video_negotiated: false,
             local_video_enabled: true, // Must be stripped when !video_negotiated!
             peer_video_enabled: false,
@@ -435,13 +498,16 @@ fn video_call_policy_and_iron_camera_security_rule() {
         IntentError::CallState(CallId::new("aud-1"))
     );
 
-    // Ending the video call clears both video flags.
+    // Ending the video call clears both video and receive consent flags.
     feed.ok(
-        6,
+        7,
         upsert(Call {
+            video_offered: true,
             video_negotiated: true,
             local_video_enabled: true,
             peer_video_enabled: true,
+            local_receive_enabled: true,
+            peer_receive_enabled: true,
             state: CallState::Ended(CallEndReason::Completed),
             ..call("vid-1", CallDirection::Incoming, CallState::Active, 4)
         }),
@@ -449,6 +515,8 @@ fn video_call_policy_and_iron_camera_security_rule() {
     let ended = feed.store.call(&CallId::new("vid-1")).unwrap();
     assert!(!ended.local_video_enabled);
     assert!(!ended.peer_video_enabled);
+    assert!(!ended.local_receive_enabled);
+    assert!(!ended.peer_receive_enabled);
 }
 
 #[test]

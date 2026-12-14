@@ -52,8 +52,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, BorrowAppContext as _};
 use ramflux_desktop_core::{
-    AccountId, ContactLink, ContextKind, MessagePayload, MomentId, MomentKind, ParticipantKind,
-    Store, selectors,
+    AccountId, Call, CallDirection, CallId, CallState, ContactLink, ContextKind, MessagePayload,
+    MomentId, MomentKind, ParticipantKind, Store, selectors,
 };
 
 use super::gate::{self, HandleView, ShowView};
@@ -82,12 +82,14 @@ pub struct Arrivals {
     /// The messages the daemon announced as received, with the journal
     /// sequence of each announcement.
     pub announced: BTreeMap<MomentId, u64>,
+    /// Calls updated in this wake (checked for newly ringing incoming calls).
+    pub calls: BTreeSet<CallId>,
 }
 
 impl Arrivals {
     /// Whether nothing arrived.
     pub fn is_empty(&self) -> bool {
-        self.announced.is_empty()
+        self.announced.is_empty() && self.calls.is_empty()
     }
 }
 
@@ -250,6 +252,34 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
     })
 }
 
+/// What an incoming ringing call moment of `store` is about, read now, when it
+/// may notify at all: the call is incoming and still `IncomingRinging`, in an
+/// unmuted direct conversation, and not from a blocked peer.
+pub fn describe_call(store: &Store, moment: &MomentId) -> Option<Notice> {
+    let row = store.moment(moment)?;
+    let MomentKind::Call(payload) = &row.kind else { return None };
+    let call = store.call(&payload.call_id)?;
+    if call.direction != CallDirection::Incoming || call.state != CallState::IncomingRinging {
+        return None;
+    }
+    let context = store.context(&call.context_id)?;
+    if context.muted || context.kind != ContextKind::Direct {
+        return None;
+    }
+    let participant = store.participant(&call.peer);
+    if participant.is_some_and(|p| p.link_state() == ContactLink::Blocked) {
+        return None;
+    }
+    Some(Notice {
+        kind: NoticeKind::Call,
+        conversation: Some(call.context_id.clone()),
+        sender: participant.map(|p| p.display.clone()),
+        agent: participant.is_some_and(|p| p.kind == ParticipantKind::Agent),
+        group: None,
+        text: None,
+    })
+}
+
 /// The candidates the announcements in `arrived` call for, at most one per
 /// conversation (the newest by announced sequence), oldest first.
 ///
@@ -291,6 +321,25 @@ pub fn notices(
         seen.pending.remove(id);
         seen.decide(id);
     }
+    let mut call_candidates = Vec::new();
+    for call_id in &arrived.calls {
+        let Some(call) = store.call(call_id) else { continue };
+        if call.direction != CallDirection::Incoming || call.state != CallState::IncomingRinging {
+            continue;
+        }
+        let moment = Call::moment_id(&call.id);
+        if seen.decided.contains(&moment) {
+            continue;
+        }
+        seen.decide(&moment);
+        if show && describe_call(store, &moment).is_some() {
+            call_candidates.push(Candidate {
+                kind: NoticeKind::Call,
+                conversation: call.context_id.clone(),
+                moment,
+            });
+        }
+    }
     if !show {
         return Vec::new();
     }
@@ -305,7 +354,7 @@ pub fn notices(
     }
     let mut picked: Vec<_> = newest.into_iter().collect();
     picked.sort_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| a.0.cmp(&b.0)));
-    picked
+    let mut out: Vec<Candidate> = picked
         .into_iter()
         .take(MAX_PER_BATCH)
         .map(|(conversation, (_, moment))| Candidate {
@@ -313,7 +362,9 @@ pub fn notices(
             conversation,
             moment,
         })
-        .collect()
+        .collect();
+    out.extend(call_candidates);
+    out
 }
 
 /// Runs after every session of one wake applied its changes: takes back
@@ -352,13 +403,17 @@ pub(crate) fn decide(
         if let Some(own) = view.own(&account) {
             let commands = service.ledger.reconcile_reads(&account, own);
             service.run(commands);
+            let commands = service.ledger.reconcile_calls(&account, own);
+            service.run(commands);
         }
     }
-    // Accounts with something announced now or still waiting.
+    // Accounts with something announced now, calls updated now, or still waiting.
     let mut due: BTreeMap<AccountId, Arrivals> =
         service.fresh.waiting().into_iter().map(|account| (account, Arrivals::default())).collect();
     for (account, arrived) in arrivals {
-        due.entry(account.clone()).or_default().announced.extend(arrived.announced.clone());
+        let entry = due.entry(account.clone()).or_default();
+        entry.announced.extend(arrived.announced.clone());
+        entry.calls.extend(arrived.calls.iter().cloned());
     }
     let mut offers = Vec::new();
     for (account, arrived) in &due {
@@ -538,7 +593,10 @@ mod tests {
 
     /// Announcements of `ids`, each with its sequence.
     fn announced(ids: &[(&MomentId, u64)]) -> Arrivals {
-        Arrivals { announced: ids.iter().map(|(id, seq)| ((*id).clone(), *seq)).collect() }
+        Arrivals {
+            announced: ids.iter().map(|(id, seq)| ((*id).clone(), *seq)).collect(),
+            calls: BTreeSet::new(),
+        }
     }
 
     fn quiet() -> Arrivals {
@@ -611,6 +669,47 @@ mod tests {
         let arrived = announced(&[(&fresh, SNAPSHOT + 5)]);
         assert!(notices(&f.store, &mut seen, false, &arrived, now).is_empty());
         // Decided once: not shown later either (it was decided while quiet).
+        assert!(notices(&f.store, &mut seen, true, &arrived, now).is_empty());
+    }
+
+    #[test]
+    fn incoming_ringing_call_raises_one_call_notice_and_deduplicates() {
+        let (mut f, mut seen, now) = started();
+        let call_id = CallId::new("call-1");
+        let call = Call {
+            id: call_id.clone(),
+            context_id: ContextId::new("direct"),
+            peer: ParticipantId::new("mira"),
+            caller: ParticipantId::new("mira"),
+            direction: CallDirection::Incoming,
+            state: CallState::IncomingRinging,
+            version: 1,
+            started_at: NOW,
+            answered_at: None,
+            ended_at: None,
+            failure_reason: None,
+            video_offered: false,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
+            local_receive_enabled: false,
+            peer_receive_enabled: false,
+            local_revision: 0,
+            peer_revision: 0,
+            max_rung: 0,
+            order: None,
+        };
+        f.apply(DomainEvent::CallUpserted(call));
+        let arrived = Arrivals { announced: BTreeMap::new(), calls: [call_id.clone()].into() };
+        let got = notices(&f.store, &mut seen, true, &arrived, now);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, NoticeKind::Call);
+        assert_eq!(got[0].conversation, ContextId::new("direct"));
+        assert_eq!(got[0].moment, Call::moment_id(&call_id));
+        let described = describe_call(&f.store, &got[0].moment).expect("call described");
+        assert_eq!(described.kind, NoticeKind::Call);
+        assert_eq!(described.sender.as_deref(), Some("Mira Okafor"));
+        // Decided once: re-evaluating the same ringing call stays silent.
         assert!(notices(&f.store, &mut seen, true, &arrived, now).is_empty());
     }
 

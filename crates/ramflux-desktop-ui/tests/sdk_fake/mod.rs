@@ -162,6 +162,8 @@ pub struct State {
     pub account_reads: Arc<Latch>,
     /// The daemon reports `born_v3_creation: true` in `daemon.status`.
     pub born_v3: bool,
+    /// The daemon reports `call_video_transport: true` in `daemon.status`.
+    pub call_video_transport: bool,
     /// The schema generation reported and the old-generation refusal.
     pub schema: Arc<schema::Schema>,
     /// The daemon has no default node until `node.set_default` sets one.
@@ -588,6 +590,9 @@ pub fn start_with_custody(
                     let mut frame = fixture();
                     if state.born_v3 {
                         frame["born_v3_creation"] = json!(true);
+                    }
+                    if state.call_video_transport {
+                        frame["call_video_transport"] = json!(true);
                     }
                     state.schema.patch(&mut frame);
                     frame

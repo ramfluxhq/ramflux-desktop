@@ -138,7 +138,7 @@ impl Render for IncomingCall {
         let palette = ramflux_desktop_navigation::palette(cx);
         let more = selectors::ringing_calls(store).len().saturating_sub(1);
         let answer_blocked = i18n::unsupported(store, methods::CALL_ANSWER);
-        let is_video = call.video_negotiated;
+        let is_video = call.video_offered || call.video_negotiated;
         let (decline, answer_audio, answer_video) =
             (self.sink.clone(), self.sink.clone(), self.sink.clone());
         let (decline_id, answer_audio_id, answer_video_id) =
@@ -524,6 +524,7 @@ impl Render for CallBar {
         let call_id = call.id.clone();
         let video_call_id = call.id.clone();
         let store_entity = self.store.clone();
+        let video_offered = call.video_offered;
         let video_negotiated = call.video_negotiated;
         let local_video = call.local_video_enabled;
         let peer_video = call.peer_video_enabled;
@@ -619,7 +620,7 @@ impl Render for CallBar {
                         store_entity.update(cx, |store, cx| store.set_call_muted(!muted, cx));
                     }),
             )
-            .when(video_negotiated, |row| {
+            .when(video_offered, |row| {
                 row.child(
                     Button::new("call-video-toggle")
                         .small()
@@ -772,7 +773,7 @@ impl Render for CallBar {
                 .test_support()
                 .into_any_element()
         });
-        let video_notice = (video_negotiated
+        let video_notice = ((video_offered || video_negotiated)
             && call.state == CallState::Active
             && !video_transport_offered)
             .then(|| {

@@ -99,6 +99,7 @@ impl Held {
             "answered_at": self.answered_at,
             "ended_at": self.ended_at,
             "media_generation": 0,
+            "video_offered": self.video_negotiated,
             "video_negotiated": self.video_negotiated,
             "local_video_enabled": self.local_video_enabled,
             "peer_video_enabled": self.peer_video_enabled,

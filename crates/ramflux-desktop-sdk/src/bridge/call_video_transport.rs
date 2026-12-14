@@ -17,12 +17,16 @@
 //!
 //! Raw video payloads (`au_base64`) are never logged.
 //!
-//! Non-blocking rules (`VIDEO-MEDIA-PLANE-03`):
-//! - Minimum 25 ms PTS spacing between consecutive submitted frames; no 80 ms upper bound.
+//! Non-blocking rules (`VIDEO-MEDIA-PLANE-03` & `docs/voice-calls.md`):
+//! - Core's video cadence expects consecutive input timestamps 25–80 ms apart
+//!   (25,000–80,000 us, covering nominal 15–30 fps with capture-clock jitter).
+//!   Local validation enforces the 25 ms minimum floor; sustained capture targets
+//!   15–30 fps, and a pause exceeding 80 ms drops its final AU and restarts
+//!   cadence via `set_video(false)` -> `set_video(true)` + SPS/PPS+IDR.
 //! - Finalized numeric codes (`0` admitted, `9` / `not_ready`, `32` dropped -> IDR,
 //!   `33` keyframeNeeded -> IDR, `34` tooFast, `35` invalidFrame, `36` notEnabled,
-//!   `37` handleClosed -> stop pump, `38` busy, `39` bandwidthLimited -> IDR) never tear down
-//!   voice transport.
+//!   `37` handleClosed -> retryable before first admission, stops pump once admitted,
+//!   `38` busy, `39` bandwidthLimited -> IDR) never tear down voice transport.
 //! - Advancing `keyframe_request_revision` or an IDR-requesting refusal (`32`, `33`, `39`)
 //!   marks `status.keyframe_needed = true` so the encoder emits an immediate IDR+CONFIG frame.
 
@@ -49,6 +53,13 @@ const CHANNEL_CAPACITY: usize = 4;
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 /// Periodic `call.transport.video_status` poll cadence (100–250 ms).
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(150);
+/// Bounded startup retry window when `HandleClosed` (`37`) races with handle creation
+/// on consecutive video calls before the first admitted status.
+const STARTUP_RETRY_WINDOW: Duration = Duration::from_secs(10);
+/// Initial backoff when retrying startup `HandleClosed` (`37`).
+const STARTUP_RETRY_MIN: Duration = Duration::from_millis(50);
+/// Maximum backoff when retrying startup `HandleClosed` (`37`).
+const STARTUP_RETRY_MAX: Duration = Duration::from_millis(200);
 /// Maximum outbound video frames submitted per pump tick.
 const MAX_SUBMIT_PER_TICK: usize = 2;
 /// Wire frame header version expected by Core (`RAMFLUX_V2_VIDEO_FRAME_VERSION`).
@@ -153,7 +164,9 @@ pub enum VideoSubmitError {
     },
 }
 
-/// Validates frame bounds and `VIDEO-MEDIA-PLANE-03` PTS lower bound (25 ms, no upper bound).
+/// Validates frame bounds and enforces Core's 25 ms minimum PTS floor
+/// (within Core's 25–80 ms nominal 15–30 fps cadence; pauses over 80 ms drop their
+/// final AU and restart via `set_video(false)` -> `set_video(true)` + SPS/PPS+IDR).
 pub fn validate_video_frame(
     frame: &CallVideoFrame,
     last_pts_us: Option<u64>,
@@ -454,29 +467,56 @@ pub fn validate_video_frame_for_track(
 
 impl Pump {
     async fn run(self) {
+        self.run_with_startup_window(STARTUP_RETRY_WINDOW).await;
+    }
+
+    async fn run_with_startup_window(self, startup_window: Duration) {
         let Self { client, account, call_id, submit_rx, receive_tx, status, stop } = self;
         let mut last_keyframe_req = 0_u32;
         let mut last_track_revision: Option<u32> = None;
         let mut last_pts_us: Option<u64> = None;
+        let startup_deadline = Instant::now() + startup_window;
+        let mut startup_backoff = STARTUP_RETRY_MIN;
+        let mut ever_admitted = false;
 
         let initial_req = build_video_status_request(Some(&account), &call_id);
-        match client.call(&initial_req).await {
-            Ok(answer) => {
-                let code = apply_video_status(&status, &answer, &mut last_keyframe_req);
-                if code.stops_pump() {
-                    return;
-                }
-                if code != VideoTransportCode::Admitted && !code.is_transient_not_ready() {
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                status.lock().closed = true;
+                return;
+            }
+            match client.call(&initial_req).await {
+                Ok(answer) => {
+                    let code = parse_video_code(&answer).unwrap_or(VideoTransportCode::Other(1));
+                    if code == VideoTransportCode::HandleClosed {
+                        if Instant::now() < startup_deadline {
+                            tokio::time::sleep(startup_backoff).await;
+                            startup_backoff = (startup_backoff * 2).min(STARTUP_RETRY_MAX);
+                            continue;
+                        }
+                        status.lock().closed = true;
+                        return;
+                    }
+                    let applied = apply_video_status(&status, &answer, &mut last_keyframe_req);
+                    if applied == VideoTransportCode::Admitted {
+                        ever_admitted = true;
+                        break;
+                    }
+                    if applied.is_transient_not_ready() {
+                        // Transient not_ready before media finishes opening: keep pump alive.
+                        break;
+                    }
                     status.lock().closed = true;
                     return;
                 }
-            }
-            Err(err) if is_not_ready_error(&err) => {
-                // Transient not_ready before media finishes opening: keep pump alive.
-            }
-            Err(_) => {
-                status.lock().closed = true;
-                return;
+                Err(err) if is_not_ready_error(&err) => {
+                    // Transient not_ready before media finishes opening: keep pump alive.
+                    break;
+                }
+                Err(_) => {
+                    status.lock().closed = true;
+                    return;
+                }
             }
         }
         let mut last_status_poll = Instant::now();
@@ -486,9 +526,22 @@ impl Pump {
                 let status_req = build_video_status_request(Some(&account), &call_id);
                 match client.call(&status_req).await {
                     Ok(answer) => {
-                        let code = apply_video_status(&status, &answer, &mut last_keyframe_req);
-                        if code.stops_pump() {
-                            break;
+                        let code =
+                            parse_video_code(&answer).unwrap_or(VideoTransportCode::Other(1));
+                        if code == VideoTransportCode::HandleClosed
+                            && !ever_admitted
+                            && Instant::now() < startup_deadline
+                        {
+                            // Startup race before first admitted status: keep retrying.
+                        } else {
+                            let applied =
+                                apply_video_status(&status, &answer, &mut last_keyframe_req);
+                            if applied == VideoTransportCode::Admitted {
+                                ever_admitted = true;
+                            }
+                            if applied.stops_pump() {
+                                break;
+                            }
                         }
                     }
                     Err(err) if err.is_unknown_method() || err.is_connection_lost() => break,
@@ -516,13 +569,24 @@ impl Pump {
                         };
                         match client.call(&req).await {
                             Ok(answer) => {
-                                let code = apply_video_submit_answer(
+                                let code = parse_video_code(&answer)
+                                    .unwrap_or(VideoTransportCode::Other(1));
+                                if code == VideoTransportCode::HandleClosed
+                                    && !ever_admitted
+                                    && Instant::now() < startup_deadline
+                                {
+                                    break;
+                                }
+                                let applied = apply_video_submit_answer(
                                     &status,
                                     &frame,
                                     &answer,
                                     &mut last_pts_us,
                                 );
-                                if code.stops_pump() {
+                                if applied == VideoTransportCode::Admitted {
+                                    ever_admitted = true;
+                                }
+                                if applied.stops_pump() {
                                     disconnected = true;
                                     break;
                                 }
@@ -554,7 +618,13 @@ impl Pump {
             let take_req = build_video_take_request(Some(&account), &call_id);
             match client.call(&take_req).await {
                 Ok(answer) => {
-                    if parse_video_code(&answer).is_some_and(VideoTransportCode::stops_pump) {
+                    let code = parse_video_code(&answer);
+                    if code == Some(VideoTransportCode::Admitted) {
+                        ever_admitted = true;
+                    }
+                    if code.is_some_and(VideoTransportCode::stops_pump)
+                        && (ever_admitted || Instant::now() >= startup_deadline)
+                    {
                         break;
                     }
                     if let Some(frame) = decode_video_take_answer(&answer) {
@@ -957,5 +1027,106 @@ mod tests {
         assert!(validate_video_frame_for_track(&restarted, &mut last_track, &mut last_pts).is_ok());
         assert_eq!(last_track, Some(2));
         assert_eq!(last_pts, None);
+    }
+
+    #[tokio::test]
+    async fn pump_retries_handle_closed_before_first_admission_and_stops_once_admitted() {
+        use std::sync::atomic::AtomicUsize;
+
+        use ramflux_desktop_test::fake_bus::{FakeBus, Reply, socket_path};
+
+        use crate::bus::deadline::Deadlines;
+
+        let path = socket_path("video-pump-handle-closed");
+        let status_attempts = Arc::new(AtomicUsize::new(0));
+        let retire_now = Arc::new(AtomicBool::new(false));
+        let attempts = status_attempts.clone();
+        let retire = retire_now.clone();
+
+        let fake = FakeBus::start(&path, move |method, _, _| match method {
+            "call.transport.video_status" => {
+                let n = attempts.fetch_add(1, Ordering::SeqCst);
+                if n < 3 {
+                    // Simulate 2nd video call handle race (stale HandleClosed = 37).
+                    Reply::Ok(json!({ "code": 37 }))
+                } else if retire.load(Ordering::SeqCst) {
+                    // Genuine teardown after the handle was admitted.
+                    Reply::Ok(json!({ "code": 37 }))
+                } else {
+                    Reply::Ok(json!({
+                        "code": 0,
+                        "video_target_bps": 750_000,
+                        "keyframe_request_revision": 1,
+                        "keyframe_ack_revision": 0,
+                    }))
+                }
+            }
+            "call.transport.video_take" => Reply::Ok(json!({
+                "code": 0,
+                "written": 0,
+                "frame": Value::Null,
+                "au_base64": "",
+            })),
+            _ => Reply::Ok(json!({ "code": 0 })),
+        });
+
+        let client = BusClient::new(
+            path,
+            Duration::from_secs(5),
+            Deadlines::uniform(Duration::from_secs(5)),
+        );
+        let (transport, _stop) = spawn(client, "acct-1".to_owned(), CallId::new("call-vid-2"));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if transport.status.lock().video_target_bps == 750_000 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(transport.status.lock().video_target_bps, 750_000);
+        assert!(!transport.status.lock().closed, "must survive startup HandleClosed race");
+        assert!(status_attempts.load(Ordering::SeqCst) >= 4);
+
+        // Once admitted, a subsequent HandleClosed (37) must stop the pump cleanly.
+        retire_now.store(true, Ordering::SeqCst);
+        let close_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < close_deadline && !transport.status.lock().closed {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(transport.status.lock().closed, "HandleClosed after admission must stop pump");
+        drop(transport);
+        fake.shutdown();
+    }
+
+    #[tokio::test]
+    async fn pump_terminates_when_handle_closed_persists_past_startup_window() {
+        use ramflux_desktop_test::fake_bus::{FakeBus, Reply, socket_path};
+
+        use crate::bus::deadline::Deadlines;
+
+        let path = socket_path("video-pump-handle-closed-timeout");
+        let fake = FakeBus::start(&path, |_, _, _| Reply::Ok(json!({ "code": 37 })));
+        let client = BusClient::new(
+            path,
+            Duration::from_secs(5),
+            Deadlines::uniform(Duration::from_secs(5)),
+        );
+        let (_submit_tx, submit_rx) = sync_channel(CHANNEL_CAPACITY);
+        let (receive_tx, _receive_rx) = sync_channel(CHANNEL_CAPACITY);
+        let status = Arc::new(Mutex::new(CallVideoStatus::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let pump = Pump {
+            client,
+            account: "acct-1".to_owned(),
+            call_id: "call-vid-dead".to_owned(),
+            submit_rx,
+            receive_tx,
+            status: status.clone(),
+            stop,
+        };
+        pump.run_with_startup_window(Duration::from_millis(180)).await;
+        assert!(status.lock().closed, "persistent HandleClosed must close after startup window");
+        fake.shutdown();
     }
 }

@@ -27,13 +27,19 @@ impl Store {
         if !self.contexts.contains_key(&call.context_id) {
             return Err(ApplyError::UnknownContext(call.context_id.clone()));
         }
+        let mut synthesized_version = None;
         if let Some(current) = self.calls.get(&call.id) {
-            if call.version <= current.version {
+            let terminal_summary_without_seq =
+                call.version == 0 && call.state.is_ended() && !current.state.is_ended();
+            if call.version <= current.version && !terminal_summary_without_seq {
                 return Err(ApplyError::StaleCallVersion {
                     call: call.id.clone(),
                     current: current.version,
                     found: call.version,
                 });
+            }
+            if terminal_summary_without_seq {
+                synthesized_version = Some(current.version.saturating_add(1));
             }
             if (&call.context_id, &call.peer, &call.caller, call.direction)
                 != (&current.context_id, &current.peer, &current.caller, current.direction)
@@ -59,12 +65,17 @@ impl Store {
         // video-negotiated call, and peer_video_enabled never activates local
         // camera. Ended calls always clear both video flags.
         let mut normalized = call.clone();
+        if let Some(version) = synthesized_version {
+            normalized.version = version;
+        }
         if normalized.state != CallState::Active || !normalized.video_negotiated {
             normalized.local_video_enabled = false;
         }
         if normalized.state.is_ended() {
             normalized.local_video_enabled = false;
             normalized.peer_video_enabled = false;
+            normalized.local_receive_enabled = false;
+            normalized.peer_receive_enabled = false;
         }
         changes.calls.insert(normalized.id.clone());
         self.calls.insert(normalized.id.clone(), normalized);

@@ -246,11 +246,21 @@ struct DeviceCall {
 impl Drop for DeviceCall {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.capture_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.playback_thread.take() {
-            let _ = handle.join();
+        let capture = self.capture_thread.take();
+        let playback = self.playback_thread.take();
+        if capture.is_some() || playback.is_some() {
+            // Join audio worker threads off the GPUI UI thread so call teardown
+            // never blocks rendering while waiting for IO_POLL_TIMEOUT.
+            let _ = std::thread::Builder::new().name("rf-call-audio-drop".to_owned()).spawn(
+                move || {
+                    if let Some(handle) = capture {
+                        let _ = handle.join();
+                    }
+                    if let Some(handle) = playback {
+                        let _ = handle.join();
+                    }
+                },
+            );
         }
     }
 }

@@ -162,9 +162,15 @@ fn call(state: CallState, answered: bool) -> DomainEvent {
         answered_at: answered.then_some(Timestamp(EPOCH_MS + 2_000)),
         ended_at: state.is_ended().then_some(Timestamp(EPOCH_MS + 3_000)),
         failure_reason: None,
+        video_offered: false,
         video_negotiated: false,
         local_video_enabled: false,
         peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
         order: None,
     })
 }

@@ -106,15 +106,20 @@ impl Translator {
             None => return None,
         };
         // Core's live `CallRow` nests video flags under `video: { offered, negotiated,
-        // local_enabled, peer_enabled }`; accept both nested and flat wire forms.
+        // local_enabled, peer_enabled, local_receive_enabled, peer_receive_enabled,
+        // local_revision, peer_revision, max_rung }`; accept both nested and flat wire forms.
         let video = row.get("video");
-        let video_offered =
-            video.and_then(|v| v.get("offered")).and_then(Value::as_bool).unwrap_or(false);
-        let video_negotiated = video
+        let video_negotiated_raw = video
             .and_then(|v| v.get("negotiated"))
             .and_then(Value::as_bool)
             .or_else(|| row.get("video_negotiated").and_then(Value::as_bool))
-            .unwrap_or(false)
+            .unwrap_or(false);
+        let video_offered = video
+            .and_then(|v| v.get("offered"))
+            .and_then(Value::as_bool)
+            .or_else(|| row.get("video_offered").and_then(Value::as_bool))
+            .unwrap_or(video_negotiated_raw);
+        let video_negotiated = video_negotiated_raw
             || (video_offered
                 && matches!(parsed_state, CallState::IncomingRinging | CallState::OutgoingRinging));
         let peer_video_enabled = video
@@ -132,6 +137,36 @@ impl Translator {
             .unwrap_or(false)
             && parsed_state == CallState::Active
             && video_negotiated;
+        let local_receive_enabled = video
+            .and_then(|v| v.get("local_receive_enabled"))
+            .and_then(Value::as_bool)
+            .or_else(|| row.get("local_receive_enabled").and_then(Value::as_bool))
+            .unwrap_or(false)
+            && !parsed_state.is_ended();
+        let peer_receive_enabled = video
+            .and_then(|v| v.get("peer_receive_enabled"))
+            .and_then(Value::as_bool)
+            .or_else(|| row.get("peer_receive_enabled").and_then(Value::as_bool))
+            .unwrap_or(false)
+            && !parsed_state.is_ended();
+        let local_revision = video
+            .and_then(|v| v.get("local_revision"))
+            .and_then(Value::as_u64)
+            .or_else(|| row.get("local_revision").and_then(Value::as_u64))
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let peer_revision = video
+            .and_then(|v| v.get("peer_revision"))
+            .and_then(Value::as_u64)
+            .or_else(|| row.get("peer_revision").and_then(Value::as_u64))
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let max_rung = video
+            .and_then(|v| v.get("max_rung"))
+            .and_then(Value::as_u64)
+            .or_else(|| row.get("max_rung").and_then(Value::as_u64))
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
         Some(Call {
             id: CallId::new(id),
             context_id: ContextId::new(conversation),
@@ -144,9 +179,15 @@ impl Translator {
             answered_at: row.get("answered_at").and_then(seconds),
             ended_at: row.get("ended_at").and_then(seconds),
             failure_reason: failure_reason(row),
+            video_offered,
             video_negotiated,
             local_video_enabled,
             peer_video_enabled,
+            local_receive_enabled,
+            peer_receive_enabled,
+            local_revision,
+            peer_revision,
+            max_rung,
             order: None,
         })
     }
@@ -155,15 +196,29 @@ impl Translator {
     /// body). A row for a conversation not listed yet waits for the
     /// listing it asks for.
     pub fn call_row(&mut self, row: &Value) -> Translated {
-        let Some(call) = self.call_of(row) else { return Translated::default() };
-        if self.reported_calls.get(&call.id).is_some_and(|seq| *seq >= call.version) {
-            return Translated::default();
+        let Some(mut call) = self.call_of(row) else { return Translated::default() };
+        let omitted_seq = row["seq"].as_u64().is_none();
+        if let Some(&(prev_seq, prev_ended)) = self.reported_calls.get(&call.id) {
+            if omitted_seq && call.state.is_ended() {
+                if prev_ended {
+                    return Translated::default();
+                }
+                // Ended summary rows from `call.list` omit `seq`; synthesize a rising
+                // version so previously tracked non-ended calls still transition to Ended.
+                call.version = prev_seq.saturating_add(1);
+            } else if prev_seq >= call.version {
+                return Translated::default();
+            }
         }
         if !self.contexts.contains_key(&call.context_id) {
-            let newer = self
-                .pending_calls
-                .get(&call.id)
-                .is_none_or(|held| held["seq"].as_u64().unwrap_or(0) < call.version);
+            let newer = self.pending_calls.get(&call.id).is_none_or(|held| {
+                let held_ended = state(held).is_some_and(CallState::is_ended);
+                if omitted_seq && call.state.is_ended() && !held_ended {
+                    true
+                } else {
+                    held["seq"].as_u64().unwrap_or(0) < call.version
+                }
+            });
             if newer {
                 self.pending_calls.insert(call.id.clone(), row.clone());
             }
@@ -172,7 +227,7 @@ impl Translator {
                 follow: vec![Fetch::first(Paged::Conversations)],
             };
         }
-        self.reported_calls.insert(call.id.clone(), call.version);
+        self.reported_calls.insert(call.id.clone(), (call.version, call.state.is_ended()));
         self.pending_calls.remove(&call.id);
         Translated::events(vec![DomainEvent::CallUpserted(call)])
     }
@@ -326,7 +381,12 @@ mod tests {
                 "offered": true,
                 "negotiated": true,
                 "local_enabled": true,
-                "peer_enabled": true
+                "peer_enabled": true,
+                "local_receive_enabled": true,
+                "peer_receive_enabled": true,
+                "local_revision": 1,
+                "peer_revision": 2,
+                "max_rung": 3
             }
         });
         let second = translator.call_row(&active);
@@ -334,8 +394,89 @@ mod tests {
             panic!("expected CallUpserted");
         };
         assert_eq!(active_call.state, CallState::Active);
+        assert!(active_call.video_offered);
         assert!(active_call.video_negotiated);
         assert!(active_call.local_video_enabled);
         assert!(active_call.peer_video_enabled);
+        assert!(active_call.local_receive_enabled);
+        assert!(active_call.peer_receive_enabled);
+        assert_eq!(active_call.local_revision, 1);
+        assert_eq!(active_call.peer_revision, 2);
+        assert_eq!(active_call.max_rung, 3);
+    }
+
+    #[test]
+    fn ended_summary_without_seq_transitions_previously_active_call() {
+        let mut translator = seeded_translator();
+        let active = json!({
+            "call_id": "call-active-to-summary",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "outgoing",
+            "state": "active",
+            "seq": 3,
+            "created_at": 1_700_000_500,
+            "answered_at": 1_700_000_505
+        });
+        let first = translator.call_row(&active);
+        assert_eq!(first.events.len(), 1);
+
+        let ended_summary = json!({
+            "call_id": "call-active-to-summary",
+            "conversation_id": "dm:peer",
+            "direction": "outgoing",
+            "state": "ended",
+            "end_reason": "completed",
+            "created_at": 1_700_000_500,
+            "answered_at": 1_700_000_505,
+            "ended_at": 1_700_000_600,
+            "caller_principal_id": "principal-me",
+            "callee_principal_id": "principal-peer"
+        });
+        let second = translator.call_row(&ended_summary);
+        assert_eq!(second.events.len(), 1, "ended summary without seq must not be dropped");
+        let DomainEvent::CallUpserted(ended) = &second.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert_eq!(ended.state, CallState::Ended(CallEndReason::Completed));
+        assert_eq!(ended.version, 4, "synthesized version advances past last live seq");
+
+        // Subsequent repeated summary rows deduplicate cleanly.
+        assert!(translator.call_row(&ended_summary).events.is_empty());
+    }
+
+    #[test]
+    fn audio_only_answer_keeps_video_offered_true_for_upgrade() {
+        let mut translator = seeded_translator();
+        let active_audio_only = json!({
+            "call_id": "call-vid-upgrade",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "incoming",
+            "state": "active",
+            "seq": 2,
+            "created_at": 1_700_000_700,
+            "answered_at": 1_700_000_705,
+            "video": {
+                "offered": true,
+                "negotiated": false,
+                "local_enabled": false,
+                "peer_enabled": false,
+                "local_receive_enabled": false,
+                "peer_receive_enabled": true,
+                "local_revision": 0,
+                "peer_revision": 0,
+                "max_rung": 3
+            }
+        });
+        let translated = translator.call_row(&active_audio_only);
+        let DomainEvent::CallUpserted(call) = &translated.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert!(call.video_offered);
+        assert!(!call.video_negotiated);
+        assert!(!call.local_receive_enabled);
+        assert!(call.peer_receive_enabled);
+        assert_eq!(call.max_rung, 3);
     }
 }

@@ -34,13 +34,14 @@
 //! - **Elsewhere**: a no-op.
 //!
 //! What offers a notice is [`incoming`]: a message the daemon announced as
-//! received, in a direct or group conversation. Whether it appears is the
-//! [`gate`]'s decision when it is due: never for an account whose app lock
-//! is engaged or not known yet (also one that engaged during a sleep, or one
-//! not read again since the daemon came back), while the window waits for
-//! the daemon after coming back (for an account whose lock is on), while the
-//! daemon is not connected, or while the window is the active one. Calls are
-//! not raised yet.
+//! received, in a direct or group conversation, or an incoming call while it
+//! rings. Whether it appears is the [`gate`]'s decision when it is due: never
+//! for an account whose app lock is engaged or not known yet (also one that
+//! engaged during a sleep, or one not read again since the daemon came back),
+//! while the window waits for the daemon after coming back (for an account
+//! whose lock is on), while the daemon is not connected, or while the window
+//! is the active one. An incoming call notification is withdrawn as soon as
+//! the call leaves `IncomingRinging`.
 //!
 //! Taking back: [`sweep`] runs at every store wake, before every timer
 //! flush, when the resume hold starts and when the computer wakes from
@@ -489,6 +490,7 @@ impl Candidate {
 #[derive(Debug, Clone)]
 struct Slot {
     account: AccountId,
+    kind: NoticeKind,
     key: String,
     conversation: Option<ContextId>,
     /// Whether the platform was asked to show it (and not told it is gone).
@@ -545,6 +547,7 @@ impl Ledger {
                     tag,
                     Slot {
                         account: account.clone(),
+                        kind: candidate.kind,
                         key,
                         conversation: Some(candidate.conversation.clone()),
                         delivered: false,
@@ -735,7 +738,7 @@ impl Ledger {
     pub fn reconcile_reads(&mut self, account: &AccountId, store: &Store) -> Vec<Command> {
         let mut gone = Vec::new();
         for (tag, slot) in &mut self.slots {
-            if slot.account != *account {
+            if slot.account != *account || slot.kind == NoticeKind::Call {
                 continue;
             }
             let Some(id) = &slot.conversation else { continue };
@@ -745,6 +748,22 @@ impl Ledger {
                 Some(context) if context.unread > 0 => slot.saw_unread = true,
                 Some(_) if slot.saw_unread => gone.push(*tag),
                 Some(_) => {}
+            }
+        }
+        self.forget(&gone).into_iter().collect()
+    }
+
+    /// Takes back what `account` shows for incoming calls that are no longer
+    /// ringing (answered, declined, missed, ended, muted, blocked or removed).
+    pub fn reconcile_calls(&mut self, account: &AccountId, store: &Store) -> Vec<Command> {
+        let mut gone = Vec::new();
+        for (tag, slot) in &self.slots {
+            if slot.account != *account || slot.kind != NoticeKind::Call {
+                continue;
+            }
+            let moment = slot.pending.as_ref().map(|c| &c.moment).or(slot.last_moment.as_ref());
+            if !moment.is_some_and(|id| incoming::describe_call(store, id).is_some()) {
+                gone.push(*tag);
             }
         }
         self.forget(&gone).into_iter().collect()
@@ -1674,7 +1693,10 @@ mod tests {
             flush(cx);
             // A store wake and the resume hold over a handle with no daemon.
             let handle = StoreHandle::new();
-            let arrived = incoming::Arrivals { announced: [(MomentId::new("m1"), 9)].into() };
+            let arrived = incoming::Arrivals {
+                announced: [(MomentId::new("m1"), 9)].into(),
+                calls: BTreeSet::new(),
+            };
             incoming::wake(&handle, &[(a(), arrived)], cx);
             sweep_now(&handle, cx);
             set_preview(PreviewLevel::Generic, cx);

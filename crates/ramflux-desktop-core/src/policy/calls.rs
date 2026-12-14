@@ -53,10 +53,11 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             p.human_only("change call video").and_then(|()| {
                 let call = known(p.store, call_id)?;
                 // Iron camera rule: local camera can only be enabled on an active,
-                // video-negotiated call by explicit human action. Disabling is
+                // video-offered call by explicit human action (allowing upgrade
+                // after an audio-only answer when video was offered). Disabling is
                 // permitted on any non-ended call (fail-closed).
                 if *enabled {
-                    if call.state != CallState::Active || !call.video_negotiated {
+                    if call.state != CallState::Active || !call.video_offered {
                         return Err(IntentError::CallState(call_id.clone()));
                     }
                 } else if call.state.is_ended() {

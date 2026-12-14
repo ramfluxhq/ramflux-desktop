@@ -180,8 +180,9 @@ pub(crate) fn admit(
     let notice = match candidate.kind {
         // A finished history erase is offered like a message (announced).
         NoticeKind::Message | NoticeKind::Erased => incoming::describe(store, &candidate.moment)?,
-        // Nothing raises these yet; a producer adds its own description.
-        NoticeKind::Approval | NoticeKind::Call => return None,
+        NoticeKind::Call => incoming::describe_call(store, &candidate.moment)?,
+        // Nothing raises approvals yet; a producer adds its own description.
+        NoticeKind::Approval => return None,
     };
     if notice.conversation.as_ref() != Some(&candidate.conversation) {
         return None;
@@ -770,6 +771,72 @@ mod tests {
             .collect();
         offer_now(&mut service, &a(), admitted, &view, secs(t0, 1));
         assert_eq!(fake.shows().len(), RATE_CAP, "within the same window");
+    }
+
+    #[test]
+    fn incoming_call_notification_is_admitted_while_ringing_and_withdrawn_when_answered_or_ended() {
+        use std::collections::BTreeMap;
+
+        use ramflux_desktop_core::{
+            Call as DomainCall, CallDirection, CallId, CallState, ContextId, DomainEvent,
+            ParticipantId, Timestamp,
+        };
+
+        let mut view = allowed();
+        let (mut service, fake) = service(PreviewLevel::SenderOnly);
+        let t0 = Instant::now();
+        let call_id = CallId::new("call-bg-1");
+        let ringing = DomainCall {
+            id: call_id.clone(),
+            context_id: ContextId::new("c1"),
+            peer: ParticipantId::new("mira"),
+            caller: ParticipantId::new("mira"),
+            direction: CallDirection::Incoming,
+            state: CallState::IncomingRinging,
+            version: 1,
+            started_at: Timestamp(1_000),
+            answered_at: None,
+            ended_at: None,
+            failure_reason: None,
+            video_offered: false,
+            video_negotiated: false,
+            local_video_enabled: false,
+            peer_video_enabled: false,
+            local_receive_enabled: false,
+            peer_receive_enabled: false,
+            local_revision: 0,
+            peer_revision: 0,
+            max_rung: 0,
+            order: None,
+        };
+        put(view.store(&a()), DomainEvent::CallUpserted(ringing.clone()));
+        let arrived =
+            incoming::Arrivals { announced: BTreeMap::new(), calls: [call_id.clone()].into() };
+        let offers = incoming::decide(&mut service, &view, Some(&b()), &[(a(), arrived)], t0);
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].0, a());
+        assert_eq!(offers[0].1.len(), 1);
+        assert_eq!(offers[0].1[0].kind, NoticeKind::Call);
+        for (account, found) in offers {
+            offer_now(&mut service, &account, found, &view, t0);
+        }
+        let shows = fake.shows();
+        assert_eq!(shows.len(), 1, "background incoming call emits OS notification");
+        assert_eq!(shows[0].1.urgency, crate::notify::Urgency::Critical);
+        assert!(shows[0].1.summary.contains("Mira Okafor"));
+
+        // Leaving IncomingRinging (e.g. answered -> Active) withdraws the call notification.
+        let active = DomainCall {
+            state: CallState::Active,
+            version: 2,
+            answered_at: Some(Timestamp(2_000)),
+            ..ringing
+        };
+        put(view.store(&a()), DomainEvent::CallUpserted(active));
+        let offers = incoming::decide(&mut service, &view, Some(&b()), &[], secs(t0, 1));
+        assert!(offers.is_empty());
+        assert_eq!(fake.withdrawn(), vec![0], "call notification withdrawn once no longer ringing");
+        assert!(service.ledger().is_empty());
     }
 
     /// One account's state before a transition: A has a delivered card

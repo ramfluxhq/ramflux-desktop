@@ -375,7 +375,9 @@ fn call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> 
 /// capability and identity-change gate as [`call_button`], emitting
 /// `CallStartRequested { video: true }`.
 fn video_call_button(store: &Store, context: &Context, sink: &EventSink, cx: &App) -> AnyElement {
-    let blocked = crate::workspace::call_blocked(store, &context.id);
+    let video_blocked =
+        (!store.offers_call_video_transport()).then(|| tr("backend.gap.call_video_transport"));
+    let blocked = crate::workspace::call_blocked(store, &context.id).or(video_blocked.clone());
     let peer = ramflux_desktop_core::call_peer(store, &context.id);
     let changed = peer
         .as_ref()
@@ -389,6 +391,8 @@ fn video_call_button(store: &Store, context: &Context, sink: &EventSink, cx: &Ap
         .map_or_else(|| context.title.clone(), |p| p.display.clone());
     let gate_note =
         changed.as_ref().map(|(_, name)| tr_args("identity.changed.banner", &[("name", name)]));
+    let disabled = video_blocked.is_some() || (changed.is_none() && blocked.is_some());
+    let tooltip = if video_blocked.is_some() { blocked } else { gate_note.or(blocked) };
     let _ = cx;
     Button::new("conversation-video-call")
         .ghost()
@@ -396,8 +400,8 @@ fn video_call_button(store: &Store, context: &Context, sink: &EventSink, cx: &Ap
         .icon(gpui_kit::assets::IconName::Video)
         .label(tr("call.video.start"))
         .accessibility_label(tr_args("call.video.start_a11y", &[("name", &name)]))
-        .disabled(changed.is_none() && blocked.is_some())
-        .when_some(gate_note.or(blocked), |button, reason| button.tooltip(reason))
+        .disabled(disabled)
+        .when_some(tooltip, |button, reason| button.tooltip(reason))
         .on_click(crate::identity::call_gate_with_video(changed.map(|(id, _)| id), true, sink))
         .into_any_element()
 }

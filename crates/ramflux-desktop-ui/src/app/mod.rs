@@ -662,63 +662,78 @@ impl StoreHandle {
         }
         let account =
             self.call.as_ref().map(|link| link.account.clone()).or_else(|| self.active.clone());
+        let entry_locked = account.as_ref().is_some_and(|id| {
+            let entry = self.entry_store();
+            entry.app_locked(id)
+                || entry.account(id).is_some_and(|a| a.lock_state != LockState::Unlocked)
+        });
         let session = account.as_ref().and_then(|id| self.sessions.get_mut(id));
-        let Some((account, session)) = account.zip(session) else {
-            changed |= self.call.take().is_some();
-            self.ringer = None;
-            self.ringing = false;
-            if changed {
-                cx.emit(StoreEvent::CallAudio);
+        if let Some((account, session)) = account.zip(session) {
+            let locked = entry_locked || session.store().app_locked(&account);
+            let is_active_account = self.active.as_ref() == Some(&account);
+            let (answered, active, video_ready) = selectors::current_call(session.store())
+                .filter(|c| matches!(c.state, CallState::Connecting | CallState::Active))
+                .map_or((None, false, false), |c| {
+                    let active = c.state == CallState::Active;
+                    let video_ready = active
+                        && !locked
+                        && is_active_account
+                        && c.video_negotiated
+                        && (c.local_video_enabled || c.peer_video_enabled)
+                        && session.store().offers_call_video_transport();
+                    (Some(c.id.clone()), active, video_ready)
+                });
+            let linked = self.call.as_ref().map(|l| (&l.account, &l.call_id));
+            if answered.as_ref().map(|id| (&account, id)) != linked {
+                self.call = answered.map(|id| call_audio::CallLink::new(account.clone(), id));
+                changed = true;
             }
-            return;
+            // Immediately tear down video transport whenever the account is locked
+            // or backgrounded (voice continues uninterrupted on account switch).
+            if let Some(link) = self.call.as_mut()
+                && (locked || !is_active_account)
+                && (link.video_transport.is_some() || link.video_requested || link.camera_blocked)
+            {
+                link.video_transport = None;
+                link.video_requested = false;
+                link.camera_blocked = false;
+                changed = true;
+            }
+            // Open the daemon PCM transport once the call is active.
+            if let Some(link) = self.call.as_mut().filter(|link| active && !link.requested) {
+                link.requested = true;
+                session.request_call_transport(&link.call_id);
+                changed = true;
+            }
+            // Open the daemon H.264 AVCC video transport once the call is active,
+            // unlocked, on the active account, video-negotiated, supported by the
+            // daemon, and either side has video enabled.
+            if let Some(link) =
+                self.call.as_mut().filter(|link| video_ready && !link.video_requested)
+            {
+                link.video_requested = true;
+                session.request_call_video_transport(&link.call_id);
+                changed = true;
+            }
+        } else {
+            changed |= self.call.take().is_some();
+        }
+        // Scan all unlocked sessions (active and background) for incoming ringing
+        // calls so background unlocked accounts ring too, while suppressing the
+        // ringtone whenever any unlocked account already has a call under way.
+        let entry = self.entry_store();
+        let is_session_unlocked = |id: &AccountId, sess: &AccountSession| {
+            !entry.app_locked(id)
+                && !sess.store().app_locked(id)
+                && entry.account(id).is_none_or(|a| a.lock_state == LockState::Unlocked)
         };
-        let locked = session.store().app_locked(&account);
-        let is_active_account = self.active.as_ref() == Some(&account);
-        let (answered, active, video_ready) = selectors::current_call(session.store())
-            .filter(|c| matches!(c.state, CallState::Connecting | CallState::Active))
-            .map_or((None, false, false), |c| {
-                let active = c.state == CallState::Active;
-                let video_ready = active
-                    && !locked
-                    && is_active_account
-                    && c.video_negotiated
-                    && (c.local_video_enabled || c.peer_video_enabled)
-                    && session.store().offers_call_video_transport();
-                (Some(c.id.clone()), active, video_ready)
+        let any_current = self.sessions.iter().any(|(id, sess)| {
+            is_session_unlocked(id, sess) && selectors::current_call(sess.store()).is_some()
+        });
+        let ringing = !any_current
+            && self.sessions.iter().any(|(id, sess)| {
+                is_session_unlocked(id, sess) && !selectors::ringing_calls(sess.store()).is_empty()
             });
-        let linked = self.call.as_ref().map(|l| (&l.account, &l.call_id));
-        if answered.as_ref().map(|id| (&account, id)) != linked {
-            self.call = answered.map(|id| call_audio::CallLink::new(account.clone(), id));
-            changed = true;
-        }
-        // Immediately tear down video transport whenever the account is locked
-        // or backgrounded (voice continues uninterrupted on account switch).
-        if let Some(link) = self.call.as_mut()
-            && (locked || !is_active_account)
-            && (link.video_transport.is_some() || link.video_requested || link.camera_blocked)
-        {
-            link.video_transport = None;
-            link.video_requested = false;
-            link.camera_blocked = false;
-            changed = true;
-        }
-        // Open the daemon PCM transport once the call is active.
-        if let Some(link) = self.call.as_mut().filter(|link| active && !link.requested) {
-            link.requested = true;
-            session.request_call_transport(&link.call_id);
-            changed = true;
-        }
-        // Open the daemon H.264 AVCC video transport once the call is active,
-        // unlocked, on the active account, video-negotiated, supported by the
-        // daemon, and either side has video enabled.
-        if let Some(link) = self.call.as_mut().filter(|link| video_ready && !link.video_requested) {
-            link.video_requested = true;
-            session.request_call_video_transport(&link.call_id);
-            changed = true;
-        }
-        let store = session.store();
-        let ringing =
-            !selectors::ringing_calls(store).is_empty() && selectors::current_call(store).is_none();
         if ringing != self.ringing {
             self.ringing = ringing;
             self.ringer = if ringing { audio.as_ref().and_then(|a| a.ring()) } else { None };
@@ -737,8 +752,12 @@ impl StoreHandle {
         for (account, session) in &mut self.sessions {
             let applied = session.advance(ms);
             let announced = &applied.changes.domain().announced;
-            if !announced.is_empty() {
-                let arrived = crate::notify::incoming::Arrivals { announced: announced.clone() };
+            let calls = &applied.changes.domain().calls;
+            if !announced.is_empty() || !calls.is_empty() {
+                let arrived = crate::notify::incoming::Arrivals {
+                    announced: announced.clone(),
+                    calls: calls.clone(),
+                };
                 arrivals.push((account.clone(), arrived));
             }
             if Some(account) == active.as_ref() {

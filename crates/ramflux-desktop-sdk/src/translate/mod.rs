@@ -278,8 +278,8 @@ pub struct Translator {
     focus: Option<ContextId>,
     listed: BTreeSet<Listing>,
     completed: BTreeSet<Paged>,
-    /// The sequence number of each call last reported.
-    reported_calls: BTreeMap<ramflux_desktop_core::CallId, u64>,
+    /// The sequence number and ended flag of each call last reported.
+    reported_calls: BTreeMap<ramflux_desktop_core::CallId, (u64, bool)>,
     /// This account's own contact requests, by peer, as last reported.
     outgoing_requests: BTreeMap<ParticipantId, ramflux_desktop_core::ContactRequest>,
     /// Call rows waiting for their conversation to be listed.

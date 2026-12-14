@@ -34,7 +34,7 @@ pub type PcmFrame = [i16; CALL_PCM_SAMPLES];
 pub const CALL_VIDEO_MAX_AU_BYTES: usize = 48_000;
 
 /// Minimum PTS spacing in microseconds between consecutive submitted video frames
-/// (25 ms lower bound; there is no 80 ms upper bound).
+/// (Core's 25–80 ms cadence floor; sustained capture targets 15–30 fps).
 pub const CALL_VIDEO_MIN_PTS_SPACING_US: u64 = 25_000;
 
 /// Maximum valid quarter-turn clockwise rotation value (`0..=3`: 0°, 90°, 180°, 270°).
@@ -125,7 +125,7 @@ impl CallState {
         use CallState::{Active, Connecting, Ended, IncomingRinging, OutgoingRinging};
         matches!(
             (from, to),
-            (OutgoingRinging | IncomingRinging, Connecting | Ended(_))
+            (OutgoingRinging | IncomingRinging, Connecting | Active | Ended(_))
                 | (Connecting, Active | Ended(_))
                 | (Active, Ended(_))
         )
@@ -195,16 +195,34 @@ pub struct Call {
     /// Why a failed call failed, when reported by the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<CallFailureReason>,
-    /// Whether 1:1 video was negotiated for this call (`call.changed.video_negotiated`).
+    /// Whether 1:1 video was offered in the call invite (`call.changed.video.offered`).
+    #[serde(default)]
+    pub video_offered: bool,
+    /// Whether 1:1 video was negotiated for this call (`call.changed.video.negotiated`).
     #[serde(default)]
     pub video_negotiated: bool,
-    /// Whether the local camera is enabled (`call.changed.local_video_enabled`).
+    /// Whether the local camera is enabled (`call.changed.video.local_enabled`).
     /// Never enabled automatically by peer signaling.
     #[serde(default)]
     pub local_video_enabled: bool,
-    /// Whether the peer's video is enabled (`call.changed.peer_video_enabled`).
+    /// Whether the peer's video is enabled (`call.changed.video.peer_enabled`).
     #[serde(default)]
     pub peer_video_enabled: bool,
+    /// Whether this side consented to receive peer video (`call.changed.video.local_receive_enabled`).
+    #[serde(default)]
+    pub local_receive_enabled: bool,
+    /// Whether the peer consented to receive local video (`call.changed.video.peer_receive_enabled`).
+    #[serde(default)]
+    pub peer_receive_enabled: bool,
+    /// Monotonic local video track revision (`call.changed.video.local_revision`, `1..=32`).
+    #[serde(default)]
+    pub local_revision: u32,
+    /// Monotonic peer video track revision (`call.changed.video.peer_revision`, `1..=32`).
+    #[serde(default)]
+    pub peer_revision: u32,
+    /// Maximum negotiated video quality rung (`call.changed.video.max_rung`).
+    #[serde(default)]
+    pub max_rung: u32,
     /// Where the call's record sits in the conversation stream (D4), when
     /// the source knows it; it only matters when the call is first reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,8 +416,10 @@ mod tests {
         let all = [OutgoingRinging, IncomingRinging, Connecting, Active, ended];
         let allowed = [
             (OutgoingRinging, Connecting),
+            (OutgoingRinging, Active),
             (OutgoingRinging, ended),
             (IncomingRinging, Connecting),
+            (IncomingRinging, Active),
             (IncomingRinging, ended),
             (Connecting, Active),
             (Connecting, ended),
@@ -430,9 +450,15 @@ mod tests {
             answered_at: answered.then_some(Timestamp(2_000)),
             ended_at: Some(Timestamp(65_000)),
             failure_reason: None,
+            video_offered: false,
             video_negotiated: false,
             local_video_enabled: false,
             peer_video_enabled: false,
+            local_receive_enabled: false,
+            peer_receive_enabled: false,
+            local_revision: 0,
+            peer_revision: 0,
+            max_rung: 0,
             order: None,
         }
     }

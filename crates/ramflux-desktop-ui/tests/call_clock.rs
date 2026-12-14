@@ -37,9 +37,15 @@ fn the_call_bar_counts_on_the_session_clock(cx: &mut TestAppContext) {
         answered_at: Some(answered),
         ended_at: None,
         failure_reason: None,
+        video_offered: false,
         video_negotiated: false,
         local_video_enabled: false,
         peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
         order: None,
     };
     cx.update(|cx| {

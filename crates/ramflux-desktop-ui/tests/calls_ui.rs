@@ -100,13 +100,27 @@ struct World {
 }
 
 fn open_calls(cx: &mut TestAppContext, name: &str, call_api: bool) -> World {
-    open_calls_with(cx, name, call_api, &[])
+    open_calls_opts(cx, name, call_api, false, &[])
 }
 
 /// As [`open_calls`], with an identity change of `changed` waiting.
 fn open_calls_with(cx: &mut TestAppContext, name: &str, call_api: bool, changed: &[&str]) -> World {
+    open_calls_opts(cx, name, call_api, false, changed)
+}
+
+fn open_calls_opts(
+    cx: &mut TestAppContext,
+    name: &str,
+    call_api: bool,
+    call_video_transport: bool,
+    changed: &[&str],
+) -> World {
     let (fake, state, path) = sdk_fake::start(name);
-    state.lock().expect("state").changed.extend(changed.iter().map(|s| (*s).to_owned()));
+    {
+        let mut guard = state.lock().expect("state");
+        guard.changed.extend(changed.iter().map(|s| (*s).to_owned()));
+        guard.call_video_transport = call_video_transport;
+    }
     fake.enable_stream();
     let fake = std::sync::Arc::new(fake);
     let calls = state.lock().expect("state").calls.clone();
@@ -250,8 +264,23 @@ fn a_call_to_a_changed_contact_opens_the_identity_sheet_and_places_nothing(
 }
 
 #[gpui_kit::test]
+fn video_call_button_is_disabled_without_video_transport_capability(cx: &mut TestAppContext) {
+    let world = open_calls_opts(cx, "ui-video-cap-off", true, false, &[]);
+    let voice_disabled =
+        in_window(cx, world.handle, |window, _| window.find("conversation-call").disabled());
+    let video_disabled =
+        in_window(cx, world.handle, |window, _| window.find("conversation-video-call").disabled());
+    assert_ne!(voice_disabled, Some(true), "voice call stays enabled without video transport");
+    assert_eq!(
+        video_disabled,
+        Some(true),
+        "video call button must be disabled when daemon lacks call_video_transport"
+    );
+}
+
+#[gpui_kit::test]
 fn video_call_header_button_incoming_options_and_iron_camera_rule(cx: &mut TestAppContext) {
-    let world = open_calls(cx, "ui-video-call", true);
+    let world = open_calls_opts(cx, "ui-video-call", true, true, &[]);
     // DM header offers Video call alongside Call.
     assert!(exists(cx, world.handle, "conversation-call"));
     assert!(exists(cx, world.handle, "conversation-video-call"));
@@ -382,9 +411,15 @@ fn account_switch_tears_down_video_and_disables_local_camera(cx: &mut TestAppCon
         answered_at: Some(Timestamp(2_000)),
         ended_at: None,
         failure_reason: None,
+        video_offered: true,
         video_negotiated: true,
         local_video_enabled: true,
         peer_video_enabled: true,
+        local_receive_enabled: true,
+        peer_receive_enabled: true,
+        local_revision: 1,
+        peer_revision: 1,
+        max_rung: 3,
         order: None,
     };
     cx.update(|cx| {
@@ -482,9 +517,15 @@ fn expected_call_outcomes_use_neutral_status_and_camera_blocked_exposes_deep_lin
         answered_at: None,
         ended_at: Some(Timestamp(2_000)),
         failure_reason: None,
+        video_offered: false,
         video_negotiated: false,
         local_video_enabled: false,
         peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
         order: None,
     };
     cx.update(|cx| {
@@ -509,9 +550,15 @@ fn expected_call_outcomes_use_neutral_status_and_camera_blocked_exposes_deep_lin
         answered_at: None,
         ended_at: Some(Timestamp(4_000)),
         failure_reason: Some(CallFailureReason::RelayUnavailable),
+        video_offered: false,
         video_negotiated: false,
         local_video_enabled: false,
         peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
         order: None,
     };
     cx.update(|cx| {
@@ -536,9 +583,15 @@ fn expected_call_outcomes_use_neutral_status_and_camera_blocked_exposes_deep_lin
         answered_at: Some(Timestamp(6_000)),
         ended_at: None,
         failure_reason: None,
+        video_offered: true,
         video_negotiated: true,
         local_video_enabled: true,
         peer_video_enabled: false,
+        local_receive_enabled: true,
+        peer_receive_enabled: true,
+        local_revision: 1,
+        peer_revision: 0,
+        max_rung: 3,
         order: None,
     };
     cx.update(|cx| {
@@ -561,4 +614,79 @@ fn expected_call_outcomes_use_neutral_status_and_camera_blocked_exposes_deep_lin
     if cfg!(target_os = "macos") {
         assert!(exists(cx, handle, "call-open-camera-settings"));
     }
+}
+
+#[gpui_kit::test]
+fn unlocked_background_account_rings_while_another_account_is_active(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{Call, CallDirection, DomainEvent, ParticipantId, Timestamp};
+
+    let _locale = locale_guard();
+    let (_handle, shell) = open(cx, "s09_multi_account_day");
+    let audio = FakeAudio::default();
+    let installed = audio.clone();
+    let store = store_handle(cx, &shell);
+    store.update(cx, |h, _| h.set_call_audio(Rc::new(installed)));
+    advance(cx, 500);
+
+    let (first, second, context_id, peer_id) = cx.update(|cx| {
+        let h = store.read(cx);
+        let first = h.active_account().cloned().expect("active account");
+        let second = h.accounts().find(|id| *id != &first).cloned().expect("second account in s09");
+        let ctx = h
+            .store()
+            .contexts()
+            .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+            .expect("direct context on first account")
+            .clone();
+        let me = selectors::self_participant(h.store()).expect("self participant");
+        let peer = ctx
+            .participants
+            .iter()
+            .find(|p| **p != me)
+            .cloned()
+            .unwrap_or_else(|| ParticipantId::new("p-peer"));
+        (first, second, ctx.id, peer)
+    });
+
+    let ringing_call = Call {
+        id: CallId::new("call-bg-ring"),
+        context_id,
+        peer: peer_id.clone(),
+        caller: peer_id,
+        direction: CallDirection::Incoming,
+        state: CallState::IncomingRinging,
+        version: 1,
+        started_at: Timestamp(5_000),
+        answered_at: None,
+        ended_at: None,
+        failure_reason: None,
+        video_offered: false,
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
+        order: None,
+    };
+    // Switch active account to `second`, keeping `first` open as an unlocked background session.
+    cx.update(|cx| store.update(cx, |h, cx| h.set_active_account(&second, cx)));
+    advance(cx, 100);
+    assert!(!audio.0.borrow().ringing);
+
+    // Inject an incoming ringing call into `first` while `second` stays the active account.
+    cx.update(|cx| {
+        store.update(cx, |h, cx| {
+            h.set_active_account(&first, cx);
+            h.mock_mut().expect("mock source").inject(0, DomainEvent::CallUpserted(ringing_call));
+            h.set_active_account(&second, cx);
+        });
+    });
+    advance(cx, 100);
+    assert!(
+        audio.0.borrow().ringing,
+        "unlocked background account with IncomingRinging call must ring while another account is active"
+    );
 }

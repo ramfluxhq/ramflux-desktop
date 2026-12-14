@@ -7,6 +7,15 @@ Versioning.
 
 ## [Unreleased]
 
+- Fix 1:1 voice and video call state machine, media transport resilience, notifications, and UI gating:
+  - Allowed direct `OutgoingRinging -> Active` and `IncomingRinging -> Active` call transitions in `CallState::can_transition` to match live daemon signaling without an intermediate `Connecting` row.
+  - Hardened the local-bus voice PCM pump (`call_transport::Pump`) to pause and poll `call.transport.status` with bounded 50–200 ms backoff on transient readiness and gateway-hold errors (`not_ready`, `Unavailable`, `InboundPending`, `call is not active`, `gateway_hold`, `media_held`, timeouts) without calling `call.transport.close`, and drained up to 4 inbound PCM frames per tick (`MAX_TAKE_PER_TICK`) to avoid receive queue buildup.
+  - Hardened the local-bus video transport pump (`call_video_transport::Pump`) to retry `HandleClosed` (`37`) with bounded backoff (up to 10 s) before the first admitted status to survive consecutive video call handle-creation races, and updated cadence documentation to reflect Core's 25–80 ms H.264 cadence.
+  - Synthesized rising call versions for ended `call.list` summary rows that omit `seq` when transitioning from a previously tracked non-ended call, preventing active calls from getting stuck on reload/reconciliation.
+  - Wired `NoticeKind::Call` through `notify::incoming`, `notify::gate`, and `Ledger::reconcile_calls` so background/minimized windows emit critical OS notifications for `IncomingRinging` calls and withdraw them once the call leaves `IncomingRinging`; scanned all unlocked sessions in `drive_calls()` so unlocked background accounts ring as well.
+  - Parsed and stored `video_offered`, `local_receive_enabled`, `peer_receive_enabled`, `local_revision`, `peer_revision`, and `max_rung` on `Call`, gating `SetCallVideo(true)` and the in-call video toggle on `call.video_offered` so audio-only answers to video-offered calls can upgrade to video.
+  - Moved `DeviceCall` capture/playback thread joins off the GPUI UI thread on drop, and gated the conversation header's video call button on `store.offers_call_video_transport()`.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `cas-pin/472e90de5b0e` (`472e90de5b0eca39f8a75ee0c01927479113a6b4`, Rust `1.100.1`), bringing paced MLS scope ticks, replay courier wake skipping, in-flight command protection across preempts and bounded stop-exchange Welcome flushes, slow-uplink send resilience, post-pairing self-group history sync improvements, call ICE restart hardening, router index leak fix, and PRX `reply.surface` to `rf-card` 1.0 mapping.
 
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `cas-pin/8b96ca6888a4` (`8b96ca6888a461808e6b27d86169cd903f78ea66`, Rust `1.100.1`), bringing 1.55× faster account creation (`RFCORE-172`), device-lease expiry message hold (`RFCORE-170`), per-sender typing isolation on held messages (`RFCORE-177`), and `STOP-WELCOME-FLUSH-01`.
