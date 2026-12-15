@@ -1209,7 +1209,8 @@ impl Task {
         h.max(1)
     }
 
-    /// Resets reconnect backoffs on host wake and immediately probes live links.
+    /// Resets reconnect backoffs on host wake, notifies the daemon of the
+    /// network change (on `Scope::Daemon`), and immediately probes live links.
     pub(super) fn system_woke(&mut self) {
         self.reconnect_streak = 0;
         self.sync.lost_streak = 0;
@@ -1217,6 +1218,9 @@ impl Task {
         self.sync.locked_streak = 0;
         self.sync.dropped_streak = 0;
         self.observe_connection();
+        if self.scope == Scope::Daemon {
+            self.notify_daemon_network_changed();
+        }
         match self.link {
             Link::Lost => {
                 self.reconnect_at = Instant::now();
@@ -1244,6 +1248,29 @@ impl Task {
             }
             Link::Attaching | Link::Locked => {}
         }
+    }
+
+    /// Fires a best-effort non-blocking `network.changed` RPC to `rf daemon`
+    /// on host wake so it immediately aborts stale half-open sockets and
+    /// redials via `ConnectionRace::Raced`.
+    fn notify_daemon_network_changed(&self) {
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let request = crate::bus::BusRequest::new(
+                None,
+                "bus",
+                "network.changed",
+                serde_json::json!({ "kind": "changed" }),
+            );
+            if let Err(error) = client.call(&request).await {
+                let reason = match &error {
+                    BusError::Daemon { code, .. } => code.as_str(),
+                    BusError::Timeout => "timeout",
+                    BusError::Transport(_) => "transport",
+                };
+                crate::local::app_log::warn(&format!("network.changed on wake failed: {reason}"));
+            }
+        });
     }
 
     pub(super) fn locked(&mut self) {

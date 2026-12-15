@@ -7,6 +7,9 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `767741d25d754896e270a7708e915adf08322c7a`, bringing local-bus `network.changed` fast-redial support, event-driven journal wake, exponential admission retry, and 1:1 call signaling and authority fixes.
+- Wire local-bus `network.changed` (`{"kind": "changed"}`) on host wake (`Bridge` `SystemWoke` on `Scope::Daemon`) as a best-effort non-blocking RPC to `rf daemon` alongside reconnect backoff reset, so the daemon immediately aborts stale half-open sockets and redials via `ConnectionRace::Raced`.
+
 - Desktop IM reliability, call responsiveness, daemon lifecycle, and rendering performance hardening:
   - **macOS background persistence**: closing the main window on macOS now hides the app into the Dock (`on_window_should_close` -> `cx.hide()`, `on_reopen` -> `cx.activate(true)` + `activate_window()`, and notification click activation) so the local daemon, event streams, incoming calls, and notifications stay live; explicit Quit still performs full shutdown.
   - **Incoming call delivery & multi-account surfacing**: exempted `NoticeKind::Call` from `Ledger` `RATE_CAP` (8/60 s), `COOL_DOWN` (15 s), and `MAX_LIVE` eviction; exempted background-account `NoticeKind::Call` from active-window suppression in `notify::gate`; surfaced background unlocked account ringing calls in `IncomingCall` (`StoreHandle::incoming_ringing_call`) with account labels and automatic account switching on Answer/Decline; added macOS `InterruptionLevel::TimeSensitive` + default sound for critical notifications and moved `MacNotifier::withdraw` onto a background worker thread.

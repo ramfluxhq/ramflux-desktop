@@ -495,3 +495,100 @@ async fn stream_opened_while_request_connection_is_disconnected_does_not_double_
         "no duplicate snapshot while request connection is still disconnected"
     );
 }
+
+#[tokio::test]
+async fn system_woke_dispatches_network_changed_on_daemon_scope_only() {
+    let path = socket_path("wake-network-changed");
+    let fake = FakeBus::start(&path, |method, _, _| {
+        if method == "network.changed" {
+            Reply::Ok(json!({ "generation": 1 }))
+        } else {
+            Reply::Ok(json!({}))
+        }
+    });
+
+    // Account scope wake must not dispatch daemon-level `network.changed`.
+    let (mut account, mut account_inbox, _account_delivered) =
+        task(&path, Scope::Account(AccountId::new("acct-main")));
+    account.snapshot();
+    pump(&mut account, &mut account_inbox, |t| {
+        t.link == Link::Live && t.snapshot_task.is_none() && t.read_recovery.running.is_empty()
+    })
+    .await;
+    account.system_woke();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !fake.seen().iter().any(|r| r.method == "network.changed"),
+        "account scope must not dispatch daemon-level network.changed"
+    );
+
+    // Daemon scope wake dispatches best-effort `network.changed` matching Core schema.
+    let (mut daemon, mut daemon_inbox, _daemon_delivered) = task(&path, Scope::Daemon);
+    daemon.config.backup_api = false;
+    daemon.snapshot();
+    pump(&mut daemon, &mut daemon_inbox, |t| {
+        t.link == Link::Live && t.snapshot_task.is_none() && t.read_recovery.running.is_empty()
+    })
+    .await;
+    let mark = fake.seen().len();
+    daemon.system_woke();
+
+    let mut received = None;
+    for _ in 0..40 {
+        if let Some(req) = fake.seen()[mark..].iter().find(|r| r.method == "network.changed") {
+            received = Some(req.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let req = received.expect("daemon scope system_woke must dispatch network.changed");
+    assert_eq!(req.account, None, "network.changed is a daemon-level RPC");
+    assert_eq!(req.body, json!({ "kind": "changed" }), "exact Core network.changed schema");
+    assert!(req.deadline_ms.is_some(), "network.changed carries a deadline");
+}
+
+#[tokio::test]
+async fn system_woke_network_changed_is_non_blocking_on_bridge_command() {
+    let path = socket_path("wake-bridge-network-changed");
+    let fake = FakeBus::start(&path, |method, _, _| {
+        if method == "network.changed" {
+            Reply::Error("Unavailable", "simulated refusal".to_owned())
+        } else {
+            Reply::Ok(json!({}))
+        }
+    });
+    let mut config = SdkConfig::new(&path);
+    config.schema_support = crate::config::SchemaSupport::Legacy;
+    config.settings_path = None;
+    config.call_api = false;
+    config.backup_api = false;
+
+    let bridge = super::super::Bridge::start(config).expect("start bridge");
+    let (outbox, _delivered) = std_mpsc::channel();
+    let (phrases, _) = std_mpsc::channel();
+    bridge.send(super::super::Command::Attach {
+        scope: Scope::Daemon,
+        outbox: outbox.into(),
+        phrases: phrases.into(),
+    });
+    for _ in 0..50 {
+        if fake.seen().iter().any(|r| r.method == "daemon.status") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mark = fake.seen().len();
+    bridge.send(super::super::Command::SystemWoke);
+
+    let mut received = None;
+    for _ in 0..50 {
+        if let Some(req) = fake.seen()[mark..].iter().find(|r| r.method == "network.changed") {
+            received = Some(req.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let req = received.expect("Bridge Command::SystemWoke dispatches network.changed");
+    assert_eq!(req.account, None);
+    assert_eq!(req.body, json!({ "kind": "changed" }));
+}
