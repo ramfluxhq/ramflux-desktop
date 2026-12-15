@@ -7,7 +7,7 @@ Versioning.
 
 ## [Unreleased]
 
-- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `767741d25d754896e270a7708e915adf08322c7a`, bringing local-bus `network.changed` fast-redial support, event-driven journal wake, exponential admission retry, and 1:1 call signaling and authority fixes.
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `afbdf059e7f964aed4b742766e4ed7e91356e538`, bringing local-bus `network.changed` fast-redial support, event-driven journal wake, exponential admission retry, and 1:1 call signaling and authority fixes.
 - Wire local-bus `network.changed` (`{"kind": "changed"}`) on host wake (`Bridge` `SystemWoke` on `Scope::Daemon`) as a best-effort non-blocking RPC to `rf daemon` alongside reconnect backoff reset, so the daemon immediately aborts stale half-open sockets and redials via `ConnectionRace::Raced`.
 
 - Desktop IM reliability, call responsiveness, daemon lifecycle, and rendering performance hardening:
