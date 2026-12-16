@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `f1fe062e4ad930cca9a34ab238c032c072131db1` (`fix/w4-send-quic-01`), bringing SDK/transport/gateway/router fixes for send-pending hangs, manifest storms, and same-NAT QUIC retries.
+
 - Desktop Instant-QR Pairing (Joiner-Initiated QR Rendezvous, `device.pair.join_qr*`):
   - Added frozen `ramflux.pairing.JoinQr.v2`, `JoinQrStatus.v2`, `JoinQrAccept.v2`, and `JoinQrCancel.v2` wire request builders (`join_qr_request`, `join_qr_status_request`, `join_qr_accept_request`, `join_qr_cancel_request`), typed `RendezvousReady.v2` / `RendezvousStatus.v2` outcome parsers (`tag: "rendezvous"` and `tag: "rendezvous_status"`), `normalize_node_origin`, `"NodeMismatch"` / `"UnsupportedMethod"` error mapping, and `bus::deadline` budgets (`device.pair.join_qr.accept` on `Weight::PairingJoin`, `device.pair.join_qr` / `cancel` on `Weight::Network`).
   - Upgraded the Desktop **Link this device** onboarding (`entry-path-2`) and Add Account (`entry-add-link`) flows to open directly into the Instant-QR Rendezvous screen (`QrLoading` -> `QrWaiting` -> `QrExpired` / `QrError`), displaying a crisp high-contrast QR code (`crate::qr::render`), target node origin, live countdown, 2 s `device.pair.join_qr.status` polling, **Refresh QR**, graceful fallback when the daemon lacks `device.pair.join_qr`, and seamless switching to/from the manual `ramflux-pair-v2:` link-code flow.
