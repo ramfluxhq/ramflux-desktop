@@ -168,6 +168,11 @@ pub struct StoreHandle {
     /// 10.17, rows 3 and 4), taken by the entry page.
     accounts_request: Option<crate::route::AccountsRequest>,
     sessions: BTreeMap<AccountId, AccountSession>,
+    /// Bounded reload attempts for account sessions wedged in `Locked` by a
+    /// transient `AccountNotOpen` race while the daemon still lists them open.
+    wedged_reloads: BTreeMap<AccountId, u8>,
+    /// Pending short timers scheduled to recover wedged account sessions.
+    wedged_reload_tasks: BTreeMap<AccountId, Task<()>>,
     /// The serial the next installed session gets (never reused).
     next_serial: u64,
     active: Option<AccountId>,
@@ -215,6 +220,8 @@ impl StoreHandle {
             prefer_failures: 0,
             accounts_request: None,
             sessions: BTreeMap::new(),
+            wedged_reloads: BTreeMap::new(),
+            wedged_reload_tasks: BTreeMap::new(),
             next_serial: 1,
             active: None,
             inspector: Inspector::default(),

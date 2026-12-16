@@ -293,6 +293,8 @@
   "backend.failure.local_network": "无法连接节点：Ramflux Desktop 尚未获准访问本地网络。请在“系统设置 › 隐私与安全性 › 本地网络”中允许后重试。",
   "backend.failure.local_network_maybe": "本地网络上的节点 %{host} 没有响应。如果 macOS 尚未允许 Ramflux Desktop 访问本地网络，请在“系统设置 › 隐私与安全性 › 本地网络”中允许后重试。",
   "backend.failure.network": "无法连接到你的节点。请检查网络后重试。",
+  "backend.failure.networking_pending": "正在连接你的节点，请稍候重试。",
+  "backend.failure.no_node_selected": "尚未选择节点。请在设置中选择一个节点后重试。",
   "backend.failure.partial": "完成 %{done}/%{total} 后停止：%{reason}",
   "backend.failure.reconcile": "上次尝试中断，本地服务无法确定此操作是否已生效。请先核对结果再重试。",
   "backend.failure.schema_gate_closed": "消息功能暂不可用，因此未发送。",

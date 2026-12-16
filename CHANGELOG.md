@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Fix Desktop Instant-QR pairing default-node selection, failure text mapping, and post-pairing account readiness:
+  - Updated `PairingJoinPanel::submit_qr_accept` (`entry/pairing_join.rs`) to match the QR rendezvous `node_origin` canonically against known nodes and submit `IntentKind::SetDefaultNode` before `device.pair.join_qr.accept` when the target node is not yet default, refreshed `node.list` in `Command::RefreshDaemon` (`ScopeCommand::RefreshDaemonWithNodes`) and on `handle_rendezvous_ready`, and armed a post-pairing default-node fallback when the node is newly discovered by `device.pair.join_qr`.
+  - Mapped `NoNodeSelected` and `NetworkingPending` (`born-v3 network registration is pending`) in `BusError::message` (`NO_NODE_SELECTED_KEY`, `NETWORKING_PENDING_KEY`) and `i18n::known_code` to concise localized messages across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), and synced all 15 catalogues and `docs/i18n-coverage.md`.
+  - Added bounded `account.status` readiness probing before firing post-pairing `RefreshDaemon` in `pairing_join.rs` to avoid premature `AccountNotOpen` snapshot bursts while a newly paired account finishes opening, and added bounded wedged-session recovery plus daemon-store `SetDefaultNode` fallback in `app/live.rs`.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `d56126cc59e8fa400406761d3bb17209510b1f81` (Joiner-Initiated QR Rendezvous).
 
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `f1fe062e4ad930cca9a34ab238c032c072131db1` (`fix/w4-send-quic-01`), bringing SDK/transport/gateway/router fixes for send-pending hangs, manifest storms, and same-NAT QUIC retries.

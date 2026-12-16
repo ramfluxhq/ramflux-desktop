@@ -293,6 +293,8 @@
   "backend.failure.local_network": "Ramflux Desktop がローカルネットワークを使用できない可能性があるため、ノードに接続できません。システム設定 › プライバシーとセキュリティ › ローカルネットワークで許可してから、もう一度お試しください。",
   "backend.failure.local_network_maybe": "ローカルネットワーク上の %{host} のノードが応答しませんでした。macOS が Ramflux Desktop のローカルネットワーク使用を許可していない場合は、システム設定 › プライバシーとセキュリティ › ローカルネットワークで許可してから、もう一度お試しください。",
   "backend.failure.network": "ノードに接続できません。接続を確認して、もう一度お試しください。",
+  "backend.failure.networking_pending": "ノードに接続しています。しばらく待ってからもう一度お試しください。",
+  "backend.failure.no_node_selected": "ノードが選択されていません。設定でノードを選択してから、もう一度お試しください。",
   "backend.failure.partial": "%{total} 件中 %{done} 件で停止しました:%{reason}",
   "backend.failure.reconcile": "中断された試行の後、これが適用されたかどうかローカルサービスでは判断できません。もう一度試す前に結果を確認してください。",
   "backend.failure.schema_gate_closed": "現在メッセージを利用できないため、送信されませんでした。",

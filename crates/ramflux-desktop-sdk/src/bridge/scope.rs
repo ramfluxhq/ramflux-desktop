@@ -93,6 +93,7 @@ pub(crate) enum ScopeCommand {
     /// link follows the backup jobs then, so the daemon scope's closes).
     AccountsLive(bool),
     RefreshDaemon,
+    RefreshDaemonWithNodes,
     ConnectionStatus(SourceStatus),
     /// The host woke from sleep: reset backoff timers and probe live links.
     SystemWoke,
@@ -697,6 +698,14 @@ impl Task {
     pub(super) fn refresh_daemon(&mut self) {
         if self.scope == Scope::Daemon {
             self.spawn_fetches(vec![Fetch::DaemonStatus, Fetch::AccountList]);
+        } else if let Some(tx) = &self.daemon_refresh {
+            let _ = tx.send(super::DaemonNotice::Refresh);
+        }
+    }
+
+    pub(super) fn refresh_daemon_with_nodes(&mut self) {
+        if self.scope == Scope::Daemon {
+            self.spawn_fetches(vec![Fetch::DaemonStatus, Fetch::NodeList, Fetch::AccountList]);
         } else if let Some(tx) = &self.daemon_refresh {
             let _ = tx.send(super::DaemonNotice::Refresh);
         }
@@ -2015,6 +2024,7 @@ impl Task {
             }
             ScopeCommand::AccountsLive(live) => self.accounts_live(live),
             ScopeCommand::RefreshDaemon => self.refresh_daemon(),
+            ScopeCommand::RefreshDaemonWithNodes => self.refresh_daemon_with_nodes(),
             ScopeCommand::ConnectionStatus(status) => self.connection_status(status),
             ScopeCommand::SystemWoke => self.system_woke(),
         }

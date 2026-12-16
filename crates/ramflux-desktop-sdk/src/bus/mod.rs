@@ -359,6 +359,12 @@ impl BusError {
             Self::Daemon { code, .. } if code == "TransportSecurity" => {
                 TRANSPORT_SECURITY_KEY.to_owned()
             }
+            Self::Daemon { code, .. } if code == "NoNodeSelected" => {
+                NO_NODE_SELECTED_KEY.to_owned()
+            }
+            Self::Daemon { code, .. } if code == "NetworkingPending" => {
+                NETWORKING_PENDING_KEY.to_owned()
+            }
             Self::Daemon { message, .. } => message.clone(),
             // Transport text (a socket path, an OS error) is never a label.
             Self::Transport(_) => NETWORK_KEY.to_owned(),
@@ -401,6 +407,12 @@ pub const TRANSPORT_SECURITY_KEY: &str = "backend.failure.transport_security";
 /// Locale key of the message for an operation the daemon cannot replay.
 pub const RECONCILE_KEY: &str = "backend.failure.reconcile";
 
+/// Locale key of the message when no default node has been selected yet.
+pub const NO_NODE_SELECTED_KEY: &str = "backend.failure.no_node_selected";
+
+/// Locale key of the message when the account's node registration is still pending.
+pub const NETWORKING_PENDING_KEY: &str = "backend.failure.networking_pending";
+
 /// Typed refusal when the daemon cannot safely replay an operation.
 const RECONCILE_CODE: &str = "OperationReconciliationRequired";
 
@@ -416,7 +428,7 @@ const DEADLINE_EXCEEDED: &str = "request deadline exceeded";
 /// `docs/local_bus_errors.md`: `Unavailable` is a transient outage (a
 /// retry may work), `Unauthenticated` and `TransportSecurity` are not
 /// retried (sign in again, or repair the trusted binding, first).
-const DAEMON_CODES: [&str; 13] = [
+const DAEMON_CODES: [&str; 15] = [
     "ValidationFailed",
     // The app lock holds the account closed (the lock screen, never a failure).
     "app_locked",
@@ -424,6 +436,8 @@ const DAEMON_CODES: [&str; 13] = [
     "Unavailable",
     "Unauthenticated",
     "TransportSecurity",
+    "NoNodeSelected",
+    "NetworkingPending",
     "CapabilityDenied",
     "GrantInvalidated",
     "SignatureVerificationFailed",
@@ -711,6 +725,29 @@ mod tests {
             unrelated.message(),
             "storage error: event id conflict: operation requires reconciliation: ordinary-event-id"
         );
+    }
+
+    #[test]
+    fn no_node_selected_and_networking_pending_map_to_locale_keys() {
+        let no_node = BusError::daemon("NoNodeSelected", "no default node selected");
+        assert_eq!(no_node.message(), NO_NODE_SELECTED_KEY);
+        assert!(!no_node.is_connection_lost());
+
+        let pending = BusError::daemon(
+            "NetworkingPending",
+            "born-v3 network registration is pending; legacy proofs are forbidden",
+        );
+        assert_eq!(pending.message(), NETWORKING_PENDING_KEY);
+        assert!(!pending.is_connection_lost());
+
+        let flattened_no_node =
+            BusError::from(SdkError::LocalBus("NoNodeSelected: no node selected".to_owned()));
+        assert_eq!(flattened_no_node.message(), NO_NODE_SELECTED_KEY);
+
+        let flattened_pending = BusError::from(SdkError::LocalBus(
+            "NetworkingPending: born-v3 network registration is pending".to_owned(),
+        ));
+        assert_eq!(flattened_pending.message(), NETWORKING_PENDING_KEY);
     }
 
     #[test]

@@ -874,6 +874,14 @@ pub fn join_qr_cancel_request(account: &str, rendezvous_id: &str) -> BusRequest 
     )
 }
 
+/// Builds a lightweight `account.status` readiness probe for a newly paired
+/// account so the joiner waits until the account finishes opening before
+/// triggering a full daemon refresh and account snapshot.
+#[must_use]
+pub fn account_status_probe_request(account: &str) -> BusRequest {
+    BusRequest::new(Some(account), "account", "account.status", json!({}))
+}
+
 /// Builds a `device.pair.status` poll request conforming to
 /// `ramflux.pairing.StatusRequest.v2`.
 #[must_use]

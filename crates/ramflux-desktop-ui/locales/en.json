@@ -295,6 +295,8 @@
   "backend.failure.local_network": "The node cannot be reached because Ramflux Desktop may not use the local network. Allow it in System Settings › Privacy & Security › Local Network, then try again.",
   "backend.failure.local_network_maybe": "The node at %{host} on your local network did not answer. If macOS has not allowed Ramflux Desktop to use the local network, allow it in System Settings › Privacy & Security › Local Network, then try again.",
   "backend.failure.network": "Can't reach your node. Check your connection and try again.",
+  "backend.failure.networking_pending": "Connecting to your node. Wait a moment and try again.",
+  "backend.failure.no_node_selected": "No node is selected. Choose a node in Settings and try again.",
   "backend.failure.partial": "Stopped after %{done} of %{total}: %{reason}",
   "backend.failure.reconcile": "The local service cannot tell whether this was applied after an interrupted attempt. Check the result before trying again.",
   "backend.failure.schema_gate_closed": "Messages are not available right now, so this was not sent.",

@@ -60,6 +60,8 @@ impl StoreHandle {
             }
         }));
         self.sessions.clear();
+        self.wedged_reloads.clear();
+        self.wedged_reload_tasks.clear();
         self.active = None;
         // P is chosen afresh on every attach (memory only, lead decision 10.17).
         self.presented = None;
@@ -225,6 +227,8 @@ impl StoreHandle {
             // dropped its card sessions, so nothing is disposed here; the
             // session and its pool go, and the resumed budget is given back.
             self.sessions.remove(&id);
+            self.wedged_reloads.remove(&id);
+            self.wedged_reload_tasks.remove(&id);
         }
         let opened: Vec<(AccountId, AccountSession)> = fresh
             .into_iter()
@@ -243,6 +247,7 @@ impl StoreHandle {
         for (id, session) in opened {
             self.install_session(id, session);
         }
+        self.schedule_wedged_session_reloads(&unlocked, cx);
         let Some(link) = self.live.as_ref() else { return };
         let was = crate::route::Presentation {
             presented: self.presented.clone(),
@@ -256,6 +261,72 @@ impl StoreHandle {
         self.active = next.active;
         self.prefer = next.prefer;
         if sessions_changed || moved {
+            self.emit_reset(cx);
+        }
+    }
+
+    /// Schedules a bounded reload when an account session landed in `Locked`
+    /// (for example from a transient `AccountNotOpen` race right after pairing
+    /// or unlock) while the daemon still lists the account as unlocked.
+    fn schedule_wedged_session_reloads(&mut self, unlocked: &[AccountId], cx: &mut Context<Self>) {
+        const MAX_WEDGED_RELOADS: u8 = 3;
+        const WEDGED_RELOAD_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+        let mut recovered = Vec::new();
+        let mut to_schedule = Vec::new();
+        for id in unlocked {
+            let Some(session) = self.sessions.get(id) else { continue };
+            match session.store().account(id).map(|a| a.lock_state) {
+                Some(LockState::Unlocked) => recovered.push(id.clone()),
+                Some(LockState::Locked) => {
+                    let attempts = self.wedged_reloads.get(id).copied().unwrap_or(0);
+                    if attempts < MAX_WEDGED_RELOADS && !self.wedged_reload_tasks.contains_key(id) {
+                        to_schedule.push(id.clone());
+                    }
+                }
+                None => {}
+            }
+        }
+        for id in recovered {
+            self.wedged_reloads.remove(&id);
+            self.wedged_reload_tasks.remove(&id);
+        }
+        for id in to_schedule {
+            let target = id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WEDGED_RELOAD_DELAY).await;
+                let _ = this.update(cx, |handle, cx| handle.reload_wedged_session(&target, cx));
+            });
+            self.wedged_reload_tasks.insert(id, task);
+        }
+    }
+
+    fn reload_wedged_session(&mut self, id: &AccountId, cx: &mut Context<Self>) {
+        self.wedged_reload_tasks.remove(id);
+        let still_unlocked_on_daemon = self.live.as_ref().is_some_and(|link| {
+            link.daemon().store().account(id).is_some_and(|a| {
+                a.lock_state == LockState::Unlocked && a.kind != AccountKind::HeadlessAi
+            })
+        });
+        let still_locked_in_session = self.sessions.get(id).is_some_and(|session| {
+            session.store().account(id).is_some_and(|a| a.lock_state == LockState::Locked)
+        });
+        if !still_unlocked_on_daemon || !still_locked_in_session {
+            return;
+        }
+        let attempts = self.wedged_reloads.entry(id.clone()).or_insert(0);
+        *attempts = attempts.saturating_add(1);
+        self.sessions.remove(id);
+        if let Some(link) = self.live.as_ref() {
+            let source = link.hub.account_source(id.clone());
+            let executor = cx.background_executor().clone();
+            let mut session =
+                AccountSession::live_with_clock(id.to_string(), Box::new(source), move || {
+                    executor.now()
+                });
+            session.share_card_budget(self.card_budget.clone());
+            session.bind_account(id.clone());
+            self.install_session(id.clone(), session);
             self.emit_reset(cx);
         }
     }
@@ -294,6 +365,18 @@ impl StoreHandle {
         {
             session = link.daemon();
         }
+        // A node known only to the daemon session (for example while a newly
+        // paired account's own snapshot is still loading) is decided and run
+        // on the daemon session.
+        let mut daemon_fallback = false;
+        if let IntentKind::SetDefaultNode { node_id } = &intent.kind
+            && session.store().node(node_id).is_none()
+            && let Some(link) = self.live.as_ref()
+            && link.daemon().store().node(node_id).is_some()
+        {
+            session = link.daemon();
+            daemon_fallback = true;
+        }
         let mark = super::session::card_mark(&intent.kind);
         let (decided, records) = session.decide(intent);
         if decided.is_ok() {
@@ -314,8 +397,10 @@ impl StoreHandle {
             let label = effect_label(&effect);
             self.inspector.push(InspectorEntry::Effect { label: label.clone() });
             labels.push(label);
-            let to_daemon =
-                ceremony || self.active.is_none() || effect.method() == Some(methods::ACCOUNT_LOCK);
+            let to_daemon = ceremony
+                || daemon_fallback
+                || self.active.is_none()
+                || effect.method() == Some(methods::ACCOUNT_LOCK);
             if to_daemon {
                 if let Some(link) = self.live.as_mut() {
                     link.daemon.submit(effect);

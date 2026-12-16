@@ -393,7 +393,7 @@ async fn serve(
             }
             Command::RefreshDaemon => {
                 if let Some(tx) = scopes.get(&Scope::Daemon) {
-                    let _ = tx.send(scope::ScopeCommand::RefreshDaemon);
+                    let _ = tx.send(scope::ScopeCommand::RefreshDaemonWithNodes);
                 }
             }
             Command::SystemWoke => {

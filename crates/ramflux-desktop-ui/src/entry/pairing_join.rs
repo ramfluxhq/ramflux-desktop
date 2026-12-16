@@ -50,10 +50,10 @@ use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, tex
 use ramflux_desktop_sdk::bus::BusError;
 use ramflux_desktop_sdk::plan::pairing::{
     DEFAULT_NODE_ORIGIN, PairingCodeInput, PairingInputError, PairingLocalResult, RendezvousState,
-    RendezvousStatus, STATUS_POLL, SasSymbol, bus_error_code, busy_retry_delay, cancel_request,
-    confirm_request, device_label, fresh_join_account_id, join_qr_accept_request,
-    join_qr_cancel_request, join_qr_request, join_qr_status_request, join_request,
-    normalize_node_origin, platform, sas_symbols, should_hide_cancel, status_request,
+    RendezvousStatus, STATUS_POLL, SasSymbol, account_status_probe_request, bus_error_code,
+    busy_retry_delay, cancel_request, confirm_request, device_label, fresh_join_account_id,
+    join_qr_accept_request, join_qr_cancel_request, join_qr_request, join_qr_status_request,
+    join_request, normalize_node_origin, platform, sas_symbols, should_hide_cancel, status_request,
     transcript_hash_matches, valid_device_name,
 };
 
@@ -391,13 +391,26 @@ impl JoinerPhase {
     }
 }
 
-/// Deferred join submission waiting for `node.set_default` to settle.
+/// Deferred pairing submission waiting for `node.set_default` to settle.
+enum PendingNodeWork {
+    ManualJoin {
+        invitation: PairingCodeInput,
+        account_code: SecretInput,
+        device_name: String,
+    },
+    QrAccept {
+        account_id: String,
+        rendezvous_id: String,
+        expires_at: u64,
+        account_code: SecretInput,
+        device_name: String,
+    },
+}
+
 struct PendingNodeJoin {
     node: NodeId,
-    invitation: PairingCodeInput,
-    account_code: SecretInput,
-    device_name: String,
-    failures_mark: u64,
+    failures_mark: (u64, u64),
+    work: PendingNodeWork,
 }
 
 /// The Phone -> Desktop joiner device-pairing panel hosted by [`super::EntryPage`].
@@ -412,8 +425,11 @@ pub struct PairingJoinPanel {
     phase: JoinerPhase,
     /// Parsed invitation held between Step 1 and Step 2 (zeroized on drop).
     pending_invitation: Option<PairingCodeInput>,
-    /// Deferred join waiting for `node.set_default` before `device.pair.join`.
+    /// Deferred join or QR accept waiting for `node.set_default` before submission.
     pending_node_join: Option<PendingNodeJoin>,
+    /// QR rendezvous origin whose newly discovered node should be marked default
+    /// as soon as it appears in the store (when not yet present at accept time).
+    pending_post_pair_node_origin: Option<String>,
     /// Inline validation error shown on Step 1 when Continue is pressed or input fails.
     step1_error: Option<&'static str>,
     /// Active polling / join background task (aborted when replaced or dropped).
@@ -508,6 +524,7 @@ impl PairingJoinPanel {
             phase: JoinerPhase::default(),
             pending_invitation: None,
             pending_node_join: None,
+            pending_post_pair_node_origin: None,
             step1_error: None,
             task: None,
             confirming_sas: false,
@@ -577,6 +594,7 @@ impl PairingJoinPanel {
         self.task = None;
         self.pending_invitation = None;
         self.pending_node_join = None;
+        self.pending_post_pair_node_origin = None;
         self.step1_error = None;
         self.confirming_sas = false;
         self.phase = JoinerPhase::default();
@@ -631,6 +649,7 @@ impl PairingJoinPanel {
         self.task = None;
         self.pending_invitation = None;
         self.pending_node_join = None;
+        self.pending_post_pair_node_origin = None;
         self.step1_error = None;
         self.confirming_sas = false;
         self.last_mode_manual = false;
@@ -718,6 +737,11 @@ impl PairingJoinPanel {
         cx: &mut Context<Self>,
     ) {
         self.phase.apply_rendezvous_ready(account_id, result);
+        if self.phase.is_qr_waiting() {
+            // Refresh the daemon snapshot (including `node.list`) so any node
+            // newly discovered by `device.pair.join_qr` is visible before accept.
+            self.store.read(cx).refresh_daemon();
+        }
         cx.notify();
     }
 
@@ -740,6 +764,7 @@ impl PairingJoinPanel {
         self.task = None;
         self.pending_invitation = None;
         self.pending_node_join = None;
+        self.pending_post_pair_node_origin = None;
         self.step1_error = None;
         self.confirming_sas = false;
         self.last_mode_manual = true;
@@ -758,10 +783,11 @@ impl PairingJoinPanel {
     }
 
     /// Submits `device.pair.join_qr.accept` after the phone scanned the QR code
-    /// (`state == "delivered"`), arming `CodeGate::arm_join_setup` with the
+    /// (`state == "delivered"`), ensuring the rendezvous node is selected as the
+    /// daemon's default node before arming `CodeGate::arm_join_setup` with the
     /// user's chosen 6-digit account code.
     pub fn submit_qr_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let JoinerPhase::QrDeliveredSetup { account_id, rendezvous_id, expires_at, .. } =
+        let JoinerPhase::QrDeliveredSetup { account_id, rendezvous_id, node_origin, expires_at } =
             &self.phase
         else {
             return;
@@ -780,11 +806,81 @@ impl PairingJoinPanel {
         let account_code = SecretInput::new(typed.to_string());
         drop(typed);
         drop(repeated);
-        let (account_id, rendezvous_id, expires_at) =
-            (account_id.clone(), rendezvous_id.clone(), *expires_at);
+        let (account_id, rendezvous_id, node_origin, expires_at) =
+            (account_id.clone(), rendezvous_id.clone(), node_origin.clone(), *expires_at);
         self.step1_error = None;
         self.clear_secret_inputs(window, cx);
 
+        if let Some(node_id) = self.resolve_node_for_origin(&node_origin, cx) {
+            let handle = self.store.read(cx);
+            let is_default = handle.store().node(&node_id).is_some_and(|known| known.is_default)
+                || handle.entry_store().node(&node_id).is_some_and(|known| known.is_default);
+            if is_default {
+                self.pending_post_pair_node_origin = None;
+                self.launch_qr_accept(
+                    account_id,
+                    rendezvous_id,
+                    expires_at,
+                    account_code,
+                    device_name,
+                    window,
+                    cx,
+                );
+            } else {
+                let failures_mark =
+                    (handle.store().failures_total(), handle.entry_store().failures_total());
+                self.pending_node_join = Some(PendingNodeJoin {
+                    node: node_id.clone(),
+                    failures_mark,
+                    work: PendingNodeWork::QrAccept {
+                        account_id: account_id.clone(),
+                        rendezvous_id: rendezvous_id.clone(),
+                        expires_at,
+                        account_code,
+                        device_name,
+                    },
+                });
+                self.phase = JoinerPhase::Accepting { account_id, rendezvous_id, expires_at };
+                let result = self.root.update(cx, |root, cx| {
+                    root.submit_secret(IntentKind::SetDefaultNode { node_id }, window, cx)
+                });
+                if !result.starts_with("submitted") {
+                    self.pending_node_join = None;
+                    self.phase = JoinerPhase::Refused {
+                        message_key: "pairing.error.generic",
+                        can_retry: true,
+                    };
+                }
+                cx.notify();
+            }
+        } else {
+            // Node may have been newly discovered by `device.pair.join_qr` and
+            // not yet listed in the store: proceed with accept and ensure the
+            // node is marked default as soon as `node.list` delivers it.
+            self.pending_post_pair_node_origin = Some(node_origin);
+            self.launch_qr_accept(
+                account_id,
+                rendezvous_id,
+                expires_at,
+                account_code,
+                device_name,
+                window,
+                cx,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_qr_accept(
+        &mut self,
+        account_id: String,
+        rendezvous_id: String,
+        expires_at: u64,
+        account_code: SecretInput,
+        device_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let req = join_qr_accept_request(
             &account_id,
             &rendezvous_id,
@@ -807,8 +903,8 @@ impl PairingJoinPanel {
         self.task = Some(cx.spawn_in(window, async move |panel, cx| {
             let answer = await_pairing_call(accept_call, cx).await;
             let mut op_for_poll: Option<(String, u64)> = None;
-            let keep_polling = panel
-                .update(cx, |panel, cx| match answer {
+            let action = panel
+                .update_in(cx, |panel, window, cx| match answer {
                     Ok(val) => {
                         let parsed = PairingLocalResult::parse(&val);
                         if let Some(id) = parsed.operation_id.clone() {
@@ -816,13 +912,17 @@ impl PairingJoinPanel {
                         }
                         panel.phase.apply_result(&account_id, parsed);
                         if panel.phase.is_completed() {
-                            panel.on_completed(&account_id, cx);
+                            let wait_open = panel.prepare_completed(&account_id, window, cx);
                             cx.notify();
-                            return false;
+                            return if wait_open {
+                                PollAction::Completed
+                            } else {
+                                PollAction::Stop
+                            };
                         }
                         let active = panel.phase.is_active();
                         cx.notify();
-                        active
+                        if active { PollAction::Continue } else { PollAction::Stop }
                     }
                     Err(err) => {
                         let code = bus_error_code(&err);
@@ -831,13 +931,19 @@ impl PairingJoinPanel {
                             can_retry: true,
                         };
                         cx.notify();
-                        false
+                        PollAction::Stop
                     }
                 })
-                .unwrap_or(false);
+                .unwrap_or(PollAction::Stop);
 
-            if keep_polling {
-                poll_loop(panel, store, account_id, op_for_poll, cx).await;
+            match action {
+                PollAction::Continue => {
+                    poll_loop(panel, store, account_id, op_for_poll, cx).await;
+                }
+                PollAction::Completed => {
+                    finish_completed_refresh(panel, store, account_id, cx).await;
+                }
+                PollAction::Stop => {}
             }
         }));
         cx.notify();
@@ -965,20 +1071,20 @@ impl PairingJoinPanel {
             return;
         };
 
-        let is_default =
-            self.store.read(cx).entry_store().node(&node_id).is_some_and(|known| known.is_default);
+        let handle = self.store.read(cx);
+        let is_default = handle.store().node(&node_id).is_some_and(|known| known.is_default)
+            || handle.entry_store().node(&node_id).is_some_and(|known| known.is_default);
         if is_default {
             self.launch_join(invitation, account_code, device_name, window, cx);
         } else {
-            let failures_mark = self.store.read(cx).entry_store().failures_total();
+            let failures_mark =
+                (handle.store().failures_total(), handle.entry_store().failures_total());
             let fallback_op_id = invitation.request_id.clone();
             let expires_at = invitation.expires_at;
             self.pending_node_join = Some(PendingNodeJoin {
                 node: node_id.clone(),
-                invitation,
-                account_code,
-                device_name,
                 failures_mark,
+                work: PendingNodeWork::ManualJoin { invitation, account_code, device_name },
             });
             self.phase =
                 JoinerPhase::Joining { account_id: String::new(), fallback_op_id, expires_at };
@@ -992,6 +1098,28 @@ impl PairingJoinPanel {
             }
             cx.notify();
         }
+    }
+
+    fn resolve_node_for_origin(&self, node_origin: &str, cx: &App) -> Option<NodeId> {
+        let handle = self.store.read(cx);
+        for store in [handle.store(), handle.entry_store()] {
+            if let Some(matched) = store
+                .nodes()
+                .find(|n| n.confirmed && n.enabled && node_matches_origin(n, node_origin))
+            {
+                return Some(matched.id.clone());
+            }
+            if let Some(id) = self.node.as_ref()
+                && let Some(node) = store.node(id)
+                && node.confirmed
+                && node.enabled
+                && node.discovery_url.is_none()
+                && node.endpoints.is_empty()
+            {
+                return Some(node.id.clone());
+            }
+        }
+        None
     }
 
     fn resolve_node_for_invitation(
@@ -1011,28 +1139,73 @@ impl PairingJoinPanel {
     }
 
     fn sync_pending_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ref pending) = self.pending_node_join else { return };
-        let store = self.store.read(cx).entry_store();
-        let node_set = store.node(&pending.node).is_some_and(|n| n.is_default);
-        let node_failed = store
-            .failures_since(pending.failures_mark)
-            .iter()
-            .any(|f| f.method == methods::NODE_SET_DEFAULT);
-        if node_set {
-            if let Some(pending) = self.pending_node_join.take() {
-                self.launch_join(
-                    pending.invitation,
-                    pending.account_code,
-                    pending.device_name,
-                    window,
-                    cx,
-                );
+        if let Some(ref pending) = self.pending_node_join {
+            let handle = self.store.read(cx);
+            let node_set = handle.store().node(&pending.node).is_some_and(|n| n.is_default)
+                || handle.entry_store().node(&pending.node).is_some_and(|n| n.is_default);
+            let node_failed = handle
+                .store()
+                .failures_since(pending.failures_mark.0)
+                .iter()
+                .chain(handle.entry_store().failures_since(pending.failures_mark.1).iter())
+                .any(|f| f.method == methods::NODE_SET_DEFAULT);
+            if node_set {
+                if let Some(pending) = self.pending_node_join.take() {
+                    match pending.work {
+                        PendingNodeWork::ManualJoin { invitation, account_code, device_name } => {
+                            self.launch_join(invitation, account_code, device_name, window, cx);
+                        }
+                        PendingNodeWork::QrAccept {
+                            account_id,
+                            rendezvous_id,
+                            expires_at,
+                            account_code,
+                            device_name,
+                        } => {
+                            self.launch_qr_accept(
+                                account_id,
+                                rendezvous_id,
+                                expires_at,
+                                account_code,
+                                device_name,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            } else if node_failed {
+                self.pending_node_join = None;
+                self.phase =
+                    JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
+                cx.notify();
             }
-        } else if node_failed {
-            self.pending_node_join = None;
-            self.phase =
-                JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
-            cx.notify();
+        }
+        self.ensure_post_pair_default_node(window, cx);
+    }
+
+    fn ensure_post_pair_default_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(origin) = self.pending_post_pair_node_origin.clone() else {
+            return;
+        };
+        let has_default = {
+            let handle = self.store.read(cx);
+            [handle.store(), handle.entry_store()]
+                .into_iter()
+                .any(|s| s.nodes().any(|n| n.confirmed && n.enabled && n.is_default))
+        };
+        if has_default {
+            self.pending_post_pair_node_origin = None;
+            return;
+        }
+        let Some(node_id) = self.resolve_node_for_origin(&origin, cx) else {
+            return;
+        };
+        let result = self.root.update(cx, |root, cx| {
+            root.submit_secret(IntentKind::SetDefaultNode { node_id }, window, cx)
+        });
+        if result.starts_with("submitted") {
+            self.pending_post_pair_node_origin = None;
         }
     }
 
@@ -1112,8 +1285,8 @@ impl PairingJoinPanel {
             }
 
             let mut op_for_poll: Option<(String, u64)> = None;
-            let keep_polling = panel
-                .update(cx, |panel, cx| match answer {
+            let action = panel
+                .update_in(cx, |panel, window, cx| match answer {
                     Ok(val) => {
                         let parsed = PairingLocalResult::parse(&val);
                         if let Some(id) = parsed.operation_id.clone().or(fallback_op_id.clone()) {
@@ -1121,13 +1294,17 @@ impl PairingJoinPanel {
                         }
                         panel.phase.apply_result(&account_id, parsed);
                         if panel.phase.is_completed() {
-                            panel.on_completed(&account_id, cx);
+                            let wait_open = panel.prepare_completed(&account_id, window, cx);
                             cx.notify();
-                            return false;
+                            return if wait_open {
+                                PollAction::Completed
+                            } else {
+                                PollAction::Stop
+                            };
                         }
                         let active = panel.phase.is_active();
                         cx.notify();
-                        active
+                        if active { PollAction::Continue } else { PollAction::Stop }
                     }
                     Err(err) => {
                         let code = bus_error_code(&err);
@@ -1136,15 +1313,20 @@ impl PairingJoinPanel {
                             can_retry: true,
                         };
                         cx.notify();
-                        false
+                        PollAction::Stop
                     }
                 })
-                .unwrap_or(false);
+                .unwrap_or(PollAction::Stop);
 
-            if !keep_polling {
-                return;
+            match action {
+                PollAction::Continue => {
+                    poll_loop(panel, store, account_id, op_for_poll, cx).await;
+                }
+                PollAction::Completed => {
+                    finish_completed_refresh(panel, store, account_id, cx).await;
+                }
+                PollAction::Stop => {}
             }
-            poll_loop(panel, store, account_id, op_for_poll, cx).await;
         }));
         cx.notify();
     }
@@ -1248,8 +1430,8 @@ impl PairingJoinPanel {
                 }
             };
 
-            let keep_polling = panel
-                .update(cx, |panel, cx| {
+            let action = panel
+                .update_in(cx, |panel, window, cx| {
                     panel.confirming_sas = false;
                     if !matches {
                         panel.phase = JoinerPhase::Refused {
@@ -1257,7 +1439,7 @@ impl PairingJoinPanel {
                             can_retry: true,
                         };
                         cx.notify();
-                        return false;
+                        return PollAction::Stop;
                     }
                     match answer {
                         Ok(parsed) => {
@@ -1272,13 +1454,17 @@ impl PairingJoinPanel {
                             };
                             panel.phase.apply_result(&account_id, parsed);
                             if panel.phase.is_completed() {
-                                panel.on_completed(&account_id, cx);
+                                let wait_open = panel.prepare_completed(&account_id, window, cx);
                                 cx.notify();
-                                return false;
+                                return if wait_open {
+                                    PollAction::Completed
+                                } else {
+                                    PollAction::Stop
+                                };
                             }
                             let active = panel.phase.is_active();
                             cx.notify();
-                            active
+                            if active { PollAction::Continue } else { PollAction::Stop }
                         }
                         Err(err) => {
                             let code = bus_error_code(&err);
@@ -1287,26 +1473,44 @@ impl PairingJoinPanel {
                                 can_retry: true,
                             };
                             cx.notify();
-                            false
+                            PollAction::Stop
                         }
                     }
                 })
-                .unwrap_or(false);
+                .unwrap_or(PollAction::Stop);
 
-            if keep_polling {
-                poll_loop(panel, store, account_id, Some((op_id, generation)), cx).await;
+            match action {
+                PollAction::Continue => {
+                    poll_loop(panel, store, account_id, Some((op_id, generation)), cx).await;
+                }
+                PollAction::Completed => {
+                    finish_completed_refresh(panel, store, account_id, cx).await;
+                }
+                PollAction::Stop => {}
             }
         }));
         cx.notify();
     }
 
-    fn on_completed(&mut self, account_id: &str, cx: &mut Context<Self>) {
-        self.task = None;
+    fn prepare_completed(
+        &mut self,
+        account_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.ensure_post_pair_default_node(window, cx);
         let id = AccountId::new(account_id);
+        let is_live = self.store.read(cx).is_live();
         self.store.update(cx, |handle, _| {
             handle.prefer_account(id);
-            handle.refresh_daemon();
+            if !is_live {
+                handle.refresh_daemon();
+            }
         });
+        if !is_live {
+            self.task = None;
+        }
+        is_live
     }
 
     /// Cancels an active ceremony (if cancellable) and exits back to the entry page.
@@ -2084,6 +2288,78 @@ struct StatusStep {
     allow_cancel: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollAction {
+    Continue,
+    Completed,
+    Stop,
+}
+
+/// Maximum probes waiting for a newly paired account to finish opening on the
+/// daemon before triggering `RefreshDaemon` (~1 s total).
+const ACCOUNT_OPEN_MAX_PROBES: u8 = 20;
+const ACCOUNT_OPEN_PROBE_INTERVAL: Duration = Duration::from_millis(50);
+
+fn is_account_not_open(error: &BusError) -> bool {
+    matches!(
+        error,
+        BusError::Daemon { code, message, .. }
+            if code == "AccountNotOpen"
+                || message.to_ascii_lowercase().contains("account not open")
+    )
+}
+
+fn canonical_origin(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let normalized = normalize_node_origin(&lower)?;
+    let stripped = normalized
+        .strip_prefix("https://")
+        .and_then(|host| host.strip_suffix(":443").map(|h| format!("https://{h}")))
+        .or_else(|| {
+            normalized
+                .strip_prefix("http://")
+                .and_then(|host| host.strip_suffix(":80").map(|h| format!("http://{h}")))
+        })
+        .unwrap_or(normalized);
+    Some(stripped)
+}
+
+fn node_matches_origin(node: &ramflux_desktop_core::Node, target_origin: &str) -> bool {
+    let Some(target) = canonical_origin(target_origin) else {
+        return false;
+    };
+    node.discovery_url.as_deref().and_then(canonical_origin).as_deref() == Some(target.as_str())
+        || node.endpoints.iter().any(|ep| canonical_origin(ep).as_deref() == Some(target.as_str()))
+}
+
+async fn finish_completed_refresh(
+    panel: gpui_kit::WeakEntity<PairingJoinPanel>,
+    store: Entity<StoreHandle>,
+    account_id: String,
+    cx: &mut AsyncWindowContext,
+) {
+    // Wait briefly until `account.status` stops reporting `AccountNotOpen` so
+    // `RefreshDaemon` does not trigger an account snapshot burst 15 ms before
+    // the newly enrolled account finishes opening on the daemon.
+    for attempt in 0..ACCOUNT_OPEN_MAX_PROBES {
+        if attempt > 0 {
+            cx.background_executor().timer(ACCOUNT_OPEN_PROBE_INTERVAL).await;
+        }
+        let req = account_status_probe_request(&account_id);
+        let maybe_call = store.read_with(cx, |s, _| s.call_pairing(req));
+        let Some(call) = maybe_call else { break };
+        match await_pairing_call(call, cx).await {
+            Ok(_) => break,
+            Err(ref err) if is_account_not_open(err) => continue,
+            Err(_) => break,
+        }
+    }
+    store.read_with(cx, |handle, _| handle.refresh_daemon());
+    let _ = panel.update(cx, |panel, _| {
+        panel.task = None;
+    });
+}
+
 fn input_error_key(err: PairingInputError) -> &'static str {
     match err {
         PairingInputError::NotALinkCode => "pairing.joiner.invalid_code",
@@ -2247,10 +2523,10 @@ async fn poll_loop(
         let maybe_call = store.read_with(cx, |s, _| s.call_pairing(req));
         let Some(call) = maybe_call else { break };
         let polled = await_pairing_call(call, cx).await;
-        let cont = panel
-            .update(cx, |panel, cx| {
+        let action = panel
+            .update_in(cx, |panel, window, cx| {
                 if !panel.phase.is_active() {
-                    return false;
+                    return PollAction::Stop;
                 }
                 match polled {
                     Ok(val) => {
@@ -2261,12 +2537,20 @@ async fn poll_loop(
                         }
                         panel.phase.apply_result(&account_id, parsed);
                         if panel.phase.is_completed() {
-                            panel.on_completed(&account_id, cx);
+                            let wait_open = panel.prepare_completed(&account_id, window, cx);
                             cx.notify();
-                            return false;
+                            return if wait_open {
+                                PollAction::Completed
+                            } else {
+                                PollAction::Stop
+                            };
                         }
                         cx.notify();
-                        panel.phase.is_active()
+                        if panel.phase.is_active() {
+                            PollAction::Continue
+                        } else {
+                            PollAction::Stop
+                        }
                     }
                     Err(err) => {
                         let code = bus_error_code(&err);
@@ -2274,20 +2558,25 @@ async fn poll_loop(
                             && consecutive_errors < 15
                         {
                             consecutive_errors = consecutive_errors.saturating_add(1);
-                            return true;
+                            return PollAction::Continue;
                         }
                         panel.phase = JoinerPhase::Refused {
                             message_key: refusal_message_key(code, false),
                             can_retry: true,
                         };
                         cx.notify();
-                        false
+                        PollAction::Stop
                     }
                 }
             })
-            .unwrap_or(false);
-        if !cont {
-            break;
+            .unwrap_or(PollAction::Stop);
+        match action {
+            PollAction::Continue => {}
+            PollAction::Completed => {
+                finish_completed_refresh(panel, store, account_id, cx).await;
+                break;
+            }
+            PollAction::Stop => break,
         }
     }
 }
@@ -2778,5 +3067,250 @@ mod tests {
             })
             .expect("window ok");
         assert!(has_expired, "QrExpired should render Refresh QR and manual switch");
+    }
+
+    #[test]
+    fn canonical_origin_and_node_matching_handle_ports_case_and_endpoints() {
+        assert_eq!(
+            canonical_origin("https://node.ramflux.org:443/.well-known/ramflux-node.json")
+                .as_deref(),
+            Some("https://node.ramflux.org")
+        );
+        assert_eq!(
+            canonical_origin("HTTP://LOCAL.EXAMPLE.TEST:80/status").as_deref(),
+            Some("http://local.example.test")
+        );
+        assert_eq!(
+            canonical_origin("https://node.example.org:8443/").as_deref(),
+            Some("https://node.example.org:8443")
+        );
+
+        let node = ramflux_desktop_core::Node {
+            id: NodeId::new("n-main"),
+            endpoints: vec!["https://edge.ramflux.org:8443".into()],
+            fingerprint: None,
+            public_key: Some("pk-1".into()),
+            discovery_url: Some("https://NODE.RAMFLUX.ORG:443/".into()),
+            pin_source: ramflux_desktop_core::PinSource::Bootstrap,
+            health: ramflux_desktop_core::NodeHealth::Healthy,
+            capabilities: Vec::new(),
+            expires_at: None,
+            confirmed: true,
+            key_changed: false,
+            builtin: true,
+            enabled: true,
+            is_default: false,
+            probe: None,
+        };
+        assert!(node_matches_origin(&node, "https://node.ramflux.org"));
+        assert!(node_matches_origin(&node, "https://edge.ramflux.org:8443/"));
+        assert!(!node_matches_origin(&node, "https://other.ramflux.org"));
+    }
+
+    #[test]
+    fn account_not_open_detector_matches_code_and_message() {
+        assert!(is_account_not_open(&BusError::daemon("AccountNotOpen", "account not open: a")));
+        assert!(is_account_not_open(&BusError::daemon(
+            "ValidationFailed",
+            "local bus error: account not open: acct-1"
+        )));
+        assert!(!is_account_not_open(&BusError::daemon("Unavailable", "node unreachable")));
+    }
+
+    fn test_node(id: &str, url: &str, is_default: bool) -> ramflux_desktop_core::Node {
+        ramflux_desktop_core::Node {
+            id: NodeId::new(id),
+            endpoints: vec![url.to_owned()],
+            fingerprint: None,
+            public_key: Some("pk-test".into()),
+            discovery_url: Some(url.to_owned()),
+            pin_source: ramflux_desktop_core::PinSource::Bootstrap,
+            health: ramflux_desktop_core::NodeHealth::Healthy,
+            capabilities: Vec::new(),
+            expires_at: None,
+            confirmed: true,
+            key_changed: false,
+            builtin: true,
+            enabled: true,
+            is_default,
+            probe: None,
+        }
+    }
+
+    fn setup_qr_panel(
+        cx: &mut gpui_kit::TestAppContext,
+        initial_nodes: Vec<ramflux_desktop_core::Node>,
+    ) -> (gpui_kit::WindowHandle<gpui_kit::base::Root>, Entity<StoreHandle>, Entity<PairingJoinPanel>)
+    {
+        cx.update(gpui_kit::init);
+        cx.update(crate::init);
+        let scenario = ramflux_desktop_test::Scenario {
+            name: "qr-node-test".into(),
+            description: "Instant-QR default node selection test".into(),
+            epoch: ramflux_desktop_core::Timestamp(0),
+            timeline: initial_nodes
+                .into_iter()
+                .map(|node| (0, ramflux_desktop_core::DomainEvent::NodeUpserted(node)))
+                .collect(),
+            responses: Vec::new(),
+            companions: Vec::new(),
+        };
+        let store = cx.new(|cx| {
+            let mut handle = StoreHandle::new();
+            handle.load_scenario(&scenario, cx);
+            handle
+        });
+        cx.update(|cx| store.update(cx, |h, cx| h.advance(0, cx)));
+        let panel_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<PairingJoinPanel>>>> =
+            std::rc::Rc::default();
+        let slot_init = panel_slot.clone();
+        let handle = cx.add_window(|window, cx| {
+            let root = IntentRoot::attach(store.clone(), window, cx);
+            let panel = cx.new(|cx| PairingJoinPanel::new(store.clone(), root, window, cx));
+            *slot_init.borrow_mut() = Some(panel.clone());
+            gpui_kit::base::Root::new(panel, window, cx)
+        });
+        cx.run_until_parked();
+        let panel = panel_slot.borrow().clone().expect("panel created");
+        (handle, store, panel)
+    }
+
+    fn set_delivered_and_submit(
+        cx: &mut gpui_kit::TestAppContext,
+        handle: gpui_kit::WindowHandle<gpui_kit::base::Root>,
+        panel: &Entity<PairingJoinPanel>,
+        node_origin: &str,
+    ) {
+        let origin = node_origin.to_owned();
+        let _ = handle.update(cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.phase = JoinerPhase::QrDeliveredSetup {
+                    account_id: "acct-qr-node".into(),
+                    rendezvous_id: "rid-node".into(),
+                    node_origin: origin,
+                    expires_at: 4_102_444_800,
+                };
+                cx.notify();
+            });
+            let [pass, rep] = panel.read(cx).passphrase_inputs();
+            let (pass, rep) = (pass.clone(), rep.clone());
+            pass.update(cx, |i, cx| i.set_value("482913", window, cx));
+            rep.update(cx, |i, cx| i.set_value("482913", window, cx));
+            panel.update(cx, |panel, cx| panel.submit_qr_accept(window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn submit_qr_accept_sets_default_node_when_not_yet_default(cx: &mut gpui_kit::TestAppContext) {
+        let (handle, store, panel) =
+            setup_qr_panel(cx, vec![test_node("n-main", "https://node.ramflux.org", false)]);
+        set_delivered_and_submit(cx, handle, &panel, "https://node.ramflux.org");
+
+        let set_default_effects: Vec<String> = cx.update(|cx| {
+            store
+                .read(cx)
+                .session()
+                .expect("session")
+                .effects()
+                .filter(|(label, _)| *label == methods::NODE_SET_DEFAULT)
+                .map(|(_, body)| body["node_id"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        });
+        assert_eq!(
+            set_default_effects,
+            vec!["n-main".to_owned()],
+            "submit_qr_accept must submit SetDefaultNode when the target node is not yet default"
+        );
+        assert!(
+            cx.update(|cx| panel.read(cx).pending_node_join.is_some()),
+            "QR accept waits for node.set_default to settle before launching join_qr.accept"
+        );
+
+        // Once the daemon echoes NodeSettingsChanged { is_default: true }, the
+        // pending QR accept drains cleanly and the node is marked default.
+        cx.update(|cx| store.update(cx, |h, cx| h.advance(100, cx)));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| store
+                .read(cx)
+                .store()
+                .node(&NodeId::new("n-main"))
+                .is_some_and(|n| n.is_default)),
+            "target node must become default"
+        );
+        assert!(
+            cx.update(|cx| panel.read(cx).pending_node_join.is_none()),
+            "pending QR accept drains once SetDefaultNode settles"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn submit_qr_accept_skips_set_default_when_already_default(cx: &mut gpui_kit::TestAppContext) {
+        let (handle, store, panel) =
+            setup_qr_panel(cx, vec![test_node("n-main", "https://node.ramflux.org", true)]);
+        set_delivered_and_submit(cx, handle, &panel, "https://node.ramflux.org");
+
+        let set_default_count = cx.update(|cx| {
+            store
+                .read(cx)
+                .session()
+                .expect("session")
+                .effects()
+                .filter(|(label, _)| *label == methods::NODE_SET_DEFAULT)
+                .count()
+        });
+        assert_eq!(
+            set_default_count, 0,
+            "submit_qr_accept must not resend SetDefaultNode when target node is already default"
+        );
+        assert!(cx.update(|cx| panel.read(cx).pending_node_join.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn submit_qr_accept_sets_default_when_newly_discovered_node_arrives_later(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (handle, store, panel) = setup_qr_panel(cx, Vec::new());
+        set_delivered_and_submit(cx, handle, &panel, "https://node.ramflux.org");
+
+        assert_eq!(
+            cx.update(|cx| panel.read(cx).pending_post_pair_node_origin.clone()),
+            Some("https://node.ramflux.org".to_owned()),
+            "unknown origin arms post-pair default-node binding"
+        );
+
+        // Simulate `node.list` arriving after `device.pair.join_qr` discovered the node.
+        cx.update(|cx| {
+            store.update(cx, |h, _| {
+                h.mock_mut().expect("mock").inject(
+                    0,
+                    ramflux_desktop_core::DomainEvent::NodeUpserted(test_node(
+                        "n-discovered",
+                        "https://node.ramflux.org",
+                        false,
+                    )),
+                );
+            });
+            store.update(cx, |h, cx| h.advance(0, cx));
+        });
+        cx.run_until_parked();
+
+        let set_default_effects: Vec<String> = cx.update(|cx| {
+            store
+                .read(cx)
+                .session()
+                .expect("session")
+                .effects()
+                .filter(|(label, _)| *label == methods::NODE_SET_DEFAULT)
+                .map(|(_, body)| body["node_id"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        });
+        assert_eq!(
+            set_default_effects,
+            vec!["n-discovered".to_owned()],
+            "arriving node matching the QR origin is automatically set as default"
+        );
+        assert!(cx.update(|cx| panel.read(cx).pending_post_pair_node_origin.is_none()));
     }
 }

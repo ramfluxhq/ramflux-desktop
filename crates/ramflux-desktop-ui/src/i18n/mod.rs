@@ -333,11 +333,22 @@ fn known_code(text: &str) -> Option<SharedString> {
             return Some(tr("backend.open.send_cost"));
         }
         "account_busy" => return Some(tr("backend.call.account_busy")),
+        "NoNodeSelected" => return Some(tr("backend.failure.no_node_selected")),
+        "NetworkingPending" => return Some(tr("backend.failure.networking_pending")),
         _ => {}
     }
     let lower = text.to_ascii_lowercase();
     if lower.starts_with("transport error:") || lower.contains("transport error") {
         return Some(tr("backend.failure.network"));
+    }
+    if lower.contains("no node selected") || lower.contains("nonodeselected") {
+        return Some(tr("backend.failure.no_node_selected"));
+    }
+    if lower.contains("born-v3 network registration is pending")
+        || lower.contains("network registration is pending")
+        || lower.contains("networkingpending")
+    {
+        return Some(tr("backend.failure.networking_pending"));
     }
     if lower.contains("voice call: account busy") || lower.contains("account busy") {
         return Some(tr("backend.call.account_busy"));
@@ -492,6 +503,25 @@ mod tests {
             known_code("gateway session rejected: recipient_blocked"),
             Some(tr("backend.open.recipient_blocked"))
         );
+        assert_eq!(known_code("NoNodeSelected"), Some(tr("backend.failure.no_node_selected")));
+        assert_eq!(
+            known_code("NoNodeSelected: no default node selected"),
+            Some(tr("backend.failure.no_node_selected"))
+        );
+        assert_eq!(
+            known_code("local bus error: no node selected"),
+            Some(tr("backend.failure.no_node_selected"))
+        );
+        assert_eq!(known_code("NetworkingPending"), Some(tr("backend.failure.networking_pending")));
+        assert_eq!(
+            known_code("born-v3 network registration is pending; legacy proofs are forbidden"),
+            Some(tr("backend.failure.networking_pending"))
+        );
+        assert_eq!(
+            backend_text("born-v3 network registration is pending; legacy proofs are forbidden"),
+            tr("backend.failure.networking_pending")
+        );
+        assert_eq!(backend_text("NoNodeSelected"), tr("backend.failure.no_node_selected"));
         assert_eq!(known_code("some unknown internal error"), None);
     }
 }

@@ -295,6 +295,8 @@
   "backend.failure.local_network": "Ramflux Desktop yerel ağı kullanamıyor olabileceği için düğüme erişilemiyor. Sistem Ayarları › Gizlilik ve Güvenlik › Yerel Ağ bölümünden izin verin, sonra tekrar deneyin.",
   "backend.failure.local_network_maybe": "Yerel ağınızdaki %{host} düğümü yanıt vermedi. macOS, Ramflux Desktop'un yerel ağı kullanmasına izin vermediyse Sistem Ayarları › Gizlilik ve Güvenlik › Yerel Ağ bölümünden izin verin, sonra tekrar deneyin.",
   "backend.failure.network": "Düğümünüze erişilemiyor. Bağlantınızı kontrol edip tekrar deneyin.",
+  "backend.failure.networking_pending": null,
+  "backend.failure.no_node_selected": null,
   "backend.failure.partial": "%{total} işlemden %{done} tanesinden sonra durdu: %{reason}",
   "backend.failure.reconcile": "Yerel hizmet, yarım kalan bir denemeden sonra bunun uygulanıp uygulanmadığını bilemiyor. Tekrar denemeden önce sonucu kontrol edin.",
   "backend.failure.schema_gate_closed": "Mesajlar şu anda kullanılamıyor; bu yüzden gönderilmedi.",

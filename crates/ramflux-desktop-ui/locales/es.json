@@ -297,6 +297,8 @@
   "backend.failure.local_network": "No se puede acceder al nodo porque Ramflux Desktop podría no tener permiso para usar la red local. Permítelo en Ajustes del Sistema › Privacidad y seguridad › Red local y vuelve a intentarlo.",
   "backend.failure.local_network_maybe": "El nodo %{host} de tu red local no respondió. Si macOS no ha permitido a Ramflux Desktop usar la red local, permítelo en Ajustes del Sistema › Privacidad y seguridad › Red local y vuelve a intentarlo.",
   "backend.failure.network": "No se puede acceder a tu nodo. Revisa tu conexión e inténtalo de nuevo.",
+  "backend.failure.networking_pending": "Conectando con tu nodo. Espera un momento e inténtalo de nuevo.",
+  "backend.failure.no_node_selected": "No hay ningún nodo seleccionado. Elige un nodo en Ajustes e inténtalo de nuevo.",
   "backend.failure.partial": "Se detuvo después de %{done} de %{total}: %{reason}",
   "backend.failure.reconcile": "El servicio local no puede saber si esto se aplicó tras un intento interrumpido. Comprueba el resultado antes de volver a intentarlo.",
   "backend.failure.schema_gate_closed": "Los mensajes no están disponibles en este momento, así que no se ha enviado.",

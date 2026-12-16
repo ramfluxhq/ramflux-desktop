@@ -303,6 +303,8 @@
   "backend.failure.local_network": "لا يمكن الوصول إلى العقدة لأن Ramflux Desktop قد لا يكون مسموحًا له باستخدام الشبكة المحلية. اسمح له في إعدادات النظام › الخصوصية والأمان › الشبكة المحلية، ثم حاول مرة أخرى.",
   "backend.failure.local_network_maybe": "لم تجب العقدة على %{host} في شبكتك المحلية. إذا لم يسمح macOS لـ Ramflux Desktop باستخدام الشبكة المحلية، فاسمح له في إعدادات النظام › الخصوصية والأمان › الشبكة المحلية، ثم حاول مرة أخرى.",
   "backend.failure.network": "لا يمكن الوصول إلى عقدتك. تحقق من اتصالك وحاول مرة أخرى.",
+  "backend.failure.networking_pending": null,
+  "backend.failure.no_node_selected": null,
   "backend.failure.partial": "توقّف بعد %{done} من %{total}: %{reason}",
   "backend.failure.reconcile": "لا تستطيع الخدمة المحلية معرفة ما إذا طُبّق هذا بعد محاولة انقطعت. تحقق من النتيجة قبل المحاولة مرة أخرى.",
   "backend.failure.schema_gate_closed": "الرسائل غير متاحة الآن، لذا لم يُرسل هذا.",

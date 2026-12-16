@@ -293,6 +293,8 @@
   "backend.failure.local_network": "無法連線到節點：Ramflux Desktop 尚未獲准使用區域網路。請在「系統設定 › 隱私權與安全性 › 區域網路」中允許後，再試一次。",
   "backend.failure.local_network_maybe": "區域網路上的節點 %{host} 沒有回應。若 macOS 尚未允許 Ramflux Desktop 使用區域網路，請在「系統設定 › 隱私權與安全性 › 區域網路」中允許後，再試一次。",
   "backend.failure.network": "無法連線到你的節點。請檢查網路連線後再試一次。",
+  "backend.failure.networking_pending": "正在連線到你的節點，請稍後再試一次。",
+  "backend.failure.no_node_selected": "尚未選擇節點。請在設定中選擇一個節點後再試一次。",
   "backend.failure.partial": "完成 %{done}/%{total} 後停止：%{reason}",
   "backend.failure.reconcile": "上次嘗試中斷，本機服務無法確定此操作是否已生效。請先確認結果，再重試。",
   "backend.failure.schema_gate_closed": "訊息功能目前無法使用，因此未傳送。",

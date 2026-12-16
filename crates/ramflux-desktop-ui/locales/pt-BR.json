@@ -297,6 +297,8 @@
   "backend.failure.local_network": null,
   "backend.failure.local_network_maybe": null,
   "backend.failure.network": null,
+  "backend.failure.networking_pending": null,
+  "backend.failure.no_node_selected": null,
   "backend.failure.partial": null,
   "backend.failure.reconcile": null,
   "backend.failure.schema_gate_closed": null,
