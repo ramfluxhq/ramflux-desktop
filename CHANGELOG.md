@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `d56126cc59e8fa400406761d3bb17209510b1f81` (Joiner-Initiated QR Rendezvous).
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `f1fe062e4ad930cca9a34ab238c032c072131db1` (`fix/w4-send-quic-01`), bringing SDK/transport/gateway/router fixes for send-pending hangs, manifest storms, and same-NAT QUIC retries.
 
 - Desktop Instant-QR Pairing (Joiner-Initiated QR Rendezvous, `device.pair.join_qr*`):
