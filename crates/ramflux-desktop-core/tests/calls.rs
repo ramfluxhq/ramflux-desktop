@@ -457,8 +457,8 @@ fn video_call_policy_and_iron_camera_security_rule() {
     assert_eq!(enable[0].method(), Some(methods::CALL_SET_VIDEO));
     assert_eq!(enable[0].body().unwrap()["enabled"], true);
 
-    // Audio-only answer to a video-offered call (video_offered: true, video_negotiated: false)
-    // still permits explicit human upgrade via SetCallVideo(true).
+    // Explicitly video-declined call (video_offered: true, video_negotiated: false)
+    // refuses SetCallVideo(true) while still permitting fail-closed SetCallVideo(false).
     feed.ok(
         5,
         upsert(Call {
@@ -466,18 +466,28 @@ fn video_call_policy_and_iron_camera_security_rule() {
             video_negotiated: false,
             local_video_enabled: false,
             peer_video_enabled: false,
-            ..call("vid-upgrade-1", CallDirection::Incoming, CallState::Active, 1)
+            ..call("vid-declined-1", CallDirection::Incoming, CallState::Active, 1)
         }),
     );
-    let upgrade = human(
+    assert_eq!(
+        human(
+            &feed.store,
+            IntentKind::SetCallVideo { call_id: CallId::new("vid-declined-1"), enabled: true }
+        )
+        .unwrap_err(),
+        IntentError::CallState(CallId::new("vid-declined-1"))
+    );
+    let disable_declined = human(
         &feed.store,
-        IntentKind::SetCallVideo { call_id: CallId::new("vid-upgrade-1"), enabled: true },
+        IntentKind::SetCallVideo { call_id: CallId::new("vid-declined-1"), enabled: false },
     )
-    .expect("upgrade audio-only answer when video was offered");
-    assert_eq!(upgrade[0].method(), Some(methods::CALL_SET_VIDEO));
-    assert_eq!(upgrade[0].body().unwrap()["enabled"], true);
+    .expect("disabling video remains allowed on any non-ended call");
+    assert_eq!(disable_declined[0].method(), Some(methods::CALL_SET_VIDEO));
+    assert_eq!(disable_declined[0].body().unwrap()["enabled"], false);
 
-    // Audio-only active call (video_offered: false) refuses SetCallVideo(true).
+    // Voice-initiated active call (video_offered: false, video_negotiated: false) still
+    // strips any unnegotiated local_video_enabled flag, AND permits explicit human
+    // SetCallVideo(true) for mid-call voice-to-video upgrade.
     feed.ok(
         6,
         upsert(Call {
@@ -489,18 +499,45 @@ fn video_call_policy_and_iron_camera_security_rule() {
         }),
     );
     assert!(!feed.store.call(&CallId::new("aud-1")).unwrap().local_video_enabled);
-    assert_eq!(
-        human(
-            &feed.store,
-            IntentKind::SetCallVideo { call_id: CallId::new("aud-1"), enabled: true }
-        )
-        .unwrap_err(),
-        IntentError::CallState(CallId::new("aud-1"))
+    let upgrade = human(
+        &feed.store,
+        IntentKind::SetCallVideo { call_id: CallId::new("aud-1"), enabled: true },
+    )
+    .expect("active voice-initiated call permits mid-call video upgrade");
+    assert_eq!(upgrade[0].method(), Some(methods::CALL_SET_VIDEO));
+    assert_eq!(upgrade[0].body().unwrap()["enabled"], true);
+
+    // Peer-initiated mid-call upgrade on a voice call (video_offered: false, video_negotiated: true,
+    // peer_video_enabled: true) NEVER activates local camera, and still allows explicit opt-in.
+    feed.ok(
+        7,
+        upsert(Call {
+            video_offered: false,
+            video_negotiated: true,
+            local_video_enabled: false,
+            peer_video_enabled: true,
+            ..call("aud-1", CallDirection::Outgoing, CallState::Active, 2)
+        }),
     );
+    let upgraded_peer = feed.store.call(&CallId::new("aud-1")).unwrap();
+    assert!(!upgraded_peer.video_offered);
+    assert!(upgraded_peer.video_negotiated);
+    assert!(upgraded_peer.peer_video_enabled);
+    assert!(
+        !upgraded_peer.local_video_enabled,
+        "peer mid-call video upgrade must NEVER activate local camera"
+    );
+    let opt_in = human(
+        &feed.store,
+        IntentKind::SetCallVideo { call_id: CallId::new("aud-1"), enabled: true },
+    )
+    .expect("local user may opt in after peer mid-call video upgrade");
+    assert_eq!(opt_in[0].method(), Some(methods::CALL_SET_VIDEO));
+    assert_eq!(opt_in[0].body().unwrap()["enabled"], true);
 
     // Ending the video call clears both video and receive consent flags.
     feed.ok(
-        7,
+        8,
         upsert(Call {
             video_offered: true,
             video_negotiated: true,

@@ -52,12 +52,13 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         IntentKind::SetCallVideo { call_id, enabled } => {
             p.human_only("change call video").and_then(|()| {
                 let call = known(p.store, call_id)?;
-                // Iron camera rule: local camera can only be enabled on an active,
-                // video-offered call by explicit human action (allowing upgrade
-                // after an audio-only answer when video was offered). Disabling is
+                // Iron camera rule: local camera can only be enabled on an active
+                // call that was not explicitly video-declined (`!(video_offered &&
+                // !video_negotiated)`) by explicit human action, allowing mid-call
+                // voice-to-video upgrade on voice-initiated calls. Disabling is
                 // permitted on any non-ended call (fail-closed).
                 if *enabled {
-                    if call.state != CallState::Active || !call.video_offered {
+                    if !call.allows_video_toggle() {
                         return Err(IntentError::CallState(call_id.clone()));
                     }
                 } else if call.state.is_ended() {

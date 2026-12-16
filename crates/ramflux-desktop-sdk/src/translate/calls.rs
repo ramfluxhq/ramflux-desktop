@@ -446,10 +446,10 @@ mod tests {
     }
 
     #[test]
-    fn audio_only_answer_keeps_video_offered_true_for_upgrade() {
+    fn audio_only_answer_keeps_video_offered_true_and_marks_video_declined() {
         let mut translator = seeded_translator();
         let active_audio_only = json!({
-            "call_id": "call-vid-upgrade",
+            "call_id": "call-vid-declined",
             "conversation_id": "dm:peer",
             "peer_id": "principal-peer",
             "direction": "incoming",
@@ -475,8 +475,93 @@ mod tests {
         };
         assert!(call.video_offered);
         assert!(!call.video_negotiated);
+        assert!(call.video_declined());
+        assert!(!call.allows_video_toggle());
         assert!(!call.local_receive_enabled);
         assert!(call.peer_receive_enabled);
         assert_eq!(call.max_rung, 3);
+    }
+
+    #[test]
+    fn midcall_voice_to_video_upgrade_preserves_video_offered_false_and_iron_camera_rule() {
+        let mut translator = seeded_translator();
+        // Voice-initiated active call before upgrade: video_offered == false, video_negotiated == false.
+        let active_voice = json!({
+            "call_id": "call-midcall-upgrade",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "incoming",
+            "state": "active",
+            "seq": 2,
+            "created_at": 1_700_000_800,
+            "answered_at": 1_700_000_805,
+            "video": {
+                "offered": false,
+                "negotiated": false,
+                "local_enabled": false,
+                "peer_enabled": false
+            }
+        });
+        let first = translator.call_row(&active_voice);
+        let DomainEvent::CallUpserted(voice_call) = &first.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert!(!voice_call.video_offered);
+        assert!(!voice_call.video_negotiated);
+        assert!(voice_call.allows_video_toggle());
+
+        // Peer upgrades voice call mid-call: offered stays false, negotiated & peer_enabled turn true,
+        // local_enabled remains false.
+        let peer_upgrade = json!({
+            "call_id": "call-midcall-upgrade",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "incoming",
+            "state": "active",
+            "seq": 3,
+            "created_at": 1_700_000_800,
+            "answered_at": 1_700_000_805,
+            "video": {
+                "offered": false,
+                "negotiated": true,
+                "local_enabled": false,
+                "peer_enabled": true
+            }
+        });
+        let second = translator.call_row(&peer_upgrade);
+        let DomainEvent::CallUpserted(peer_call) = &second.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert!(!peer_call.video_offered);
+        assert!(peer_call.video_negotiated);
+        assert!(peer_call.peer_video_enabled);
+        assert!(!peer_call.local_video_enabled);
+        assert!(peer_call.allows_video_toggle());
+
+        // Local user explicitly turns camera on too: offered stays false, both streams active.
+        let local_upgrade = json!({
+            "call_id": "call-midcall-upgrade",
+            "conversation_id": "dm:peer",
+            "peer_id": "principal-peer",
+            "direction": "incoming",
+            "state": "active",
+            "seq": 4,
+            "created_at": 1_700_000_800,
+            "answered_at": 1_700_000_805,
+            "video": {
+                "offered": false,
+                "negotiated": true,
+                "local_enabled": true,
+                "peer_enabled": true
+            }
+        });
+        let third = translator.call_row(&local_upgrade);
+        let DomainEvent::CallUpserted(local_call) = &third.events[0] else {
+            panic!("expected CallUpserted");
+        };
+        assert!(!local_call.video_offered);
+        assert!(local_call.video_negotiated);
+        assert!(local_call.peer_video_enabled);
+        assert!(local_call.local_video_enabled);
     }
 }

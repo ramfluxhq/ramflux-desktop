@@ -238,7 +238,8 @@ pub const CALL_ANSWER: &str = "call.answer";
 pub const CALL_REJECT: &str = "call.reject";
 /// Hang up (or cancel) a call.
 pub const CALL_HANGUP: &str = "call.hangup";
-/// Enable or disable the local camera on an active video-negotiated call.
+/// Enable or disable the local camera on an active call (including mid-call
+/// voice-to-video upgrades when video was not explicitly declined).
 pub const CALL_SET_VIDEO: &str = "call.set_video";
 /// Read this account's call relay policy (`always_relay`).
 pub const CALL_SETTINGS_GET: &str = "call.settings.get";

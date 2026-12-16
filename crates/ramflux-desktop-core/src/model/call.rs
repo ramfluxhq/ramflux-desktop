@@ -235,6 +235,22 @@ impl Call {
         crate::ids::MomentId::new(format!("call:{id}"))
     }
 
+    /// Whether 1:1 video was explicitly declined for this call (video was
+    /// offered in the invite, but was not negotiated once active).
+    ///
+    /// Voice-initiated calls (`video_offered == false`) may still upgrade to
+    /// video mid-call once active; only an explicitly video-declined call
+    /// keeps video disabled.
+    pub const fn video_declined(&self) -> bool {
+        self.video_offered && !self.video_negotiated
+    }
+
+    /// Whether this call permits toggling local video right now: the call is
+    /// [`CallState::Active`] and video was not explicitly declined.
+    pub const fn allows_video_toggle(&self) -> bool {
+        matches!(self.state, CallState::Active) && !self.video_declined()
+    }
+
     /// How the call reads once ended; `None` while it is under way.
     pub fn outcome(&self) -> Option<CallOutcome> {
         let CallState::Ended(reason) = self.state else { return None };
@@ -486,6 +502,51 @@ mod tests {
         let mut ringing = call(Outgoing, Cancelled, false);
         ringing.state = CallState::OutgoingRinging;
         assert_eq!(ringing.outcome(), None);
+    }
+
+    #[test]
+    fn video_toggle_and_declined_rules_allow_midcall_voice_upgrade() {
+        let mut c = call(CallDirection::Incoming, CallEndReason::Completed, true);
+        // Ended call never allows toggling video.
+        assert!(!c.video_declined());
+        assert!(!c.allows_video_toggle());
+
+        // Ringing / connecting calls never allow toggling video.
+        for state in [CallState::IncomingRinging, CallState::OutgoingRinging, CallState::Connecting]
+        {
+            c.state = state;
+            c.video_offered = false;
+            c.video_negotiated = false;
+            assert!(!c.allows_video_toggle(), "{state:?} voice");
+            c.video_offered = true;
+            c.video_negotiated = true;
+            assert!(!c.allows_video_toggle(), "{state:?} video");
+        }
+
+        // Active voice-initiated call (`!video_offered && !video_negotiated`) allows mid-call upgrade.
+        c.state = CallState::Active;
+        c.video_offered = false;
+        c.video_negotiated = false;
+        assert!(!c.video_declined());
+        assert!(c.allows_video_toggle());
+
+        // Active voice-initiated call upgraded mid-call (`!video_offered && video_negotiated`) allows toggle.
+        c.video_negotiated = true;
+        assert!(!c.video_declined());
+        assert!(c.allows_video_toggle());
+
+        // Active video-offered call with video negotiated allows toggle.
+        c.video_offered = true;
+        c.video_negotiated = true;
+        assert!(!c.video_declined());
+        assert!(c.allows_video_toggle());
+
+        // Active video-offered call where callee answered audio-only (`video_offered && !video_negotiated`)
+        // is explicitly video-declined and keeps video disabled.
+        c.video_offered = true;
+        c.video_negotiated = false;
+        assert!(c.video_declined());
+        assert!(!c.allows_video_toggle());
     }
 
     #[test]

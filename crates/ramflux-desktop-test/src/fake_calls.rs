@@ -76,6 +76,7 @@ struct Held {
     ended_at: Option<i64>,
     /// Fake clock when it started ringing.
     rang_at: Duration,
+    video_offered: bool,
     video_negotiated: bool,
     local_video_enabled: bool,
     peer_video_enabled: bool,
@@ -84,6 +85,10 @@ struct Held {
 impl Held {
     fn ended(&self) -> bool {
         self.state == "ended"
+    }
+
+    fn video_declined(&self) -> bool {
+        self.video_offered && !self.video_negotiated
     }
 
     fn row(&self, id: &str) -> Value {
@@ -99,7 +104,7 @@ impl Held {
             "answered_at": self.answered_at,
             "ended_at": self.ended_at,
             "media_generation": 0,
-            "video_offered": self.video_negotiated,
+            "video_offered": self.video_offered,
             "video_negotiated": self.video_negotiated,
             "local_video_enabled": self.local_video_enabled,
             "peer_video_enabled": self.peer_video_enabled,
@@ -282,6 +287,10 @@ impl FakeCalls {
                 }
                 "call.transport.take_pcm" => Self::transport_take_pcm(&mut inner, account, call_id),
                 "call.transport.close" => Self::transport_close(&mut inner, account, call_id),
+                "call.transport.video_status" => {
+                    Self::transport_video_status(&inner, account, call_id)
+                }
+                "call.transport.video_take" => Self::transport_video_take(&inner, account, call_id),
                 "call.media.set_video" => {
                     Self::transport_set_video(&mut inner, account, call_id, body)
                 }
@@ -318,6 +327,7 @@ impl FakeCalls {
             answered_at: None,
             ended_at: None,
             rang_at: inner.clock,
+            video_offered: video,
             video_negotiated: video,
             local_video_enabled: false,
             peer_video_enabled: false,
@@ -367,13 +377,53 @@ impl FakeCalls {
         let Some(held) = inner.calls.get_mut(id).filter(|c| c.account == account) else {
             return (refused("NotFound", "call not found"), Vec::new());
         };
-        if held.state != "active" || !held.video_negotiated {
-            return (refused("InvalidState", "video not active"), Vec::new());
+        let enabled = body["enabled"].as_bool().unwrap_or(false);
+        if enabled {
+            if held.state != "active" || held.video_declined() {
+                return (refused("InvalidState", "video not active"), Vec::new());
+            }
+            held.video_negotiated = true;
+        } else if held.ended() {
+            return (refused("InvalidState", "call already ended"), Vec::new());
         }
-        held.local_video_enabled = body["enabled"].as_bool().unwrap_or(false);
+        held.local_video_enabled = enabled;
         held.seq += 1;
         let row = held.row(id);
         (Reply::Ok(row.clone()), vec![(held.account.clone(), row)])
+    }
+
+    fn transport_video_status(inner: &Inner, account: &str, id: &str) -> (Reply, Vec<Event>) {
+        let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
+            return (refused("NotFound", "call not found"), Vec::new());
+        };
+        if held.state != "active" {
+            return (Reply::Ok(json!({ "code": 37 })), Vec::new());
+        }
+        if !held.video_negotiated {
+            return (Reply::Ok(json!({ "code": 36 })), Vec::new());
+        }
+        (
+            Reply::Ok(json!({
+                "code": 0,
+                "video_target_bps": 1_200_000,
+                "keyframe_request_revision": 0,
+                "keyframe_ack_revision": 0,
+            })),
+            Vec::new(),
+        )
+    }
+
+    fn transport_video_take(inner: &Inner, account: &str, id: &str) -> (Reply, Vec<Event>) {
+        let Some(held) = inner.calls.get(id).filter(|c| c.account == account) else {
+            return (refused("NotFound", "call not found"), Vec::new());
+        };
+        if held.state != "active" {
+            return (Reply::Ok(json!({ "code": 37 })), Vec::new());
+        }
+        if !held.video_negotiated {
+            return (Reply::Ok(json!({ "code": 36 })), Vec::new());
+        }
+        (Reply::Ok(json!({ "code": 0, "written": 0 })), Vec::new())
     }
 
     fn transport_status_body(id: &str, sent: u64, decoded: u64) -> Value {
@@ -506,6 +556,7 @@ impl FakeCalls {
                 answered_at: None,
                 ended_at: busy.then_some(now),
                 rang_at: inner.clock,
+                video_offered: video_negotiated,
                 video_negotiated,
                 local_video_enabled: false,
                 peer_video_enabled: !busy && peer_video_enabled,
@@ -519,11 +570,18 @@ impl FakeCalls {
     }
 
     /// Toggles the peer's video stream on a live call and publishes `call.changed`.
+    ///
+    /// On an active voice-initiated call (`video_offered == false`), enabling peer
+    /// video promotes `video_negotiated` to `true` while leaving `video_offered`
+    /// and `local_video_enabled` untouched.
     pub fn set_peer_video(&self, id: &str, enabled: bool) {
         let events = {
             let mut inner = self.inner();
             if let Some(held) = inner.calls.get_mut(id) {
-                held.peer_video_enabled = enabled;
+                if enabled && !held.video_declined() {
+                    held.video_negotiated = true;
+                }
+                held.peer_video_enabled = enabled && held.video_negotiated;
                 held.seq += 1;
                 vec![(held.account.clone(), held.row(id))]
             } else {
@@ -548,6 +606,24 @@ impl FakeCalls {
     /// The peer answers an outgoing call; signaling completes and the call
     /// becomes active.
     pub fn peer_answers(&self, id: &str) {
+        self.peer(id, &["outgoing_ringing"], "connecting", None);
+        self.peer(id, &["connecting"], "active", None);
+    }
+
+    /// The peer explicitly answers an outgoing call audio-only (declining any
+    /// offered video so `video_offered` stays as invited while `video_negotiated`
+    /// becomes `false`).
+    pub fn peer_answers_audio_only(&self, id: &str) {
+        {
+            let mut inner = self.inner();
+            if let Some(held) = inner.calls.get_mut(id)
+                && held.state == "outgoing_ringing"
+            {
+                held.video_negotiated = false;
+                held.local_video_enabled = false;
+                held.peer_video_enabled = false;
+            }
+        }
         self.peer(id, &["outgoing_ringing"], "connecting", None);
         self.peer(id, &["connecting"], "active", None);
     }
@@ -692,6 +768,53 @@ mod tests {
         assert_eq!(calls.row(&first).unwrap()["end_reason"], "answered_elsewhere");
         assert!(matches!(
             calls.handle("call.answer", Some("a"), &json!({ "call_id": first })),
+            Some(Reply::Error("InvalidState", _))
+        ));
+    }
+
+    #[test]
+    fn midcall_voice_upgrade_and_video_declined_rules() {
+        let (calls, _) = calls();
+        // Voice-initiated call upgrades cleanly once active.
+        let voice =
+            ok(calls.handle("call.invite", Some("a"), &json!({ "conversation_id": "dm-ana" })));
+        let voice_id = voice["call_id"].as_str().unwrap().to_owned();
+        assert_eq!(voice["video_offered"], false);
+        assert_eq!(voice["video_negotiated"], false);
+        calls.peer_answers(&voice_id);
+        let upgraded = ok(calls.handle(
+            "call.media.set_video",
+            Some("a"),
+            &json!({ "call_id": voice_id, "enabled": true }),
+        ));
+        assert_eq!(upgraded["video_offered"], false);
+        assert_eq!(upgraded["video_negotiated"], true);
+        assert_eq!(upgraded["local_video_enabled"], true);
+        let status = ok(calls.handle(
+            "call.transport.video_status",
+            Some("a"),
+            &json!({ "call_id": voice_id }),
+        ));
+        assert_eq!(status["code"], 0);
+        ok(calls.handle("call.hangup", Some("a"), &json!({ "call_id": voice_id })));
+
+        // Video-offered call answered audio-only refuses set_video(true).
+        let declined = ok(calls.handle(
+            "call.invite",
+            Some("a"),
+            &json!({ "conversation_id": "dm-ana", "video": true }),
+        ));
+        let declined_id = declined["call_id"].as_str().unwrap().to_owned();
+        calls.peer_answers_audio_only(&declined_id);
+        let active = calls.row(&declined_id).unwrap();
+        assert_eq!(active["video_offered"], true);
+        assert_eq!(active["video_negotiated"], false);
+        assert!(matches!(
+            calls.handle(
+                "call.media.set_video",
+                Some("a"),
+                &json!({ "call_id": declined_id, "enabled": true }),
+            ),
             Some(Reply::Error("InvalidState", _))
         ));
     }

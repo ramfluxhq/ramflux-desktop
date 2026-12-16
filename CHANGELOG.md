@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Support mid-call Voice → Video upgrades for 1:1 calls:
+  - Added `Call::video_declined` (`video_offered && !video_negotiated`) and `Call::allows_video_toggle` (`Active && !video_declined`) in `ramflux-desktop-core`, updating `policy::calls` so `call.media.set_video` is permitted on active voice-initiated calls (`video_offered == false`) while still refusing explicitly video-declined calls (`video_offered == true && !video_negotiated`) and non-active states.
+  - Unlocked `call-video-toggle` in both the expanded `CallStageOverlay` dock and minimized `CallBar` strip plus the `V` keyboard shortcut during active voice-initiated calls while keeping incoming/outgoing ringing screens strictly keyed to `video_offered`, ensuring voice calls display `"Incoming voice call"` and never auto-enable the camera.
+  - Verified remote video staging and local-bus video transport attachment (`call.transport.video_status` / `video_take`) trigger cleanly whenever `video_negotiated && peer_video_enabled` regardless of `video_offered`, without activating the local camera, and expanded core, SDK translator, fake daemon, and GPUI `calls_ui` test coverage.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `d543cbb243ec37119f499ebb1cdcffa4938a4ba7` (linked-device home-node persistence & pairing sync backoff fixes).
 
 - Overhaul Desktop 1:1 Voice & Video Call UI/UX (`RF-Call-Dark`):

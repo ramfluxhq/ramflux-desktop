@@ -784,28 +784,245 @@ fn expanded_stage_minimizes_to_emerald_bar_and_keyboard_shortcuts_work(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn voice_only_call_disables_video_toggle_on_expanded_dock(cx: &mut TestAppContext) {
-    let world = open_calls_opts(cx, "ui-voice-only-dock", true, true, &[]);
+fn active_voice_call_enables_video_toggle_and_v_shortcut_for_midcall_upgrade(
+    cx: &mut TestAppContext,
+) {
+    let world = open_calls_opts(cx, "ui-voice-midcall-upgrade", true, true, &[]);
+    let call_ui = cx.update(|cx| world.shell.read(cx).workspace().read(cx).call_ui().clone());
+
+    // 1. Incoming voice-initiated call keeps incoming card voice-only (`video_offered == false`).
     let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
     wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
     advance(cx, 100);
+    assert!(exists(cx, world.handle, "incoming-answer"));
+    assert!(
+        !exists(cx, world.handle, "incoming-answer-video"),
+        "voice-initiated ringing call must stay voice-only"
+    );
+    assert!(with_store(cx, &world.shell, |s| {
+        s.call(&id)
+            .is_some_and(|c| !c.video_offered && !c.video_negotiated && !c.local_video_enabled)
+    }));
+
+    // 2. Once active, both the expanded dock and minimized bar enable `call-video-toggle`.
     click(cx, world.handle, "incoming-answer");
     wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
     advance(cx, 100);
+    assert!(!exists(cx, world.handle, "call-video-stage"));
+    let expanded_disabled =
+        in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
+    assert_ne!(
+        expanded_disabled,
+        Some(true),
+        "active voice-initiated call must enable Video toggle on expanded dock"
+    );
 
+    click(cx, world.handle, "call-minimize");
+    advance(cx, 100);
+    assert!(!cx.update(|cx| call_ui.read(cx).is_expanded()));
+    let bar_disabled =
+        in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
+    assert_ne!(
+        bar_disabled,
+        Some(true),
+        "active voice-initiated call must enable Video toggle on minimized bar"
+    );
+    click(cx, world.handle, "call-expand");
+    advance(cx, 100);
+    assert!(cx.update(|cx| call_ui.read(cx).is_expanded()));
+
+    // 3. Clicking `call-video-toggle` invokes `call.media.set_video { enabled: true }` and upgrades
+    //    into the video stage cleanly while keeping `video_offered == false`.
+    click(cx, world.handle, "call-video-toggle");
+    wait(cx, "midcall local video enabled", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&id)
+                .is_some_and(|c| !c.video_offered && c.video_negotiated && c.local_video_enabled)
+        })
+    });
+    advance(cx, 100);
+    assert!(
+        world
+            .fake
+            .seen()
+            .into_iter()
+            .any(|s| s.method == "call.media.set_video" && s.body["enabled"] == true),
+        "clicking Video toggle on active voice call must invoke call.media.set_video(true)"
+    );
+    assert!(exists(cx, world.handle, "call-video-stage"));
+    assert!(exists(cx, world.handle, "call-local-preview"));
+
+    // Pressing `v` toggles local camera back off.
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("v", cx));
+    wait(cx, "midcall local video disabled", |cx| {
+        with_store(cx, &world.shell, |s| s.call(&id).is_some_and(|c| !c.local_video_enabled))
+    });
+    advance(cx, 100);
+    assert!(!exists(cx, world.handle, "call-local-preview"));
+
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+
+    // 4. Fresh active voice-initiated call also upgrades directly via the `V` keyboard shortcut.
+    world.calls.advance(Duration::from_secs(5));
+    let id_v = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "second ringing", |cx| {
+        call_state(cx, &world, &id_v) == Some(CallState::IncomingRinging)
+    });
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "second active", |cx| call_state(cx, &world, &id_v) == Some(CallState::Active));
+    advance(cx, 100);
+    assert!(!exists(cx, world.handle, "call-video-stage"));
+
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("v", cx));
+    wait(cx, "V shortcut midcall upgrade", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&id_v)
+                .is_some_and(|c| !c.video_offered && c.video_negotiated && c.local_video_enabled)
+        })
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "call-video-stage"));
+    assert!(exists(cx, world.handle, "call-local-preview"));
+}
+
+#[gpui_kit::test]
+fn video_declined_call_keeps_video_toggle_disabled_and_ignores_v_shortcut(cx: &mut TestAppContext) {
+    let world = open_calls_opts(cx, "ui-video-declined", true, true, &[]);
+
+    // Place a video call (`video_offered == true`), then have the peer answer audio-only
+    // (`video_offered == true`, `video_negotiated == false`).
+    click(cx, world.handle, "conversation-video-call");
+    wait(cx, "video outgoing ringing", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.calls().any(|c| c.state == CallState::OutgoingRinging && c.video_offered)
+        })
+    });
+    let id = with_store(cx, &world.shell, |s| s.calls().next().unwrap().id.clone());
+    advance(cx, 100);
+    let ringing_disabled =
+        in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
+    assert_eq!(ringing_disabled, Some(true), "Video toggle must stay disabled while ringing");
+
+    world.calls.peer_answers_audio_only(id.as_str());
+    wait(cx, "active audio-only declined", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&id).is_some_and(|c| {
+                c.state == CallState::Active && c.video_offered && !c.video_negotiated
+            })
+        })
+    });
+    advance(cx, 100);
+
+    // Expanded stage keeps Video toggle disabled and ignores clicks + `V` shortcut.
+    assert!(!exists(cx, world.handle, "call-video-stage"));
     let video_disabled =
         in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
     assert_eq!(
         video_disabled,
         Some(true),
-        "voice-only call must keep Video dock button disabled instead of breaking 4-button symmetry"
+        "explicitly video-declined call must keep Video toggle disabled on expanded dock"
+    );
+    click(cx, world.handle, "call-video-toggle");
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("v", cx));
+    advance(cx, 100);
+
+    // Minimized bar also keeps Video toggle disabled.
+    click(cx, world.handle, "call-minimize");
+    advance(cx, 100);
+    let bar_disabled =
+        in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
+    assert_eq!(
+        bar_disabled,
+        Some(true),
+        "explicitly video-declined call must keep Video toggle disabled on minimized bar"
     );
     click(cx, world.handle, "call-video-toggle");
     advance(cx, 100);
+
     assert!(
         world.fake.seen().into_iter().all(|s| s.method != "call.media.set_video"),
-        "clicking disabled Video toggle on a voice-only call must send nothing"
+        "clicking Video toggle or pressing V on a video-declined call must send nothing"
     );
+}
+
+#[gpui_kit::test]
+fn voice_call_peer_midcall_video_transitions_to_video_stage_without_local_camera(
+    cx: &mut TestAppContext,
+) {
+    let world = open_calls_opts(cx, "ui-voice-peer-midcall-video", true, true, &[]);
+    let call_ui = cx.update(|cx| world.shell.read(cx).workspace().read(cx).call_ui().clone());
+
+    // Start and answer a voice-initiated call (`video_offered == false`, `video_negotiated == false`).
+    let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "active voice", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+    advance(cx, 100);
+    assert!(!exists(cx, world.handle, "call-video-stage"));
+    assert!(!exists(cx, world.handle, "call-remote-video"));
+    assert!(!exists(cx, world.handle, "call-local-preview"));
+
+    // Peer turns video on mid-call (`video_offered == false`, `video_negotiated == true`,
+    // `peer_video_enabled == true`, `local_video_enabled == false`).
+    world.calls.set_peer_video(id.as_str(), true);
+    wait(cx, "peer midcall video active", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&id).is_some_and(|c| {
+                !c.video_offered
+                    && c.video_negotiated
+                    && c.peer_video_enabled
+                    && !c.local_video_enabled
+            })
+        })
+    });
+    advance(cx, 100);
+
+    // Stage transitions cleanly to video mode showing remote video without enabling local camera.
+    assert!(exists(cx, world.handle, "call-video-stage"));
+    assert!(exists(cx, world.handle, "call-remote-video"));
+    assert!(
+        !exists(cx, world.handle, "call-local-preview"),
+        "peer mid-call video upgrade MUST NOT activate local camera"
+    );
+    let toggle_disabled =
+        in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
+    assert_ne!(
+        toggle_disabled,
+        Some(true),
+        "Video toggle stays enabled so local user can still opt in"
+    );
+
+    // Video transport attaches and polls `call.transport.video_status` & `video_take`
+    // regardless of `video_offered == false`.
+    wait(cx, "video transport polling", |_| {
+        let seen = world.fake.seen();
+        seen.iter().any(|s| s.method == "call.transport.video_status")
+            && seen.iter().any(|s| s.method == "call.transport.video_take")
+    });
+
+    // Decoded remote video frame renders cleanly onto the stage without enabling local preview.
+    let remote_frame = synthetic_video_frame(30, 160, 240);
+    in_window(cx, world.handle, |window, cx| {
+        call_ui.update(cx, |ui, cx| {
+            ui.set_remote_video_frame(Some(remote_frame.clone()), VideoRotation::Deg0, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.has_image_atlas_entry(&remote_frame),
+            "remote frame should paint into GPU atlas on voice-initiated mid-call upgrade"
+        );
+    });
+    assert!(!exists(cx, world.handle, "call-local-preview"));
+
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    });
 }
 
 #[gpui_kit::test]

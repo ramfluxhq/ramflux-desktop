@@ -516,7 +516,7 @@ impl Render for IncomingCall {
         let peer_avatar = store.contact_avatar_path(&call.peer).map(str::to_owned);
         let more = incoming.more;
         let answer_blocked = i18n::unsupported(store, methods::CALL_ANSWER);
-        let is_video = call.video_offered || call.video_negotiated;
+        let is_video = call.video_offered;
         let switch_account = incoming.is_background.then(|| incoming.account.cloned()).flatten();
         let account_label = incoming.account_label;
         let (decline, answer_audio, answer_video) =
@@ -1502,12 +1502,7 @@ impl CallStageOverlay {
                     let offered = store.offers_call_video_transport();
                     let unsupported = i18n::unsupported(store, methods::CALL_SET_VIDEO);
                     selectors::current_call(store)
-                        .filter(|c| {
-                            c.state == CallState::Active
-                                && c.video_offered
-                                && offered
-                                && unsupported.is_none()
-                        })
+                        .filter(|c| c.allows_video_toggle() && offered && unsupported.is_none())
                         .map(|c| (st.sink.clone(), c.id.clone(), !c.local_video_enabled))
                 };
                 if let Some((sink, call_id, enabled)) = target {
@@ -1823,17 +1818,17 @@ impl Render for CallStageOverlay {
         let headset_tip_open = state_read.headset_tip_open && headset_hint;
         let video_offered = call.video_offered;
         let video_negotiated = call.video_negotiated;
+        let video_declined = call.video_declined();
         let local_video = call.local_video_enabled;
         let peer_video = call.peer_video_enabled;
         let video_transport_offered = store.offers_call_video_transport();
         let video_unsupported = i18n::unsupported(store, methods::CALL_SET_VIDEO)
             .or_else(|| (!video_transport_offered).then(|| tr("backend.gap.call_video_transport")));
-        let video_toggle_disabled =
-            !video_offered || call.state != CallState::Active || video_unsupported.is_some();
+        let video_toggle_disabled = !call.allows_video_toggle() || video_unsupported.is_some();
         let video_unavailable = (video_offered || video_negotiated)
             && call.state == CallState::Active
             && !video_transport_offered;
-        let video_tooltip = if !video_offered {
+        let video_tooltip = if video_declined {
             Some(tr("call.video.voice_only_hint"))
         } else {
             video_unsupported.clone()
@@ -2749,14 +2744,20 @@ impl Render for CallBar {
         let signal = audio.as_ref().and_then(quality);
         let video_offered = call.video_offered;
         let video_negotiated = call.video_negotiated;
+        let video_declined = call.video_declined();
         let local_video = call.local_video_enabled;
         let video_transport_offered = store.offers_call_video_transport();
         let video_unsupported = i18n::unsupported(store, methods::CALL_SET_VIDEO)
             .or_else(|| (!video_transport_offered).then(|| tr("backend.gap.call_video_transport")));
-        let video_toggle_disabled = call.state != CallState::Active || video_unsupported.is_some();
+        let video_toggle_disabled = !call.allows_video_toggle() || video_unsupported.is_some();
         let video_unavailable = (video_offered || video_negotiated)
             && call.state == CallState::Active
             && !video_transport_offered;
+        let video_tooltip = if video_declined {
+            Some(tr("call.video.voice_only_hint"))
+        } else {
+            video_unsupported.clone()
+        };
 
         let store_entity = state.store.clone();
         let hang_up = state.sink.clone();
@@ -2886,39 +2887,35 @@ impl Render for CallBar {
                             store_entity.update(cx, |store, cx| store.set_call_muted(!muted, cx));
                         }),
                     )
-                    .when(video_offered, |row| {
-                        row.child(
-                            call_circle_button(
-                                "call-video-toggle",
-                                Icon::new(if local_video {
-                                    IconName::Video
-                                } else {
-                                    IconName::VideoOff
-                                }),
-                                CircleButtonSpec {
-                                    diameter_px: BAR_BTN_PX,
-                                    icon_px: BAR_ICON_PX,
-                                    tone: CallButtonTone::Glass { active: local_video },
-                                    disabled: video_toggle_disabled,
-                                },
-                                tr(if local_video { "call.video.off" } else { "call.video.on" }),
-                                cx,
-                            )
-                            .when_some(video_unsupported.clone(), |button, reason| {
-                                button.tooltip(reason)
-                            })
-                            .on_click(move |_, window, cx| {
-                                video_toggle_sink.emit(
-                                    UiEventKind::CallVideoToggled {
-                                        call_id: video_call_id.clone(),
-                                        enabled: !local_video,
-                                    },
-                                    window,
-                                    cx,
-                                );
+                    .child(
+                        call_circle_button(
+                            "call-video-toggle",
+                            Icon::new(if local_video {
+                                IconName::Video
+                            } else {
+                                IconName::VideoOff
                             }),
+                            CircleButtonSpec {
+                                diameter_px: BAR_BTN_PX,
+                                icon_px: BAR_ICON_PX,
+                                tone: CallButtonTone::Glass { active: local_video },
+                                disabled: video_toggle_disabled,
+                            },
+                            tr(if local_video { "call.video.off" } else { "call.video.on" }),
+                            cx,
                         )
-                    })
+                        .when_some(video_tooltip.clone(), |button, reason| button.tooltip(reason))
+                        .on_click(move |_, window, cx| {
+                            video_toggle_sink.emit(
+                                UiEventKind::CallVideoToggled {
+                                    call_id: video_call_id.clone(),
+                                    enabled: !local_video,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
                     .child(
                         call_circle_button(
                             "call-hang-up",
