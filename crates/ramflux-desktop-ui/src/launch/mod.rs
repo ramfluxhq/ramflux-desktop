@@ -2,18 +2,21 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! The local daemon launcher and the launch settings: the application-layer
-//! model behind "Start local daemon" and Settings › Diagnostics.
+//! model behind automatic local-daemon startup, "Start local daemon" and
+//! Settings › Diagnostics.
 //!
-//! [`DaemonLauncher`] never starts a daemon on its own. Only
-//! [`DaemonLauncher::start`], reached from the user's "Start local daemon"
-//! command, runs `rf daemon start` on the socket the live source already
-//! watches; the source then attaches by itself as soon as the daemon
-//! answers. A daemon the launcher started is owned by it: it is stopped on
-//! the user's "Stop" command and when the application quits, gracefully over
-//! the local bus (`daemon.stop`) with a bounded fallback to terminating the
-//! child process (see [`stopping`]). A daemon left behind by a session that
-//! crashed is recognised by its record and can be stopped gracefully too; a
-//! daemon the user started without the desktop is never offered.
+//! When [`LaunchOptions::auto_start`] is enabled in live (`Rfd`) mode,
+//! [`DaemonLauncher`] waits briefly for an already-running daemon to answer on
+//! the watched socket; if none answers, it automatically calls
+//! [`DaemonLauncher::start`] once to run `rf daemon start`. When a daemon is
+//! already running and answering on the socket, the live source attaches to it
+//! without spawning a duplicate. A daemon the launcher started is owned by it:
+//! it is stopped on the user's "Stop" command (which prevents automatic
+//! re-launch) and when the application quits, gracefully over the local bus
+//! (`daemon.stop`) with a bounded fallback to terminating the child process
+//! (see [`stopping`]). A daemon left behind by a session that crashed is
+//! recognised by its record and can be stopped gracefully too; a daemon the
+//! user started without the desktop is never offered.
 //!
 //! Launching a process is a local application action, not a domain intent:
 //! it involves no account, no daemon method and no policy, so it travels as
@@ -44,6 +47,15 @@ use stopping::{GRACEFUL_POLLS, StopSequence, StopStep};
 
 /// Interval at which a stopping sequence steps its shutdown timeouts.
 pub const POLL: Duration = Duration::from_millis(250);
+
+/// Set to `0` (or `false`) to disable automatic startup of the local daemon
+/// on application launch.
+pub const AUTO_START_ENV: &str = "RAMFLUX_DESKTOP_AUTO_START";
+
+/// Grace period on application launch before automatically starting the local
+/// daemon, giving the live SDK bridge a chance to attach to an already-running
+/// daemon without spawning a duplicate process.
+pub const AUTO_START_DELAY: Duration = Duration::from_millis(250);
 
 /// Maximum automatic restarts of a previously running desktop-owned daemon
 /// within [`AUTO_RESTART_WINDOW`] before transitioning to `LaunchState::Failed`.
@@ -155,6 +167,16 @@ pub struct DaemonLauncher {
     crash_times: VecDeque<Instant>,
     /// Store subscription for immediate `Starting -> Running` transition without polling.
     _store_sub: Subscription,
+    /// Whether automatic daemon startup on launch is enabled.
+    auto_start: bool,
+    /// Set once the initial auto-start check has completed (or an existing
+    /// daemon attached), so initial auto-start never fires more than once.
+    auto_started: bool,
+    /// Set when the user explicitly stops the daemon, preventing automatic
+    /// startup or crash restart from overriding the user's choice.
+    user_stopped: bool,
+    /// Pending one-shot initial probe/auto-start task.
+    auto_start_task: Option<Task<()>>,
     /// The PRX state directory the daemon adopts (set after an install or
     /// a restart of the runtime).
     runtime_state_dir: Option<PathBuf>,
@@ -178,6 +200,30 @@ pub struct LaunchOptions {
     pub owned: OwnedDaemonFile,
     /// Supervision uses informational diagnostics for a scenario's stand-in process.
     pub scenario_process: bool,
+    /// Automatically start the local daemon on app launch in live (`Rfd`) mode
+    /// when no daemon is already answering on the watched socket.
+    pub auto_start: bool,
+}
+
+fn parse_auto_start_env(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
+    })
+}
+
+/// Returns whether a local daemon appears to be accepting connections on
+/// `socket` right now, preventing duplicate spawns if the SDK bridge has not
+/// finished its initial handshake yet.
+fn socket_is_listening(socket: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::net::UnixStream::connect(socket).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = socket;
+        false
+    }
 }
 
 impl LaunchOptions {
@@ -189,12 +235,14 @@ impl LaunchOptions {
     /// The application's: the platform settings file, a daemon bundled next
     /// to the executable, the platform log directory.
     pub fn application() -> Self {
+        let env = std::env::var(AUTO_START_ENV).ok();
         Self {
             store: LaunchStore::default_location(),
             bundled: paths::bundled_daemon(),
             log_dir: paths::log_dir(),
             owned: OwnedDaemonFile::default_location(),
             scenario_process: false,
+            auto_start: parse_auto_start_env(env.as_deref()),
         }
     }
 }
@@ -224,16 +272,20 @@ impl DaemonLauncher {
         let store_sub = cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
             if let StoreEvent::Changed(_) = event {
                 let attached = store.read(cx).store().source_status() != SourceStatus::Disconnected;
-                if let LaunchState::Starting { pid } = this.state
-                    && attached
-                {
-                    app_log::info(&format!("local daemon answering pid={pid}"));
-                    this.state = LaunchState::Running { pid };
-                    cx.notify();
+                if attached {
+                    let was_auto_starting = this.auto_start_task.take().is_some();
+                    this.auto_started = true;
+                    if let LaunchState::Starting { pid } = this.state {
+                        app_log::info(&format!("local daemon answering pid={pid}"));
+                        this.state = LaunchState::Running { pid };
+                        cx.notify();
+                    } else if was_auto_starting {
+                        cx.notify();
+                    }
                 }
             }
         });
-        Self {
+        let mut launcher = Self {
             store,
             settings: options.store.load(),
             scenario_process: options.scenario_process,
@@ -253,10 +305,71 @@ impl DaemonLauncher {
             auto_restart: None,
             crash_times: VecDeque::new(),
             _store_sub: store_sub,
+            auto_start: options.auto_start,
+            auto_started: false,
+            user_stopped: false,
+            auto_start_task: None,
             runtime_state_dir: None,
             restart_pending: false,
             runtime_adoptions: 0,
+        };
+        launcher.schedule_auto_start(cx);
+        launcher
+    }
+
+    /// Whether automatic daemon startup on launch is enabled for this launcher.
+    pub fn auto_start(&self) -> bool {
+        self.auto_start
+    }
+
+    /// Whether the launcher is currently waiting out its initial launch check
+    /// before automatically starting the local daemon.
+    pub fn is_auto_starting(&self) -> bool {
+        self.auto_start_task.is_some()
+    }
+
+    fn schedule_auto_start(&mut self, cx: &mut Context<Self>) {
+        if !self.auto_start || self.auto_started || self.user_stopped {
+            return;
         }
+        let handle = self.store.read(cx);
+        if !handle.is_live() {
+            return;
+        }
+        if handle.store().source_status() != SourceStatus::Disconnected {
+            self.auto_started = true;
+            return;
+        }
+        let Some(socket) = handle.live_socket().map(PathBuf::from) else {
+            return;
+        };
+        self.auto_start_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTO_START_DELAY).await;
+            let probe_socket = socket.clone();
+            let listening = cx
+                .background_executor()
+                .spawn(async move { socket_is_listening(&probe_socket) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.auto_start_task = None;
+                if !this.auto_start || this.auto_started || this.user_stopped {
+                    cx.notify();
+                    return;
+                }
+                this.auto_started = true;
+                if !this.can_start(cx) {
+                    cx.notify();
+                    return;
+                }
+                if listening {
+                    app_log::info("local daemon already listening; skipping auto-start");
+                    cx.notify();
+                    return;
+                }
+                app_log::info("no local daemon answering on launch; starting automatically");
+                this.start(cx);
+            });
+        }));
     }
 
     /// The saved launch settings.
@@ -356,12 +469,15 @@ impl DaemonLauncher {
             && self.process.is_none()
     }
 
-    /// Starts the daemon on the watched socket. Called only on the user's
-    /// command; does nothing when a start is not possible now.
+    /// Starts the daemon on the watched socket. Does nothing when a start is
+    /// not possible now.
     pub fn start(&mut self, cx: &mut Context<Self>) {
         if !self.can_start(cx) {
             return;
         }
+        self.user_stopped = false;
+        self.auto_started = true;
+        self.auto_start_task = None;
         self.auto_restart = None;
         self.spawn_owned(cx);
     }
@@ -429,8 +545,14 @@ impl DaemonLauncher {
     /// behind to stop. Never touches a daemon the user started without the
     /// desktop.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.user_stopped = true;
+        self.auto_started = true;
+        let cancelled_auto_start = self.auto_start_task.take().is_some();
         self.auto_restart = None;
         if !self.can_stop(cx) {
+            if cancelled_auto_start {
+                cx.notify();
+            }
             return;
         }
         let request = self.store.read(cx).request_daemon_stop();
@@ -453,6 +575,9 @@ impl DaemonLauncher {
     /// so GPUI's main thread never stalls during application quit while still
     /// guaranteeing the owned daemon is terminated cleanly.
     fn stop_on_quit(&mut self, cx: &App) -> Task<()> {
+        self.user_stopped = true;
+        self.auto_started = true;
+        self.auto_start_task = None;
         self.auto_restart = None;
         self.exit_watcher = None;
         self.poll = None;
@@ -490,6 +615,9 @@ impl DaemonLauncher {
     /// Stops a daemon the desktop started and waits for it (synchronous
     /// fallback for tests): a graceful request first, then the bounded fallback.
     pub fn stop_now(&mut self, cx: &App) {
+        self.user_stopped = true;
+        self.auto_started = true;
+        self.auto_start_task = None;
         self.auto_restart = None;
         self.exit_watcher = None;
         self.poll = None;
@@ -554,7 +682,10 @@ impl DaemonLauncher {
                     supervision_level(self.scenario_process),
                     &format!("local daemon exited pid={pid} status {status}"),
                 );
-                if was_running && let Some(delay) = self.next_auto_restart_delay(Instant::now()) {
+                if was_running
+                    && !self.user_stopped
+                    && let Some(delay) = self.next_auto_restart_delay(Instant::now())
+                {
                     app_log::warn(&format!(
                         "local daemon crashed unexpectedly; scheduling restart in {}s",
                         delay.as_secs()
@@ -564,7 +695,10 @@ impl DaemonLauncher {
                         cx.background_executor().timer(delay).await;
                         let _ = this.update(cx, |this, cx| {
                             this.auto_restart = None;
-                            if this.process.is_none() && this.stopping.is_none() {
+                            if this.process.is_none()
+                                && this.stopping.is_none()
+                                && !this.user_stopped
+                            {
                                 this.spawn_owned(cx);
                             }
                         });
@@ -812,5 +946,40 @@ mod tests {
             Some(Duration::from_secs(1)),
             "fully expired window resets to initial 1s backoff"
         );
+    }
+
+    #[test]
+    fn launch_options_auto_start_defaults_and_env_parsing() {
+        assert!(!LaunchOptions::default().auto_start);
+        assert!(!LaunchOptions::in_memory().auto_start);
+        assert!(parse_auto_start_env(None));
+        assert!(parse_auto_start_env(Some("")));
+        assert!(parse_auto_start_env(Some("1")));
+        assert!(parse_auto_start_env(Some("true")));
+        assert!(!parse_auto_start_env(Some("0")));
+        assert!(!parse_auto_start_env(Some(" 0 ")));
+        assert!(!parse_auto_start_env(Some("false")));
+        assert!(!parse_auto_start_env(Some("FALSE")));
+        assert!(!parse_auto_start_env(Some("no")));
+        assert!(!parse_auto_start_env(Some("off")));
+        if std::env::var(AUTO_START_ENV).is_err() {
+            assert!(LaunchOptions::application().auto_start);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_is_listening_distinguishes_bound_from_missing_or_stale() {
+        use std::os::unix::net::UnixListener;
+        let root = std::env::temp_dir().join(format!("rf-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("dir");
+        let sock = root.join("rfd.sock");
+        assert!(!socket_is_listening(&sock), "missing socket is not listening");
+        let listener = UnixListener::bind(&sock).expect("bind");
+        assert!(socket_is_listening(&sock), "bound listener answers probe");
+        drop(listener);
+        assert!(!socket_is_listening(&sock), "stale socket without listener is not listening");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -14,8 +14,10 @@
 //! the `demo` feature (release packaging) there are no scenarios: `mock` is
 //! refused and the daemon is the only source.
 //!
-//! The desktop attaches to a daemon that is already running. It never
-//! starts one by itself; the entry page offers "Start local daemon".
+//! The desktop attaches to a daemon that is already running, or starts its
+//! bundled/configured local daemon automatically when none answers (disable
+//! with `RAMFLUX_DESKTOP_AUTO_START=0`). The entry page offers retry and
+//! launch settings if startup fails.
 //! Application events go to the platform log directory, redacted.
 //!
 //! The window carries the application id `org.ramflux.desktop` (Wayland

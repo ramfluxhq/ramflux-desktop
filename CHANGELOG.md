@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Automatically start the bundled/configured local `rf daemon` on Ramflux Desktop launch in live (`Rfd`) mode when no daemon is already answering on the watched socket:
+  - Added `LaunchOptions::auto_start` (enabled by default in `LaunchOptions::application()`, opt-out via `RAMFLUX_DESKTOP_AUTO_START=0`, disabled in `LaunchOptions::in_memory()` / `Default` and demo mode) and one-shot launch probing (`AUTO_START_DELAY = 250 ms` plus non-blocking Unix socket listener check) in `DaemonLauncher` so already-running daemons are attached to cleanly without spawning duplicates.
+  - Guarded automatic startup with one-shot `auto_started` and `user_stopped` flags so explicit "Stop" in Settings › Diagnostics never triggers automatic restart, startup failures transition cleanly to `LaunchState::Failed` with manual retry, and `on_app_quit` graceful stop and bounded crash auto-restart continue working cleanly.
+  - Updated the onboarding daemon step (`entry/daemon_step.rs`) and Settings › Diagnostics status (`settings/local_setup.rs`) to display a smooth starting state while auto-start is in progress rather than flashing an offline prompt.
+
 - Fix Desktop Instant-QR pairing default-node selection, failure text mapping, and post-pairing account readiness:
   - Updated `PairingJoinPanel::submit_qr_accept` (`entry/pairing_join.rs`) to match the QR rendezvous `node_origin` canonically against known nodes and submit `IntentKind::SetDefaultNode` before `device.pair.join_qr.accept` when the target node is not yet default, refreshed `node.list` in `Command::RefreshDaemon` (`ScopeCommand::RefreshDaemonWithNodes`) and on `handle_rendezvous_ready`, and armed a post-pairing default-node fallback when the node is newly discovered by `device.pair.join_qr`.
   - Mapped `NoNodeSelected` and `NetworkingPending` (`born-v3 network registration is pending`) in `BusError::message` (`NO_NODE_SELECTED_KEY`, `NETWORKING_PENDING_KEY`) and `i18n::known_code` to concise localized messages across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), and synced all 15 catalogues and `docs/i18n-coverage.md`.

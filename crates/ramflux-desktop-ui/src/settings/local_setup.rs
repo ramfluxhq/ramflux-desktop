@@ -262,6 +262,7 @@ fn daemon_status(context: &SectionContext, cx: &App) -> SharedString {
         LaunchState::Stopping { .. } => tr("settings.launch.status_stopping"),
         LaunchState::Failed(failure) => daemon_failure_text(failure),
         LaunchState::Idle if !handle.is_live() => tr("settings.launch.status_scenarios"),
+        LaunchState::Idle if launcher.is_auto_starting() => tr("entry.daemon.starting"),
         LaunchState::Idle if launcher.left_behind(cx).is_some() => {
             let pid = launcher.left_behind(cx).unwrap_or_default();
             tr_args("settings.launch.status_left_behind", &[("pid", &pid.to_string())])

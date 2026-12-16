@@ -3,14 +3,16 @@
 
 //! The daemon step: no daemon answers yet.
 //!
-//! On a live source the step says no local service answers and offers
-//! "Start local daemon". Nothing starts until the user presses it. Without
-//! a daemon program the offer is disabled and an alert points to Settings ›
-//! Diagnostics; a failed or crashed start is said in one sentence and can be
-//! retried. While a started daemon comes up the step shows its progress.
-//! Paths (socket, program, data folder, output log) and the exact reason of
-//! a failure (an exit status) are technical details: they sit in a collapsed
-//! "Technical details" disclosure, never on the page itself (D-1).
+//! On a live source, while the launcher is automatically starting (or starting
+//! on request) the local service, the step smoothly shows its starting progress
+//! instead of an offline offer. When no daemon is running and auto-start is off
+//! or the user stopped it, the step says no local service answers and offers
+//! "Start local daemon". Without a daemon program the offer is disabled and an
+//! alert points to Settings › Diagnostics; a failed or crashed start is said in
+//! one sentence and can be retried. Paths (socket, program, data folder, output
+//! log) and the exact reason of a failure (an exit status) are technical
+//! details: they sit in a collapsed "Technical details" disclosure, never on
+//! the page itself (D-1).
 //!
 //! Playing scenarios, the step only shows the wait.
 
@@ -85,9 +87,27 @@ impl EntryPage {
             return self.render_daemon_wait(cx);
         };
         let state = launcher.state().clone();
+        let auto_starting = launcher.is_auto_starting();
         let binary = launcher.binary();
         let data_dir = launcher.data_dir();
         let log = launcher.daemon_log();
+        let starting_or_connecting = auto_starting
+            || matches!(
+                state,
+                LaunchState::Starting { .. }
+                    | LaunchState::Running { .. }
+                    | LaunchState::Stopping { .. }
+            );
+        let starting_key = if auto_starting || matches!(state, LaunchState::Starting { .. }) {
+            "entry.daemon.starting"
+        } else {
+            "entry.daemon.connecting"
+        };
+        let (title_key, subtitle_key) = if starting_or_connecting {
+            (starting_key, "entry.daemon.help")
+        } else {
+            ("entry.daemon.none", "entry.daemon.request_only")
+        };
         // Design A01: the state on a tip bar, then the socket as a field.
         let palette = ramflux_desktop_navigation::palette(cx);
         let header = v_flex().gap(gpui_kit::rems(24.0 / 15.0)).child(
@@ -102,39 +122,29 @@ impl EntryPage {
                     div()
                         .text_size(gpui_kit::rems(palette.size_body / 15.0))
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child(tr("entry.daemon.none")),
+                        .child(tr(title_key)),
                 )
                 .child(
                     div()
                         .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
                         .text_color(palette.secondary)
-                        .child(tr("entry.daemon.request_only")),
+                        .child(tr(subtitle_key)),
                 ),
         );
-        let body = match &state {
-            LaunchState::Starting { .. }
-            | LaunchState::Running { .. }
-            | LaunchState::Stopping { .. } => {
-                let key = if matches!(state, LaunchState::Starting { .. }) {
-                    "entry.daemon.starting"
-                } else {
-                    "entry.daemon.connecting"
-                };
-                h_flex()
-                    .id("entry-daemon-starting")
-                    .gap(space(3.))
-                    .child(Spinner::new())
-                    .child(
-                        v_flex()
-                            .gap(space(1.))
-                            .child(div().text_size(text_secondary()).child(tr(key))),
-                    )
-                    .test_support()
-                    .into_any_element()
-            }
-            LaunchState::Idle | LaunchState::Failed(_) => {
-                self.render_daemon_offer(&state, &binary, cx)
-            }
+        let body = if starting_or_connecting {
+            h_flex()
+                .id("entry-daemon-starting")
+                .gap(space(3.))
+                .child(Spinner::new())
+                .child(
+                    v_flex()
+                        .gap(space(1.))
+                        .child(div().text_size(text_secondary()).child(tr(starting_key))),
+                )
+                .test_support()
+                .into_any_element()
+        } else {
+            self.render_daemon_offer(&state, &binary, cx)
         };
         // The technical details: the failure's exact reason, then the paths.
         let failure = match &state {

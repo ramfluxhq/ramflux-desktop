@@ -69,6 +69,15 @@ impl Fixture {
     }
 
     fn options(&self, bundled: Option<PathBuf>, settings: LaunchStore) -> ShellOptions {
+        self.options_with_auto_start(bundled, settings, false)
+    }
+
+    fn options_with_auto_start(
+        &self,
+        bundled: Option<PathBuf>,
+        settings: LaunchStore,
+        auto_start: bool,
+    ) -> ShellOptions {
         let config = SdkConfig {
             reconnect_backoff: Duration::from_millis(100),
             ..SdkConfig::new(self.socket())
@@ -80,6 +89,7 @@ impl Fixture {
                 bundled,
                 log_dir: Some(self.dir.join("logs")),
                 owned: self.owned(),
+                auto_start,
                 ..LaunchOptions::in_memory()
             },
             ..ShellOptions::for_scenario("", true)
@@ -399,6 +409,147 @@ fn a_daemon_the_user_started_is_never_offered_for_stopping(cx: &mut TestAppConte
     fake.shutdown();
 }
 
+fn auto_start_triggers_once_when_offline_in_rfd_mode(cx: &mut TestAppContext) {
+    let fx = Fixture::new("auto-start");
+    let program = fx.program(Behavior::Wait);
+    let (handle, shell) =
+        open_with(cx, fx.options_with_auto_start(Some(program), LaunchStore::in_memory(), true));
+    let launcher = launcher(cx, &shell);
+    assert!(cx.update(|cx| launcher.read(cx).is_auto_starting()), "probing before auto-start");
+    assert!(
+        exists(cx, handle, "entry-daemon-starting"),
+        "shows smooth starting state instead of flashing offline offer"
+    );
+    assert!(
+        !exists(cx, handle, "entry-daemon-start"),
+        "no offline start button while auto-starting"
+    );
+
+    wait(cx, "auto-started", |cx| matches!(state(cx, &launcher), LaunchState::Starting { .. }));
+    let first = state(cx, &launcher);
+    let LaunchState::Starting { pid } = first else { panic!("starting: {first:?}") };
+    wait(cx, "stand-in ran", |_| fx.args().is_some());
+    let args = fx.args().unwrap_or_default();
+    assert!(
+        args.starts_with(&format!("--socket {} daemon start --data-root", fx.socket().display())),
+        "auto-started on the watched socket: {args}"
+    );
+    assert_eq!(
+        fx.owned().load(),
+        Some(OwnedDaemon { pid, socket: fx.socket() }),
+        "auto-started daemon is recorded"
+    );
+
+    // Waiting longer never spawns a duplicate.
+    advance(cx, 1_500);
+    assert_eq!(state(cx, &launcher), first, "auto-start fires only once");
+
+    cx.update(|cx| launcher.update(cx, |launcher, cx| launcher.stop(cx)));
+    wait(cx, "stopped", |cx| state(cx, &launcher) == LaunchState::Idle);
+    assert_eq!(fx.owned().load(), None, "owned record cleared on stop");
+}
+
+fn auto_start_does_not_spawn_when_daemon_is_already_online(cx: &mut TestAppContext) {
+    let fx = Fixture::new("auto-online");
+    let program = fx.program(Behavior::Wait);
+    let fake = answering_daemon(&fx.socket());
+    let (_handle, shell) =
+        open_with(cx, fx.options_with_auto_start(Some(program), LaunchStore::in_memory(), true));
+    let launcher = launcher(cx, &shell);
+    wait_settled(cx, &shell);
+    advance(cx, 1_000);
+    assert_eq!(state(cx, &launcher), LaunchState::Idle, "attaches without spawning");
+    assert!(!cx.update(|cx| launcher.read(cx).owns_daemon()));
+    assert_eq!(fx.args(), None, "bundled daemon binary never ran");
+    fake.shutdown();
+}
+
+fn auto_start_does_not_retrigger_after_explicit_stop(cx: &mut TestAppContext) {
+    let fx = Fixture::new("auto-stop");
+    let program = fx.program(Behavior::Wait);
+    let (handle, shell) =
+        open_with(cx, fx.options_with_auto_start(Some(program), LaunchStore::in_memory(), true));
+    let launcher = launcher(cx, &shell);
+    wait(cx, "auto-started", |cx| matches!(state(cx, &launcher), LaunchState::Starting { .. }));
+    wait(cx, "stand-in ran", |_| fx.args().is_some());
+
+    cx.update(|cx| launcher.update(cx, |launcher, cx| launcher.stop(cx)));
+    wait(cx, "stopped", |cx| state(cx, &launcher) == LaunchState::Idle);
+    let _ = std::fs::remove_file(fx.dir.join("args"));
+
+    advance(cx, 2_000);
+    std::thread::sleep(Duration::from_millis(100));
+    advance(cx, 500);
+    assert_eq!(state(cx, &launcher), LaunchState::Idle, "stays idle after explicit stop");
+    assert_eq!(fx.args(), None, "never re-spawns after explicit stop");
+    assert!(exists(cx, handle, "entry-daemon-start"), "manual start button is available");
+}
+
+fn auto_start_does_not_trigger_in_demo_mode_or_when_disabled(cx: &mut TestAppContext) {
+    let fx = Fixture::new("auto-demo");
+    let program = fx.program(Behavior::Wait);
+    let demo_options = ShellOptions {
+        launch: LaunchOptions {
+            bundled: Some(program.clone()),
+            owned: fx.owned(),
+            auto_start: true,
+            ..LaunchOptions::in_memory()
+        },
+        ..ShellOptions::for_scenario("s01_first_launch", true)
+    };
+    let (_handle, shell) = open_with(cx, demo_options);
+    let demo_launcher = launcher(cx, &shell);
+    advance(cx, 1_500);
+    assert!(!cx.update(|cx| demo_launcher.read(cx).is_auto_starting()));
+    assert_eq!(state(cx, &demo_launcher), LaunchState::Idle, "demo mode never auto-starts");
+    assert_eq!(fx.args(), None);
+
+    let fx_off = Fixture::new("auto-off");
+    let program_off = fx_off.program(Behavior::Wait);
+    let (_handle_off, shell_off) = open_with(
+        cx,
+        fx_off.options_with_auto_start(Some(program_off), LaunchStore::in_memory(), false),
+    );
+    let launcher_off = launcher(cx, &shell_off);
+    advance(cx, 1_500);
+    assert!(!cx.update(|cx| launcher_off.read(cx).is_auto_starting()));
+    assert_eq!(state(cx, &launcher_off), LaunchState::Idle, "disabled auto_start stays idle");
+    assert_eq!(fx_off.args(), None);
+}
+
+fn auto_start_failure_transitions_to_failed_once_with_manual_retry(cx: &mut TestAppContext) {
+    // Missing binary transitions cleanly to Failed(BinaryMissing).
+    let fx_missing = Fixture::new("auto-missing");
+    let (handle_missing, shell_missing) =
+        open_with(cx, fx_missing.options_with_auto_start(None, LaunchStore::in_memory(), true));
+    let launcher_missing = launcher(cx, &shell_missing);
+    wait(cx, "missing failure", |cx| {
+        matches!(state(cx, &launcher_missing), LaunchState::Failed(_))
+    });
+    assert_eq!(
+        state(cx, &launcher_missing),
+        LaunchState::Failed(LaunchFailure::Launch(LaunchError::BinaryMissing))
+    );
+    assert!(exists(cx, handle_missing, "entry-daemon-failed"));
+    assert!(exists(cx, handle_missing, "entry-daemon-start"));
+
+    // Immediate exit transitions cleanly to Failed(Exited(3)) and never loops.
+    let fx_exit = Fixture::new("auto-exit");
+    let program = fx_exit.program(Behavior::Exit { code: 3, message: "" });
+    let (handle_exit, shell_exit) = open_with(
+        cx,
+        fx_exit.options_with_auto_start(Some(program), LaunchStore::in_memory(), true),
+    );
+    let launcher_exit = launcher(cx, &shell_exit);
+    wait(cx, "exit failure", |cx| matches!(state(cx, &launcher_exit), LaunchState::Failed(_)));
+    assert_eq!(state(cx, &launcher_exit), LaunchState::Failed(LaunchFailure::Exited(Some(3))));
+    let _ = std::fs::remove_file(fx_exit.dir.join("args"));
+    advance(cx, 2_000);
+    assert_eq!(fx_exit.args(), None, "failed auto-start never retries in a loop");
+    assert!(exists(cx, handle_exit, "entry-daemon-failed"));
+    assert!(exists(cx, handle_exit, "entry-daemon-start"), "manual retry remains available");
+}
+
 const TESTS: &[harness::Test] = &[
     (
         "no_daemon_offers_a_start_and_starts_nothing_by_itself",
@@ -426,6 +577,26 @@ const TESTS: &[harness::Test] = &[
     (
         "a_daemon_the_user_started_is_never_offered_for_stopping",
         a_daemon_the_user_started_is_never_offered_for_stopping,
+    ),
+    (
+        "auto_start_triggers_once_when_offline_in_rfd_mode",
+        auto_start_triggers_once_when_offline_in_rfd_mode,
+    ),
+    (
+        "auto_start_does_not_spawn_when_daemon_is_already_online",
+        auto_start_does_not_spawn_when_daemon_is_already_online,
+    ),
+    (
+        "auto_start_does_not_retrigger_after_explicit_stop",
+        auto_start_does_not_retrigger_after_explicit_stop,
+    ),
+    (
+        "auto_start_does_not_trigger_in_demo_mode_or_when_disabled",
+        auto_start_does_not_trigger_in_demo_mode_or_when_disabled,
+    ),
+    (
+        "auto_start_failure_transitions_to_failed_once_with_manual_retry",
+        auto_start_failure_transitions_to_failed_once_with_manual_retry,
     ),
 ];
 
