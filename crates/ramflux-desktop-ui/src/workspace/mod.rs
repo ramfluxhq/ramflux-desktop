@@ -53,8 +53,8 @@ use crate::confirm::ConfirmStrip;
 use crate::root::{ConfirmHost, IntentRoot, RootEvent};
 
 pub use call::{
-    CAMERA_SETTINGS, CallBar, IncomingCall, MICROPHONE_SETTINGS, call_blocked, call_status,
-    is_call_failure_outcome,
+    CAMERA_SETTINGS, CallBar, CallStageOverlay, CallUiState, IncomingCall, MICROPHONE_SETTINGS,
+    PipCorner, VideoFrameSlot, VideoRotation, call_blocked, call_status, is_call_failure_outcome,
 };
 pub use composer::attachment::Staged;
 pub use composer::{Composer, ComposerMode, DraftTarget};
@@ -284,7 +284,9 @@ pub struct Workspace {
     contacts: Entity<ContactsDock>,
     evidence: Entity<EvidenceDock>,
     profile: Entity<ProfileDock>,
+    call_ui: Entity<CallUiState>,
     call_bar: Entity<CallBar>,
+    call_stage: Entity<CallStageOverlay>,
     incoming_call: Entity<IncomingCall>,
     contact_directory: Entity<ContactsDirectory>,
     contact_profile: Entity<ContactProfile>,
@@ -379,7 +381,17 @@ impl Workspace {
         let profile = cx.new(|cx| {
             ProfileDock::new(store.clone(), contacts.clone(), evidence.clone(), sink.clone(), cx)
         });
-        let call_bar = cx.new(|cx| CallBar::new(store.clone(), sink.clone(), window, cx));
+        let call_ui = cx.new(|cx| CallUiState::new(store.clone(), sink.clone(), window, cx));
+        {
+            let composer = composer.clone();
+            call_ui.update(cx, |ui, _| {
+                ui.set_return_focus(move |window, cx| {
+                    composer.update(cx, |composer, cx| composer.focus(window, cx));
+                });
+            });
+        }
+        let call_bar = cx.new(|cx| CallBar::new(call_ui.clone(), cx));
+        let call_stage = cx.new(|cx| CallStageOverlay::new(call_ui.clone(), cx));
         let incoming_call = cx.new(|cx| IncomingCall::new(store.clone(), sink.clone(), cx));
         let contact_directory =
             cx.new(|cx| ContactsDirectory::new(store.clone(), sink.clone(), window, cx));
@@ -700,6 +712,7 @@ impl Workspace {
             cx.observe(&new_conversation, |this, _, cx| this.sync_composer(cx)),
             // The sheet opens and closes by itself: the workspace draws it.
             cx.observe(&identity_sheet, |_, _, cx| cx.notify()),
+            cx.observe(&call_ui, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &root,
                 window,
@@ -771,7 +784,9 @@ impl Workspace {
             contacts,
             evidence,
             profile,
+            call_ui,
             call_bar,
+            call_stage,
             incoming_call,
             contact_directory,
             contact_profile,
@@ -800,6 +815,15 @@ impl Workspace {
     /// The shown context.
     pub fn current_context(&self) -> Option<&ContextId> {
         self.current.as_ref()
+    }
+
+    /// Shared 1:1 call presentation state (expanded stage vs minimized strip).
+    pub fn call_ui(&self) -> &Entity<CallUiState> {
+        &self.call_ui
+    }
+
+    pub(super) fn minimize_call_stage(&mut self, cx: &mut App) {
+        self.call_ui.update(cx, |ui, cx| ui.minimize_for_navigation(cx));
     }
 
     /// The conversation field.
@@ -1242,6 +1266,7 @@ impl Workspace {
         self.list_visible = false;
         let changed = self.current != id;
         if changed {
+            self.minimize_call_stage(cx);
             self.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         }
         let switching = changed && self.current.is_some();
@@ -1358,6 +1383,7 @@ impl Workspace {
     /// the highlighted one, across contexts and accounts, switching the
     /// rendered account when the next item lives in another one.
     pub fn go_to_needs_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimize_call_stage(cx);
         let (items, active) = {
             let handle = self.store.read(cx);
             (handle.attention_across_accounts(), handle.active_account().cloned())
@@ -1394,6 +1420,7 @@ impl Workspace {
 
     /// Opens a tool (summoned), selecting its tab.
     pub fn open_tool(&mut self, tool: DockTool, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimize_call_stage(cx);
         let panel = self.panel_id(tool, cx);
         self.dock_area.update(cx, |area, cx| {
             if !area.is_dock_open(DockPlacement::Right) {
@@ -1622,6 +1649,7 @@ impl Render for Workspace {
                 })
                 .child(self.mls.inspector_view(layer))
         });
+        let call_stage_shown = self.call_ui.read(cx).stage_visible(cx);
         h_flex()
             .id("workspace")
             .relative()
@@ -1654,6 +1682,7 @@ impl Render for Workspace {
                         // status banner heads it instead of the detail.
                         .flex()
                         .flex_col()
+                        .when(!show_detail, |pane| pane.child(self.call_bar.clone()))
                         .child(gpui_kit::div().flex_1().min_h_0().child(list_pane))
                         // Compact list alone: the banner at its foot.
                         .when(!show_detail, |pane| pane.children(self.status.clone())),
@@ -1689,16 +1718,27 @@ impl Render for Workspace {
                         ))
                         .children(section_strip)
                         // A section page: the banner at the foot of the pane.
-                        .when(!banner_in_conversation, |col| col.children(self.status.clone()))
-                        .child(
-                            gpui_kit::div()
-                                .absolute()
-                                .top_3()
-                                .inset_end(gpui_kit::rems(0.75))
-                                .child(self.incoming_call.clone()),
-                        ),
+                        .when(!banner_in_conversation, |col| col.children(self.status.clone())),
                 )
             })
+            .when(call_stage_shown, |ws| {
+                ws.child(
+                    gpui_kit::div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .inset_start(gpui_kit::rems(ramflux_desktop_navigation::theme::RAIL_REM))
+                        .inset_end(px(0.))
+                        .child(self.call_stage.clone()),
+                )
+            })
+            .child(
+                gpui_kit::div()
+                    .absolute()
+                    .top_3()
+                    .inset_end(gpui_kit::rems(0.75))
+                    .child(self.incoming_call.clone()),
+            )
             // Single non-stacking right-side Group Inspector drawer (no scrim).
             .children(inspector_panel)
             // Modal dialogs cover the whole workspace.

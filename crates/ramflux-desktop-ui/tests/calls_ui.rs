@@ -26,8 +26,10 @@ use ramflux_desktop_core::{
 };
 use ramflux_desktop_ui::app::{CallAudio, CallQuality, LiveCall, LiveStatus};
 use ramflux_desktop_ui::i18n::tr_args;
+use ramflux_desktop_ui::moments::call::duration_text;
 use ramflux_desktop_ui::route::Page;
 use ramflux_desktop_ui::shell::SourceChoice;
+use ramflux_desktop_ui::workspace::{PipCorner, VideoRotation};
 
 const ACCOUNT: &str = "acct-main";
 const DM: &str = "dm-ana";
@@ -707,4 +709,359 @@ fn unlocked_background_account_rings_while_another_account_is_active(cx: &mut Te
         Some(&first),
         "declining a background account call switches active account to that account"
     );
+}
+
+fn synthetic_video_frame(r: u8, g: u8, b: u8) -> std::sync::Arc<gpui_kit::RenderImage> {
+    let mut rgba = image::RgbaImage::new(4, 4);
+    for pixel in rgba.pixels_mut() {
+        *pixel = image::Rgba([r, g, b, 255]);
+    }
+    std::sync::Arc::new(gpui_kit::RenderImage::new([image::Frame::new(rgba)]))
+}
+
+#[gpui_kit::test]
+fn expanded_stage_minimizes_to_emerald_bar_and_keyboard_shortcuts_work(cx: &mut TestAppContext) {
+    let world = open_calls_opts(cx, "ui-stage-minimize-shortcuts", true, true, &[]);
+    let call_ui = cx.update(|cx| world.shell.read(cx).workspace().read(cx).call_ui().clone());
+
+    let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+    wait(cx, "audio running", |_| world.audio.0.borrow().running);
+    advance(cx, 100);
+
+    // Stage opens expanded with TG dock + minimize button + headset tip closed.
+    assert!(cx.update(|cx| call_ui.read(cx).is_expanded()));
+    assert!(exists(cx, world.handle, "call-minimize"));
+    assert!(!exists(cx, world.handle, "call-headset-tip"));
+
+    // Clicking Audio toggles the headset guidance popover cleanly without cluttering main hero.
+    click(cx, world.handle, "call-audio-info");
+    advance(cx, 50);
+    assert!(exists(cx, world.handle, "call-headset-tip"));
+    click(cx, world.handle, "call-audio-info");
+    advance(cx, 50);
+    assert!(!exists(cx, world.handle, "call-headset-tip"));
+
+    // Keyboard shortcut `m` toggles mute while stage holds focus.
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("m", cx));
+    advance(cx, 50);
+    assert!(world.audio.0.borrow().muted, "M shortcut must mute active call");
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("m", cx));
+    advance(cx, 50);
+    assert!(!world.audio.0.borrow().muted, "pressing M again must unmute active call");
+
+    // Minimizing collapses to the solid emerald return strip with expand/mute/hangup controls.
+    click(cx, world.handle, "call-minimize");
+    advance(cx, 100);
+    assert!(!cx.update(|cx| call_ui.read(cx).is_expanded()));
+    assert!(!exists(cx, world.handle, "call-minimize"));
+    assert!(exists(cx, world.handle, "call-expand"));
+    assert!(exists(cx, world.handle, "call-bar-expand-area"));
+    assert!(exists(cx, world.handle, "call-mute"));
+    assert!(exists(cx, world.handle, "call-hang-up"));
+
+    // Clicking the expand button re-opens the dark ambient stage.
+    click(cx, world.handle, "call-expand");
+    advance(cx, 100);
+    assert!(cx.update(|cx| call_ui.read(cx).is_expanded()));
+    assert!(exists(cx, world.handle, "call-minimize"));
+
+    // Escape minimizes the stage back to the emerald strip, and clicking the bar area expands it.
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("escape", cx));
+    advance(cx, 100);
+    assert!(!cx.update(|cx| call_ui.read(cx).is_expanded()));
+    click(cx, world.handle, "call-bar-expand-area");
+    advance(cx, 100);
+    assert!(cx.update(|cx| call_ui.read(cx).is_expanded()));
+
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+}
+
+#[gpui_kit::test]
+fn voice_only_call_disables_video_toggle_on_expanded_dock(cx: &mut TestAppContext) {
+    let world = open_calls_opts(cx, "ui-voice-only-dock", true, true, &[]);
+    let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+    advance(cx, 100);
+
+    let video_disabled =
+        in_window(cx, world.handle, |window, _| window.find("call-video-toggle").disabled());
+    assert_eq!(
+        video_disabled,
+        Some(true),
+        "voice-only call must keep Video dock button disabled instead of breaking 4-button symmetry"
+    );
+    click(cx, world.handle, "call-video-toggle");
+    advance(cx, 100);
+    assert!(
+        world.fake.seen().into_iter().all(|s| s.method != "call.media.set_video"),
+        "clicking disabled Video toggle on a voice-only call must send nothing"
+    );
+}
+
+#[gpui_kit::test]
+fn video_stage_hud_autohides_toggles_handles_v_shortcut_and_snaps_pip(cx: &mut TestAppContext) {
+    let world = open_calls_opts(cx, "ui-video-hud-pip", true, true, &[]);
+    let call_ui = cx.update(|cx| world.shell.read(cx).workspace().read(cx).call_ui().clone());
+
+    let id = CallId::new(world.calls.incoming_video(ACCOUNT, DM, true));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer-video");
+    wait(cx, "active video", |cx| {
+        with_store(cx, &world.shell, |s| {
+            s.call(&id).is_some_and(|c| c.state == CallState::Active && c.local_video_enabled)
+        })
+    });
+    advance(cx, 100);
+
+    assert!(exists(cx, world.handle, "call-video-stage"));
+    assert!(exists(cx, world.handle, "call-remote-video"));
+    assert!(exists(cx, world.handle, "call-local-preview"));
+    assert!(exists(cx, world.handle, "call-video-capsule"));
+    assert!(cx.update(|cx| call_ui.read(cx).is_hud_visible()));
+
+    // 3.5 s inactivity auto-hides the top bar and bottom floating capsule while video stays visible.
+    advance(cx, 3_600);
+    assert!(!cx.update(|cx| call_ui.read(cx).is_hud_visible()));
+    assert!(!exists(cx, world.handle, "call-video-capsule"));
+    assert!(exists(cx, world.handle, "call-remote-video"));
+    assert!(exists(cx, world.handle, "call-local-preview"));
+
+    // Tapping the video backdrop reveals the HUD again; tapping again hides it.
+    click(cx, world.handle, "call-video-backdrop");
+    advance(cx, 50);
+    assert!(cx.update(|cx| call_ui.read(cx).is_hud_visible()));
+    assert!(exists(cx, world.handle, "call-video-capsule"));
+    click(cx, world.handle, "call-video-backdrop");
+    advance(cx, 50);
+    assert!(!cx.update(|cx| call_ui.read(cx).is_hud_visible()));
+    click(cx, world.handle, "call-video-backdrop");
+    advance(cx, 50);
+    assert!(cx.update(|cx| call_ui.read(cx).is_hud_visible()));
+
+    // Dragging the local PiP preview to the top-start quadrant snaps it to TopStart.
+    assert_eq!(cx.update(|cx| call_ui.read(cx).pip_corner()), PipCorner::BottomEnd);
+    in_window(cx, world.handle, |window, cx| {
+        let stage = window.find("call-video-stage").bounds();
+        let from = window.find("call-local-preview").bounds().center();
+        let to =
+            gpui_kit::point(stage.left() + gpui_kit::px(60.0), stage.top() + gpui_kit::px(90.0));
+        window.drag(from, to, cx);
+    });
+    advance(cx, 50);
+    assert_eq!(cx.update(|cx| call_ui.read(cx).pip_corner()), PipCorner::TopStart);
+
+    // Quadrant geometry respects RTL mirroring.
+    let stage = gpui_kit::Bounds {
+        origin: gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+        size: gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(600.0)),
+    };
+    assert_eq!(
+        PipCorner::nearest(gpui_kit::point(gpui_kit::px(120.0), gpui_kit::px(100.0)), stage, false),
+        PipCorner::TopStart
+    );
+    assert_eq!(
+        PipCorner::nearest(gpui_kit::point(gpui_kit::px(120.0), gpui_kit::px(100.0)), stage, true),
+        PipCorner::TopEnd
+    );
+
+    // Pressing `v` toggles local camera off via call.media.set_video.
+    in_window(cx, world.handle, |window, cx| window.within("call-bar").press("v", cx));
+    wait(cx, "local video off", |cx| {
+        with_store(cx, &world.shell, |s| s.call(&id).is_some_and(|c| !c.local_video_enabled))
+    });
+    advance(cx, 100);
+    assert!(!exists(cx, world.handle, "call-local-preview"));
+}
+
+#[gpui_kit::test]
+fn graceful_terminal_hold_and_immediate_answered_elsewhere_clear(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let world = open_calls_opts(cx, "ui-terminal-hold", true, false, &[]);
+    let call_ui = cx.update(|cx| world.shell.read(cx).workspace().read(cx).call_ui().clone());
+
+    let id = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer");
+    wait(cx, "active", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+    world.calls.advance(Duration::from_secs(2));
+
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+    advance(cx, 200);
+
+    // Charcoal terminal state stays visible briefly (~1.2 s) showing "Call ended · ..." summary.
+    assert!(cx.update(|cx| call_ui.read(cx).is_expanded()));
+    let summary = in_window(cx, world.handle, |window, _| {
+        window.find("call-bar-status").label().map(str::to_owned)
+    })
+    .expect("ended status label");
+    let expected = tr_args("call.ended_duration", &[("time", &duration_text(2_000))]);
+    assert_eq!(summary, expected.as_ref());
+
+    // Dismisses automatically after 1.2 s.
+    advance(cx, 1_200);
+    assert!(!cx.update(|cx| call_ui.read(cx).is_expanded()));
+    assert!(!exists(cx, world.handle, "call-bar-status"));
+
+    // Incoming ringing answered on another device clears IncomingCall immediately with zero stage hold.
+    world.calls.advance(Duration::from_secs(5));
+    let other_dev = CallId::new(world.calls.incoming(ACCOUNT, DM));
+    wait(cx, "incoming ringing", |cx| {
+        call_state(cx, &world, &other_dev) == Some(CallState::IncomingRinging)
+    });
+    advance(cx, 100);
+    assert!(exists(cx, world.handle, "incoming-call-name"));
+    world.calls.answered_elsewhere(other_dev.as_str());
+    wait(cx, "answered elsewhere", |cx| {
+        call_state(cx, &world, &other_dev)
+            == Some(CallState::Ended(CallEndReason::AnsweredElsewhere))
+    });
+    advance(cx, 100);
+    assert!(!exists(cx, world.handle, "incoming-call-name"));
+    assert!(!cx.update(|cx| call_ui.read(cx).is_expanded()));
+
+    // Expanded active stage transitioning to AnsweredElsewhere clears immediately with 0 ms terminal hold.
+    let (mock_handle, mock_shell) = open(cx, "s02_daily");
+    advance(cx, 500);
+    let mock_store = store_handle(cx, &mock_shell);
+    let mock_ui = cx.update(|cx| mock_shell.read(cx).workspace().read(cx).call_ui().clone());
+    let (ctx_id, peer_id, me_id) = cx.update(|cx| {
+        let s = mock_store.read(cx).store();
+        let me = selectors::self_participant(s).expect("self");
+        let ctx = s
+            .contexts()
+            .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+            .expect("direct context");
+        let peer = ctx.participants.iter().find(|p| **p != me).cloned().expect("peer");
+        (ctx.id.clone(), peer, me)
+    });
+    let active_other = ramflux_desktop_core::Call {
+        id: CallId::new("call-answered-elsewhere"),
+        context_id: ctx_id,
+        peer: peer_id,
+        caller: me_id,
+        direction: ramflux_desktop_core::CallDirection::Incoming,
+        state: CallState::Connecting,
+        version: 1,
+        started_at: ramflux_desktop_core::Timestamp(10_000),
+        answered_at: None,
+        ended_at: None,
+        failure_reason: None,
+        video_offered: false,
+        video_negotiated: false,
+        local_video_enabled: false,
+        peer_video_enabled: false,
+        local_receive_enabled: false,
+        peer_receive_enabled: false,
+        local_revision: 0,
+        peer_revision: 0,
+        max_rung: 0,
+        order: None,
+    };
+    let ended_other = ramflux_desktop_core::Call {
+        state: CallState::Ended(CallEndReason::AnsweredElsewhere),
+        version: 2,
+        ended_at: Some(ramflux_desktop_core::Timestamp(11_000)),
+        ..active_other.clone()
+    };
+    cx.update(|cx| {
+        mock_store.update(cx, |h, _| {
+            h.mock_mut()
+                .expect("mock")
+                .inject(0, ramflux_desktop_core::DomainEvent::CallUpserted(active_other));
+        });
+    });
+    advance(cx, 100);
+    assert!(cx.update(|cx| mock_ui.read(cx).is_expanded()));
+    cx.update(|cx| {
+        mock_store.update(cx, |h, _| {
+            h.mock_mut()
+                .expect("mock")
+                .inject(0, ramflux_desktop_core::DomainEvent::CallUpserted(ended_other));
+        });
+    });
+    advance(cx, 100);
+    assert!(
+        !cx.update(|cx| mock_ui.read(cx).is_expanded()),
+        "AnsweredElsewhere must clear immediately without terminal hold"
+    );
+    assert!(!exists(cx, mock_handle, "call-bar-status"));
+}
+
+#[gpui_kit::test]
+fn video_frame_slot_drops_superseded_and_ended_frames_from_gpu_atlas(cx: &mut TestAppContext) {
+    let world = open_calls_opts(cx, "ui-video-gpu-drop", true, true, &[]);
+    let call_ui = cx.update(|cx| world.shell.read(cx).workspace().read(cx).call_ui().clone());
+
+    let id = CallId::new(world.calls.incoming_video(ACCOUNT, DM, true));
+    wait(cx, "ringing", |cx| call_state(cx, &world, &id) == Some(CallState::IncomingRinging));
+    advance(cx, 100);
+    click(cx, world.handle, "incoming-answer-video");
+    wait(cx, "active video", |cx| call_state(cx, &world, &id) == Some(CallState::Active));
+    advance(cx, 100);
+
+    let frame_a = synthetic_video_frame(20, 120, 220);
+    let frame_b = synthetic_video_frame(40, 200, 140);
+    let local_a = synthetic_video_frame(200, 80, 80);
+
+    in_window(cx, world.handle, |window, cx| {
+        call_ui.update(cx, |ui, cx| {
+            ui.set_remote_video_frame(Some(frame_a.clone()), VideoRotation::Deg0, window, cx);
+            ui.set_local_video_frame(Some(local_a.clone()), VideoRotation::Deg90, true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.has_image_atlas_entry(&frame_a),
+            "painted remote frame A should enter the GPU sprite atlas"
+        );
+        assert!(
+            window.has_image_atlas_entry(&local_a),
+            "painted local frame A should enter the GPU sprite atlas"
+        );
+
+        // Replacing frame A with frame B must immediately drop frame A from the GPU atlas.
+        call_ui.update(cx, |ui, cx| {
+            ui.set_remote_video_frame(Some(frame_b.clone()), VideoRotation::Deg0, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            !window.has_image_atlas_entry(&frame_a),
+            "superseded frame A must be evicted via cx.drop_image"
+        );
+        assert!(
+            window.has_image_atlas_entry(&frame_b),
+            "replacement frame B should now be in the GPU atlas"
+        );
+    });
+
+    // Ending the call must evict remaining remote & local frames from the GPU atlas.
+    click(cx, world.handle, "call-hang-up");
+    wait(cx, "ended", |cx| {
+        call_state(cx, &world, &id) == Some(CallState::Ended(CallEndReason::Completed))
+    });
+    advance(cx, 100);
+    in_window(cx, world.handle, |window, _| {
+        assert!(
+            !window.has_image_atlas_entry(&frame_b),
+            "ending call must evict active remote video frame B from GPU atlas"
+        );
+        assert!(
+            !window.has_image_atlas_entry(&local_a),
+            "ending call must evict active local video frame from GPU atlas"
+        );
+    });
 }

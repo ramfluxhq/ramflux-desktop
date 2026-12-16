@@ -42,6 +42,7 @@ impl Workspace {
     /// change first cancels a pending confirmation, so it can never be confirmed
     /// after its reviewed facts left the screen.
     pub fn navigate(&mut self, route: WorkspaceRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimize_call_stage(cx);
         self.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         self.route = route;
         let filter = match route {
@@ -182,6 +183,7 @@ impl Workspace {
     }
 
     pub(crate) fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimize_call_stage(cx);
         self.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         self.list_visible = true;
         match self.route {
