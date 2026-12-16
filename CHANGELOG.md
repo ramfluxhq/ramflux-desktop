@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `fd43e0b357a05fa686bc06b024d16379ace8ed33` (Wave C federated calls, hangup race cleanup, and mid-call voice-to-video).
+
 - Support mid-call Voice → Video upgrades for 1:1 calls:
   - Added `Call::video_declined` (`video_offered && !video_negotiated`) and `Call::allows_video_toggle` (`Active && !video_declined`) in `ramflux-desktop-core`, updating `policy::calls` so `call.media.set_video` is permitted on active voice-initiated calls (`video_offered == false`) while still refusing explicitly video-declined calls (`video_offered == true && !video_negotiated`) and non-active states.
   - Unlocked `call-video-toggle` in both the expanded `CallStageOverlay` dock and minimized `CallBar` strip plus the `V` keyboard shortcut during active voice-initiated calls while keeping incoming/outgoing ringing screens strictly keyed to `video_offered`, ensuring voice calls display `"Incoming voice call"` and never auto-enable the camera.
