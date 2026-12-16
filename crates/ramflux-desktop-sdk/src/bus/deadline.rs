@@ -68,6 +68,8 @@ const NETWORK: &[&str] = &[
     "node.probe",
     "device.revoke",
     "device.pair.begin",
+    "device.pair.join_qr",
+    "device.pair.join_qr.cancel",
     "device.pair.confirm",
     "device.pair.approve",
     "device.pair.cancel",
@@ -162,7 +164,7 @@ pub fn weight(method: &str) -> Weight {
         Weight::Unlock
     } else if method == "account.app_lock.configure" {
         Weight::Attended
-    } else if method == "device.pair.join" {
+    } else if matches!(method, "device.pair.join" | "device.pair.join_qr.accept") {
         Weight::PairingJoin
     } else if matches!(method, "account.lock" | "account.switch") {
         Weight::Session
@@ -305,6 +307,9 @@ mod tests {
         assert_eq!(deadlines.budget("daemon.stop"), deadlines.stop);
         // Creating an agent stages it and publishes it, like a network call.
         assert_eq!(deadlines.budget("agent.create"), deadlines.network);
+        assert_eq!(deadlines.budget("device.pair.join_qr"), deadlines.network);
+        assert_eq!(deadlines.budget("device.pair.join_qr.cancel"), deadlines.network);
+        assert_eq!(deadlines.budget("device.pair.join_qr.accept"), deadlines.pairing_join);
         assert!(deadlines.read < deadlines.network);
     }
 

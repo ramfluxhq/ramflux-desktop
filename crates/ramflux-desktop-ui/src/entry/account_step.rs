@@ -766,7 +766,7 @@ impl EntryPage {
         id: &'static str,
         options: &[(T, SharedString)],
         selected: T,
-        set: fn(&mut Self, T),
+        set: fn(&mut Self, T, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         h_flex()
@@ -779,8 +779,8 @@ impl EntryPage {
                 let button =
                     if active { button.design_primary(cx) } else { button.design_secondary(cx) };
                 button.selected(active).toggled(active).design_label(label.clone()).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        set(this, value);
+                    cx.listener(move |this, _, window, cx| {
+                        set(this, value, window, cx);
                         cx.notify();
                     }),
                 )
@@ -854,7 +854,18 @@ impl EntryPage {
         };
         v_flex()
             .gap(space(3.))
-            .child(self.segment("entry-path", &paths, self.path, |this, path| this.path = path, cx))
+            .child(self.segment(
+                "entry-path",
+                &paths,
+                self.path,
+                |this, path, window, cx| {
+                    this.path = path;
+                    if path == AccountPath::Link {
+                        this.open_pairing_join(window, cx);
+                    }
+                },
+                cx,
+            ))
             .when(self.path != AccountPath::Restore, |col| {
                 col.child(self.render_node_choice(store, cx))
             })

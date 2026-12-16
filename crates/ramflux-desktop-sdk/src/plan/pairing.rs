@@ -23,6 +23,12 @@ use crate::bus::{BusError, BusRequest};
 /// Text prefix of a copied device-pairing link code (`PAIR-01` §2).
 pub const LINK_CODE_PREFIX: &str = "ramflux-pair-v2:";
 
+/// Text prefix of a joiner-initiated QR rendezvous payload (`JOINER-QR-RENDEZVOUS-CONTRACT-01`).
+pub const JOIN_QR_PREFIX: &str = "ramflux-pair-qr-v2:";
+
+/// Default official Ramflux node origin used when no custom node URL is selected.
+pub const DEFAULT_NODE_ORIGIN: &str = "https://node.ramflux.org";
+
 /// Optional URI prefix accepted if a copied pairing code is wrapped as a URI.
 pub const LINK_URI_PREFIX: &str = "ramflux://pair";
 
@@ -69,6 +75,23 @@ pub const fn platform() -> &'static str {
     } else {
         "linux"
     }
+}
+
+/// Extracts the canonical HTTP(S) origin (`scheme://authority`) from a node URL
+/// or discovery URL, stripping any path, query, fragment, or trailing slash.
+#[must_use]
+pub fn normalize_node_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https://", rest)
+    } else {
+        ("http://", trimmed.strip_prefix("http://")?)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default().trim();
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}{authority}"))
 }
 
 /// Validates and trims a device display name according to Core's `local_dto::name`
@@ -337,6 +360,114 @@ pub fn encode_confirmation_qr(
     Ok(encoded)
 }
 
+/// Closed state enum for a Joiner-Initiated QR Rendezvous slot
+/// (`ramflux.pairing.RendezvousStatus.v2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendezvousState {
+    /// Waiting for the primary device to scan the QR code.
+    Waiting,
+    /// The primary device scanned the QR code and delivered an invitation.
+    Delivered,
+    /// The QR slot expired before being accepted.
+    Expired,
+    /// The QR slot was cancelled.
+    Cancelled,
+}
+
+impl RendezvousState {
+    /// Parses the closed wire string (`"waiting" | "delivered" | "expired" | "cancelled"`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "waiting" => Some(Self::Waiting),
+            "delivered" => Some(Self::Delivered),
+            "expired" => Some(Self::Expired),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+/// Parsed `ramflux.pairing.RendezvousReady.v2` outcome (`tag: "rendezvous"`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct RendezvousReady {
+    /// 43-char base64url rendezvous slot identifier.
+    pub rendezvous_id: String,
+    /// Compact QR payload (`ramflux-pair-qr-v2:<base64url>`).
+    pub qr_payload: String,
+    /// Target node origin URL.
+    pub node_origin: String,
+    /// Unix timestamp (seconds) when the QR slot expires.
+    pub expires_at: u64,
+}
+
+impl fmt::Debug for RendezvousReady {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RendezvousReady")
+            .field("rendezvous_id", &self.rendezvous_id)
+            .field("node_origin", &self.node_origin)
+            .field("expires_at", &self.expires_at)
+            .field("qr_payload_len", &self.qr_payload.len())
+            .finish()
+    }
+}
+
+impl RendezvousReady {
+    /// Parses a `ramflux.pairing.RendezvousReady.v2` value (either the inner
+    /// object or an outer `LocalResult.v2` envelope with `outcome.tag == "rendezvous"`).
+    #[must_use]
+    pub fn parse(value: &Value) -> Option<Self> {
+        let body = value
+            .get("outcome")
+            .filter(|o| o.get("tag").and_then(Value::as_str) == Some("rendezvous"))
+            .and_then(|o| o.get("value"))
+            .unwrap_or(value);
+        let rendezvous_id =
+            body.get("rendezvous_id").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_owned();
+        let qr_payload =
+            body.get("qr_payload").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_owned();
+        let node_origin =
+            body.get("node_origin").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_owned();
+        let expires_at = body.get("expires_at").and_then(Value::as_u64)?;
+        Some(Self { rendezvous_id, qr_payload, node_origin, expires_at })
+    }
+}
+
+/// Parsed `ramflux.pairing.RendezvousStatus.v2` outcome (`tag: "rendezvous_status"`
+/// or `device.pairing.event` `tag: "rendezvous"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RendezvousStatus {
+    /// 43-char base64url rendezvous slot identifier.
+    pub rendezvous_id: String,
+    /// Current state of the rendezvous slot.
+    pub state: RendezvousState,
+    /// Unix timestamp (seconds) when the QR slot expires.
+    pub expires_at: u64,
+}
+
+impl RendezvousStatus {
+    /// Parses a `ramflux.pairing.RendezvousStatus.v2` value (either the inner
+    /// object or an outer `LocalResult.v2` / `LocalEvent.v2` envelope).
+    #[must_use]
+    pub fn parse(value: &Value) -> Option<Self> {
+        let body = value
+            .get("outcome")
+            .filter(|o| {
+                matches!(
+                    o.get("tag").and_then(Value::as_str),
+                    Some("rendezvous_status" | "rendezvous")
+                )
+            })
+            .and_then(|o| o.get("value"))
+            .unwrap_or(value);
+        let rendezvous_id =
+            body.get("rendezvous_id").and_then(Value::as_str).filter(|s| !s.is_empty())?.to_owned();
+        let state = body.get("state").and_then(Value::as_str).and_then(RendezvousState::parse)?;
+        let expires_at = body.get("expires_at").and_then(Value::as_u64)?;
+        Some(Self { rendezvous_id, state, expires_at })
+    }
+}
+
 /// Parsed `ramflux.pairing.LocalResult.v2` daemon response.
 ///
 /// Any `invite_token` stays in a zeroizing [`SecretInput`] and is redacted in
@@ -366,6 +497,10 @@ pub struct PairingLocalResult {
     pub error_code: Option<String>,
     /// Suggested backoff (milliseconds) when `error_code == Some("Busy")`.
     pub retry_after_ms: Option<u64>,
+    /// Parsed QR rendezvous slot opened by `device.pair.join_qr`.
+    pub rendezvous: Option<RendezvousReady>,
+    /// Parsed QR rendezvous status returned by `device.pair.join_qr.status` (or event).
+    pub rendezvous_status: Option<RendezvousStatus>,
     /// Canonical invitation token JSON returned by `device.pair.begin`.
     invite_token: Option<SecretInput>,
 }
@@ -377,6 +512,8 @@ impl fmt::Debug for PairingLocalResult {
             .field("generation", &self.generation)
             .field("phase", &self.phase)
             .field("error_code", &self.error_code)
+            .field("has_rendezvous", &self.rendezvous.is_some())
+            .field("rendezvous_status", &self.rendezvous_status)
             .field("has_invite_token", &self.invite_token.is_some())
             .finish()
     }
@@ -385,8 +522,9 @@ impl fmt::Debug for PairingLocalResult {
 impl PairingLocalResult {
     /// Parses a `device.pair.*` daemon answer (`ramflux.pairing.LocalResult.v2`).
     ///
-    /// Supports both Core's tagged `outcome` envelope (`begin` / `update` /
-    /// `error`) and flat object fixtures.
+    /// Supports Core's tagged `outcome` envelope (`begin` / `update` /
+    /// `full_status` / `rendezvous` / `rendezvous_status` / `error`) and flat
+    /// object fixtures.
     #[must_use]
     pub fn parse(value: &Value) -> Self {
         if let Some(outcome) = value.get("outcome") {
@@ -414,6 +552,36 @@ impl PairingLocalResult {
                 Some("update" | "full_status") => {
                     let body = outcome.get("value").unwrap_or(outcome);
                     Self::parse_fields(body)
+                }
+                Some("rendezvous") => {
+                    let body = outcome.get("value").unwrap_or(outcome);
+                    if let Some(ready) = RendezvousReady::parse(body) {
+                        Self {
+                            expires_at: Some(ready.expires_at),
+                            rendezvous: Some(ready),
+                            ..Self::default()
+                        }
+                    } else if let Some(status) = RendezvousStatus::parse(body) {
+                        Self {
+                            expires_at: Some(status.expires_at),
+                            rendezvous_status: Some(status),
+                            ..Self::default()
+                        }
+                    } else {
+                        Self::parse_fields(body)
+                    }
+                }
+                Some("rendezvous_status") => {
+                    let body = outcome.get("value").unwrap_or(outcome);
+                    if let Some(status) = RendezvousStatus::parse(body) {
+                        Self {
+                            expires_at: Some(status.expires_at),
+                            rendezvous_status: Some(status),
+                            ..Self::default()
+                        }
+                    } else {
+                        Self::parse_fields(body)
+                    }
                 }
                 _ => Self::parse_fields(value),
             };
@@ -471,6 +639,8 @@ impl PairingLocalResult {
             expires_at,
             error_code,
             retry_after_ms,
+            rendezvous: None,
+            rendezvous_status: None,
             invite_token,
         }
     }
@@ -496,10 +666,14 @@ impl PairingLocalResult {
 /// Extracts a typed pairing refusal code from a [`BusError`].
 ///
 /// Core's `SdkError::PairingCode(code)` reports `"pairing <Code>"` in `message`
-/// when no structured `reason_code` is attached; transport/timeout failures map
-/// to `"Offline"`.
+/// when no structured `reason_code` is attached (including `"NodeMismatch"`);
+/// unknown daemon methods map to `"UnsupportedMethod"`, and transport/timeout
+/// failures map to `"Offline"`.
 #[must_use]
 pub fn bus_error_code(error: &BusError) -> &str {
+    if error.is_unknown_method() {
+        return "UnsupportedMethod";
+    }
     match error {
         BusError::Transport(_) | BusError::Timeout => "Offline",
         BusError::Daemon { reason_code, code, message, .. } => {
@@ -622,6 +796,82 @@ pub fn join_request(
     )
     .with_operation_id(operation_id)
     .with_json("token", token_value))
+}
+
+/// Builds a `device.pair.join_qr` request conforming to
+/// `ramflux.pairing.JoinQr.v2` (`JOINER-QR-RENDEZVOUS-CONTRACT-01` §3.1).
+#[must_use]
+pub fn join_qr_request(account: &str, node_origin: &str) -> BusRequest {
+    BusRequest::new(
+        Some(account),
+        "device",
+        "device.pair.join_qr",
+        json!({
+            "schema": "ramflux.pairing.JoinQr.v2",
+            "version": 2,
+            "node_origin": node_origin,
+        }),
+    )
+}
+
+/// Builds a `device.pair.join_qr.status` poll request conforming to
+/// `ramflux.pairing.JoinQrStatus.v2` (`JOINER-QR-RENDEZVOUS-CONTRACT-01` §3.2).
+#[must_use]
+pub fn join_qr_status_request(account: &str, rendezvous_id: &str) -> BusRequest {
+    BusRequest::new(
+        Some(account),
+        "device",
+        "device.pair.join_qr.status",
+        json!({
+            "schema": "ramflux.pairing.JoinQrStatus.v2",
+            "version": 2,
+            "rendezvous_id": rendezvous_id,
+        }),
+    )
+}
+
+/// Builds a `device.pair.join_qr.accept` attended request conforming to
+/// `ramflux.pairing.JoinQrAccept.v2` (`JOINER-QR-RENDEZVOUS-CONTRACT-01` §3.3).
+///
+/// Must be dispatched through `SdkHub::pairing_join_call` so `CodeGate::arm_join_setup`
+/// answers the daemon's synchronous `"setup"` account-code callback.
+#[must_use]
+pub fn join_qr_accept_request(
+    account: &str,
+    rendezvous_id: &str,
+    display_name: &str,
+    device_label: Option<&str>,
+    platform: Option<&str>,
+) -> BusRequest {
+    let name = valid_device_name(display_name).unwrap_or_else(|| self::device_label().to_owned());
+    let mut body = Map::new();
+    body.insert("schema".into(), json!("ramflux.pairing.JoinQrAccept.v2"));
+    body.insert("version".into(), json!(2));
+    body.insert("rendezvous_id".into(), json!(rendezvous_id));
+    body.insert("display_name".into(), json!(name));
+    if let Some(label) = device_label.map(str::trim).filter(|s| !s.is_empty()) {
+        body.insert("device_label".into(), json!(label));
+    }
+    if let Some(plat) = platform.map(str::trim).filter(|s| !s.is_empty()) {
+        body.insert("platform".into(), json!(plat));
+    }
+    BusRequest::new(Some(account), "device", "device.pair.join_qr.accept", Value::Object(body))
+}
+
+/// Builds a `device.pair.join_qr.cancel` request conforming to
+/// `ramflux.pairing.JoinQrCancel.v2` (`JOINER-QR-RENDEZVOUS-CONTRACT-01` §3.4).
+#[must_use]
+pub fn join_qr_cancel_request(account: &str, rendezvous_id: &str) -> BusRequest {
+    BusRequest::new(
+        Some(account),
+        "device",
+        "device.pair.join_qr.cancel",
+        json!({
+            "schema": "ramflux.pairing.JoinQrCancel.v2",
+            "version": 2,
+            "rendezvous_id": rendezvous_id,
+        }),
+    )
 }
 
 /// Builds a `device.pair.status` poll request conforming to
@@ -975,8 +1225,191 @@ mod tests {
             "WrongContext"
         );
         assert_eq!(
+            bus_error_code(&BusError::daemon("LocalBus", "pairing NodeMismatch")),
+            "NodeMismatch"
+        );
+        assert_eq!(
+            bus_error_code(&BusError::daemon("NodeMismatch", "node mismatch")),
+            "NodeMismatch"
+        );
+        assert_eq!(
+            bus_error_code(&BusError::daemon(
+                "LocalBus",
+                "local bus error: unsupported local bus method: device.pair.join_qr",
+            )),
+            "UnsupportedMethod"
+        );
+        assert_eq!(
             bus_error_code(&BusError::daemon("NoNodeSelected", "no node selected")),
             "NoNodeSelected"
         );
+    }
+
+    #[test]
+    fn join_qr_request_builders_match_frozen_v2_schemas() {
+        let rid = b32_sample(9);
+
+        let open = join_qr_request("acct-qr-1", DEFAULT_NODE_ORIGIN);
+        assert_eq!(open.account.as_deref(), Some("acct-qr-1"));
+        assert_eq!(open.sdk_api, "device");
+        assert_eq!(open.method, "device.pair.join_qr");
+        assert_eq!(
+            open.wire_body(),
+            json!({
+                "schema": "ramflux.pairing.JoinQr.v2",
+                "version": 2,
+                "node_origin": "https://node.ramflux.org",
+            })
+        );
+
+        let status = join_qr_status_request("acct-qr-1", &rid);
+        assert_eq!(status.method, "device.pair.join_qr.status");
+        assert_eq!(
+            status.wire_body(),
+            json!({
+                "schema": "ramflux.pairing.JoinQrStatus.v2",
+                "version": 2,
+                "rendezvous_id": rid,
+            })
+        );
+
+        let accept_full = join_qr_accept_request(
+            "acct-qr-1",
+            &rid,
+            "  MacBook Pro  ",
+            Some("Mac"),
+            Some("macos"),
+        );
+        assert_eq!(accept_full.method, "device.pair.join_qr.accept");
+        assert_eq!(
+            accept_full.wire_body(),
+            json!({
+                "schema": "ramflux.pairing.JoinQrAccept.v2",
+                "version": 2,
+                "rendezvous_id": rid,
+                "display_name": "MacBook Pro",
+                "device_label": "Mac",
+                "platform": "macos",
+            })
+        );
+
+        let accept_minimal = join_qr_accept_request("acct-qr-1", &rid, "Work Mac", None, None);
+        assert_eq!(
+            accept_minimal.wire_body(),
+            json!({
+                "schema": "ramflux.pairing.JoinQrAccept.v2",
+                "version": 2,
+                "rendezvous_id": rid,
+                "display_name": "Work Mac",
+            })
+        );
+
+        let cancel = join_qr_cancel_request("acct-qr-1", &rid);
+        assert_eq!(cancel.method, "device.pair.join_qr.cancel");
+        assert_eq!(
+            cancel.wire_body(),
+            json!({
+                "schema": "ramflux.pairing.JoinQrCancel.v2",
+                "version": 2,
+                "rendezvous_id": rid,
+            })
+        );
+    }
+
+    #[test]
+    fn local_result_parses_rendezvous_ready_and_status_outcomes() {
+        let rid = b32_sample(11);
+        let ready_json = json!({
+            "schema": "ramflux.pairing.LocalResult.v2",
+            "version": 2,
+            "outcome": {
+                "tag": "rendezvous",
+                "value": {
+                    "schema": "ramflux.pairing.RendezvousReady.v2",
+                    "version": 2,
+                    "rendezvous_id": rid,
+                    "qr_payload": "ramflux-pair-qr-v2:eyJleHAiOjE3NjU4NzIwMDB9",
+                    "node_origin": "https://node.ramflux.org",
+                    "expires_at": 1_765_872_000_u64
+                }
+            }
+        });
+        let parsed_ready = PairingLocalResult::parse(&ready_json);
+        let ready = parsed_ready.rendezvous.as_ref().expect("rendezvous ready parsed");
+        assert_eq!(ready.rendezvous_id, rid);
+        assert_eq!(ready.qr_payload, "ramflux-pair-qr-v2:eyJleHAiOjE3NjU4NzIwMDB9");
+        assert_eq!(ready.node_origin, "https://node.ramflux.org");
+        assert_eq!(ready.expires_at, 1_765_872_000);
+        assert_eq!(parsed_ready.expires_at, Some(1_765_872_000));
+        assert!(!format!("{ready:?}").contains("eyJleHAi"), "debug must not leak qr_payload");
+
+        for (wire, expected) in [
+            ("waiting", RendezvousState::Waiting),
+            ("delivered", RendezvousState::Delivered),
+            ("expired", RendezvousState::Expired),
+            ("cancelled", RendezvousState::Cancelled),
+        ] {
+            let status_json = json!({
+                "schema": "ramflux.pairing.LocalResult.v2",
+                "version": 2,
+                "outcome": {
+                    "tag": "rendezvous_status",
+                    "value": {
+                        "schema": "ramflux.pairing.RendezvousStatus.v2",
+                        "version": 2,
+                        "rendezvous_id": rid,
+                        "state": wire,
+                        "expires_at": 1_765_872_000_u64
+                    }
+                }
+            });
+            let parsed = PairingLocalResult::parse(&status_json);
+            let st = parsed.rendezvous_status.expect("rendezvous_status parsed");
+            assert_eq!(st.rendezvous_id, rid);
+            assert_eq!(st.state, expected);
+            assert_eq!(st.expires_at, 1_765_872_000);
+        }
+
+        // Event envelope (`LocalEvent.v2` `tag: "rendezvous"` carrying `RendezvousStatus.v2`).
+        let event_json = json!({
+            "schema": "ramflux.pairing.LocalEvent.v2",
+            "version": 2,
+            "outcome": {
+                "tag": "rendezvous",
+                "value": {
+                    "schema": "ramflux.pairing.RendezvousStatus.v2",
+                    "version": 2,
+                    "rendezvous_id": rid,
+                    "state": "delivered",
+                    "expires_at": 1_765_872_000_u64
+                }
+            }
+        });
+        let parsed_event = PairingLocalResult::parse(&event_json);
+        let st = parsed_event.rendezvous_status.expect("event rendezvous status parsed");
+        assert_eq!(st.state, RendezvousState::Delivered);
+    }
+
+    #[test]
+    fn normalize_node_origin_extracts_scheme_and_authority() {
+        assert_eq!(
+            normalize_node_origin("https://node.ramflux.org").as_deref(),
+            Some("https://node.ramflux.org")
+        );
+        assert_eq!(
+            normalize_node_origin("  https://node.ramflux.org/.well-known/ramflux-node.json  ")
+                .as_deref(),
+            Some("https://node.ramflux.org")
+        );
+        assert_eq!(
+            normalize_node_origin("https://vd2-rf.sylvode.org:8443/").as_deref(),
+            Some("https://vd2-rf.sylvode.org:8443")
+        );
+        assert_eq!(
+            normalize_node_origin("http://127.0.0.1:8443?foo=bar").as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+        assert_eq!(normalize_node_origin("example.org"), None);
+        assert_eq!(normalize_node_origin("https://"), None);
     }
 }

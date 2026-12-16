@@ -248,6 +248,7 @@ pub fn refusal_message_key(code: &str, is_inviter: bool) -> &'static str {
             }
         }
         "HeadChanged" => "pairing.error.devices_changed",
+        "NodeMismatch" => "pairing.error.node_mismatch",
         "PrimaryRequired" => "pairing.error.primary_required",
         "Busy" => "pairing.error.busy",
         "UpdateRequired" => "pairing.error.update_required",
@@ -572,5 +573,7 @@ mod tests {
         for code in codes {
             assert_eq!(refusal_message_key(code, false), first);
         }
+        assert_eq!(refusal_message_key("NodeMismatch", false), "pairing.error.node_mismatch");
+        assert_eq!(refusal_message_key("NodeMismatch", true), "pairing.error.node_mismatch");
     }
 }
