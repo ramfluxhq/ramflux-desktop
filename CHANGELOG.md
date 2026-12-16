@@ -7,6 +7,12 @@ Versioning.
 
 ## [Unreleased]
 
+- Phone-to-Desktop Device Pairing (Joiner) onboarding flow (`device.pair.join`):
+  - Aligned `plan::pairing` (`begin_request`, `join_request`, `status_request`, `confirm_request`, `approve_request`, `cancel_request`, `PairingLocalResult::parse`, and `should_hide_cancel`) with Core's strict `ramflux.pairing.*.v2` local DTOs and tagged `LocalResult.v2` outcomes, accepting `ramflux-pair-v2:` link codes, raw invitation JSON, and `ramflux://pair` URIs while keeping tokens in zeroized secret buffers.
+  - Wired `SdkHub::pairing_join_call` / `StoreHandle::call_pairing_join` (via `Command::PairingCall` with a dedicated one-shot `CodeGate::arm_join_setup` attended credential provider) and `Command::RefreshDaemon` (`StoreHandle::refresh_daemon`) so completed pairings automatically refresh and enter the linked account workspace.
+  - Added the **Link this device** onboarding path (`AccountPath::Link` on first launch and `entry-add-link` on Add another account) and `PairingJoinPanel` (`entry/pairing_join.rs`) covering masked link-code entry with clipboard paste and live validation, 6-digit local account code setup, default-node binding, replay-guarded 7-symbol SAS verification, peer approval wait, finalizing state (Cancel hidden), refusal mapping, and clean teardown on back/cancel/lock/window close.
+  - Synced all new joiner pairing strings across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), 15 catalogues, and `docs/i18n-coverage.md`, and added SDK DTO/gate, joiner state-machine, and GPUI onboarding integration tests.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `c08189f7fadae8964aecbb0fc86ee91c2787dbfe`, bringing local-bus `network.changed` fast-redial support, event-driven journal wake, exponential admission retry, pairing history inbox retry servicing, and 1:1 call signaling and authority fixes.
 - Wire local-bus `network.changed` (`{"kind": "changed"}`) on host wake (`Bridge` `SystemWoke` on `Scope::Daemon`) as a best-effort non-blocking RPC to `rf daemon` alongside reconnect backoff reset, so the daemon immediately aborts stale half-open sockets and redials via `ConnectionRace::Raced`.
 

@@ -99,6 +99,23 @@ impl StoreHandle {
         self.live.as_ref().map(|link| link.hub.pairing_call(request))
     }
 
+    /// Sends a `device.pair.join` request with an attended one-shot account code
+    /// through the live SDK bridge; `None` when the window plays scenarios.
+    pub fn call_pairing_join(
+        &self,
+        request: ramflux_desktop_sdk::bus::BusRequest,
+        account_code: ramflux_desktop_core::SecretInput,
+    ) -> Option<ramflux_desktop_sdk::PairingCall> {
+        self.live.as_ref().map(|link| link.hub.pairing_join_call(request, account_code))
+    }
+
+    /// Asks the live daemon scope to refresh its account and node snapshot right away.
+    pub fn refresh_daemon(&self) {
+        if let Some(link) = self.live.as_ref() {
+            link.hub.refresh_daemon();
+        }
+    }
+
     /// Tells the live SDK bridge that the computer woke from sleep so
     /// reconnect backoffs reset immediately and live links are probed.
     pub fn system_woke(&self) {

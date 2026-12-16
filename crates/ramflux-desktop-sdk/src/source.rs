@@ -88,8 +88,25 @@ impl SdkHub {
     /// Returns at once; the answer arrives on the handle.
     pub fn pairing_call(&self, request: crate::bus::BusRequest) -> PairingCall {
         let (reply, answer) = std_mpsc::channel();
-        self.bridge.send(Command::PairingCall { request, reply });
+        self.bridge.send(Command::PairingCall { request, account_code: None, reply });
         PairingCall { answer }
+    }
+
+    /// Sends a `device.pair.join` request with an attended one-shot account code
+    /// through the bridge runtime. Both secrets are wiped when finished.
+    pub fn pairing_join_call(
+        &self,
+        request: crate::bus::BusRequest,
+        account_code: ramflux_desktop_core::SecretInput,
+    ) -> PairingCall {
+        let (reply, answer) = std_mpsc::channel();
+        self.bridge.send(Command::PairingCall { request, account_code: Some(account_code), reply });
+        PairingCall { answer }
+    }
+
+    /// Asks the daemon scope to refresh its account and node snapshot right away.
+    pub fn refresh_daemon(&self) {
+        self.bridge.send(Command::RefreshDaemon);
     }
 
     /// Notifies every attached scope that the host woke from sleep, resetting

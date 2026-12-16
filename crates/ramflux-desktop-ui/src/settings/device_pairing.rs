@@ -34,9 +34,9 @@ pub enum InviterPhase {
     /// I1: `device.pair.begin` in flight.
     Preparing,
     /// I2: Invitation QR shown; token held in zeroizing buffer only while here.
-    Invited { operation_id: String, expires_at: u64, token: SecretInput },
+    Invited { operation_id: String, generation: u64, expires_at: u64, token: SecretInput },
     /// I3: `revealed` — connecting to the new device.
-    Connecting { operation_id: String },
+    Connecting { operation_id: String, generation: u64 },
     /// I4s: `sas_pending` — compare 7 symbols (1-based 1–64).
     VerifySymbols {
         operation_id: String,
@@ -46,16 +46,17 @@ pub enum InviterPhase {
         transcript_hash: String,
     },
     /// I5: Waiting for the new device after own confirm.
-    WaitingPeer { operation_id: String },
+    WaitingPeer { operation_id: String, generation: u64 },
     /// I6: `proposal_pending` — native review before one-tap approve.
     ReviewProposal {
         operation_id: String,
         generation: u64,
         peer_name: String,
+        transcript_hash: String,
         proposal_hash: String,
     },
     /// I7: Finalizing (`prepared`..=`locally_installed`); Cancel is hidden.
-    Finishing { operation_id: String, phase: String },
+    Finishing { operation_id: String, generation: u64, phase: String },
     /// I8: `completed`.
     Completed { peer_name: String },
     /// I9: Terminal refusal or expiry.
@@ -84,19 +85,33 @@ impl InviterPhase {
     pub fn operation_id(&self) -> Option<&str> {
         match self {
             Self::Invited { operation_id, .. }
-            | Self::Connecting { operation_id }
+            | Self::Connecting { operation_id, .. }
             | Self::VerifySymbols { operation_id, .. }
-            | Self::WaitingPeer { operation_id }
+            | Self::WaitingPeer { operation_id, .. }
             | Self::ReviewProposal { operation_id, .. }
             | Self::Finishing { operation_id, .. } => Some(operation_id.as_str()),
             _ => None,
         }
     }
 
+    /// Current ceremony generation, if any.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        match self {
+            Self::Invited { generation, .. }
+            | Self::Connecting { generation, .. }
+            | Self::VerifySymbols { generation, .. }
+            | Self::WaitingPeer { generation, .. }
+            | Self::ReviewProposal { generation, .. }
+            | Self::Finishing { generation, .. } => (*generation).max(1),
+            _ => 1,
+        }
+    }
+
     /// Drops any in-memory secret token and returns to [`Self::Idle`].
     /// Called on modal close, account switch, app lock engage, or window close.
-    pub fn teardown(&mut self) -> Option<String> {
-        let op = self.operation_id().map(str::to_owned);
+    pub fn teardown(&mut self) -> Option<(String, u64)> {
+        let op = self.operation_id().map(|id| (id.to_owned(), self.generation()));
         *self = Self::Idle;
         op
     }
@@ -120,18 +135,20 @@ impl InviterPhase {
             *self = Self::Refused { message_key: key, allow_new_code: code == "Expired" };
             return;
         }
+        let generation = result.generation.max(1);
         match result.phase.as_str() {
             "invited" | "commitments" => {
                 if let Some(token) = result.take_invite_token() {
                     *self = Self::Invited {
                         operation_id: op,
+                        generation,
                         expires_at: result.expires_at.unwrap_or(0),
                         token,
                     };
                 }
             }
             "revealed" => {
-                *self = Self::Connecting { operation_id: op };
+                *self = Self::Connecting { operation_id: op, generation };
             }
             "sas_pending" => {
                 if let (Some(symbols), Some(th)) =
@@ -139,7 +156,7 @@ impl InviterPhase {
                 {
                     *self = Self::VerifySymbols {
                         operation_id: op,
-                        generation: result.generation,
+                        generation,
                         peer_name: result
                             .peer_display_name
                             .clone()
@@ -150,23 +167,28 @@ impl InviterPhase {
                 }
             }
             "mutually_confirmed" => {
-                *self = Self::WaitingPeer { operation_id: op };
+                *self = Self::WaitingPeer { operation_id: op, generation };
             }
             "proposal_pending" => {
-                if let Some(ph) = result.proposal_hash.clone() {
+                if let (Some(th), Some(ph)) =
+                    (result.transcript_hash.clone(), result.proposal_hash.clone())
+                {
                     *self = Self::ReviewProposal {
                         operation_id: op,
-                        generation: result.generation,
+                        generation,
                         peer_name: result
                             .peer_display_name
                             .clone()
                             .unwrap_or_else(|| tr("settings.devices.other_device").to_string()),
+                        transcript_hash: th,
                         proposal_hash: ph,
                     };
                 }
             }
-            "prepared" | "accepted" | "published" | "locally_installed" => {
-                *self = Self::Finishing { operation_id: op, phase: result.phase.clone() };
+            "prepared" | "submitted" | "acknowledged" | "accepted" | "published"
+            | "locally_installed" => {
+                *self =
+                    Self::Finishing { operation_id: op, generation, phase: result.phase.clone() };
             }
             "completed" => {
                 *self = Self::Completed {
@@ -230,6 +252,23 @@ pub fn refusal_message_key(code: &str, is_inviter: bool) -> &'static str {
         "Busy" => "pairing.error.busy",
         "UpdateRequired" => "pairing.error.update_required",
         "VaultUnavailable" => "pairing.error.vault_unavailable",
+        "Offline" => "backend.failure.network",
+        "NoNodeSelected" => "entry.node.add_first",
+        "AlreadyLinked" => "pairing.joiner.already_linked",
+        "Cancelled" | "cancelled_by_peer" => {
+            if is_inviter {
+                "pairing.error.cancelled_by_peer"
+            } else {
+                "pairing.joiner.cancelled_by_peer"
+            }
+        }
+        "Rejected" | "Declined" => {
+            if is_inviter {
+                "pairing.error.declined_inviter"
+            } else {
+                "pairing.joiner.declined"
+            }
+        }
         _ => "pairing.error.generic",
     }
 }
@@ -522,7 +561,7 @@ mod tests {
         assert!(phase.link_code().is_none(), "token dropped on leaving I2");
 
         let cancelled_op = phase.teardown();
-        assert_eq!(cancelled_op.as_deref(), Some("op-1"));
+        assert_eq!(cancelled_op.as_ref().map(|(id, _)| id.as_str()), Some("op-1"));
         assert!(!phase.is_open());
     }
 

@@ -123,11 +123,16 @@ pub(crate) enum Command {
     Detach { scope: Scope },
     /// Ask the daemon to stop (`daemon.stop`) and report its answer.
     StopDaemon { reply: std_mpsc::Sender<Result<(), BusError>> },
-    /// Run one `device.pair.*` request on the bridge runtime and report its raw answer.
+    /// Run one `device.pair.*` request on the bridge runtime (with an optional
+    /// one-shot attended setup account code for `device.pair.join`) and report
+    /// its raw answer.
     PairingCall {
         request: BusRequest,
+        account_code: Option<ramflux_desktop_core::SecretInput>,
         reply: std_mpsc::Sender<Result<serde_json::Value, BusError>>,
     },
+    /// Ask the daemon scope to refresh its account/node snapshot immediately.
+    RefreshDaemon,
     /// The host woke from sleep: reset reconnect backoffs and probe live links immediately.
     SystemWoke,
 }
@@ -339,16 +344,57 @@ async fn serve(
                     let _ = reply.send(answer);
                 });
             }
-            Command::PairingCall { request, reply } => {
-                let client = BusClient::new(
+            Command::PairingCall { request, account_code, reply } => {
+                let (gate, code_rx) = if account_code.is_some() {
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    (Some(crate::bus::attended::CodeGate::new(tx)), Some(rx))
+                } else {
+                    (None, None)
+                };
+                let client = BusClient::with_status(
                     config.socket_path.clone(),
                     config.connect_timeout,
                     config.deadlines,
+                    None,
+                    None,
+                    gate.clone(),
                 );
                 tokio::spawn(async move {
+                    let mut guard = None;
+                    let mut responder = None;
+                    if let (Some(gate), Some(mut rx), Some(secret)) = (gate, code_rx, account_code)
+                    {
+                        let account = ramflux_desktop_core::AccountId::new(
+                            request.account.as_deref().unwrap_or_default(),
+                        );
+                        match gate.arm_join_setup(account) {
+                            Ok(armed) => guard = Some(armed),
+                            Err(_) => {
+                                let _ = reply.send(Err(BusError::daemon("Busy", "pairing Busy")));
+                                return;
+                            }
+                        }
+                        let mut one_shot = Some(secret);
+                        responder = Some(tokio::spawn(async move {
+                            if let Some(prompt) = rx.recv().await
+                                && let Some(code) = one_shot.take()
+                            {
+                                let _ = prompt.reply.send(code);
+                            }
+                        }));
+                    }
                     let answer = client.call(&request).await;
+                    drop(guard);
+                    if let Some(handle) = responder {
+                        handle.abort();
+                    }
                     let _ = reply.send(answer);
                 });
+            }
+            Command::RefreshDaemon => {
+                if let Some(tx) = scopes.get(&Scope::Daemon) {
+                    let _ = tx.send(scope::ScopeCommand::RefreshDaemon);
+                }
             }
             Command::SystemWoke => {
                 for tx in scopes.values() {

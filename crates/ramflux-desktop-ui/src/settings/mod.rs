@@ -410,7 +410,7 @@ impl SettingsPage {
         let store = self.context.store.clone();
         self.pairing_task = Some(cx.spawn_in(window, async move |page, cx| {
             let answer = await_pairing_call(begin_call, cx).await;
-            let mut op_for_poll: Option<String> = None;
+            let mut op_for_poll: Option<(String, u64)> = None;
             let keep_polling = page
                 .update(cx, |page, cx| match answer {
                     Ok(val) => {
@@ -420,13 +420,14 @@ impl SettingsPage {
                             parsed.phase.as_str(),
                             "completed" | "expired" | "cancelled" | "rejected"
                         ) && parsed.error_code.is_none();
-                        op_for_poll = parsed.operation_id.clone();
+                        op_for_poll =
+                            parsed.operation_id.clone().map(|id| (id, parsed.generation.max(1)));
                         page.pairing.apply_result(parsed);
                         cx.notify();
                         poll
                     }
                     Err(err) => {
-                        let code = pairing_bus_error_code(&err);
+                        let code = ramflux_desktop_sdk::plan::pairing::bus_error_code(&err);
                         let key = device_pairing::refusal_message_key(code, true);
                         page.pairing = device_pairing::InviterPhase::Refused {
                             message_key: key,
@@ -464,9 +465,11 @@ impl SettingsPage {
                 if !ticks.is_multiple_of(2) {
                     continue;
                 }
+                let Some((ref op_id, generation)) = op_for_poll else { break };
                 let req = ramflux_desktop_sdk::plan::pairing::status_request(
                     &account_id,
-                    op_for_poll.as_deref(),
+                    op_id,
+                    generation,
                 );
                 let maybe_call = store.read_with(cx, |s, _| s.call_pairing(req));
                 let Some(call) = maybe_call else { break };
@@ -482,8 +485,8 @@ impl SettingsPage {
                                     ramflux_desktop_sdk::plan::pairing::PairingLocalResult::parse(
                                         &val,
                                     );
-                                if parsed.operation_id.is_some() {
-                                    op_for_poll = parsed.operation_id.clone();
+                                if let Some(id) = parsed.operation_id.clone() {
+                                    op_for_poll = Some((id, parsed.generation.max(1)));
                                 }
                                 let terminal = matches!(
                                     parsed.phase.as_str(),
@@ -513,7 +516,7 @@ impl SettingsPage {
     pub fn teardown_device_pairing(&mut self, cx: &mut Context<Self>) {
         self.pairing_task = None;
         let op = self.pairing.teardown();
-        if let Some(op_id) = op
+        if let Some((op_id, generation)) = op
             && let Some(account) = account::active_account(&self.context, cx)
         {
             self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
@@ -522,7 +525,8 @@ impl SettingsPage {
             let req = ramflux_desktop_sdk::plan::pairing::cancel_request(
                 account.id.as_str(),
                 mutation_id,
-                Some(&op_id),
+                &op_id,
+                generation,
             );
             let _ = self.context.store.read(cx).call_pairing(req);
         }
@@ -564,7 +568,8 @@ impl SettingsPage {
                 })
                 .detach();
         }
-        self.pairing = device_pairing::InviterPhase::WaitingPeer { operation_id: op_id };
+        self.pairing =
+            device_pairing::InviterPhase::WaitingPeer { operation_id: op_id, generation };
         cx.notify();
     }
 
@@ -572,6 +577,7 @@ impl SettingsPage {
         let device_pairing::InviterPhase::ReviewProposal {
             operation_id,
             generation,
+            transcript_hash,
             proposal_hash,
             ..
         } = &self.pairing
@@ -579,16 +585,20 @@ impl SettingsPage {
             return;
         };
         let Some(account) = account::active_account(&self.context, cx) else { return };
-        let (op_id, generation, ph) = (operation_id.clone(), *generation, proposal_hash.clone());
+        let (op_id, generation, th, ph) =
+            (operation_id.clone(), *generation, transcript_hash.clone(), proposal_hash.clone());
         self.pairing_nonce = self.pairing_nonce.wrapping_add(1);
         let mutation_id = format!("desk-pair-approve-{}-{}", now_unix_secs(), self.pairing_nonce);
         let req = ramflux_desktop_sdk::plan::pairing::approve_request(
             account.id.as_str(),
             mutation_id,
-            &op_id,
-            generation,
-            &ph,
-            true,
+            ramflux_desktop_sdk::plan::pairing::PairingApproval {
+                operation_id: &op_id,
+                generation,
+                transcript_hash: &th,
+                proposal_hash: &ph,
+                approved: true,
+            },
         );
         if let Some(call) = self.context.store.read(cx).call_pairing(req) {
             window
@@ -599,6 +609,7 @@ impl SettingsPage {
         }
         self.pairing = device_pairing::InviterPhase::Finishing {
             operation_id: op_id,
+            generation,
             phase: "prepared".to_owned(),
         };
         cx.notify();
@@ -975,14 +986,6 @@ pub(crate) fn note_text(text: SharedString, cx: &App) -> gpui_kit::AnyElement {
 
 fn now_unix_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn pairing_bus_error_code(error: &ramflux_desktop_sdk::bus::BusError) -> &str {
-    match error {
-        ramflux_desktop_sdk::bus::BusError::Daemon { reason_code: Some(code), .. } => code.as_str(),
-        ramflux_desktop_sdk::bus::BusError::Daemon { code, .. } => code.as_str(),
-        _ => "Generic",
-    }
 }
 
 async fn await_pairing_call(

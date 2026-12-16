@@ -29,6 +29,7 @@ mod ceremony;
 mod daemon_step;
 mod node_card;
 mod node_step;
+mod pairing_join;
 mod parts;
 mod recovery;
 mod remove;
@@ -55,6 +56,7 @@ pub(crate) use account_step::{display_name, person_avatar};
 pub use ceremony::{CeremonyEvent, CeremonyPanel, Held, Pending};
 pub use daemon_step::failure_text as daemon_failure_text;
 pub use node_card::NodeCard;
+pub use pairing_join::{JoinerPhase, PairingJoinEvent, PairingJoinPanel};
 pub use recovery::{RecoveryEvent, RecoveryPanel, RecoveryPending};
 
 /// Which account path the account step shows (view-local).
@@ -64,6 +66,8 @@ pub enum AccountPath {
     Create,
     /// Restore from an encrypted backup.
     Restore,
+    /// Link this device to an existing account on another device.
+    Link,
 }
 
 /// The text inputs of the entry page.
@@ -119,6 +123,10 @@ pub struct EntryPage {
     /// account forms while `ceremony_open`.
     ceremony: Entity<CeremonyPanel>,
     ceremony_open: bool,
+    /// Phone -> Desktop device-pairing joiner flow, shown in place of the
+    /// account forms while `pairing_join_open`.
+    pairing_join: Entity<PairingJoinPanel>,
+    pairing_join_open: bool,
     /// Recovering an account from its recovery phrase, shown in place of
     /// the account forms while `recovery_open`. Opened only by the user's
     /// own action on an account.
@@ -200,10 +208,13 @@ impl EntryPage {
         let full_restore =
             cx.new(|cx| BackupPanel::standalone(store.clone(), root.clone(), window, cx));
         let ceremony = cx.new(|cx| CeremonyPanel::new(store.clone(), root.clone(), window, cx));
+        let pairing_join =
+            cx.new(|cx| PairingJoinPanel::new(store.clone(), root.clone(), window, cx));
         let recovery = cx.new(|cx| RecoveryPanel::new(store.clone(), root.clone(), window, cx));
         let subscriptions = vec![
             cx.observe(&full_restore, |_, _, cx| cx.notify()),
             cx.observe(&ceremony, |_, _, cx| cx.notify()),
+            cx.observe(&pairing_join, |_, _, cx| cx.notify()),
             cx.observe(&recovery, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &full_restore,
@@ -259,6 +270,11 @@ impl EntryPage {
             cx.subscribe(&ceremony, |this, _, event: &CeremonyEvent, cx| {
                 let CeremonyEvent::Closed = event;
                 this.ceremony_open = false;
+                cx.notify();
+            }),
+            cx.subscribe(&pairing_join, |this, _, event: &PairingJoinEvent, cx| {
+                let PairingJoinEvent::Closed = event;
+                this.pairing_join_open = false;
                 cx.notify();
             }),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
@@ -320,9 +336,11 @@ impl EntryPage {
         // Closing the window lets the daemon go of a running ceremony or
         // recovery at once (it also does when the connection drops). A
         // window has one such handler, so one here serves both panels.
-        let (closing_ceremony, closing_recovery) = (ceremony.downgrade(), recovery.downgrade());
+        let (closing_ceremony, closing_pairing_join, closing_recovery) =
+            (ceremony.downgrade(), pairing_join.downgrade(), recovery.downgrade());
         window.on_window_should_close(cx, move |window, cx| {
             closing_ceremony.update(cx, |panel, cx| panel.cancel_for_close(window, cx)).ok();
+            closing_pairing_join.update(cx, |panel, cx| panel.cancel_for_close(window, cx)).ok();
             closing_recovery.update(cx, |panel, cx| panel.cancel_for_close(window, cx)).ok();
             true
         });
@@ -336,6 +354,8 @@ impl EntryPage {
             full_restore,
             ceremony,
             ceremony_open: false,
+            pairing_join,
+            pairing_join_open: false,
             recovery,
             recovery_open: false,
             remove_dialog: None,
@@ -385,6 +405,16 @@ impl EntryPage {
     /// Whether the ceremony screens are shown instead of the account forms.
     pub fn ceremony_open(&self) -> bool {
         self.ceremony_open
+    }
+
+    /// The Phone -> Desktop device-pairing joiner panel.
+    pub fn pairing_join(&self) -> &Entity<PairingJoinPanel> {
+        &self.pairing_join
+    }
+
+    /// Whether the device-pairing joiner screens are shown instead of the account forms.
+    pub fn pairing_join_open(&self) -> bool {
+        self.pairing_join_open
     }
 
     /// The recovery of an account from its recovery phrase.
@@ -583,6 +613,10 @@ impl EntryPage {
         if self.recovery_open && !keeps_result {
             self.recovery.update(cx, |panel, cx| panel.cancel_for_close(window, cx));
             self.recovery_open = false;
+        }
+        if self.pairing_join_open {
+            self.pairing_join.update(cx, |panel, cx| panel.cancel_for_close(window, cx));
+            self.pairing_join_open = false;
         }
         self.lock_view = lock_view;
         cx.notify();

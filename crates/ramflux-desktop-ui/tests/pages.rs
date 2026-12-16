@@ -92,6 +92,54 @@ fn entry_offers_only_the_full_restore(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn entry_exposes_link_this_device_and_advances_to_account_code_step(cx: &mut TestAppContext) {
+    let (handle, shell) = harbor_confirmed(cx);
+    // All three onboarding paths are exposed: Create (0), Restore (1), Link (2).
+    assert!(exists(cx, handle, "entry-path-0"));
+    assert!(exists(cx, handle, "entry-path-1"));
+    assert!(exists(cx, handle, "entry-path-2"));
+
+    click(cx, handle, "entry-path-2");
+    assert!(exists(cx, handle, "account-link-device-entry"));
+    assert!(exists(cx, handle, "account-link-device"));
+
+    click(cx, handle, "account-link-device");
+    assert!(exists(cx, handle, "pairing-join-step-invitation"));
+    assert!(exists(cx, handle, "pairing-join-code-input"));
+    assert!(exists(cx, handle, "pairing-join-paste"));
+
+    // Enter a valid future link code and advance to Step 2 (account code setup).
+    let raw_json = r#"{"schema":"ramflux.pairing.InviteToken.v2","invitation":{"body":{"request_id":"req-join-test","expires_at":4102444800,"account_anchor":"anchor-remote","public_origin":"https://node.ramflux.org","node_key":"nk-test"}}}"#;
+    let code = ramflux_desktop_sdk::plan::pairing::encode_link_code(
+        &ramflux_desktop_core::SecretInput::new(raw_json.to_owned()),
+    );
+    let entry = cx.update(|cx| shell.read(cx).entry().clone());
+    let panel = cx.update(|cx| entry.read(cx).pairing_join().clone());
+    let code_input = cx.update(|cx| panel.read(cx).code_input().clone());
+    let code_text = code.expose().to_owned();
+    in_window(cx, handle, |window, cx| {
+        code_input.update(cx, |input, cx| input.set_value(code_text, window, cx));
+    });
+    cx.run_until_parked();
+
+    click(cx, handle, "pairing-join-continue");
+    assert!(exists(cx, handle, "pairing-join-step-code"));
+    assert!(exists(cx, handle, "pairing-join-passphrase-input"));
+    assert!(exists(cx, handle, "pairing-join-passphrase-repeat"));
+
+    // The invitation code input must be cleared immediately after advancing.
+    let cleared = cx.update(|cx| code_input.read(cx).value().is_empty());
+    assert!(cleared, "invitation token input must be cleared on leaving Step 1");
+
+    // Going back returns to Step 1 and keeps all secret inputs empty.
+    click(cx, handle, "pairing-join-code-back");
+    assert!(exists(cx, handle, "pairing-join-step-invitation"));
+    let all_cleared = cx
+        .update(|cx| panel.read(cx).secret_inputs().iter().all(|i| i.read(cx).value().is_empty()));
+    assert!(all_cleared, "all secret inputs must be cleared on back");
+}
+
+#[gpui_kit::test]
 fn an_account_lock_shows_the_lock_page_and_unlock_sends_the_secret(cx: &mut TestAppContext) {
     let (handle, shell) = open(cx, "s09_multi_account_day");
     advance(cx, 1_000);

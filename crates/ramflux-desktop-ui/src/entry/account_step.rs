@@ -189,6 +189,10 @@ impl EntryPage {
             return;
         }
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+        if self.pairing_join_open {
+            self.pairing_join.update(cx, |panel, cx| panel.cancel_for_close(window, cx));
+            self.pairing_join_open = false;
+        }
         self.lock_notice = None;
         self.removed_notice = None;
         // A code typed on an earlier lock page no longer moves the window.
@@ -226,6 +230,10 @@ impl EntryPage {
         cx: &mut Context<Self>,
     ) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+        if self.pairing_join_open {
+            self.pairing_join.update(cx, |panel, cx| panel.cancel_for_close(window, cx));
+            self.pairing_join_open = false;
+        }
         self.lock_notice = None;
         self.removed_notice = None;
         self.store.update(cx, |handle, _| handle.forget_preference());
@@ -243,6 +251,10 @@ impl EntryPage {
     /// otherwise the picker shows again.
     fn back_to_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+        if self.pairing_join_open {
+            self.pairing_join.update(cx, |panel, cx| panel.cancel_for_close(window, cx));
+            self.pairing_join_open = false;
+        }
         self.close_remove(cx);
         self.lock_notice = None;
         self.store.update(cx, |handle, _| handle.forget_preference());
@@ -289,6 +301,7 @@ impl EntryPage {
             self.lock_choice = None;
             self.adding_account = false;
             self.over_open = false;
+            self.pairing_join_open = false;
             cx.notify();
         } else if self.over_open && !matches!(rule, Accounts::Open(_)) {
             self.over_open = false;
@@ -419,6 +432,8 @@ impl EntryPage {
             // The ceremony takes the place of the forms; every way out
             // (cancel, done, close) comes back to them.
             self.ceremony.clone().into_any_element()
+        } else if self.pairing_join_open && (accounts.is_empty() || self.adding_account) {
+            self.pairing_join.clone().into_any_element()
         } else if self.awaits_session(cx) && !self.adding_account {
             self.render_session_wait(cx).into_any_element()
         } else if accounts.is_empty() && !self.adding_account {
@@ -830,10 +845,12 @@ impl EntryPage {
         let paths = [
             (AccountPath::Create, tr("entry.path.create")),
             (AccountPath::Restore, tr("entry.path.restore")),
+            (AccountPath::Link, tr("entry.path.link")),
         ];
         let form = match self.path {
             AccountPath::Create => self.render_phrase_entry(cx),
             AccountPath::Restore => self.render_restore(cx),
+            AccountPath::Link => self.render_link_entry(store, cx),
         };
         v_flex()
             .gap(space(3.))
@@ -873,7 +890,7 @@ impl EntryPage {
         let no_node = self.target_node(store).is_none();
         let body = match self.path {
             AccountPath::Restore => self.render_restore(cx),
-            AccountPath::Create => v_flex()
+            AccountPath::Create | AccountPath::Link => v_flex()
                 .id("account-add-choice")
                 .test_support()
                 .gap(space(3.))
@@ -894,6 +911,7 @@ impl EntryPage {
                 }))
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap(space(2.))
                         .child(div().flex_1())
                         .child(
@@ -903,6 +921,15 @@ impl EntryPage {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.path = AccountPath::Restore;
                                     cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("entry-add-link")
+                                .design_secondary(cx)
+                                .design_label(tr("entry.path.link"))
+                                .design_disabled(no_node, cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_pairing_join(window, cx);
                                 })),
                         )
                         .child(
@@ -929,6 +956,52 @@ impl EntryPage {
         });
         self.ceremony_open = true;
         cx.notify();
+    }
+
+    /// Opens the Phone -> Desktop device-pairing joiner flow on the target node.
+    pub fn open_pairing_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let node = self.target_node(self.store.read(cx).store());
+        self.pairing_join.update(cx, |panel, cx| {
+            panel.set_node(node, cx);
+            panel.open(window, cx);
+        });
+        self.pairing_join_open = true;
+        cx.notify();
+    }
+
+    /// "Link this device": joins an existing account from a primary device.
+    fn render_link_entry(&self, store: &Store, cx: &mut Context<Self>) -> AnyElement {
+        let no_node = self.target_node(store).is_none();
+        v_flex()
+            .id("account-link-device-entry")
+            .test_support()
+            .gap(space(3.))
+            .child(
+                div()
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("pairing.joiner.entry_help")),
+            )
+            .children(no_node.then(|| {
+                div()
+                    .id("account-link-no-node")
+                    .test_support()
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("entry.node.add_first"))
+            }))
+            .child(
+                h_flex().child(
+                    Button::new("account-link-device")
+                        .design_primary(cx)
+                        .design_label(tr("entry.path.link"))
+                        .design_disabled(no_node, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_pairing_join(window, cx);
+                        })),
+                ),
+            )
+            .into_any_element()
     }
 
     /// "Create account with recovery phrase": the only creation path.

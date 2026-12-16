@@ -5,8 +5,9 @@
 //! confirmation QR encoder, SAS symbol table (1-based 1–64), and result parser.
 //!
 //! Invitation tokens are temporary bearer credentials: they live only in
-//! zeroizing [`SecretInput`] buffers, never enter `Store`, and are redacted in
-//! every [`fmt::Debug`] representation.
+//! zeroizing [`SecretInput`] buffers or [`BusRequest::with_json`] secret fields
+//! (which wipe on drop), never enter `Store`, and are redacted in every
+//! [`fmt::Debug`] representation.
 
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,11 +15,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ramflux_crypto::custody::pairing::SAS_EMOJI;
 use ramflux_desktop_core::SecretInput;
 use serde_json::{Map, Value, json};
+use unicode_general_category::{GeneralCategory, get_general_category};
+use zeroize::Zeroizing;
 
-use crate::bus::BusRequest;
+use crate::bus::{BusError, BusRequest};
 
 /// Text prefix of a copied device-pairing link code (`PAIR-01` §2).
 pub const LINK_CODE_PREFIX: &str = "ramflux-pair-v2:";
+
+/// Optional URI prefix accepted if a copied pairing code is wrapped as a URI.
+pub const LINK_URI_PREFIX: &str = "ramflux://pair";
 
 /// Maximum accepted byte length of a link code or scanned invitation JSON.
 pub const MAX_TOKEN_BYTES: usize = 32 * 1024;
@@ -26,7 +32,10 @@ pub const MAX_TOKEN_BYTES: usize = 32 * 1024;
 /// Maximum byte length of a confirmation QR payload (`SasComparison.v1`).
 pub const MAX_CONFIRMATION_QR_BYTES: usize = 4 * 1024;
 
-/// Capabilities granted to a linked device (all five, `PAIR-01` §3).
+/// Maximum UTF-8 byte length of a pairing device display name (`local_dto::name`).
+pub const MAX_DEVICE_NAME_BYTES: usize = 128;
+
+/// Capabilities granted to a linked device (all five, sorted lexicographically).
 pub const CAPABILITIES: [&str; 5] = ["call", "group", "message", "register", "sync"];
 
 /// Branch lease duration for a linked device: 30 days (`PAIR-01` §3).
@@ -35,7 +44,7 @@ pub const LEASE_SECS: u64 = 2_592_000;
 /// Schema name of the confirmation QR payload (`PAIR-01` §2).
 pub const SAS_COMPARISON_SCHEMA: &str = "ramflux.pairing.SasComparison.v1";
 
-/// Polling interval while a pairing modal is visible (`PAIR-01` §1).
+/// Polling interval while a pairing modal or screen is visible (`PAIR-01` §1).
 pub const STATUS_POLL: Duration = Duration::from_secs(2);
 
 /// Model label for this desktop platform (`PAIR-01` §3; never the host name).
@@ -60,6 +69,37 @@ pub const fn platform() -> &'static str {
     } else {
         "linux"
     }
+}
+
+/// Validates and trims a device display name according to Core's `local_dto::name`
+/// rules: non-empty, at most 128 UTF-8 bytes, and free of Unicode control (`Cc`)
+/// or format (`Cf`) characters.
+#[must_use]
+pub fn valid_device_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_DEVICE_NAME_BYTES {
+        return None;
+    }
+    if trimmed.chars().any(|ch| {
+        matches!(get_general_category(ch), GeneralCategory::Control | GeneralCategory::Format)
+    }) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Generates a fresh local account identifier (`acct-<32 hex chars>`) for a
+/// joining device ceremony.
+///
+/// # Errors
+///
+/// Returns a message when the operating system cannot supply randomness.
+pub fn fresh_join_account_id() -> Result<String, String> {
+    let random = Zeroizing::new(
+        ramflux_crypto::random_32().map_err(|error| format!("no randomness: {error}"))?,
+    );
+    let hex: String = random.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    Ok(format!("acct-{hex}"))
 }
 
 /// One of the seven SAS verification symbols with 1-based numbering (1–64).
@@ -101,10 +141,12 @@ pub enum PairingInputError {
 
 /// Parsed invitation token held on the joiner until `device.pair.join` returns.
 ///
-/// Only the four public fields permitted by `PAIR-01` §2 are extracted; the
+/// Only the public metadata fields permitted by `PAIR-01` §2 are extracted; the
 /// full canonical token JSON stays in a zeroizing [`SecretInput`] buffer and is
 /// never printed in [`fmt::Debug`].
 pub struct PairingCodeInput {
+    /// Public invitation request id (matches the pairing `operation_id`).
+    pub request_id: Option<String>,
     /// Public expiry timestamp (unix seconds).
     pub expires_at: u64,
     /// Public account anchor (checked only against local accounts, never shown).
@@ -121,16 +163,41 @@ impl fmt::Debug for PairingCodeInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PairingCodeInput")
             .field("expires_at", &self.expires_at)
+            .field("has_request_id", &self.request_id.is_some())
             .field("has_origin", &self.public_origin.is_some())
             .field("token", &"[REDACTED]")
             .finish()
     }
 }
 
+/// Unwraps an optional `ramflux://pair?code=...` or `ramflux://pair/...` URI
+/// wrapper, returning the inner payload slice to decode.
+fn unwrap_pairing_uri(trimmed: &str) -> &str {
+    let Some(rest) = trimmed.strip_prefix(LINK_URI_PREFIX) else {
+        return trimmed;
+    };
+    if let Some(query) = rest.strip_prefix('?') {
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=')
+                && matches!(key, "code" | "token" | "invite")
+                && !value.is_empty()
+            {
+                return value;
+            }
+        }
+    }
+    if let Some(path) = rest.strip_prefix('/')
+        && !path.is_empty()
+    {
+        return path;
+    }
+    trimmed
+}
+
 impl PairingCodeInput {
-    /// Parses a trimmed QR JSON string or `ramflux-pair-v2:` link code,
-    /// enforcing size limits, header schema, expiry, and duplicate-account
-    /// checks (`PAIR-01` §2 & §5 J2).
+    /// Parses a trimmed QR JSON string, `ramflux-pair-v2:` link code, or
+    /// `ramflux://pair` wrapped link code, enforcing size limits, header schema,
+    /// expiry, and duplicate-account checks (`PAIR-01` §2 & §5 J2).
     ///
     /// # Errors
     ///
@@ -145,15 +212,16 @@ impl PairingCodeInput {
         if trimmed.is_empty() || trimmed.len() > MAX_TOKEN_BYTES {
             return Err(PairingInputError::NotALinkCode);
         }
-        let json_bytes = if let Some(encoded) = trimmed.strip_prefix(LINK_CODE_PREFIX) {
+        let candidate = unwrap_pairing_uri(trimmed);
+        let json_bytes = if let Some(encoded) = candidate.strip_prefix(LINK_CODE_PREFIX) {
             let decoded = ramflux_protocol::decode_base64url(encoded)
                 .map_err(|_| PairingInputError::NotALinkCode)?;
             if decoded.len() > MAX_TOKEN_BYTES {
                 return Err(PairingInputError::NotALinkCode);
             }
             String::from_utf8(decoded).map_err(|_| PairingInputError::NotALinkCode)?
-        } else if trimmed.starts_with('{') {
-            trimmed.to_owned()
+        } else if candidate.starts_with('{') {
+            candidate.to_owned()
         } else {
             return Err(PairingInputError::NotALinkCode);
         };
@@ -165,9 +233,8 @@ impl PairingCodeInput {
         // Header check: must be an InviteToken schema or carry invitation.body.expires_at.
         let schema_ok =
             obj.get("schema").and_then(Value::as_str).is_some_and(|s| s.contains("InviteToken"));
-        let expires_at = obj
-            .get("invitation")
-            .and_then(|inv| inv.get("body"))
+        let inv_body = obj.get("invitation").and_then(|inv| inv.get("body"));
+        let expires_at = inv_body
             .and_then(|b| b.get("expires_at"))
             .and_then(Value::as_u64)
             .or_else(|| obj.get("expires_at").and_then(Value::as_u64));
@@ -180,15 +247,16 @@ impl PairingCodeInput {
         if expires_at <= now_secs {
             return Err(PairingInputError::Expired);
         }
+        let request_id = inv_body
+            .and_then(|b| b.get("request_id"))
+            .and_then(Value::as_str)
+            .or_else(|| obj.get("request_id").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let account_anchor = obj
             .get("account_anchor")
             .and_then(Value::as_str)
-            .or_else(|| {
-                obj.get("invitation")
-                    .and_then(|inv| inv.get("body"))
-                    .and_then(|b| b.get("account_anchor"))
-                    .and_then(Value::as_str)
-            })
+            .or_else(|| inv_body.and_then(|b| b.get("account_anchor")).and_then(Value::as_str))
             .map(str::to_owned);
         if let Some(anchor) = account_anchor.as_deref()
             && existing_anchors.contains(&anchor)
@@ -198,24 +266,15 @@ impl PairingCodeInput {
         let public_origin = obj
             .get("public_origin")
             .and_then(Value::as_str)
-            .or_else(|| {
-                obj.get("invitation")
-                    .and_then(|inv| inv.get("body"))
-                    .and_then(|b| b.get("public_origin"))
-                    .and_then(Value::as_str)
-            })
+            .or_else(|| inv_body.and_then(|b| b.get("public_origin")).and_then(Value::as_str))
             .map(str::to_owned);
         let node_key = obj
             .get("node_key")
             .and_then(Value::as_str)
-            .or_else(|| {
-                obj.get("invitation")
-                    .and_then(|inv| inv.get("body"))
-                    .and_then(|b| b.get("node_key"))
-                    .and_then(Value::as_str)
-            })
+            .or_else(|| inv_body.and_then(|b| b.get("node_key")).and_then(Value::as_str))
             .map(str::to_owned);
         Ok(Self {
+            request_id,
             expires_at,
             account_anchor,
             public_origin,
@@ -289,15 +348,15 @@ pub struct PairingLocalResult {
     /// Ceremony generation counter.
     pub generation: u64,
     /// Current phase (`invited`, `commitments`, `revealed`, `sas_pending`,
-    /// `mutually_confirmed`, `proposal_pending`, `prepared`, `accepted`,
-    /// `published`, `locally_installed`, `completed`, `expired`, `cancelled`,
-    /// `rejected`).
+    /// `mutually_confirmed`, `proposal_pending`, `prepared`, `submitted`,
+    /// `acknowledged`, `accepted`, `published`, `locally_installed`,
+    /// `completed`, `expired`, `cancelled`, `rejected`).
     pub phase: String,
     /// Untrusted peer device label reported by the peer.
     pub peer_display_name: Option<String>,
     /// Seven SAS emoji indices when in `sas_pending`.
     pub emoji_indices: Vec<u8>,
-    /// Transcript hash bound to `confirm`.
+    /// Transcript hash bound to `confirm` and `approve`.
     pub transcript_hash: Option<String>,
     /// Proposal hash bound to `approve`.
     pub proposal_hash: Option<String>,
@@ -325,13 +384,50 @@ impl fmt::Debug for PairingLocalResult {
 
 impl PairingLocalResult {
     /// Parses a `device.pair.*` daemon answer (`ramflux.pairing.LocalResult.v2`).
+    ///
+    /// Supports both Core's tagged `outcome` envelope (`begin` / `update` /
+    /// `error`) and flat object fixtures.
     #[must_use]
     pub fn parse(value: &Value) -> Self {
+        if let Some(outcome) = value.get("outcome") {
+            return match outcome.get("tag").and_then(Value::as_str) {
+                Some("error") => {
+                    let err = outcome.get("error").unwrap_or(outcome);
+                    Self {
+                        error_code: err
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        retry_after_ms: err.get("retry_after_ms").and_then(Value::as_u64),
+                        ..Self::default()
+                    }
+                }
+                Some("begin") => {
+                    let body = outcome.get("value").unwrap_or(outcome);
+                    let mut parsed = Self::parse_fields(body);
+                    if parsed.phase.is_empty() {
+                        parsed.phase = "invited".to_owned();
+                    }
+                    parsed
+                }
+                Some("update" | "full_status") => {
+                    let body = outcome.get("value").unwrap_or(outcome);
+                    Self::parse_fields(body)
+                }
+                _ => Self::parse_fields(value),
+            };
+        }
+        Self::parse_fields(value)
+    }
+
+    fn parse_fields(value: &Value) -> Self {
         let operation_id = value.get("operation_id").and_then(Value::as_str).map(str::to_owned);
         let generation = value.get("generation").and_then(Value::as_u64).unwrap_or(0);
         let phase = value.get("phase").and_then(Value::as_str).unwrap_or_default().to_owned();
         let peer_display_name = value
-            .get("peer_display_name")
+            .get("peer_name")
+            .or_else(|| value.get("peer_display_name"))
             .or_else(|| value.get("peer_device_label"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
@@ -397,11 +493,44 @@ impl PairingLocalResult {
     }
 }
 
+/// Extracts a typed pairing refusal code from a [`BusError`].
+///
+/// Core's `SdkError::PairingCode(code)` reports `"pairing <Code>"` in `message`
+/// when no structured `reason_code` is attached; transport/timeout failures map
+/// to `"Offline"`.
+#[must_use]
+pub fn bus_error_code(error: &BusError) -> &str {
+    match error {
+        BusError::Transport(_) | BusError::Timeout => "Offline",
+        BusError::Daemon { reason_code, code, message, .. } => {
+            if let Some(reason) = reason_code.as_deref().filter(|s| !s.is_empty()) {
+                return reason;
+            }
+            if let Some(pairing_code) = message.strip_prefix("pairing ") {
+                let token = pairing_code.split_whitespace().next().unwrap_or_default();
+                if !token.is_empty() {
+                    return token;
+                }
+            }
+            if code.is_empty() { "Generic" } else { code.as_str() }
+        }
+    }
+}
+
 /// Whether Cancel must be hidden because the ceremony is already finalizing
 /// (`PAIR-01` §4 I7 & §5 J8).
 #[must_use]
 pub fn should_hide_cancel(phase: &str) -> bool {
-    matches!(phase, "prepared" | "accepted" | "published" | "locally_installed" | "completed")
+    matches!(
+        phase,
+        "prepared"
+            | "submitted"
+            | "acknowledged"
+            | "accepted"
+            | "published"
+            | "locally_installed"
+            | "completed"
+    )
 }
 
 /// Silent retry-once delay when the daemon or node answers `Busy` (`PAIR-01` §8).
@@ -440,8 +569,8 @@ fn now_unix_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Builds a `device.pair.begin` request with `device_label`, `platform`, all
-/// five capabilities, and a 30-day lease (`PAIR-01` §3).
+/// Builds a `device.pair.begin` request conforming to `ramflux.pairing.Begin.v2`
+/// with all five capabilities and a 30-day lease (`PAIR-01` §3).
 #[must_use]
 pub fn begin_request(account: &str, operation_id: String) -> BusRequest {
     let now = now_unix_secs();
@@ -450,9 +579,9 @@ pub fn begin_request(account: &str, operation_id: String) -> BusRequest {
         "device",
         "device.pair.begin",
         json!({
+            "schema": "ramflux.pairing.Begin.v2",
+            "version": 2,
             "display_name": device_label(),
-            "device_label": device_label(),
-            "platform": platform(),
             "capabilities": CAPABILITIES,
             "lease_not_before": now,
             "lease_expires_at": now.saturating_add(LEASE_SECS),
@@ -461,40 +590,59 @@ pub fn begin_request(account: &str, operation_id: String) -> BusRequest {
     .with_operation_id(operation_id)
 }
 
-/// Builds a `device.pair.join` request carrying the parsed token as a secret
-/// body (`PAIR-01` §3 & §10).
-#[must_use]
-pub fn join_request(account_id: &str, operation_id: String, token: SecretInput) -> BusRequest {
-    let now = now_unix_secs();
-    BusRequest::new(
+/// Builds a `device.pair.join` request conforming to `ramflux.pairing.Join.v2`,
+/// carrying the parsed invitation JSON object as a zeroized secret field
+/// (`PAIR-01` §3 & §10).
+///
+/// # Errors
+///
+/// Returns [`PairingInputError::NotALinkCode`] if `token` does not parse as a
+/// JSON object.
+pub fn join_request(
+    account_id: &str,
+    operation_id: String,
+    token: SecretInput,
+    display_name: &str,
+) -> Result<BusRequest, PairingInputError> {
+    let token_value: Value =
+        serde_json::from_str(token.expose()).map_err(|_| PairingInputError::NotALinkCode)?;
+    if !token_value.is_object() {
+        return Err(PairingInputError::NotALinkCode);
+    }
+    let name = valid_device_name(display_name).unwrap_or_else(|| device_label().to_owned());
+    Ok(BusRequest::new(
         Some(account_id),
         "device",
         "device.pair.join",
         json!({
-            "account_id": account_id,
-            "display_name": device_label(),
-            "device_label": device_label(),
-            "platform": platform(),
-            "capabilities": CAPABILITIES,
-            "lease_not_before": now,
-            "lease_expires_at": now.saturating_add(LEASE_SECS),
+            "schema": "ramflux.pairing.Join.v2",
+            "version": 2,
+            "display_name": name,
         }),
     )
     .with_operation_id(operation_id)
-    .with_secret("token", token)
+    .with_json("token", token_value))
 }
 
-/// Builds a `device.pair.status` poll request.
+/// Builds a `device.pair.status` poll request conforming to
+/// `ramflux.pairing.StatusRequest.v2`.
 #[must_use]
-pub fn status_request(account: &str, ceremony_id: Option<&str>) -> BusRequest {
-    let body = match ceremony_id {
-        Some(id) => json!({ "operation_id": id }),
-        None => json!({}),
-    };
-    BusRequest::new(Some(account), "device", "device.pair.status", body)
+pub fn status_request(account: &str, ceremony_id: &str, generation: u64) -> BusRequest {
+    BusRequest::new(
+        Some(account),
+        "device",
+        "device.pair.status",
+        json!({
+            "schema": "ramflux.pairing.StatusRequest.v2",
+            "version": 2,
+            "operation_id": ceremony_id,
+            "generation": generation.max(1),
+        }),
+    )
 }
 
-/// Builds a `device.pair.confirm` request bound to the re-read `transcript_hash`.
+/// Builds a `device.pair.confirm` request conforming to
+/// `ramflux.pairing.Confirm.v2`, bound to the re-read `transcript_hash`.
 #[must_use]
 pub fn confirm_request(
     account: &str,
@@ -509,8 +657,10 @@ pub fn confirm_request(
         "device",
         "device.pair.confirm",
         json!({
+            "schema": "ramflux.pairing.Confirm.v2",
+            "version": 2,
             "operation_id": ceremony_id,
-            "generation": generation,
+            "generation": generation.max(1),
             "transcript_hash": transcript_hash,
             "match": matches,
         }),
@@ -518,44 +668,78 @@ pub fn confirm_request(
     .with_operation_id(mutation_id)
 }
 
-/// Builds a `device.pair.approve` request bound to the re-read `proposal_hash`.
+/// Bound ceremony proposal parameters for [`approve_request`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingApproval<'a> {
+    /// Active ceremony operation id.
+    pub operation_id: &'a str,
+    /// Active ceremony generation (`>= 1`).
+    pub generation: u64,
+    /// Re-read transcript hash from `device.pair.status`.
+    pub transcript_hash: &'a str,
+    /// Re-read proposal hash from `device.pair.status`.
+    pub proposal_hash: &'a str,
+    /// Whether the user approved (`true`) or declined (`false`).
+    pub approved: bool,
+}
+
+/// Builds a `device.pair.approve` request conforming to
+/// `ramflux.pairing.Approve.v2`, bound to the re-read `transcript_hash` and
+/// `proposal_hash`.
 #[must_use]
 pub fn approve_request(
     account: &str,
     mutation_id: String,
-    ceremony_id: &str,
-    generation: u64,
-    proposal_hash: &str,
-    approved: bool,
+    approval: PairingApproval<'_>,
 ) -> BusRequest {
     BusRequest::new(
         Some(account),
         "device",
         "device.pair.approve",
         json!({
-            "operation_id": ceremony_id,
-            "generation": generation,
-            "proposal_hash": proposal_hash,
-            "approved": approved,
+            "schema": "ramflux.pairing.Approve.v2",
+            "version": 2,
+            "operation_id": approval.operation_id,
+            "generation": approval.generation.max(1),
+            "transcript_hash": approval.transcript_hash,
+            "proposal_hash": approval.proposal_hash,
+            "approved": approval.approved,
         }),
     )
     .with_operation_id(mutation_id)
 }
 
-/// Builds a `device.pair.cancel` request.
+/// Builds a `device.pair.cancel` request conforming to `ramflux.pairing.Cancel.v2`.
 #[must_use]
-pub fn cancel_request(account: &str, mutation_id: String, ceremony_id: Option<&str>) -> BusRequest {
-    let body = match ceremony_id {
-        Some(id) => json!({ "operation_id": id }),
-        None => json!({}),
-    };
-    BusRequest::new(Some(account), "device", "device.pair.cancel", body)
-        .with_operation_id(mutation_id)
+pub fn cancel_request(
+    account: &str,
+    mutation_id: String,
+    ceremony_id: &str,
+    generation: u64,
+) -> BusRequest {
+    BusRequest::new(
+        Some(account),
+        "device",
+        "device.pair.cancel",
+        json!({
+            "schema": "ramflux.pairing.Cancel.v2",
+            "version": 2,
+            "operation_id": ceremony_id,
+            "generation": generation.max(1),
+        }),
+    )
+    .with_operation_id(mutation_id)
 }
 
 #[cfg(test)]
 mod tests {
+    use ramflux_protocol::custody::pairing::{PairingWire as _, local_dto};
+
     use super::*;
+
+    fn b32_sample(byte: u8) -> String {
+        ramflux_protocol::encode_base64url([byte; 32])
+    }
 
     #[test]
     fn sas_symbols_are_one_based_from_one_to_sixty_four() {
@@ -568,17 +752,29 @@ mod tests {
     }
 
     #[test]
-    fn pairing_code_parses_link_code_checks_expiry_and_redacts_debug() {
-        let raw_json = r#"{"schema":"ramflux.pairing.InviteToken.v2","invitation":{"body":{"expires_at":2000,"account_anchor":"anchor-1","public_origin":"https://node.example","node_key":"nk-1"}}}"#;
+    fn pairing_code_parses_link_code_raw_json_and_uri_and_redacts_debug() {
+        let raw_json = r#"{"schema":"ramflux.pairing.InviteToken.v2","invitation":{"body":{"request_id":"req-1","expires_at":2000,"account_anchor":"anchor-1","public_origin":"https://node.example","node_key":"nk-1"}}}"#;
         let link = encode_link_code(&SecretInput::new(raw_json.to_owned()));
         assert!(link.expose().starts_with(LINK_CODE_PREFIX));
 
-        let parsed = PairingCodeInput::parse(link.expose(), 1000, &[]).expect("valid");
+        let parsed = PairingCodeInput::parse(link.expose(), 1000, &[]).expect("valid link code");
+        assert_eq!(parsed.request_id.as_deref(), Some("req-1"));
         assert_eq!(parsed.expires_at, 2000);
         assert_eq!(parsed.account_anchor.as_deref(), Some("anchor-1"));
+        assert_eq!(parsed.node_key.as_deref(), Some("nk-1"));
         let dbg = format!("{parsed:?}");
         assert!(!dbg.contains("anchor-1"), "debug must not leak account anchor");
         assert!(!dbg.contains("InviteToken"), "debug must not leak token");
+        assert!(!dbg.contains("req-1"), "debug must not leak request_id");
+
+        // Raw JSON invitation (e.g. from QR decode) is accepted directly.
+        let from_json = PairingCodeInput::parse(raw_json, 1000, &[]).expect("valid raw json");
+        assert_eq!(from_json.request_id.as_deref(), Some("req-1"));
+
+        // URI-wrapped link code is also accepted cleanly.
+        let uri = format!("ramflux://pair?code={}", link.expose());
+        let from_uri = PairingCodeInput::parse(&uri, 1000, &[]).expect("valid uri");
+        assert_eq!(from_uri.request_id.as_deref(), Some("req-1"));
 
         assert_eq!(
             PairingCodeInput::parse(link.expose(), 2000, &[]).unwrap_err(),
@@ -592,6 +788,76 @@ mod tests {
             PairingCodeInput::parse("hello", 1000, &[]).unwrap_err(),
             PairingInputError::NotALinkCode
         );
+    }
+
+    #[test]
+    fn valid_device_name_enforces_length_and_control_character_rules() {
+        assert_eq!(valid_device_name("  My Mac  ").as_deref(), Some("My Mac"));
+        assert_eq!(valid_device_name(""), None);
+        assert_eq!(valid_device_name("   "), None);
+        assert_eq!(valid_device_name(&"a".repeat(129)), None);
+        assert_eq!(valid_device_name("Mac\nBook"), None);
+        assert_eq!(valid_device_name("Mac\u{202E}Book"), None);
+    }
+
+    #[test]
+    fn local_result_parses_tagged_v2_outcomes() {
+        let begin = PairingLocalResult::parse(&json!({
+            "schema": "ramflux.pairing.LocalResult.v2",
+            "version": 2,
+            "outcome": {
+                "tag": "begin",
+                "value": {
+                    "schema": "ramflux.pairing.BeginResult.v2",
+                    "version": 2,
+                    "operation_id": "op-begin",
+                    "generation": 1,
+                    "expires_at": 9999,
+                    "invite_token": {"schema": "ramflux.pairing.InviteToken.v2"}
+                }
+            }
+        }));
+        assert_eq!(begin.phase, "invited");
+        assert_eq!(begin.operation_id.as_deref(), Some("op-begin"));
+        assert_eq!(begin.generation, 1);
+        assert_eq!(begin.expires_at, Some(9999));
+        assert!(begin.invite_token().is_some());
+
+        let update = PairingLocalResult::parse(&json!({
+            "schema": "ramflux.pairing.LocalResult.v2",
+            "version": 2,
+            "outcome": {
+                "tag": "update",
+                "value": {
+                    "operation_id": "op-join",
+                    "generation": 2,
+                    "phase": "sas_pending",
+                    "expires_at": 8888,
+                    "transcript_hash": "th-1",
+                    "emoji_indices": [0, 1, 2, 3, 4, 5, 6],
+                    "peer_name": "iPhone"
+                }
+            }
+        }));
+        assert_eq!(update.phase, "sas_pending");
+        assert_eq!(update.operation_id.as_deref(), Some("op-join"));
+        assert_eq!(update.generation, 2);
+        assert_eq!(update.peer_display_name.as_deref(), Some("iPhone"));
+        assert_eq!(update.emoji_indices, vec![0, 1, 2, 3, 4, 5, 6]);
+
+        let err = PairingLocalResult::parse(&json!({
+            "schema": "ramflux.pairing.LocalResult.v2",
+            "version": 2,
+            "outcome": {
+                "tag": "error",
+                "error": {
+                    "code": "Busy",
+                    "retry_after_ms": 750
+                }
+            }
+        }));
+        assert_eq!(err.error_code.as_deref(), Some("Busy"));
+        assert_eq!(err.retry_after_ms, Some(750));
     }
 
     #[test]
@@ -622,6 +888,8 @@ mod tests {
         assert!(!should_hide_cancel("invited"));
         assert!(!should_hide_cancel("proposal_pending"));
         assert!(should_hide_cancel("prepared"));
+        assert!(should_hide_cancel("submitted"));
+        assert!(should_hide_cancel("acknowledged"));
         assert!(should_hide_cancel("locally_installed"));
         assert!(should_hide_cancel("completed"));
     }
@@ -637,15 +905,78 @@ mod tests {
     }
 
     #[test]
-    fn begin_request_includes_device_label_platform_and_thirty_day_lease() {
-        let req = begin_request("acct-1", "op-1".into());
-        assert_eq!(req.method, "device.pair.begin");
-        assert_eq!(req.body["device_label"], device_label());
-        assert_eq!(req.body["display_name"], device_label());
-        assert_eq!(req.body["platform"], platform());
-        assert_eq!(req.body["capabilities"].as_array().map(Vec::len), Some(5));
-        let start = req.body["lease_not_before"].as_u64().unwrap();
-        let end = req.body["lease_expires_at"].as_u64().unwrap();
-        assert_eq!(end - start, LEASE_SECS);
+    fn request_builders_conform_to_core_local_dto_v2() {
+        let op = b32_sample(1);
+        let th = b32_sample(2);
+        let ph = b32_sample(3);
+
+        let begin = begin_request("acct-1", "mut-1".into());
+        assert_eq!(begin.method, "device.pair.begin");
+        let decoded_begin: local_dto::Begin =
+            serde_json::from_value(begin.wire_body()).expect("valid Begin DTO");
+        decoded_begin.validate().expect("Begin validates");
+        assert_eq!(decoded_begin.display_name, device_label());
+        assert_eq!(decoded_begin.capabilities.len(), 5);
+        assert_eq!(decoded_begin.lease_expires_at - decoded_begin.lease_not_before, LEASE_SECS);
+
+        let status = status_request("acct-1", &op, 1);
+        let decoded_status: local_dto::StatusRequest =
+            serde_json::from_value(status.wire_body()).expect("valid StatusRequest DTO");
+        decoded_status.validate().expect("StatusRequest validates");
+
+        let confirm = confirm_request("acct-1", "mut-2".into(), &op, 1, &th, true);
+        let decoded_confirm: local_dto::Confirm =
+            serde_json::from_value(confirm.wire_body()).expect("valid Confirm DTO");
+        decoded_confirm.validate().expect("Confirm validates");
+
+        let approve = approve_request(
+            "acct-1",
+            "mut-3".into(),
+            PairingApproval {
+                operation_id: &op,
+                generation: 1,
+                transcript_hash: &th,
+                proposal_hash: &ph,
+                approved: true,
+            },
+        );
+        let decoded_approve: local_dto::Approve =
+            serde_json::from_value(approve.wire_body()).expect("valid Approve DTO");
+        decoded_approve.validate().expect("Approve validates");
+
+        let cancel = cancel_request("acct-1", "mut-4".into(), &op, 1);
+        let decoded_cancel: local_dto::Cancel =
+            serde_json::from_value(cancel.wire_body()).expect("valid Cancel DTO");
+        decoded_cancel.validate().expect("Cancel validates");
+
+        let join = join_request(
+            "acct-join",
+            "mut-5".into(),
+            SecretInput::new(r#"{"schema":"ramflux.pairing.InviteToken.v2"}"#.to_owned()),
+            "My Mac",
+        )
+        .expect("join request builds");
+        assert_eq!(join.method, "device.pair.join");
+        assert_eq!(join.account.as_deref(), Some("acct-join"));
+        let wire = join.wire_body();
+        assert_eq!(wire["schema"], "ramflux.pairing.Join.v2");
+        assert_eq!(wire["version"], 2);
+        assert_eq!(wire["display_name"], "My Mac");
+        assert!(wire["token"].is_object(), "token must be serialized as a JSON object");
+        assert!(!format!("{join:?}").contains("InviteToken"), "BusRequest debug must redact token");
+    }
+
+    #[test]
+    fn bus_error_code_extracts_core_pairing_codes_and_offline() {
+        assert_eq!(bus_error_code(&BusError::Timeout), "Offline");
+        assert_eq!(bus_error_code(&BusError::Transport("eof".into())), "Offline");
+        assert_eq!(
+            bus_error_code(&BusError::daemon("LocalBus", "pairing WrongContext")),
+            "WrongContext"
+        );
+        assert_eq!(
+            bus_error_code(&BusError::daemon("NoNodeSelected", "no node selected")),
+            "NoNodeSelected"
+        );
     }
 }

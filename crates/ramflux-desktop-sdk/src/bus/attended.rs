@@ -87,7 +87,6 @@ impl CodeGate {
 
     /// Arms the gate for `device.pair.join` (`action == "setup"`) on the
     /// joining `account` until the returned guard is dropped.
-    #[allow(dead_code)]
     pub(crate) fn arm_join_setup(
         self: &Arc<Self>,
         account: AccountId,
@@ -138,6 +137,52 @@ impl LocalCredentialProvider for CodeGate {
                 Ok(CredentialOutcome::Provided { passphrase, confirmation })
             }
             _ => Ok(CredentialOutcome::Refused),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(account: &str, action: &str) -> CredentialRequest {
+        CredentialRequest {
+            local_account_id: account.to_owned(),
+            reservation_id: "res-1".to_owned(),
+            frontend_generation: 1,
+            action: action.to_owned(),
+        }
+    }
+
+    #[test]
+    fn arm_join_setup_provides_passphrase_and_confirmation_only_for_setup_on_target_account() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let gate = CodeGate::new(tx);
+        let _guard = gate.arm_join_setup(AccountId::new("acct-join")).expect("armed");
+
+        // Wrong account or wrong action must be refused without prompting.
+        assert!(matches!(
+            gate.provide(&req("acct-other", "setup")).expect("ok"),
+            CredentialOutcome::Refused
+        ));
+        assert!(matches!(
+            gate.provide(&req("acct-join", "unlock")).expect("ok"),
+            CredentialOutcome::Refused
+        ));
+        assert!(rx.try_recv().is_err());
+
+        let responder = std::thread::spawn(move || {
+            let prompt = rx.blocking_recv().expect("code prompt");
+            prompt.reply.send(SecretInput::new("482913".to_owned())).expect("sent");
+        });
+        let outcome = gate.provide(&req("acct-join", "setup")).expect("provided");
+        responder.join().expect("responder joined");
+        match outcome {
+            CredentialOutcome::Provided { passphrase, confirmation } => {
+                assert_eq!(passphrase.as_bytes(), b"482913");
+                assert_eq!(confirmation.as_ref().map(|c| c.as_bytes()), Some(&b"482913"[..]));
+            }
+            CredentialOutcome::Refused => panic!("expected setup credential to be provided"),
         }
     }
 }
