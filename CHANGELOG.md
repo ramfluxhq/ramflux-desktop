@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `d543cbb243ec37119f499ebb1cdcffa4938a4ba7` (linked-device home-node persistence & pairing sync backoff fixes).
+
 - Overhaul Desktop 1:1 Voice & Video Call UI/UX (`RF-Call-Dark`):
   - Replaced the light in-pane active call strip with an expanded always-dark ambient cinema `CallStageOverlay` (`workspace/call.rs`, `workspace/call_tokens.rs`) featuring state-aware multi-stop gradients (ringing indigo, connecting teal, active emerald, reconnecting amber, ended charcoal), subtle breathing ambient glow, top bar with minimize action (`ChevronDown`), E2EE indicator pill, and compact 4-bar signal badge, `120 px` circular hero avatar with `AnimationExt::with_animation` concentric pulse rings (automatically respecting `reduce_motion`), `tabular-nums` live call duration, collapsible headset guidance popover, keyboard shortcuts (`Escape` minimize, `M` mute, `V` video), and a 4-button frosted circular dock (`Audio`, `Video`, `Mute`, `#E53935` `End`).
   - Added full-bleed dark 1:1 video call staging (`call-video-stage`) with remote camera-off avatar fallback (`Camera is off`), tap-to-toggle + `3.5 s` auto-hiding top/bottom frosted HUD (`call-video-capsule`), draggable 4-corner-snapping `180×116 px` local camera PiP (`call-local-preview`, LTR/RTL aware), and `VideoFrameSlot` frame presentation via `window.paint_image` with explicit `cx.drop_image` GPU sprite-atlas cleanup.
