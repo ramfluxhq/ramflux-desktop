@@ -333,7 +333,6 @@ impl Workspace {
                 Button::new("nav-settings")
                     .custom(crate::style::rail_button_variant(settings_open, cx))
                     .small()
-                    .relative()
                     .w_full()
                     .h(rems(40.0 / 15.0))
                     .rounded(gpui_kit::px(palette.radius_md))
@@ -341,18 +340,6 @@ impl Workspace {
                     .border_color(crate::style::rail_button_border(settings_open, cx))
                     .selected(settings_open)
                     .toggled(settings_open)
-                    .when(settings_open, |btn| {
-                        btn.child(
-                            div()
-                                .absolute()
-                                .inset_start(gpui_kit::px(0.0))
-                                .top_0()
-                                .bottom_0()
-                                .flex()
-                                .items_center()
-                                .child(crate::style::active_bar(18.0, cx)),
-                        )
-                    })
                     .child(
                         Icon::new(IconName::Settings)
                             .with_size(gpui_kit::px(20.))
@@ -443,18 +430,6 @@ pub fn rail_item_with_unread(
         .selected(selected)
         .accessibility_label(spoken.clone())
         .tooltip(spoken)
-        .when(selected, |btn| {
-            btn.child(
-                div()
-                    .absolute()
-                    .inset_start(gpui_kit::px(0.0))
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .child(crate::style::active_bar(24.0, cx)),
-            )
-        })
         .when(unread > 0, |btn| {
             let badge_text = format_unread_badge(unread);
             btn.child(

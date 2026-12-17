@@ -389,7 +389,6 @@ impl Render for AgentRoster {
                         };
                         Button::new(SharedString::from(format!("agent-{}", entry.id)))
                             .custom(crate::style::list_row_variant(selected, cx))
-                            .relative()
                             .w_full()
                             .h_auto()
                             .px(space(3.))
@@ -399,18 +398,6 @@ impl Render for AgentRoster {
                             .border_color(border)
                             .selected(selected)
                             .toggled(selected)
-                            .when(selected, |btn| {
-                                btn.child(
-                                    div()
-                                        .absolute()
-                                        .inset_start(gpui_kit::px(0.0))
-                                        .top_0()
-                                        .bottom_0()
-                                        .flex()
-                                        .items_center()
-                                        .child(crate::style::active_bar(30.0, cx)),
-                                )
-                            })
                             .accessibility_label(entry.name.clone())
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(AgentRosterEvent::Selected(pick.clone()))

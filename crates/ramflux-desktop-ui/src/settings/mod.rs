@@ -765,7 +765,6 @@ impl Render for SettingsPage {
                             section.key()
                         )))
                         .custom(crate::style::list_row_variant(selected, cx))
-                        .relative()
                         .border_1()
                         .border_color(crate::style::list_row_border(selected, cx))
                         .when(!compact, |button| {
@@ -778,18 +777,6 @@ impl Render for SettingsPage {
                                 .text_size(gpui_kit::rems(palette.size_body / 15.0))
                         })
                         .when(compact, |button| button.small())
-                        .when(selected && !compact, |button| {
-                            button.child(
-                                div()
-                                    .absolute()
-                                    .inset_start(gpui_kit::px(0.0))
-                                    .top_0()
-                                    .bottom_0()
-                                    .flex()
-                                    .items_center()
-                                    .child(crate::style::active_bar(20.0, cx)),
-                            )
-                        })
                         .selected(selected)
                         // The current section is exposed to assistive technology,
                         // not only drawn as selected.

@@ -531,7 +531,6 @@ impl Render for ContextStack {
                                 .child(
                                     Button::new(domain_id("stack", &id))
                                         .custom(crate::style::list_row_variant(selected, cx))
-                                        .relative()
                                         .w_full()
                                         .h(gpui_kit::rems(theme::ROW_REM))
                                         .px(space(3.))
@@ -543,18 +542,6 @@ impl Render for ContextStack {
                                         .border_color(border)
                                         .selected(selected)
                                         .accessibility_label(accessible_name(entry))
-                                        .when(selected, |btn| {
-                                            btn.child(
-                                                div()
-                                                    .absolute()
-                                                    .inset_start(gpui_kit::px(0.0))
-                                                    .top_0()
-                                                    .bottom_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .child(crate::style::active_bar(30.0, cx)),
-                                            )
-                                        })
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(ContextStackEvent::Selected(id.clone()))
                                         }))

@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Remove the redundant left vertical accent bar (`style::active_bar`) from selected sidebar rows and navigation rail buttons (Settings sections, Contacts categories, Agents roster, DM conversations, MLS groups, and the left rail tabs and Settings button) so rounded pill highlights no longer overlap leading labels or avatars across Light and Dark themes.
+
 - Fix Desktop QR pairing self-cancellation, filter incomplete/failed setup staging accounts, and eliminate mandatory default account locking via OS-keychain credential management:
   - Filtered `setup_failed`, `setup_failed_before_authority`, and locked `setup_incomplete` staging rows out of `account.list` in `translate::daemon::account_list`, and mapped `CustodySetupFailed` (`"did not finish setup"` / `"reservation is latched"`) cleanly in `BusError::message` and `i18n::known_code` across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`).
   - Held `Page::Entry(EntryStep::Account)` in `Shell::sync_page`, `EntryPage::step`, and `AccountStep` whenever `PairingJoinPanel` is open so background `refresh_daemon()` snapshots never snap to `Page::Lock` or invoke `cancel_for_close()` on an active QR rendezvous.

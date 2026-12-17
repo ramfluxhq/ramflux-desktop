@@ -544,7 +544,6 @@ impl Render for ContactsDirectory {
             let row = ramflux_desktop_navigation::row::Row::new(tr(key), detail);
             Button::new(id)
                 .custom(crate::style::list_row_variant(selected, cx))
-                .relative()
                 .w_full()
                 .h(gpui_kit::rems(ramflux_desktop_navigation::theme::ROW_REM))
                 .px(space(3.))
@@ -553,18 +552,6 @@ impl Render for ContactsDirectory {
                 .border_color(crate::style::list_row_border(selected, cx))
                 .selected(selected)
                 .toggled(selected)
-                .when(selected, |btn| {
-                    btn.child(
-                        div()
-                            .absolute()
-                            .inset_start(gpui_kit::px(0.0))
-                            .top_0()
-                            .bottom_0()
-                            .flex()
-                            .items_center()
-                            .child(crate::style::active_bar(28.0, cx)),
-                    )
-                })
                 .accessibility_label(tr(key))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
                 .child(

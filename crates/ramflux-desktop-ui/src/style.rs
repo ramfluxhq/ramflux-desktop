@@ -237,12 +237,6 @@ pub fn filter_chip_border(selected: bool, cx: &App) -> Hsla {
     }
 }
 
-/// Leading vertical brand-accent indicator pill placed at the start edge of an
-/// active rail button or selected list row.
-pub fn active_bar(height_px: f32, cx: &App) -> gpui_kit::Div {
-    div().flex_none().w(px(3.0)).h(design_px(height_px)).rounded(px(2.0)).bg(active_accent(cx))
-}
-
 /// The design's button geometry and colours for a Kit [`Button`].
 pub trait DesignButton: Sized {
     /// A prepared design style.
@@ -336,4 +330,63 @@ pub fn primary_button(id: impl Into<ElementId>, cx: &App) -> Button {
 /// A design secondary button.
 pub fn secondary_button(id: impl Into<ElementId>, cx: &App) -> Button {
     Button::new(id).design_secondary(cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::{Theme, ThemeMode};
+
+    #[gpui_kit::test]
+    fn pill_selection_borders_and_surfaces_distinguish_active_state_in_both_themes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::component::init);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                Theme::change(mode, None, cx);
+                let p = ramflux_desktop_navigation::palette(cx);
+
+                assert_ne!(
+                    p.selected, p.nav,
+                    "selected list row pill must contrast with nav background in {mode:?}"
+                );
+                assert_ne!(
+                    p.rail_active, p.rail,
+                    "selected rail pill must contrast with rail background in {mode:?}"
+                );
+
+                assert!(
+                    list_row_border(true, cx).a > 0.0,
+                    "selected list row carries a visible hairline border in {mode:?}"
+                );
+                assert_eq!(
+                    list_row_border(false, cx).a,
+                    0.0,
+                    "unselected list row border stays transparent in {mode:?}"
+                );
+
+                assert!(
+                    rail_button_border(true, cx).a > 0.0,
+                    "selected rail button carries a visible hairline border in {mode:?}"
+                );
+                assert_eq!(
+                    rail_button_border(false, cx).a,
+                    0.0,
+                    "unselected rail button border stays transparent in {mode:?}"
+                );
+
+                assert!(
+                    filter_chip_border(true, cx).a > 0.0,
+                    "selected filter chip carries a visible hairline border in {mode:?}"
+                );
+                assert_eq!(
+                    filter_chip_border(false, cx).a,
+                    0.0,
+                    "unselected filter chip border stays transparent in {mode:?}"
+                );
+            });
+        }
+    }
 }
