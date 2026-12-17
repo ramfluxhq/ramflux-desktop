@@ -53,6 +53,10 @@ pub const SAS_COMPARISON_SCHEMA: &str = "ramflux.pairing.SasComparison.v1";
 /// Polling interval while a pairing modal or screen is visible (`PAIR-01` §1).
 pub const STATUS_POLL: Duration = Duration::from_secs(2);
 
+/// Backoff delay before retrying a transient `device.pair.join_qr` open failure
+/// (`ResumeRequired`, `Offline`, or transport/request timeout) once automatically.
+pub const JOIN_QR_RETRY_BACKOFF: Duration = Duration::from_millis(500);
+
 /// Model label for this desktop platform (`PAIR-01` §3; never the host name).
 #[must_use]
 pub const fn device_label() -> &'static str {
@@ -663,12 +667,28 @@ impl PairingLocalResult {
     }
 }
 
+/// Whether a pairing refusal or error code denotes a transient network or
+/// timeout condition (`ResumeRequired`, `Offline`, or timeout) that may
+/// succeed after a brief retry.
+#[must_use]
+pub fn is_transient_pairing_network_code(code: &str) -> bool {
+    code.eq_ignore_ascii_case("ResumeRequired")
+        || code.eq_ignore_ascii_case("resume_required")
+        || code.eq_ignore_ascii_case("Offline")
+        || code.eq_ignore_ascii_case("Timeout")
+        || code.eq_ignore_ascii_case("TimedOut")
+}
+
+fn is_generic_bus_wrapper(code: &str) -> bool {
+    code.is_empty() || matches!(code, "LocalBus" | "ValidationFailed" | "abi.failed")
+}
+
 /// Extracts a typed pairing refusal code from a [`BusError`].
 ///
 /// Core's `SdkError::PairingCode(code)` reports `"pairing <Code>"` in `message`
-/// when no structured `reason_code` is attached (including `"NodeMismatch"`);
-/// unknown daemon methods map to `"UnsupportedMethod"`, and transport/timeout
-/// failures map to `"Offline"`.
+/// when no structured `reason_code` is attached (including `"NodeMismatch"`),
+/// unknown daemon methods map to `"UnsupportedMethod"`, and transient transport,
+/// timeout, or `"ResumeRequired"` failures map to `"Offline"`.
 #[must_use]
 pub fn bus_error_code(error: &BusError) -> &str {
     if error.is_unknown_method() {
@@ -676,19 +696,53 @@ pub fn bus_error_code(error: &BusError) -> &str {
     }
     match error {
         BusError::Transport(_) | BusError::Timeout => "Offline",
-        BusError::Daemon { reason_code, code, message, .. } => {
-            if let Some(reason) = reason_code.as_deref().filter(|s| !s.is_empty()) {
-                return reason;
-            }
-            if let Some(pairing_code) = message.strip_prefix("pairing ") {
-                let token = pairing_code.split_whitespace().next().unwrap_or_default();
-                if !token.is_empty() {
-                    return token;
-                }
-            }
-            if code.is_empty() { "Generic" } else { code.as_str() }
+        BusError::Daemon { reason_code, code, message, details, cause, .. } => {
+            let raw = if let Some(reason) = reason_code.as_deref().filter(|s| !s.is_empty()) {
+                reason
+            } else if let Some(pairing_code) = message.strip_prefix("pairing ")
+                && let Some(token) =
+                    pairing_code.split_whitespace().next().filter(|s| !s.is_empty())
+            {
+                token
+            } else if is_generic_bus_wrapper(code)
+                && let Some(detail_code) = details
+                    .as_deref()
+                    .and_then(|d| d.get("pairing").or_else(|| d.get("name")))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            {
+                detail_code
+            } else if is_generic_bus_wrapper(code)
+                && cause.as_deref().is_some_and(|c| c.kind.eq_ignore_ascii_case("TimedOut"))
+            {
+                return "Offline";
+            } else if !code.is_empty() {
+                code.as_str()
+            } else {
+                "Generic"
+            };
+            if is_transient_pairing_network_code(raw) { "Offline" } else { raw }
         }
     }
+}
+
+/// Whether a `device.pair.join_qr` bus failure is a transient network or
+/// timeout error (`ResumeRequired`, `Offline`, or transport/request timeout)
+/// eligible for a single automatic retry.
+///
+/// Permanent errors (`NodeMismatch`, `Unsupported`, `UnsupportedMethod`,
+/// `InvalidNodeUrl`, `PairingDisabled`, `Cancelled`, `CustodySetupFailed`,
+/// etc.) always return `false`.
+#[must_use]
+pub fn is_retryable_join_qr_error(error: &BusError) -> bool {
+    !error.is_unknown_method() && bus_error_code(error) == "Offline"
+}
+
+/// Whether a parsed `PairingLocalResult` from `device.pair.join_qr` reports a
+/// transient retryable network or timeout code (`ResumeRequired` / `Offline`).
+#[must_use]
+pub fn is_retryable_join_qr_result(result: &PairingLocalResult) -> bool {
+    result.error_code.as_deref().is_some_and(is_transient_pairing_network_code)
 }
 
 /// Whether Cancel must be hidden because the ceremony is already finalizing
@@ -1251,6 +1305,111 @@ mod tests {
             bus_error_code(&BusError::daemon("NoNodeSelected", "no node selected")),
             "NoNodeSelected"
         );
+    }
+
+    #[test]
+    fn resume_required_and_transient_timeouts_map_to_offline_and_are_retryable() {
+        use crate::bus::IoCause;
+
+        let core_wire_resume = BusError::Daemon {
+            retry_after_ms: None,
+            code: "ResumeRequired".into(),
+            message: "pairing ResumeRequired".into(),
+            reason_code: Some("ResumeRequired".into()),
+            details: Some(Box::new(json!({ "pairing": "ResumeRequired" }))),
+            cause: None,
+            code_attempts: None,
+        };
+        let abi_failed_details_resume = BusError::Daemon {
+            retry_after_ms: None,
+            code: "abi.failed".into(),
+            message: "request failed".into(),
+            reason_code: None,
+            details: Some(Box::new(json!({ "name": "ResumeRequired" }))),
+            cause: None,
+            code_attempts: None,
+        };
+        let io_timeout = BusError::Daemon {
+            retry_after_ms: None,
+            code: "ValidationFailed".into(),
+            message: "I/O error: pairing HTTPS deadline expired".into(),
+            reason_code: None,
+            details: None,
+            cause: Some(Box::new(IoCause { kind: "TimedOut".into(), raw_os_error: None })),
+            code_attempts: None,
+        };
+
+        let retryable_cases = [
+            BusError::Timeout,
+            BusError::Transport("connection reset".into()),
+            core_wire_resume,
+            abi_failed_details_resume,
+            io_timeout,
+            BusError::daemon("LocalBus", "pairing ResumeRequired"),
+            BusError::daemon("ResumeRequired", "pairing ResumeRequired"),
+            BusError::daemon("resumerequired", "timeout"),
+            BusError::daemon("resume_required", "timeout"),
+            BusError::daemon("Offline", "node offline"),
+            BusError::daemon("offline", "node offline"),
+            BusError::daemon("TimedOut", "timed out"),
+        ];
+        for err in &retryable_cases {
+            assert_eq!(bus_error_code(err), "Offline", "expected Offline for {err:?}");
+            assert!(is_retryable_join_qr_error(err), "expected retryable for {err:?}");
+        }
+
+        // Permanent errors must keep their code and must never be auto-retried.
+        let non_retryable_cases = [
+            (BusError::daemon("LocalBus", "pairing NodeMismatch"), "NodeMismatch"),
+            (BusError::daemon("NodeMismatch", "node mismatch"), "NodeMismatch"),
+            (BusError::daemon("Unsupported", "unsupported"), "Unsupported"),
+            (
+                BusError::daemon(
+                    "LocalBus",
+                    "local bus error: unsupported local bus method: device.pair.join_qr",
+                ),
+                "UnsupportedMethod",
+            ),
+            (BusError::daemon("InvalidNodeUrl", "bad url"), "InvalidNodeUrl"),
+            (BusError::daemon("PairingDisabled", "disabled"), "PairingDisabled"),
+            (BusError::daemon("Cancelled", "cancelled"), "Cancelled"),
+            (BusError::daemon("CustodySetupFailed", "setup failed"), "CustodySetupFailed"),
+            (BusError::daemon("Busy", "busy"), "Busy"),
+            (BusError::daemon("UntrustedPeer", "bad cert"), "UntrustedPeer"),
+            (
+                BusError::Daemon {
+                    retry_after_ms: None,
+                    code: "abi.failed".into(),
+                    message: "failed".into(),
+                    reason_code: None,
+                    details: Some(Box::new(json!({ "name": "NodeMismatch" }))),
+                    cause: None,
+                    code_attempts: None,
+                },
+                "NodeMismatch",
+            ),
+        ];
+        for (err, expected_code) in &non_retryable_cases {
+            assert_eq!(bus_error_code(err), *expected_code, "code mismatch for {err:?}");
+            assert!(!is_retryable_join_qr_error(err), "must not retry {err:?}");
+        }
+
+        // Result-level retryability predicate.
+        let resume_res = PairingLocalResult::parse(&json!({
+            "schema": "ramflux.pairing.LocalResult.v2",
+            "version": 2,
+            "outcome": { "tag": "error", "error": { "code": "ResumeRequired" } }
+        }));
+        let offline_res = PairingLocalResult::parse(&json!({
+            "outcome": { "tag": "error", "error": { "code": "Offline" } }
+        }));
+        let mismatch_res = PairingLocalResult::parse(&json!({
+            "outcome": { "tag": "error", "error": { "code": "NodeMismatch" } }
+        }));
+        assert!(is_retryable_join_qr_result(&resume_res));
+        assert!(is_retryable_join_qr_result(&offline_res));
+        assert!(!is_retryable_join_qr_result(&mismatch_res));
+        assert!(!is_retryable_join_qr_result(&PairingLocalResult::default()));
     }
 
     #[test]

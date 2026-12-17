@@ -46,11 +46,13 @@ use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, tex
 use ramflux_desktop_sdk::bus::BusError;
 use ramflux_desktop_sdk::local::generate_account_code;
 use ramflux_desktop_sdk::plan::pairing::{
-    DEFAULT_NODE_ORIGIN, PairingCodeInput, PairingInputError, PairingLocalResult, RendezvousState,
-    RendezvousStatus, STATUS_POLL, SasSymbol, account_status_probe_request, bus_error_code,
-    busy_retry_delay, cancel_request, confirm_request, device_label, fresh_join_account_id,
-    join_qr_accept_request, join_qr_cancel_request, join_qr_request, join_qr_status_request,
-    join_request, normalize_node_origin, platform, sas_symbols, should_hide_cancel, status_request,
+    DEFAULT_NODE_ORIGIN, JOIN_QR_RETRY_BACKOFF, PairingCodeInput, PairingInputError,
+    PairingLocalResult, RendezvousState, RendezvousStatus, STATUS_POLL, SasSymbol,
+    account_status_probe_request, bus_error_code, busy_retry_delay, cancel_request,
+    confirm_request, device_label, fresh_join_account_id, is_retryable_join_qr_error,
+    is_retryable_join_qr_result, is_transient_pairing_network_code, join_qr_accept_request,
+    join_qr_cancel_request, join_qr_request, join_qr_status_request, join_request,
+    normalize_node_origin, platform, sas_symbols, should_hide_cancel, status_request,
     transcript_hash_matches, valid_device_name,
 };
 
@@ -440,6 +442,9 @@ pub struct PairingJoinPanel {
     last_mode_manual: bool,
     /// Monotonic counter for unique mutation operation ids.
     nonce: u64,
+    /// Monotonic generation guarding `device.pair.join_qr` open & auto-retry tasks
+    /// against stale completions after cancel, close, node switch, or manual retry.
+    qr_open_epoch: u64,
     heading_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -506,6 +511,7 @@ impl PairingJoinPanel {
             confirming_sas: false,
             last_mode_manual: false,
             nonce: 0,
+            qr_open_epoch: 0,
             heading_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -534,8 +540,22 @@ impl PairingJoinPanel {
 
     /// Sets the target node selected on the entry page.
     pub fn set_node(&mut self, node: Option<NodeId>, cx: &mut Context<Self>) {
-        self.node = node;
+        if self.node != node {
+            self.node = node;
+            self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
+            if matches!(self.phase, JoinerPhase::QrLoading { .. }) {
+                self.task = None;
+            }
+        }
         cx.notify();
+    }
+
+    fn is_current_qr_open(&self, epoch: u64, account_id: &str) -> bool {
+        self.qr_open_epoch == epoch
+            && matches!(
+                &self.phase,
+                JoinerPhase::QrLoading { account_id: active, .. } if active == account_id
+            )
     }
 
     /// Opens the panel fresh directly in the Instant-QR Rendezvous phase.
@@ -581,6 +601,7 @@ impl PairingJoinPanel {
 
     fn reset_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.task = None;
+        self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
         self.pending_node_join = None;
         self.pending_post_pair_node_origin = None;
         self.clear_staged_credential(cx);
@@ -636,6 +657,8 @@ impl PairingJoinPanel {
     /// Starts a fresh Instant-QR rendezvous slot via `device.pair.join_qr`.
     pub fn start_qr_rendezvous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.task = None;
+        self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
+        let open_epoch = self.qr_open_epoch;
         self.pending_node_join = None;
         self.pending_post_pair_node_origin = None;
         self.clear_staged_credential(cx);
@@ -670,9 +693,52 @@ impl PairingJoinPanel {
         };
         let store = self.store.clone();
         self.task = Some(cx.spawn_in(window, async move |panel, cx| {
-            let answer = await_pairing_call(call, cx).await;
+            let mut answer = await_pairing_call(call, cx).await;
+            let should_retry = match &answer {
+                Ok(val) => {
+                    let parsed = PairingLocalResult::parse(val);
+                    is_retryable_join_qr_result(&parsed)
+                }
+                Err(err) => is_retryable_join_qr_error(err),
+            };
+            if should_retry {
+                let still_open = panel
+                    .update(cx, |panel, _| panel.is_current_qr_open(open_epoch, &account_id))
+                    .unwrap_or(false);
+                if !still_open {
+                    return;
+                }
+                cx.background_executor().timer(JOIN_QR_RETRY_BACKOFF).await;
+                let retry_call = panel
+                    .update(cx, |panel, cx| {
+                        if !panel.is_current_qr_open(open_epoch, &account_id) {
+                            return None;
+                        }
+                        // Core's `open_join_qr` replaces any late-arriving prior slot keyed
+                        // by `(data_root, account_id)`, so reusing `account_id` avoids
+                        // leaking slots or triggering duplicate-open errors.
+                        let retry_req = join_qr_request(&account_id, &node_origin);
+                        panel.store.read(cx).call_pairing(retry_req)
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(retry_call) = retry_call {
+                    answer = await_pairing_call(retry_call, cx).await;
+                } else {
+                    let still_open = panel
+                        .update(cx, |panel, _| panel.is_current_qr_open(open_epoch, &account_id))
+                        .unwrap_or(false);
+                    if !still_open {
+                        return;
+                    }
+                }
+            }
+
             let waiting_slot = panel
                 .update(cx, |panel, cx| {
+                    if !panel.is_current_qr_open(open_epoch, &account_id) {
+                        return None;
+                    }
                     match answer {
                         Ok(val) => {
                             let parsed = PairingLocalResult::parse(&val);
@@ -761,6 +827,7 @@ impl PairingJoinPanel {
     pub fn switch_to_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send_cancel_if_active(cx);
         self.task = None;
+        self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
         self.pending_node_join = None;
         self.pending_post_pair_node_origin = None;
         self.clear_staged_credential(cx);
@@ -869,6 +936,7 @@ impl PairingJoinPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
         self.stage_credential(&account_id, &account_code, cx);
         let req = join_qr_accept_request(
             &account_id,
@@ -1187,6 +1255,7 @@ impl PairingJoinPanel {
                 return;
             }
         };
+        self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
         self.stage_credential(&account_id, &account_code, cx);
         self.phase = JoinerPhase::Joining {
             account_id: account_id.clone(),
@@ -1306,6 +1375,7 @@ impl PairingJoinPanel {
         let (account_id, op_id, generation, th) =
             (account_id.clone(), operation_id.clone(), *generation, transcript_hash.clone());
         self.confirming_sas = true;
+        self.qr_open_epoch = self.qr_open_epoch.wrapping_add(1);
         self.nonce = self.nonce.wrapping_add(1);
         let mutation_id = format!("desk-pair-join-confirm-{}-{}", now_unix_secs(), self.nonce);
         let store = self.store.clone();
@@ -2227,7 +2297,8 @@ async fn qr_poll_loop(
                                 cx.notify();
                                 return false;
                             }
-                            if matches!(code, "Busy" | "PublicationPending" | "Offline")
+                            if (matches!(code, "Busy" | "PublicationPending")
+                                || is_transient_pairing_network_code(code))
                                 && consecutive_errors < 15
                             {
                                 consecutive_errors = consecutive_errors.saturating_add(1);
@@ -2694,6 +2765,29 @@ mod tests {
             JoinerPhase::QrError {
                 node_origin: "https://other.example".into(),
                 message_key: "pairing.error.node_mismatch",
+                unsupported: false,
+            }
+        );
+
+        // ResumeRequired maps cleanly to transient network error copy.
+        let mut resume_err = JoinerPhase::QrLoading {
+            account_id: "acct-qr-5".into(),
+            node_origin: "https://node.ramflux.org".into(),
+        };
+        resume_err.apply_rendezvous_error(&BusError::Daemon {
+            retry_after_ms: None,
+            code: "ResumeRequired".into(),
+            message: "pairing ResumeRequired".into(),
+            reason_code: Some("ResumeRequired".into()),
+            details: Some(Box::new(json!({ "pairing": "ResumeRequired" }))),
+            cause: None,
+            code_attempts: None,
+        });
+        assert_eq!(
+            resume_err,
+            JoinerPhase::QrError {
+                node_origin: "https://node.ramflux.org".into(),
+                message_key: "backend.failure.network",
                 unsupported: false,
             }
         );

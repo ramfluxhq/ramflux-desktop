@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Harden Instant-QR pairing open resilience against transient `device.pair.join_qr` timeouts:
+  - Normalized `ResumeRequired` (including JSON-RPC/local-bus `reason_code`, `pairing ResumeRequired`, generic wrapper details, and `TimedOut` I/O causes) to `"Offline"` in `plan::pairing::bus_error_code`, mapped transient network/timeout codes cleanly to `backend.failure.network` in `refusal_message_key`, and added `is_transient_pairing_network_code`, `is_retryable_join_qr_error`, `is_retryable_join_qr_result`, and `JOIN_QR_RETRY_BACKOFF` (`500 ms`).
+  - Added a single generation-guarded automatic retry (reusing the same joiner `account_id` after `500 ms`) in `PairingJoinPanel::start_qr_rendezvous` for transient network/timeout open failures while immediately surfacing permanent errors and cancelling cleanly on close, back navigation, node switch, or manual-mode switch.
+  - Added SDK unit tests and GPUI + FakeBus regression tests in `tests/pair_autounlock_ui.rs` covering transparent recovery without flashing `QrError`, bounded failure after two transient errors, zero retry on permanent refusals, and cancellation during retry backoff.
+
 - Remove the redundant left vertical accent bar (`style::active_bar`) from selected sidebar rows and navigation rail buttons (Settings sections, Contacts categories, Agents roster, DM conversations, MLS groups, and the left rail tabs and Settings button) so rounded pill highlights no longer overlap leading labels or avatars across Light and Dark themes.
 
 - Fix Desktop QR pairing self-cancellation, filter incomplete/failed setup staging accounts, and eliminate mandatory default account locking via OS-keychain credential management:

@@ -22,7 +22,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::*;
@@ -1042,4 +1042,349 @@ fn manual_lock_with_wrong_code_attempt_never_triggers_auto_unlock(cx: &mut TestA
     );
 
     fake.shutdown();
+}
+
+fn resume_required_reply() -> Reply {
+    Reply::Refused {
+        code: "ResumeRequired",
+        message: "pairing ResumeRequired".to_owned(),
+        reason_code: "ResumeRequired",
+        details: Some(json!({ "pairing": "ResumeRequired" })),
+    }
+}
+
+fn rendezvous_ready_reply(rid: &str) -> Reply {
+    Reply::Ok(json!({
+        "schema": "ramflux.pairing.LocalResult.v2",
+        "version": 2,
+        "outcome": {
+            "tag": "rendezvous",
+            "value": {
+                "schema": "ramflux.pairing.RendezvousReady.v2",
+                "version": 2,
+                "rendezvous_id": rid,
+                "qr_payload": "ramflux-pair-qr-v2:eyJ2IjoyLCJyaWQiOiJyaWQtcmV0cnktb2sifQ",
+                "node_origin": "https://node.ramflux.org:8443",
+                "expires_at": 4_102_444_800_u64,
+            }
+        }
+    }))
+}
+
+fn rendezvous_waiting_status_reply(rid: &str) -> Reply {
+    Reply::Ok(json!({
+        "schema": "ramflux.pairing.LocalResult.v2",
+        "version": 2,
+        "outcome": {
+            "tag": "rendezvous_status",
+            "value": {
+                "schema": "ramflux.pairing.RendezvousStatus.v2",
+                "version": 2,
+                "rendezvous_id": rid,
+                "state": "waiting",
+                "expires_at": 4_102_444_800_u64,
+            }
+        }
+    }))
+}
+
+#[gpui_kit::test]
+fn join_qr_resume_required_auto_retries_once_and_shows_qr_without_error_flash(
+    cx: &mut TestAppContext,
+) {
+    let path = socket_path("pair-qr-retry-once-ok");
+    let frames = base_frames();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_h = attempts.clone();
+
+    let fake = FakeBus::start(&path, move |method, _account, _body| match method {
+        "node.list" => Reply::Ok(confirmed_default_node()),
+        "account.list" => Reply::Ok(json!({ "accounts": [], "account_details": [] })),
+        "device.pair.join_qr" => {
+            if attempts_h.fetch_add(1, Ordering::SeqCst) == 0 {
+                resume_required_reply()
+            } else {
+                rendezvous_ready_reply("rid-retry-ok")
+            }
+        }
+        "device.pair.join_qr.status" => rendezvous_waiting_status_reply("rid-retry-ok"),
+        _ => Reply::Ok(frames.get(method).cloned().unwrap_or(json!({}))),
+    });
+    fake.enable_stream();
+
+    let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+    wait_daemon_connected(cx, &shell);
+    wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+
+    click(cx, handle, "entry-path-2");
+
+    let mut ever_saw_qr_error = false;
+    let limit = std::time::Instant::now() + WAIT_LIMIT;
+    while !exists(cx, handle, "pairing-join-qr-waiting") {
+        assert!(
+            std::time::Instant::now() < limit,
+            "timed out waiting for QR waiting after automatic retry"
+        );
+        if exists(cx, handle, "pairing-join-qr-error") {
+            ever_saw_qr_error = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        advance(cx, 50);
+    }
+
+    assert!(
+        !ever_saw_qr_error,
+        "transient ResumeRequired recovery must hold QrLoading and never flash QrError"
+    );
+    assert!(exists(cx, handle, "pairing-join-qr-code"));
+    let join_calls: Vec<_> =
+        fake.seen().into_iter().filter(|s| s.method == "device.pair.join_qr").collect();
+    assert_eq!(join_calls.len(), 2, "must perform initial open plus exactly 1 automatic retry");
+    assert_eq!(
+        join_calls[0].account, join_calls[1].account,
+        "automatic retry must reuse the same joiner account_id so Core cancels any late slot"
+    );
+
+    fake.shutdown();
+}
+
+#[gpui_kit::test]
+fn join_qr_two_consecutive_resume_required_failures_show_friendly_network_error_without_loop(
+    cx: &mut TestAppContext,
+) {
+    let _guard = locale_guard();
+    i18n::set_locale("en");
+
+    let path = socket_path("pair-qr-retry-twice-fails");
+    let frames = base_frames();
+
+    let fake = FakeBus::start(&path, move |method, _account, _body| match method {
+        "node.list" => Reply::Ok(confirmed_default_node()),
+        "account.list" => Reply::Ok(json!({ "accounts": [], "account_details": [] })),
+        "device.pair.join_qr" => resume_required_reply(),
+        _ => Reply::Ok(frames.get(method).cloned().unwrap_or(json!({}))),
+    });
+    fake.enable_stream();
+
+    let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+    wait_daemon_connected(cx, &shell);
+    wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+
+    click(cx, handle, "entry-path-2");
+    wait(cx, "QR error after 2 ResumeRequired failures", |cx| {
+        exists(cx, handle, "pairing-join-qr-error")
+    });
+
+    // Advance generously to confirm there is no infinite retry loop.
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        advance(cx, 250);
+    }
+
+    assert_eq!(
+        seen_count(&fake, "device.pair.join_qr"),
+        2,
+        "two consecutive ResumeRequired failures must stop after 1 automatic retry"
+    );
+    assert!(exists(cx, handle, "pairing-join-qr-refresh"));
+    let expected = i18n::tr("backend.failure.network");
+    assert!(
+        has_label(cx, handle, &expected),
+        "QrError must display localized network failure copy, not generic/raw error"
+    );
+    assert!(!has_label(cx, handle, "ResumeRequired"));
+
+    for locale in BETA_LOCALES {
+        i18n::set_locale(locale);
+        let localized = i18n::tr("backend.failure.network");
+        assert!(!localized.is_empty(), "backend.failure.network missing for {locale}");
+        assert_ne!(localized.as_ref(), "backend.failure.network");
+    }
+    i18n::set_locale("en");
+
+    fake.shutdown();
+}
+
+#[gpui_kit::test]
+fn join_qr_non_retryable_errors_fail_immediately_without_retrying(cx: &mut TestAppContext) {
+    let _guard = locale_guard();
+    i18n::set_locale("en");
+
+    for (tag, reply, expected_key) in [
+        (
+            "pair-qr-no-retry-mismatch",
+            Reply::Error("LocalBus", "pairing NodeMismatch".to_owned()),
+            "pairing.error.node_mismatch",
+        ),
+        (
+            "pair-qr-no-retry-disabled",
+            Reply::Error("PairingDisabled", "pairing disabled".to_owned()),
+            "pairing.error.generic",
+        ),
+    ] {
+        let path = socket_path(tag);
+        let frames = base_frames();
+        let fake = FakeBus::start(&path, move |method, _account, _body| match method {
+            "node.list" => Reply::Ok(confirmed_default_node()),
+            "account.list" => Reply::Ok(json!({ "accounts": [], "account_details": [] })),
+            "device.pair.join_qr" => reply.clone(),
+            _ => Reply::Ok(frames.get(method).cloned().unwrap_or(json!({}))),
+        });
+        fake.enable_stream();
+
+        let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+        wait_daemon_connected(cx, &shell);
+        wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+
+        click(cx, handle, "entry-path-2");
+        wait(cx, "immediate QrError for permanent refusal", |cx| {
+            exists(cx, handle, "pairing-join-qr-error")
+        });
+
+        // Advance well past the 500 ms backoff to guarantee zero retry.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            advance(cx, 250);
+        }
+
+        assert_eq!(
+            seen_count(&fake, "device.pair.join_qr"),
+            1,
+            "permanent error ({tag}) must fail immediately without retrying"
+        );
+        let expected = i18n::tr(expected_key);
+        assert!(has_label(cx, handle, &expected), "expected copy for {tag}");
+
+        fake.shutdown();
+    }
+}
+
+#[gpui_kit::test]
+fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_open(
+    cx: &mut TestAppContext,
+) {
+    // Part A: Clicking Back during the 500 ms retry backoff cancels cleanly without
+    // sending a second `device.pair.join_qr` or overwriting UI state.
+    {
+        let path = socket_path("pair-qr-cancel-during-backoff");
+        let frames = base_frames();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_h = attempts.clone();
+
+        let fake = FakeBus::start(&path, move |method, _account, _body| match method {
+            "node.list" => Reply::Ok(confirmed_default_node()),
+            "account.list" => Reply::Ok(json!({ "accounts": [], "account_details": [] })),
+            "device.pair.join_qr" => {
+                if attempts_h.fetch_add(1, Ordering::SeqCst) == 0 {
+                    resume_required_reply()
+                } else {
+                    rendezvous_ready_reply("rid-should-never-open")
+                }
+            }
+            _ => Reply::Ok(frames.get(method).cloned().unwrap_or(json!({}))),
+        });
+        fake.enable_stream();
+
+        let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+        wait_daemon_connected(cx, &shell);
+        wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+
+        click(cx, handle, "entry-path-2");
+
+        // Wait for the first attempt to reach the daemon, then advance past the 40 ms
+        // call poll so the task enters its 500 ms backoff without firing it yet.
+        let limit = std::time::Instant::now() + WAIT_LIMIT;
+        while seen_count(&fake, "device.pair.join_qr") < 1 {
+            assert!(std::time::Instant::now() < limit, "timed out waiting for first join_qr");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            advance(cx, 10);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        advance(cx, 80);
+
+        assert!(exists(cx, handle, "pairing-join-qr-loading"));
+        assert_eq!(seen_count(&fake, "device.pair.join_qr"), 1);
+
+        // Navigate away while sitting inside the 500 ms backoff window.
+        click(cx, handle, "pairing-join-back");
+        wait(cx, "returned to entry path selection", |cx| exists(cx, handle, "entry-path-2"));
+
+        // Advance well past the 500 ms backoff window and verify no stale retry fired.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            advance(cx, 250);
+        }
+
+        assert_eq!(
+            seen_count(&fake, "device.pair.join_qr"),
+            1,
+            "cancelling during retry backoff must never issue a second device.pair.join_qr"
+        );
+        assert!(exists(cx, handle, "entry-path-2"));
+        assert!(!exists(cx, handle, "pairing-join-qr-waiting"));
+        assert!(!exists(cx, handle, "pairing-join-qr-error"));
+
+        fake.shutdown();
+    }
+
+    // Part B: Switching to manual link-code entry during the 500 ms backoff cancels cleanly.
+    {
+        let path = socket_path("pair-qr-manual-switch-during-backoff");
+        let frames = base_frames();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_h = attempts.clone();
+
+        let fake = FakeBus::start(&path, move |method, _account, _body| match method {
+            "node.list" => Reply::Ok(confirmed_default_node()),
+            "account.list" => Reply::Ok(json!({ "accounts": [], "account_details": [] })),
+            "device.pair.join_qr" => {
+                if attempts_h.fetch_add(1, Ordering::SeqCst) == 0 {
+                    resume_required_reply()
+                } else {
+                    rendezvous_ready_reply("rid-should-never-open-2")
+                }
+            }
+            _ => Reply::Ok(frames.get(method).cloned().unwrap_or(json!({}))),
+        });
+        fake.enable_stream();
+
+        let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+        wait_daemon_connected(cx, &shell);
+        wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+
+        click(cx, handle, "entry-path-2");
+
+        let limit = std::time::Instant::now() + WAIT_LIMIT;
+        while seen_count(&fake, "device.pair.join_qr") < 1 {
+            assert!(std::time::Instant::now() < limit, "timed out waiting for first join_qr");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            advance(cx, 10);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        advance(cx, 80);
+
+        assert!(exists(cx, handle, "pairing-join-qr-loading"));
+        assert_eq!(seen_count(&fake, "device.pair.join_qr"), 1);
+
+        click(cx, handle, "pairing-join-switch-manual");
+        wait(cx, "manual invitation step open", |cx| {
+            exists(cx, handle, "pairing-join-step-invitation")
+        });
+
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            advance(cx, 250);
+        }
+
+        assert_eq!(
+            seen_count(&fake, "device.pair.join_qr"),
+            1,
+            "switching to manual mode during retry backoff must never issue a second join_qr"
+        );
+        assert!(exists(cx, handle, "pairing-join-step-invitation"));
+        assert!(!exists(cx, handle, "pairing-join-qr-waiting"));
+        assert!(!exists(cx, handle, "pairing-join-qr-error"));
+
+        fake.shutdown();
+    }
 }

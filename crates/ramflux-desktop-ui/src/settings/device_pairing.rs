@@ -18,7 +18,8 @@ use ramflux_desktop_core::SecretInput;
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use ramflux_desktop_sdk::plan::pairing::{
-    PairingLocalResult, SasSymbol, encode_link_code, sas_symbols, should_hide_cancel,
+    PairingLocalResult, SasSymbol, encode_link_code, is_transient_pairing_network_code,
+    sas_symbols, should_hide_cancel,
 };
 
 use crate::i18n::{tr, tr_args};
@@ -224,6 +225,9 @@ impl InviterPhase {
 /// Maps SDK pairing refusal codes to locale keys (`PAIR-01` §8, no oracle).
 #[must_use]
 pub fn refusal_message_key(code: &str, is_inviter: bool) -> &'static str {
+    if is_transient_pairing_network_code(code) {
+        return "backend.failure.network";
+    }
     match code {
         "Expired" => {
             if is_inviter {
@@ -575,5 +579,9 @@ mod tests {
         }
         assert_eq!(refusal_message_key("NodeMismatch", false), "pairing.error.node_mismatch");
         assert_eq!(refusal_message_key("NodeMismatch", true), "pairing.error.node_mismatch");
+        for transient in ["Offline", "ResumeRequired", "resume_required", "Timeout", "TimedOut"] {
+            assert_eq!(refusal_message_key(transient, false), "backend.failure.network");
+            assert_eq!(refusal_message_key(transient, true), "backend.failure.network");
+        }
     }
 }
