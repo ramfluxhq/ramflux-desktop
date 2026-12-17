@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Support compact v4 exported contact cards and 64 KiB offline v3 card paste/import:
+  - Raised `MAX_CONTACT_CARD_LEN` in `ramflux-desktop-core` (`intent/contact.rs`) from `16 KiB` to `64 KiB` so pasted or file-imported ~35 KiB offline post-quantum v3 contact cards are accepted without `ContactCardProblem::TooLong`.
+  - Updated `exported_card` in `ramflux-desktop-sdk` (`plan/contact_card.rs`) to prefer non-empty `qr_card` (`ramflux-card:v4:...`) for `ContactCard.text` (display and copy, as well as QR fallback when `link` is absent) while preserving `link` and falling back to `card` when `qr_card` is absent or blank.
+  - Added core, SDK, and GPUI integration tests covering compact v4 `qr_card` selection, fallback behavior, 40 KiB offline v3 card acceptance, and > 64 KiB rejection.
+
 - Harden Instant-QR pairing open resilience against transient `device.pair.join_qr` timeouts:
   - Normalized `ResumeRequired` (including JSON-RPC/local-bus `reason_code`, `pairing ResumeRequired`, generic wrapper details, and `TimedOut` I/O causes) to `"Offline"` in `plan::pairing::bus_error_code`, mapped transient network/timeout codes cleanly to `backend.failure.network` in `refusal_message_key`, and added `is_transient_pairing_network_code`, `is_retryable_join_qr_error`, `is_retryable_join_qr_result`, and `JOIN_QR_RETRY_BACKOFF` (`500 ms`).
   - Added a single generation-guarded automatic retry (reusing the same joiner `account_id` after `500 ms`) in `PairingJoinPanel::start_qr_rendezvous` for transient network/timeout open failures while immediately surfacing permanent errors and cancelling cleanly on close, back navigation, node switch, or manual-mode switch.

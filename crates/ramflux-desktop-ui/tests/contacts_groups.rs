@@ -302,6 +302,71 @@ fn the_own_card_is_shown_as_a_qr_code_and_copied(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn compact_v4_card_is_shown_and_large_offline_v3_card_imports(cx: &mut TestAppContext) {
+    let (handle, shell, state, fake) = open(cx, "f14-v4-card");
+    let offline_v3 = format!("ramflux-card:v3:{}", "a".repeat(35 * 1024));
+    let compact_link = format!("ramflux://contact/v4/{}", "b".repeat(344));
+    let compact_qr = format!("ramflux-card:v4:{}", "c".repeat(344));
+    state.lock().expect("state").export_answer = Some(json!({
+        "card": offline_v3,
+        "link": compact_link,
+        "qr_card": compact_qr,
+    }));
+
+    let dock = {
+        let workspace = workspace(cx, &shell);
+        cx.update(|cx| workspace.read(cx).contacts_dock().clone())
+    };
+    click(cx, handle, "contact-card-show");
+    wait(cx, "compact v4 card", |cx| {
+        matches!(cx.update(|cx| dock.read(cx).card_view(cx)), CardView::Ready(_))
+    });
+    assert!(
+        has_label(cx, handle, &tr("dock.contacts.card.qr")),
+        "the compact v4 link renders as a QR code"
+    );
+    assert_eq!(label(cx, handle, "contact-card-text").as_deref(), Some(compact_qr.as_str()));
+    click(cx, handle, "contact-card-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(compact_qr.as_str())
+    );
+    click(cx, handle, "contact-card-copy-link");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(compact_link.as_str())
+    );
+
+    // Importing a 40 KiB offline v3 card succeeds; > 64 KiB is refused locally.
+    let dir = std::env::temp_dir().join(format!("rf-f14-v3-card-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let large_card = format!("ramflux:contact/principal-kai#{}", "s".repeat(40 * 1024));
+    let large_file = dir.join("kai-v3.rfcard");
+    std::fs::write(&large_file, &large_card).expect("large card file");
+    in_window(cx, handle, |window, cx| {
+        dock.update(cx, |dock, cx| dock.import_card_file(&large_file, window, cx));
+    });
+    wait(cx, "the 40 KiB card's contact", |cx| contact(cx, &shell, "principal-kai").is_some());
+    assert_eq!(cards_sent(&state).last().and_then(|v| v.as_str()), Some(large_card.as_str()));
+
+    let oversized = format!(
+        "ramflux:contact/principal-bot#{}",
+        "x".repeat(ramflux_desktop_core::MAX_CONTACT_CARD_LEN)
+    );
+    let oversized_file = dir.join("too-large.rfcard");
+    std::fs::write(&oversized_file, oversized).expect("oversized card file");
+    in_window(cx, handle, |window, cx| {
+        dock.update(cx, |dock, cx| dock.import_card_file(&oversized_file, window, cx));
+    });
+    assert_eq!(
+        note(cx, &shell),
+        Some(FormNote::Error(tr("dock.contacts.add.error.card_too_long")))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    fake.shutdown();
+}
+
+#[gpui_kit::test]
 fn a_looked_up_identity_is_provisional_until_a_card_replaces_it_after_confirmation(
     cx: &mut TestAppContext,
 ) {

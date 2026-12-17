@@ -40,9 +40,9 @@ pub fn check_contact_id(id: &str) -> Result<(), ContactIdProblem> {
     }
 }
 
-/// Longest contact card the desktop accepts, in bytes (a card is a short
-/// signed record; anything longer is not one).
-pub const MAX_CONTACT_CARD_LEN: usize = 16 * 1024;
+/// Longest contact card the desktop accepts, in bytes (64 KiB, accommodating
+/// offline post-quantum v3 cards as well as compact v4 cards and links).
+pub const MAX_CONTACT_CARD_LEN: usize = 64 * 1024;
 
 /// Why pasted or imported contact card text cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,8 +191,12 @@ mod tests {
 
     #[test]
     fn cards_are_checked() {
+        assert_eq!(MAX_CONTACT_CARD_LEN, 64 * 1024);
         assert_eq!(check_contact_card(""), Err(ContactCardProblem::Empty));
         assert_eq!(check_contact_card("card\u{7}"), Err(ContactCardProblem::Control));
+        let offline_v3 = format!("ramflux-card:v3:{}", "a".repeat(40 * 1024));
+        assert_eq!(check_contact_card(&offline_v3), Ok(()));
+        assert_eq!(check_contact_card(&"a".repeat(MAX_CONTACT_CARD_LEN)), Ok(()));
         assert_eq!(
             check_contact_card(&"a".repeat(MAX_CONTACT_CARD_LEN + 1)),
             Err(ContactCardProblem::TooLong)

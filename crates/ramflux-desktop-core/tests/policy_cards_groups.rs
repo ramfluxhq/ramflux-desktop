@@ -89,6 +89,14 @@ fn a_card_is_imported_trimmed_by_the_human_only() {
         )
         .expect_err("refused")
     };
+    let offline_v3 = format!("ramflux-card:v3:{}", "a".repeat(40 * 1024));
+    let large = human(
+        &store,
+        IntentKind::AddContactCard { card: offline_v3.clone(), replace_provisional_root: None },
+    )
+    .expect("40 KiB offline v3 card is allowed");
+    let (_, body) = call(&large);
+    assert_eq!(body["card"], offline_v3);
     assert_eq!(refused("   "), IntentError::InvalidContactCard(ContactCardProblem::Empty));
     assert_eq!(
         refused(&"c".repeat(MAX_CONTACT_CARD_LEN + 1)),

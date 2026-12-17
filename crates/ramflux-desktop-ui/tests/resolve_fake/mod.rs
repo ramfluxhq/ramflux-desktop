@@ -86,6 +86,8 @@ pub struct State {
     /// The account names no home node (`account.status` without
     /// `node_id`).
     pub without_home: bool,
+    /// Optional custom answer for `contact.card.export` (falls back to `{card, link}`).
+    pub export_answer: Option<Value>,
     /// Holds contact additions while a test inspects the pending UI.
     pub contact_add: Arc<crate::sdk_fake::Latch>,
 }
@@ -257,7 +259,10 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
             state.contacts.push((principal.clone(), root.clone(), "lookup"));
             json!({ "contact": entry(&principal, &root, "lookup") })
         }
-        "contact.card.export" => json!({ "card": MY_CARD, "link": MY_LINK }),
+        "contact.card.export" => state
+            .export_answer
+            .clone()
+            .unwrap_or_else(|| json!({ "card": MY_CARD, "link": MY_LINK })),
         "identity.directory" => {
             let mut frame = all["identity.directory"].clone();
             let rows = frame["identities"].as_array_mut().expect("rows");

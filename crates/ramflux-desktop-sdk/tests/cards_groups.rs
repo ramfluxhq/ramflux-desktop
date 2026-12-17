@@ -118,7 +118,21 @@ fn the_exported_card_is_kept_as_the_daemon_wrote_it() {
             link: Some("ramflux:contact/me".to_owned()),
         })]
     );
-    let none = t.effect_done(methods::CONTACT_CARD_EXPORT, &json!({}), &json!({}), Timestamp(1));
+    let v4_answer = json!({
+        "card": format!("ramflux-card:v3:{}", "a".repeat(35 * 1024)),
+        "link": "ramflux://contact/v4/compact-link",
+        "qr_card": "ramflux-card:v4:compact-qr",
+    });
+    let v4_events =
+        t.effect_done(methods::CONTACT_CARD_EXPORT, &json!({}), &v4_answer, Timestamp(2));
+    assert_eq!(
+        v4_events,
+        vec![DomainEvent::OwnContactCardUpdated(ContactCard {
+            text: "ramflux-card:v4:compact-qr".to_owned(),
+            link: Some("ramflux://contact/v4/compact-link".to_owned()),
+        })]
+    );
+    let none = t.effect_done(methods::CONTACT_CARD_EXPORT, &json!({}), &json!({}), Timestamp(3));
     assert!(none.is_empty(), "no card, no event");
 }
 
