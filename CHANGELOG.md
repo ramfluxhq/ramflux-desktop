@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `8db42d97012d74c245cad5935fee56afd2f71fa9` (Born-PQ composite hybrid custody, wire surface budgets, and group pending-join bounds).
+
 - Support compact v4 exported contact cards and 64 KiB offline v3 card paste/import:
   - Raised `MAX_CONTACT_CARD_LEN` in `ramflux-desktop-core` (`intent/contact.rs`) from `16 KiB` to `64 KiB` so pasted or file-imported ~35 KiB offline post-quantum v3 contact cards are accepted without `ContactCardProblem::TooLong`.
   - Updated `exported_card` in `ramflux-desktop-sdk` (`plan/contact_card.rs`) to prefer non-empty `qr_card` (`ramflux-card:v4:...`) for `ContactCard.text` (display and copy, as well as QR fallback when `link` is absent) while preserving `link` and falling back to `card` when `qr_card` is absent or blank.
