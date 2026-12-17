@@ -7,26 +7,24 @@
 //! ```text
 //! Instant QR (primary):
 //!   join_qr -> show QR + countdown + poll join_qr.status ->
-//!   state == delivered -> device name + 6-digit account code ->
+//!   state == delivered -> auto-generate OS-keychain 6-digit code &
 //!   join_qr.accept (attended CodeGate::arm_join_setup) ->
 //!   compare 7 SAS symbols -> waiting for phone approval -> linked workspace
 //!
 //! Manual fallback:
-//!   paste link code & name -> set 6-digit account code -> device.pair.join ->
+//!   paste link code & name -> auto-generate OS-keychain 6-digit code &
+//!   device.pair.join ->
 //!   compare 7 SAS symbols -> waiting for phone approval -> linked workspace
 //! ```
 //!
 //! Secret hygiene:
-//! - The invitation link code and the 6-digit account code are entered only in
-//!   masked `secret_field::no_copy` inputs, cleared immediately upon advancing
-//!   or submitting.
-//! - The parsed invitation token lives only in a zeroizing [`PairingCodeInput`]
-//!   between Step 1 and Step 2, and is wiped on cancel, back, error, close, or
-//!   drop.
-//! - `device.pair.join` and `device.pair.join_qr.accept` pass the account code
-//!   through the attended one-shot `CodeGate` (`action == "setup"`) on the
-//!   bridge thread; neither the token nor the account code ever enters `Store`
-//!   or logs.
+//! - The invitation link code is entered only in a masked `secret_field::no_copy`
+//!   input and cleared immediately upon advancing or cancelling.
+//! - The local 6-digit account code is generated via CSPRNG, stored in the OS
+//!   secure credential store (or in-memory store in tests), passed through the
+//!   attended one-shot `CodeGate` (`action == "setup"`) on the bridge thread,
+//!   and removed if pairing is cancelled, refused, or expires before completion.
+//! - Neither the invitation token nor the account code ever enters `Store` or logs.
 
 use std::time::Duration;
 
@@ -42,12 +40,11 @@ use gpui_kit::{
     AnyElement, App, AsyncWindowContext, Context, Entity, EventEmitter, FocusHandle, IntoElement,
     Render, Role, Subscription, Task, Window, div, px,
 };
-use ramflux_desktop_core::{
-    AccountCodeProblem, AccountId, IntentKind, NodeId, SecretInput, check_account_code, methods,
-};
+use ramflux_desktop_core::{AccountId, IntentKind, NodeId, SecretInput, methods};
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
 use ramflux_desktop_sdk::bus::BusError;
+use ramflux_desktop_sdk::local::generate_account_code;
 use ramflux_desktop_sdk::plan::pairing::{
     DEFAULT_NODE_ORIGIN, PairingCodeInput, PairingInputError, PairingLocalResult, RendezvousState,
     RendezvousStatus, STATUS_POLL, SasSymbol, account_status_probe_request, bus_error_code,
@@ -89,21 +86,12 @@ pub enum JoinerPhase {
     QrExpired { node_origin: String },
     /// Instant-QR 1d: Failed to open or poll QR slot (including unsupported daemon).
     QrError { node_origin: String, message_key: &'static str, unsupported: bool },
-    /// Instant-QR 2: Phone scanned (`state == "delivered"`); user names this
-    /// computer and chooses a 6-digit local account code before accepting.
-    QrDeliveredSetup {
-        account_id: String,
-        rendezvous_id: String,
-        node_origin: String,
-        expires_at: u64,
-    },
-    /// Instant-QR 3a: Submitting `device.pair.join_qr.accept` with attended code setup.
+    /// Instant-QR 2: Phone scanned (`state == "delivered"`); auto-accepting via
+    /// `device.pair.join_qr.accept` with an OS-keychain-backed local code.
     Accepting { account_id: String, rendezvous_id: String, expires_at: u64 },
     /// Manual fallback Step 1: Enter/paste pairing link code and name this device.
     EnterInvitation,
-    /// Manual fallback Step 2: Choose and confirm the 6-digit local account code.
-    SetAccountCode,
-    /// Manual fallback Step 3a: Waiting for `node.set_default` (if needed) or `device.pair.join`.
+    /// Manual fallback Step 2a: Waiting for `node.set_default` (if needed) or `device.pair.join`.
     Joining { account_id: String, fallback_op_id: Option<String>, expires_at: u64 },
     /// Shared Step 3b: Ceremony started (`invited` / `commitments` / `revealed`).
     Connecting { account_id: String, operation_id: String, generation: u64 },
@@ -182,7 +170,6 @@ impl JoinerPhase {
     pub fn active_rendezvous(&self) -> Option<(&str, &str)> {
         match self {
             Self::QrWaiting { account_id, rendezvous_id, .. }
-            | Self::QrDeliveredSetup { account_id, rendezvous_id, .. }
             | Self::Accepting { account_id, rendezvous_id, .. } => {
                 Some((account_id.as_str(), rendezvous_id.as_str()))
             }
@@ -214,8 +201,7 @@ impl JoinerPhase {
             Self::QrLoading { node_origin, .. }
             | Self::QrWaiting { node_origin, .. }
             | Self::QrExpired { node_origin }
-            | Self::QrError { node_origin, .. }
-            | Self::QrDeliveredSetup { node_origin, .. } => Some(node_origin.as_str()),
+            | Self::QrError { node_origin, .. } => Some(node_origin.as_str()),
             _ => None,
         }
     }
@@ -256,28 +242,43 @@ impl JoinerPhase {
     }
 
     /// Applies a `ramflux.pairing.RendezvousStatus.v2` update while in [`Self::QrWaiting`].
-    pub fn apply_rendezvous_status(&mut self, status: RendezvousStatus) {
+    ///
+    /// Returns `Some((account_id, rendezvous_id, node_origin, expires_at))` when
+    /// the phone scanned the QR (`RendezvousState::Delivered`) and the joiner
+    /// should immediately submit `device.pair.join_qr.accept`.
+    pub fn apply_rendezvous_status(
+        &mut self,
+        status: RendezvousStatus,
+    ) -> Option<(String, String, String, u64)> {
         let Self::QrWaiting { account_id, rendezvous_id, node_origin, expires_at, .. } = self
         else {
-            return;
+            return None;
         };
         if status.rendezvous_id != *rendezvous_id {
-            return;
+            return None;
         }
         match status.state {
             RendezvousState::Waiting => {
                 *expires_at = status.expires_at;
+                None
             }
             RendezvousState::Delivered => {
-                *self = Self::QrDeliveredSetup {
-                    account_id: account_id.clone(),
-                    rendezvous_id: rendezvous_id.clone(),
-                    node_origin: node_origin.clone(),
-                    expires_at: status.expires_at,
+                let delivered = (
+                    account_id.clone(),
+                    rendezvous_id.clone(),
+                    node_origin.clone(),
+                    status.expires_at,
+                );
+                *self = Self::Accepting {
+                    account_id: delivered.0.clone(),
+                    rendezvous_id: delivered.1.clone(),
+                    expires_at: delivered.3,
                 };
+                Some(delivered)
             }
             RendezvousState::Expired | RendezvousState::Cancelled => {
                 *self = Self::QrExpired { node_origin: node_origin.clone() };
+                None
             }
         }
     }
@@ -419,17 +420,16 @@ pub struct PairingJoinPanel {
     root: Entity<IntentRoot>,
     device_name: Entity<InputState>,
     code_input: Entity<InputState>,
-    passphrase: Entity<InputState>,
-    repeat: Entity<InputState>,
     node: Option<NodeId>,
     phase: JoinerPhase,
-    /// Parsed invitation held between Step 1 and Step 2 (zeroized on drop).
-    pending_invitation: Option<PairingCodeInput>,
     /// Deferred join or QR accept waiting for `node.set_default` before submission.
     pending_node_join: Option<PendingNodeJoin>,
     /// QR rendezvous origin whose newly discovered node should be marked default
     /// as soon as it appears in the store (when not yet present at accept time).
     pending_post_pair_node_origin: Option<String>,
+    /// Account id whose auto-generated local credential was stored for this
+    /// pairing attempt; cleared on completion and deleted on cancel/refusal.
+    staged_credential_account: Option<String>,
     /// Inline validation error shown on Step 1 when Continue is pressed or input fails.
     step1_error: Option<&'static str>,
     /// Active polling / join background task (aborted when replaced or dropped).
@@ -462,12 +462,8 @@ impl PairingJoinPanel {
             i18n::localized_input("pairing.joiner.code_placeholder", window, cx, |i| {
                 i.masked(true)
             });
-        let passphrase =
-            i18n::localized_input("ceremony.passphrase.label", window, cx, |i| i.masked(true));
-        let repeat =
-            i18n::localized_input("ceremony.passphrase.repeat", window, cx, |i| i.masked(true));
 
-        let mut subscriptions = vec![
+        let subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if matches!(event, StoreEvent::Changed(_)) {
                     this.sync_pending_node(window, cx);
@@ -485,8 +481,6 @@ impl PairingJoinPanel {
                 InputEvent::PressEnter { .. } => {
                     if matches!(this.phase, JoinerPhase::EnterInvitation) {
                         this.continue_invitation(window, cx);
-                    } else if matches!(this.phase, JoinerPhase::QrDeliveredSetup { .. }) {
-                        this.submit_qr_accept(window, cx);
                     }
                 }
                 InputEvent::Change => {
@@ -495,36 +489,18 @@ impl PairingJoinPanel {
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&repeat, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    if matches!(this.phase, JoinerPhase::QrDeliveredSetup { .. }) {
-                        this.submit_qr_accept(window, cx);
-                    } else {
-                        this.submit_join(window, cx);
-                    }
-                }
-            }),
         ];
-        for input in [&passphrase, &repeat] {
-            subscriptions.push(cx.subscribe(input, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
-        }
 
         Self {
             store,
             root,
             device_name,
             code_input,
-            passphrase,
-            repeat,
             node: None,
             phase: JoinerPhase::default(),
-            pending_invitation: None,
             pending_node_join: None,
             pending_post_pair_node_origin: None,
+            staged_credential_account: None,
             step1_error: None,
             task: None,
             confirming_sas: false,
@@ -542,8 +518,8 @@ impl PairingJoinPanel {
     }
 
     /// Masked secret inputs owned by this panel (for secret-hygiene checks).
-    pub fn secret_inputs(&self) -> [&Entity<InputState>; 3] {
-        [&self.code_input, &self.passphrase, &self.repeat]
+    pub fn secret_inputs(&self) -> [&Entity<InputState>; 1] {
+        [&self.code_input]
     }
 
     /// Device name input (for tests).
@@ -554,11 +530,6 @@ impl PairingJoinPanel {
     /// Invitation code input (for tests).
     pub fn code_input(&self) -> &Entity<InputState> {
         &self.code_input
-    }
-
-    /// Passphrase and repeat inputs (for tests).
-    pub fn passphrase_inputs(&self) -> [&Entity<InputState>; 2] {
-        [&self.passphrase, &self.repeat]
     }
 
     /// Sets the target node selected on the entry page.
@@ -585,16 +556,34 @@ impl PairingJoinPanel {
     }
 
     fn clear_secret_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.code_input, &self.passphrase, &self.repeat] {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.code_input.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn clear_staged_credential(&mut self, cx: &mut Context<Self>) {
+        if let Some(account_id) = self.staged_credential_account.take() {
+            self.store.update(cx, |handle, cx| handle.delete_credential_async(account_id, cx));
         }
+    }
+
+    fn stage_credential(
+        &mut self,
+        account_id: &str,
+        account_code: &SecretInput,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_staged_credential(cx);
+        let copy = SecretInput::new(account_code.expose().to_owned());
+        self.staged_credential_account = Some(account_id.to_owned());
+        self.store.update(cx, |handle, cx| {
+            handle.store_credential_async(account_id.to_owned(), copy, cx);
+        });
     }
 
     fn reset_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.task = None;
-        self.pending_invitation = None;
         self.pending_node_join = None;
         self.pending_post_pair_node_origin = None;
+        self.clear_staged_credential(cx);
         self.step1_error = None;
         self.confirming_sas = false;
         self.phase = JoinerPhase::default();
@@ -647,9 +636,9 @@ impl PairingJoinPanel {
     /// Starts a fresh Instant-QR rendezvous slot via `device.pair.join_qr`.
     pub fn start_qr_rendezvous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.task = None;
-        self.pending_invitation = None;
         self.pending_node_join = None;
         self.pending_post_pair_node_origin = None;
+        self.clear_staged_credential(cx);
         self.step1_error = None;
         self.confirming_sas = false;
         self.last_mode_manual = false;
@@ -710,21 +699,31 @@ impl PairingJoinPanel {
         cx.notify();
     }
 
-    /// Applies a `RendezvousStatus` update (from polling or a live daemon event),
-    /// clearing secret fields and focusing the heading when transitioning into
-    /// [`JoinerPhase::QrDeliveredSetup`].
+    /// Applies a `RendezvousStatus` update (from polling or a live daemon event).
+    ///
+    /// When the phone scans the QR code (`state == "delivered"`), Desktop
+    /// immediately generates an OS-keychain-backed 6-digit local code, ensures
+    /// the default node, and submits `device.pair.join_qr.accept` automatically
+    /// with zero manual code prompt — transitioning straight to SAS symbol
+    /// verification.
     pub fn handle_rendezvous_status(
         &mut self,
         status: RendezvousStatus,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let was_delivered = matches!(self.phase, JoinerPhase::QrDeliveredSetup { .. });
-        self.phase.apply_rendezvous_status(status);
-        if !was_delivered && matches!(self.phase, JoinerPhase::QrDeliveredSetup { .. }) {
+        if let Some((account_id, rendezvous_id, node_origin, expires_at)) =
+            self.phase.apply_rendezvous_status(status)
+        {
             self.step1_error = None;
             self.clear_secret_inputs(window, cx);
             window.focus(&self.heading_focus, cx);
+            self.auto_accept_delivered(
+                (account_id, rendezvous_id, node_origin, expires_at),
+                window,
+                cx,
+            );
+            return;
         }
         cx.notify();
     }
@@ -762,9 +761,9 @@ impl PairingJoinPanel {
     pub fn switch_to_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send_cancel_if_active(cx);
         self.task = None;
-        self.pending_invitation = None;
         self.pending_node_join = None;
         self.pending_post_pair_node_origin = None;
+        self.clear_staged_credential(cx);
         self.step1_error = None;
         self.confirming_sas = false;
         self.last_mode_manual = true;
@@ -782,34 +781,23 @@ impl PairingJoinPanel {
         cx.notify();
     }
 
-    /// Submits `device.pair.join_qr.accept` after the phone scanned the QR code
-    /// (`state == "delivered"`), ensuring the rendezvous node is selected as the
-    /// daemon's default node before arming `CodeGate::arm_join_setup` with the
-    /// user's chosen 6-digit account code.
-    pub fn submit_qr_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let JoinerPhase::QrDeliveredSetup { account_id, rendezvous_id, node_origin, expires_at } =
-            &self.phase
-        else {
-            return;
-        };
-        let raw_name = self.device_name.read(cx).value().to_string();
-        let Some(device_name) = valid_device_name(&raw_name) else {
-            self.step1_error = Some("pairing.joiner.invalid_device_name");
+    /// Immediately accepts a delivered Instant-QR rendezvous by auto-generating
+    /// a strong OS-keychain-backed 6-digit code, ensuring the rendezvous node
+    /// is default, and submitting `device.pair.join_qr.accept`.
+    fn auto_accept_delivered(
+        &mut self,
+        (account_id, rendezvous_id, node_origin, expires_at): (String, String, String, u64),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let device_name = valid_device_name(self.device_name.read(cx).value().as_ref())
+            .unwrap_or_else(|| device_label().to_owned());
+        let Ok(account_code) = generate_account_code() else {
+            self.phase =
+                JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
             cx.notify();
             return;
         };
-        let typed = self.passphrase.read(cx).value();
-        let repeated = self.repeat.read(cx).value();
-        if check_account_code(&typed).is_err() || typed != repeated {
-            return;
-        }
-        let account_code = SecretInput::new(typed.to_string());
-        drop(typed);
-        drop(repeated);
-        let (account_id, rendezvous_id, node_origin, expires_at) =
-            (account_id.clone(), rendezvous_id.clone(), node_origin.clone(), *expires_at);
-        self.step1_error = None;
-        self.clear_secret_inputs(window, cx);
 
         if let Some(node_id) = self.resolve_node_for_origin(&node_origin, cx) {
             let handle = self.store.read(cx);
@@ -881,6 +869,7 @@ impl PairingJoinPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stage_credential(&account_id, &account_code, cx);
         let req = join_qr_accept_request(
             &account_id,
             &rendezvous_id,
@@ -894,6 +883,7 @@ impl PairingJoinPanel {
             expires_at,
         };
         let Some(accept_call) = self.store.read(cx).call_pairing_join(req, account_code) else {
+            self.clear_staged_credential(cx);
             self.phase =
                 JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
             cx.notify();
@@ -921,10 +911,14 @@ impl PairingJoinPanel {
                             };
                         }
                         let active = panel.phase.is_active();
+                        if !active {
+                            panel.clear_staged_credential(cx);
+                        }
                         cx.notify();
                         if active { PollAction::Continue } else { PollAction::Stop }
                     }
                     Err(err) => {
+                        panel.clear_staged_credential(cx);
                         let code = bus_error_code(&err);
                         panel.phase = JoinerPhase::Refused {
                             message_key: refusal_message_key(code, false),
@@ -978,8 +972,10 @@ impl PairingJoinPanel {
         handle.entry_store().accounts().map(|a| a.id.as_str().to_owned()).collect()
     }
 
-    /// Step 1 -> Step 2: validates device name & link code, erases the link-code
-    /// input, and transitions to 6-digit local account code setup.
+    /// Manual fallback submit: validates device name & link code, erases the
+    /// link-code input, auto-generates an OS-keychain-backed 6-digit code,
+    /// ensures the target node is default, and launches `device.pair.join`
+    /// directly without prompting for a manual 6-digit code.
     pub fn continue_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, JoinerPhase::EnterInvitation) {
             return;
@@ -990,76 +986,30 @@ impl PairingJoinPanel {
             return;
         }
         let raw_name = self.device_name.read(cx).value().to_string();
-        if valid_device_name(&raw_name).is_none() {
+        let Some(device_name) = valid_device_name(&raw_name) else {
             self.step1_error = Some("pairing.joiner.invalid_device_name");
             cx.notify();
             return;
-        }
+        };
         let raw_code = self.code_input.read(cx).value().to_string();
         let existing = self.existing_account_anchors(cx);
         let anchor_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
-        match PairingCodeInput::parse(&raw_code, now_unix_secs(), &anchor_refs) {
-            Ok(parsed) => {
-                self.pending_invitation = Some(parsed);
-                self.step1_error = None;
-                self.code_input.update(cx, |input, cx| input.set_value("", window, cx));
-                self.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
-                self.repeat.update(cx, |input, cx| input.set_value("", window, cx));
-                self.phase = JoinerPhase::SetAccountCode;
-                window.focus(&self.heading_focus, cx);
-                cx.notify();
-            }
+        let invitation = match PairingCodeInput::parse(&raw_code, now_unix_secs(), &anchor_refs) {
+            Ok(parsed) => parsed,
             Err(err) => {
                 self.step1_error = Some(input_error_key(err));
                 cx.notify();
+                return;
             }
-        }
-    }
-
-    /// Returns from Step 2 back to Step 1, erasing the held invitation & codes.
-    pub fn back_to_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_invitation = None;
-        self.pending_node_join = None;
+        };
         self.step1_error = None;
         self.clear_secret_inputs(window, cx);
-        self.phase = JoinerPhase::EnterInvitation;
-        window.focus(&self.heading_focus, cx);
-        cx.notify();
-    }
-
-    /// Whether the 6-digit account code in Step 2 is valid and repeated identically.
-    pub fn can_submit_code(&self, cx: &App) -> bool {
-        let typed = self.passphrase.read(cx).value();
-        check_account_code(&typed).is_ok() && typed == self.repeat.read(cx).value()
-    }
-
-    /// Step 2 -> Step 3: validates the 6-digit account code, clears both secret
-    /// fields, ensures the target node is default on the daemon, and launches
-    /// `device.pair.join` with the attended setup credential.
-    pub fn submit_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.phase, JoinerPhase::SetAccountCode) {
-            return;
-        }
-        let typed = self.passphrase.read(cx).value();
-        let repeated = self.repeat.read(cx).value();
-        if check_account_code(&typed).is_err() || typed != repeated {
-            return;
-        }
-        let account_code = SecretInput::new(typed.to_string());
-        drop(typed);
-        drop(repeated);
-        self.clear_secret_inputs(window, cx);
-
-        let Some(invitation) = self.pending_invitation.take() else {
-            self.phase = JoinerPhase::Refused {
-                message_key: "pairing.error.code_unusable",
-                can_retry: true,
-            };
+        let Ok(account_code) = generate_account_code() else {
+            self.phase =
+                JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
             cx.notify();
             return;
         };
-        let device_name = valid_device_name(self.device_name.read(cx).value().as_ref())
-            .unwrap_or_else(|| device_label().to_owned());
 
         // Prefer a confirmed node whose key matches the invitation's node_key;
         // otherwise use the node selected on Entry.
@@ -1096,6 +1046,7 @@ impl PairingJoinPanel {
                 self.phase =
                     JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
             }
+            window.focus(&self.heading_focus, cx);
             cx.notify();
         }
     }
@@ -1236,12 +1187,14 @@ impl PairingJoinPanel {
                 return;
             }
         };
+        self.stage_credential(&account_id, &account_code, cx);
         self.phase = JoinerPhase::Joining {
             account_id: account_id.clone(),
             fallback_op_id: fallback_op_id.clone(),
             expires_at,
         };
         let Some(join_call) = self.store.read(cx).call_pairing_join(req, account_code) else {
+            self.clear_staged_credential(cx);
             self.phase =
                 JoinerPhase::Refused { message_key: "pairing.error.generic", can_retry: true };
             cx.notify();
@@ -1303,10 +1256,14 @@ impl PairingJoinPanel {
                             };
                         }
                         let active = panel.phase.is_active();
+                        if !active {
+                            panel.clear_staged_credential(cx);
+                        }
                         cx.notify();
                         if active { PollAction::Continue } else { PollAction::Stop }
                     }
                     Err(err) => {
+                        panel.clear_staged_credential(cx);
                         let code = bus_error_code(&err);
                         panel.phase = JoinerPhase::Refused {
                             message_key: refusal_message_key(code, false),
@@ -1382,6 +1339,7 @@ impl PairingJoinPanel {
                             let code = bus_error_code(&err);
                             let _ = panel.update(cx, |panel, cx| {
                                 panel.confirming_sas = false;
+                                panel.clear_staged_credential(cx);
                                 panel.phase = JoinerPhase::Refused {
                                     message_key: refusal_message_key(code, false),
                                     can_retry: true,
@@ -1434,6 +1392,7 @@ impl PairingJoinPanel {
                 .update_in(cx, |panel, window, cx| {
                     panel.confirming_sas = false;
                     if !matches {
+                        panel.clear_staged_credential(cx);
                         panel.phase = JoinerPhase::Refused {
                             message_key: "pairing.error.sas_mismatch",
                             can_retry: true,
@@ -1463,10 +1422,14 @@ impl PairingJoinPanel {
                                 };
                             }
                             let active = panel.phase.is_active();
+                            if !active {
+                                panel.clear_staged_credential(cx);
+                            }
                             cx.notify();
                             if active { PollAction::Continue } else { PollAction::Stop }
                         }
                         Err(err) => {
+                            panel.clear_staged_credential(cx);
                             let code = bus_error_code(&err);
                             panel.phase = JoinerPhase::Refused {
                                 message_key: refusal_message_key(code, false),
@@ -1498,6 +1461,8 @@ impl PairingJoinPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Keep the stored OS-keychain credential for this newly linked account.
+        self.staged_credential_account = None;
         self.ensure_post_pair_default_node(window, cx);
         let id = AccountId::new(account_id);
         let is_live = self.store.read(cx).is_live();
@@ -1753,114 +1718,6 @@ impl PairingJoinPanel {
             .into_any_element()
     }
 
-    fn render_qr_delivered_setup_step(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let name_ok = valid_device_name(self.device_name.read(cx).value().as_ref()).is_some();
-        let typed = self.passphrase.read(cx).value();
-        let repeated = self.repeat.read(cx).value();
-        let problem = check_account_code(&typed).err();
-        let mismatch = !repeated.is_empty() && repeated != typed;
-        let ready = name_ok && problem.is_none() && repeated == typed;
-        let hint = match problem {
-            Some(AccountCodeProblem::NotSixDigits) => tr("ceremony.code.not_six_digits"),
-            Some(AccountCodeProblem::Trivial) => tr("ceremony.code.trivial"),
-            None => tr("ceremony.code.ok"),
-        };
-        let hint_color =
-            if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
-        let field = |key: &'static str, input: &Entity<InputState>, id: &'static str| {
-            v_flex().gap(space(1.)).child(muted(tr(key), cx)).child(crate::secret_field::no_copy(
-                Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
-            ))
-        };
-
-        v_flex()
-            .id("pairing-join-qr-delivered-setup")
-            .test_support()
-            .gap(space(3.))
-            .child(self.heading("pairing.joiner.qr_scanned_title", window, cx))
-            .child(muted(tr("pairing.joiner.qr_scanned_help"), cx))
-            .child(
-                v_flex()
-                    .gap(space(1.))
-                    .child(muted(tr("pairing.joiner.device_name_label"), cx))
-                    .child(
-                        Input::new(&self.device_name)
-                            .id("pairing-join-device-name")
-                            .aria_label(tr("pairing.joiner.device_name_label")),
-                    )
-                    .children((!name_ok || self.step1_error.is_some()).then(|| {
-                        let key = self.step1_error.unwrap_or("pairing.joiner.invalid_device_name");
-                        announced(
-                            "pairing-join-device-name-error",
-                            Role::Alert,
-                            tr(key),
-                            div()
-                                .text_size(text_secondary())
-                                .text_color(cx.theme().danger)
-                                .child(tr(key)),
-                        )
-                    })),
-            )
-            .child(field(
-                "ceremony.passphrase.label",
-                &self.passphrase,
-                "pairing-join-passphrase-input",
-            ))
-            .child(field(
-                "ceremony.passphrase.repeat",
-                &self.repeat,
-                "pairing-join-passphrase-repeat",
-            ))
-            .child(
-                v_flex()
-                    .gap(space(1.))
-                    .text_size(text_secondary())
-                    .children((!typed.is_empty()).then(|| {
-                        announced(
-                            "pairing-join-code-strength",
-                            Role::Status,
-                            hint.clone(),
-                            div().text_color(hint_color).child(hint.clone()),
-                        )
-                    }))
-                    .children(mismatch.then(|| {
-                        announced(
-                            "pairing-join-code-mismatch",
-                            Role::Alert,
-                            tr("ceremony.code.mismatch"),
-                            div().text_color(cx.theme().danger).child(tr("ceremony.code.mismatch")),
-                        )
-                    })),
-            )
-            .child(
-                h_flex()
-                    .justify_row_end()
-                    .gap(space(2.))
-                    .child(
-                        Button::new("pairing-join-qr-setup-cancel")
-                            .design_secondary(cx)
-                            .design_label(tr("common.cancel"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cancel_and_close(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("pairing-join-submit")
-                            .design_primary(cx)
-                            .design_label(tr("pairing.joiner.link_button"))
-                            .design_disabled(!ready, cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_qr_accept(window, cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-
     fn render_invitation_step(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let live_validation = self.validate_current_code(cx);
         let name_ok = valid_device_name(self.device_name.read(cx).value().as_ref()).is_some();
@@ -1982,93 +1839,12 @@ impl PairingJoinPanel {
                             .child(
                                 Button::new("pairing-join-continue")
                                     .design_primary(cx)
-                                    .design_label(tr("ceremony.continue"))
+                                    .design_label(tr("pairing.joiner.link_button"))
                                     .design_disabled(!can_continue, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.continue_invitation(window, cx);
                                     })),
                             ),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_account_code_step(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let typed = self.passphrase.read(cx).value();
-        let repeated = self.repeat.read(cx).value();
-        let problem = check_account_code(&typed).err();
-        let mismatch = !repeated.is_empty() && repeated != typed;
-        let ready = problem.is_none() && repeated == typed;
-        let hint = match problem {
-            Some(AccountCodeProblem::NotSixDigits) => tr("ceremony.code.not_six_digits"),
-            Some(AccountCodeProblem::Trivial) => tr("ceremony.code.trivial"),
-            None => tr("ceremony.code.ok"),
-        };
-        let hint_color =
-            if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
-        let field = |key: &'static str, input: &Entity<InputState>, id: &'static str| {
-            v_flex().gap(space(1.)).child(muted(tr(key), cx)).child(crate::secret_field::no_copy(
-                Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
-            ))
-        };
-
-        v_flex()
-            .id("pairing-join-step-code")
-            .test_support()
-            .gap(space(3.))
-            .child(self.heading("pairing.joiner.code_setup_title", window, cx))
-            .child(muted(tr("pairing.joiner.code_setup_help"), cx))
-            .child(field(
-                "ceremony.passphrase.label",
-                &self.passphrase,
-                "pairing-join-passphrase-input",
-            ))
-            .child(field(
-                "ceremony.passphrase.repeat",
-                &self.repeat,
-                "pairing-join-passphrase-repeat",
-            ))
-            .child(
-                v_flex()
-                    .gap(space(1.))
-                    .text_size(text_secondary())
-                    .children((!typed.is_empty()).then(|| {
-                        announced(
-                            "pairing-join-code-strength",
-                            Role::Status,
-                            hint.clone(),
-                            div().text_color(hint_color).child(hint.clone()),
-                        )
-                    }))
-                    .children(mismatch.then(|| {
-                        announced(
-                            "pairing-join-code-mismatch",
-                            Role::Alert,
-                            tr("ceremony.code.mismatch"),
-                            div().text_color(cx.theme().danger).child(tr("ceremony.code.mismatch")),
-                        )
-                    })),
-            )
-            .child(
-                h_flex()
-                    .justify_row_end()
-                    .gap(space(2.))
-                    .child(
-                        Button::new("pairing-join-code-back")
-                            .design_secondary(cx)
-                            .design_label(tr("ceremony.back"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.back_to_invitation(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("pairing-join-submit")
-                            .design_primary(cx)
-                            .design_label(tr("pairing.joiner.link_button"))
-                            .design_disabled(!ready, cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_join(window, cx);
-                            })),
                     ),
             )
             .into_any_element()
@@ -2234,9 +2010,7 @@ impl Render for PairingJoinPanel {
             | JoinerPhase::QrWaiting { .. }
             | JoinerPhase::QrExpired { .. }
             | JoinerPhase::QrError { .. } => self.render_qr_step(window, cx),
-            JoinerPhase::QrDeliveredSetup { .. } => self.render_qr_delivered_setup_step(window, cx),
             JoinerPhase::EnterInvitation => self.render_invitation_step(window, cx),
-            JoinerPhase::SetAccountCode => self.render_account_code_step(window, cx),
             JoinerPhase::Accepting { .. }
             | JoinerPhase::Joining { .. }
             | JoinerPhase::Connecting { .. } => self.render_status_step(
@@ -2545,12 +2319,12 @@ async fn poll_loop(
                                 PollAction::Stop
                             };
                         }
-                        cx.notify();
-                        if panel.phase.is_active() {
-                            PollAction::Continue
-                        } else {
-                            PollAction::Stop
+                        let active = panel.phase.is_active();
+                        if !active {
+                            panel.clear_staged_credential(cx);
                         }
+                        cx.notify();
+                        if active { PollAction::Continue } else { PollAction::Stop }
                     }
                     Err(err) => {
                         let code = bus_error_code(&err);
@@ -2560,6 +2334,7 @@ async fn poll_loop(
                             consecutive_errors = consecutive_errors.saturating_add(1);
                             return PollAction::Continue;
                         }
+                        panel.clear_staged_credential(cx);
                         panel.phase = JoinerPhase::Refused {
                             message_key: refusal_message_key(code, false),
                             can_retry: true,
@@ -2788,25 +2563,26 @@ mod tests {
         });
         assert!(matches!(phase, JoinerPhase::QrWaiting { expires_at: 1_800_000_050, .. }));
 
-        // Phone scanned -> delivered -> QrDeliveredSetup
-        phase.apply_rendezvous_status(RendezvousStatus {
+        // Phone scanned -> delivered -> immediately Accepting (no manual 6-digit code step!)
+        let delivered = phase.apply_rendezvous_status(RendezvousStatus {
             rendezvous_id: "rid-1".into(),
             state: RendezvousState::Delivered,
             expires_at: 1_800_000_050,
         });
+        assert_eq!(
+            delivered,
+            Some((
+                "acct-qr-1".into(),
+                "rid-1".into(),
+                "https://node.ramflux.org".into(),
+                1_800_000_050
+            ))
+        );
         assert!(matches!(
             phase,
-            JoinerPhase::QrDeliveredSetup { ref account_id, ref rendezvous_id, .. }
+            JoinerPhase::Accepting { ref account_id, ref rendezvous_id, .. }
                 if account_id == "acct-qr-1" && rendezvous_id == "rid-1"
         ));
-        assert_eq!(phase.active_rendezvous(), Some(("acct-qr-1", "rid-1")));
-
-        // Submitting accept -> Accepting (still cancellable via rendezvous_id until op_id arrives)
-        phase = JoinerPhase::Accepting {
-            account_id: "acct-qr-1".into(),
-            rendezvous_id: "rid-1".into(),
-            expires_at: 1_800_000_050,
-        };
         assert!(phase.is_active());
         assert_eq!(phase.active_rendezvous(), Some(("acct-qr-1", "rid-1")));
 
@@ -3007,7 +2783,7 @@ mod tests {
             .expect("window ok");
         assert!(has_waiting, "QrWaiting should render QR code, countdown, and status");
 
-        // 3. Delivered status transitions into QrDeliveredSetup with device name + 6-digit code fields.
+        // 3. Delivered status auto-accepts immediately (zero manual 6-digit code prompt).
         let _ = handle.update(cx, |_, window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.handle_rendezvous_status(
@@ -3023,33 +2799,19 @@ mod tests {
             window.refresh();
         });
         cx.run_until_parked();
-        let has_delivered = handle
+        let no_manual_code_prompt = handle
             .update(cx, |_, window, _| {
-                window.try_find("pairing-join-qr-delivered-setup").is_some()
-                    && window.try_find("pairing-join-device-name").is_some()
-                    && window.try_find("pairing-join-passphrase-input").is_some()
-                    && window.try_find("pairing-join-passphrase-repeat").is_some()
-                    && window.try_find("pairing-join-submit").is_some()
-                    && window.try_find("pairing-join-qr-setup-cancel").is_some()
+                window.try_find("pairing-join-qr-delivered-setup").is_none()
+                    && window.try_find("pairing-join-passphrase-input").is_none()
+                    && window.try_find("pairing-join-passphrase-repeat").is_none()
             })
             .expect("window ok");
-        assert!(has_delivered, "QrDeliveredSetup should render device name and 6-digit code setup");
+        assert!(
+            no_manual_code_prompt,
+            "delivered QR must auto-accept without prompting for a manual 6-digit code"
+        );
 
-        // 4. Typed secrets in QrDeliveredSetup are cleared on cancel_and_close.
-        let _ = handle.update(cx, |_, window, cx| {
-            let [pass, rep] = panel.read(cx).passphrase_inputs();
-            let (pass, rep) = (pass.clone(), rep.clone());
-            pass.update(cx, |i, cx| i.set_value("482913", window, cx));
-            rep.update(cx, |i, cx| i.set_value("482913", window, cx));
-            panel.update(cx, |panel, cx| panel.cancel_and_close(window, cx));
-        });
-        cx.run_until_parked();
-        let all_cleared = cx.update(|cx| {
-            panel.read(cx).secret_inputs().iter().all(|i| i.read(cx).value().is_empty())
-        });
-        assert!(all_cleared, "cancel_and_close must clear all secret inputs");
-
-        // 5. QrExpired renders warning + Refresh QR + manual switch.
+        // 4. QrExpired renders warning + Refresh QR + manual switch.
         let _ = handle.update(cx, |_, window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.phase =
@@ -3184,19 +2946,23 @@ mod tests {
         let origin = node_origin.to_owned();
         let _ = handle.update(cx, |_, window, cx| {
             panel.update(cx, |panel, cx| {
-                panel.phase = JoinerPhase::QrDeliveredSetup {
+                panel.phase = JoinerPhase::QrWaiting {
                     account_id: "acct-qr-node".into(),
                     rendezvous_id: "rid-node".into(),
+                    qr_payload: "ramflux-pair-qr-v2:eyJ2IjoyfQ".into(),
                     node_origin: origin,
                     expires_at: 4_102_444_800,
                 };
-                cx.notify();
+                panel.handle_rendezvous_status(
+                    RendezvousStatus {
+                        rendezvous_id: "rid-node".into(),
+                        state: RendezvousState::Delivered,
+                        expires_at: 4_102_444_800,
+                    },
+                    window,
+                    cx,
+                );
             });
-            let [pass, rep] = panel.read(cx).passphrase_inputs();
-            let (pass, rep) = (pass.clone(), rep.clone());
-            pass.update(cx, |i, cx| i.set_value("482913", window, cx));
-            rep.update(cx, |i, cx| i.set_value("482913", window, cx));
-            panel.update(cx, |panel, cx| panel.submit_qr_accept(window, cx));
         });
         cx.run_until_parked();
     }

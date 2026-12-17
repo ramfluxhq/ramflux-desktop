@@ -412,10 +412,24 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
         let next = inputs.next.clone();
         let repeat = inputs.repeat.clone();
         let root = context.root.clone();
+        let store = context.store.clone();
         let account = account.as_ref().map(|a| a.id.clone());
         SettingItem::render(move |_, _, cx: &mut App| {
-            let (current, next, repeat, root, account) =
-                (current.clone(), next.clone(), repeat.clone(), root.clone(), account.clone());
+            let (current, next, repeat, root, store, account) = (
+                current.clone(),
+                next.clone(),
+                repeat.clone(),
+                root.clone(),
+                store.clone(),
+                account.clone(),
+            );
+            // Hide the separate rotate form while the inline App Lock code
+            // setup reuses the new/repeat inputs below.
+            if account.as_ref().is_some_and(|id| store.read(cx).app_lock_setup_for(id).is_some()) {
+                return h_flex().into_any_element();
+            }
+            let has_stored =
+                account.as_ref().is_some_and(|id| store.read(cx).has_stored_credential(id));
             // The two new codes must agree before anything is sent.
             let (typed, again) =
                 (next.read(cx).value().to_string(), repeat.read(cx).value().to_string());
@@ -498,6 +512,13 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                                 let new = take(&next, window, cx);
                                 let _ = take(&repeat, window, cx);
                                 let Some(account_id) = account.clone() else { return };
+                                if old.is_empty() && has_stored {
+                                    store.update(cx, |handle, cx| {
+                                        handle
+                                            .submit_rotate_with_stored_current(account_id, new, cx);
+                                    });
+                                    return;
+                                }
                                 let kind = IntentKind::RotatePassphrase {
                                     account_id,
                                     current: old,
@@ -746,29 +767,50 @@ fn app_lock_item(
     let store = context.store.clone();
     let root = context.root.clone();
     let code = inputs.app_lock_code.clone();
+    let setup_next = inputs.next.clone();
+    let setup_repeat = inputs.repeat.clone();
     let clock = inputs.code_clock.clone();
     let ticking = inputs.code_ticking.clone();
     SettingItem::render(move |_, window, cx: &mut App| {
         let Some(account_id) = account.clone() else { return h_flex().into_any_element() };
-        let (lock, refusal, failure, sheet_open) = {
+        let (lock, refusal, failure, sheet_open, has_stored, setup) = {
             let handle = store.read(cx);
-            let store = handle.entry_store();
-            let failure = store
+            let entry = handle.entry_store();
+            let failure = entry
                 .failures()
                 .iter()
                 .rev()
                 .find(|f| {
-                    f.method == methods::APP_LOCK_CONFIGURE || f.method == methods::APP_LOCK_LOCK
+                    f.method == methods::APP_LOCK_CONFIGURE
+                        || f.method == methods::APP_LOCK_LOCK
+                        || f.method == methods::ACCOUNT_ROTATE_PASSPHRASE
                 })
                 .map(|f| f.message.clone());
             (
-                store.app_lock(&account_id).cloned(),
-                store.app_lock_refusal(&account_id),
+                entry.app_lock(&account_id).cloned(),
+                entry.app_lock_refusal(&account_id),
                 failure,
-                store.app_lock_sheet_open(&account_id),
+                entry.app_lock_sheet_open(&account_id),
+                handle.has_stored_credential(&account_id),
+                handle.app_lock_setup_for(&account_id),
             )
         };
         let sheet = sheet_open.then(|| code_sheet(&account_id, &code, &root, cx));
+        let setup_card = lock
+            .as_ref()
+            .is_some_and(|l| !l.enabled && l.state != AppLockState::Unavailable)
+            .then_some(setup)
+            .flatten()
+            .map(|(setup_timeout, in_flight)| {
+                app_lock_setup_card(
+                    &account_id,
+                    setup_timeout,
+                    in_flight,
+                    [&setup_next, &setup_repeat],
+                    &store,
+                    cx,
+                )
+            });
         let section = design::section("account-app-lock", tr("settings.app_lock.title"), cx);
         let Some(lock) = lock else {
             return section
@@ -801,6 +843,9 @@ fn app_lock_item(
         let (enabled, current) = (lock.enabled, lock.timeout_ms);
         let switch_sink = sink.clone();
         let switch_id = account_id.clone();
+        let switch_store = store.clone();
+        let switch_next = setup_next.clone();
+        let switch_repeat = setup_repeat.clone();
         let (now_sink, now_id) = (sink.clone(), account_id.clone());
         let timeouts = APP_LOCK_TIMEOUTS.iter().map(|&(ms, key, id)| {
             let (button_sink, button_id) = (sink.clone(), account_id.clone());
@@ -829,13 +874,22 @@ fn app_lock_item(
             .child(
                 Switch::new("app-lock-switch")
                     .label(tr("settings.app_lock.switch"))
-                    .checked(enabled)
+                    .checked(enabled || setup_card.is_some())
                     .on_change(move |checked, window, cx| {
                         // Turning the lock off while it is blocked is not sent: the
                         // switch shows the state the daemon reports.
                         if switch_blocked && !*checked {
                             return;
                         }
+                        if *checked && !enabled && has_stored {
+                            let _ = take(&switch_next, window, cx);
+                            let _ = take(&switch_repeat, window, cx);
+                            switch_store.update(cx, |handle, cx| {
+                                handle.open_app_lock_setup(switch_id.clone(), current, cx);
+                            });
+                            return;
+                        }
+                        switch_store.update(cx, |handle, cx| handle.cancel_app_lock_setup(cx));
                         switch_sink.emit(
                             UiEventKind::AppLockConfigureRequested {
                                 account_id: switch_id.clone(),
@@ -848,6 +902,7 @@ fn app_lock_item(
                     }),
             )
             .child(design::help(tr("settings.app_lock.help"), cx))
+            .children(setup_card)
             .child(h_flex().gap(space(2.)).children(timeouts))
             // The one manual lock: behind the app lock, only while it is on.
             .child(
@@ -920,6 +975,119 @@ pub(crate) fn remaining_ms(
 pub(crate) fn countdown(ms: u64) -> String {
     let secs = ms.div_ceil(1_000);
     format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+/// Inline form shown when enabling App Lock on an account that currently uses
+/// an auto-generated OS-keychain code: lets the user choose a 6-digit App Lock
+/// code so enabling App Lock never locks them out.
+fn app_lock_setup_card(
+    account_id: &AccountId,
+    timeout_ms: u64,
+    in_flight: bool,
+    [next, repeat]: [&Entity<InputState>; 2],
+    store: &Entity<crate::app::StoreHandle>,
+    cx: &mut App,
+) -> gpui_kit::AnyElement {
+    let typed = next.read(cx).value().to_string();
+    let again = repeat.read(cx).value().to_string();
+    let mismatch = !again.is_empty() && typed != again;
+    let problem = (!typed.is_empty())
+        .then(|| ramflux_desktop_core::check_account_code(&typed).err())
+        .flatten();
+    let ready = !typed.is_empty() && typed == again && problem.is_none() && !in_flight;
+
+    let (cancel_store, cancel_next, cancel_repeat) = (store.clone(), next.clone(), repeat.clone());
+    let (confirm_store, confirm_next, confirm_repeat, confirm_id) =
+        (store.clone(), next.clone(), repeat.clone(), account_id.clone());
+
+    design::section("account-app-lock-setup", tr("settings.app_lock.setup_title"), cx)
+        .child(design::help(tr("settings.app_lock.setup_body"), cx))
+        .child(super::presentation::field(
+            tr("settings.account.next"),
+            crate::secret_field::no_copy(
+                Input::new(next)
+                    .id("app-lock-setup-next")
+                    .aria_label(tr("settings.account.next"))
+                    .mask_toggle()
+                    .large(),
+            ),
+            cx,
+        ))
+        .child(super::presentation::field(
+            tr("settings.account.repeat"),
+            crate::secret_field::no_copy(
+                Input::new(repeat)
+                    .id("app-lock-setup-repeat")
+                    .aria_label(tr("settings.account.repeat"))
+                    .mask_toggle()
+                    .large(),
+            ),
+            cx,
+        ))
+        .children(problem.map(|problem| {
+            let key = match problem {
+                ramflux_desktop_core::AccountCodeProblem::NotSixDigits => {
+                    "ceremony.code.not_six_digits"
+                }
+                ramflux_desktop_core::AccountCodeProblem::Trivial => "ceremony.code.trivial",
+            };
+            div()
+                .id("app-lock-setup-problem")
+                .role(gpui_kit::Role::Status)
+                .text_size(gpui_kit::rems(
+                    ramflux_desktop_navigation::palette(cx).size_secondary / 15.0,
+                ))
+                .text_color(ramflux_desktop_navigation::palette(cx).warning)
+                .child(tr(key))
+        }))
+        .children(mismatch.then(|| {
+            div()
+                .id("app-lock-setup-mismatch")
+                .role(gpui_kit::Role::Status)
+                .text_size(gpui_kit::rems(
+                    ramflux_desktop_navigation::palette(cx).size_secondary / 15.0,
+                ))
+                .text_color(ramflux_desktop_navigation::palette(cx).danger)
+                .child(tr("settings.account.mismatch"))
+        }))
+        .child(
+            h_flex()
+                .justify_row_end()
+                .gap(space(2.))
+                .child(
+                    crate::style::secondary_button("app-lock-setup-cancel", cx)
+                        .label(tr("settings.app_lock.cancel"))
+                        .design_disabled(in_flight, cx)
+                        .on_click(move |_, window, cx| {
+                            let _ = take(&cancel_next, window, cx);
+                            let _ = take(&cancel_repeat, window, cx);
+                            cancel_store.update(cx, |handle, cx| handle.cancel_app_lock_setup(cx));
+                        }),
+                )
+                .child(
+                    crate::style::primary_button("app-lock-setup-confirm", cx)
+                        .label(tr("settings.app_lock.confirm"))
+                        .loading(in_flight)
+                        .design_disabled(!ready, cx)
+                        .on_click(move |_, window, cx| {
+                            let new_code = take(&confirm_next, window, cx);
+                            let _ = take(&confirm_repeat, window, cx);
+                            if ramflux_desktop_core::check_account_code(new_code.expose()).is_err()
+                            {
+                                return;
+                            }
+                            confirm_store.update(cx, |handle, cx| {
+                                handle.submit_app_lock_setup_code(
+                                    confirm_id.clone(),
+                                    timeout_ms,
+                                    new_code,
+                                    cx,
+                                );
+                            });
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 /// The account code sheet of an app lock change: a masked input and the two

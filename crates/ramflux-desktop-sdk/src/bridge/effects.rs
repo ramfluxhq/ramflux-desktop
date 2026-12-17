@@ -73,6 +73,7 @@ impl Task {
                     #[cfg(feature = "test-support")]
                     phrase_handoff_gate: self.config.phrase_handoff_gate.clone(),
                     socket: self.config.socket_path.clone(),
+                    credentials: self.config.credentials.clone(),
                     budget: self.config.deadlines.network,
                     internal: self.internal.clone(),
                     phrases: self.ceremonies.phrases.clone(),
@@ -363,12 +364,47 @@ impl Task {
                 let mut events = self.translator.effect_done(method, body, &answer, now());
                 events.push(DomainEvent::EffectSucceeded { method: method.to_owned() });
                 if method == ramflux_desktop_core::methods::APP_LOCK_CONFIGURE {
+                    let verified_code = self.app_lock_code.take_answer();
                     self.app_lock_code.finish();
                     if let Some(id) = body["account_id"].as_str() {
                         events.push(DomainEvent::AppLockCodeSheet {
                             account_id: ramflux_desktop_core::AccountId::new(id),
                             open: false,
                         });
+                        let enabled =
+                            answer["enabled"].as_bool().or_else(|| body["enabled"].as_bool());
+                        let credentials = self.config.credentials.clone();
+                        let scope = crate::local::scope_for_socket(&self.config.socket_path);
+                        let account_id = id.to_owned();
+                        if enabled == Some(true) {
+                            if credentials.is_in_memory() {
+                                let _ = credentials.delete(&scope, &account_id);
+                            } else {
+                                tokio::task::spawn_blocking(move || {
+                                    if let Err(err) = credentials.delete(&scope, &account_id) {
+                                        crate::local::app_log::warn(&format!(
+                                            "stored account code not deleted when enabling app lock: {err}"
+                                        ));
+                                    }
+                                });
+                            }
+                        } else if enabled == Some(false)
+                            && let Some(secret) = verified_code
+                        {
+                            if credentials.is_in_memory() {
+                                let _ = credentials.store(&scope, &account_id, &secret);
+                            } else {
+                                tokio::task::spawn_blocking(move || {
+                                    if let Err(err) =
+                                        credentials.store(&scope, &account_id, &secret)
+                                    {
+                                        crate::local::app_log::warn(&format!(
+                                            "account code not saved when disabling app lock: {err}"
+                                        ));
+                                    }
+                                });
+                            }
+                        }
                     }
                 }
                 if matches!(
@@ -848,6 +884,20 @@ impl Task {
     fn account_removed(&mut self, id: &str) {
         let account = ramflux_desktop_core::AccountId::new(id);
         self.app_lock_watch.forget(&account);
+        let credentials = self.config.credentials.clone();
+        let scope = crate::local::scope_for_socket(&self.config.socket_path);
+        let removed_id = id.to_owned();
+        if credentials.is_in_memory() {
+            let _ = credentials.delete(&scope, &removed_id);
+        } else {
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = credentials.delete(&scope, &removed_id) {
+                    crate::local::app_log::warn(&format!(
+                        "stored account code of a removed account not erased: {err}"
+                    ));
+                }
+            });
+        }
         if let Some(path) = self.config.settings_path.clone() {
             tokio::task::spawn_blocking(move || {
                 let dropped = crate::local::settings_file::update(&path, |settings| {
@@ -927,6 +977,9 @@ impl Task {
             })
             .flatten();
         let named = header_account(&other);
+        let credential_save = self.pending_credential_save(&method, &body, &other);
+        let credentials = self.config.credentials.clone();
+        let credential_scope = crate::local::scope_for_socket(&self.config.socket_path);
         let job_link = self.job_link.clone();
         let internal = self.internal.clone();
         let retries: Vec<Duration> = self
@@ -951,6 +1004,18 @@ impl Task {
                 }
                 other => perform(&client, other, &retries).await,
             };
+            if result.is_ok()
+                && let Some((account_id, secret)) = credential_save
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(err) = credentials.store(&credential_scope, &account_id, &secret) {
+                        crate::local::app_log::warn(&format!(
+                            "account code not saved to credential store: {err}"
+                        ));
+                    }
+                })
+                .await;
+            }
             let _ = internal.send(Internal::EffectDone {
                 method,
                 body,
@@ -961,6 +1026,51 @@ impl Task {
             });
         });
         Some(task.abort_handle())
+    }
+
+    /// Extracts a zeroizing credential update to persist to [`CredentialStore`]
+    /// only if the corresponding request succeeds.
+    ///
+    /// - On `account.unlock` with App Lock explicitly off and no cached entry,
+    ///   saves the verified code so future launches auto-unlock cleanly.
+    /// - On `account.passphrase.rotate` while App Lock is off and a stored
+    ///   credential exists, updates the stored code to the rotated value.
+    fn pending_credential_save(
+        &self,
+        method: &str,
+        body: &Value,
+        plan: &Plan,
+    ) -> Option<(String, ramflux_desktop_core::SecretInput)> {
+        let Plan::Call { request, .. } = plan else { return None };
+        let scope = crate::local::scope_for_socket(&self.config.socket_path);
+        let find_secret = |field: &str| {
+            request.secrets.iter().find_map(|(name, value)| match value {
+                crate::bus::SecretField::Text(secret) if *name == field && !secret.is_empty() => {
+                    Some(ramflux_desktop_core::SecretInput::new(secret.expose().to_owned()))
+                }
+                _ => None,
+            })
+        };
+        if method == methods::ACCOUNT_UNLOCK {
+            let id = body["account_id"].as_str()?;
+            let account = ramflux_desktop_core::AccountId::new(id);
+            if self.translator.app_lock_enabled(&account) == Some(false)
+                && self.config.credentials.cached_present(&scope, id) != Some(true)
+            {
+                return find_secret("passphrase").map(|secret| (id.to_owned(), secret));
+            }
+        } else if method == methods::ACCOUNT_ROTATE_PASSPHRASE {
+            let id = body["account_id"]
+                .as_str()
+                .or_else(|| self.scope.account().map(ramflux_desktop_core::AccountId::as_str))?;
+            let account = ramflux_desktop_core::AccountId::new(id);
+            if self.translator.app_lock_enabled(&account) != Some(true)
+                && self.config.credentials.cached_present(&scope, id) == Some(true)
+            {
+                return find_secret("new_passphrase").map(|secret| (id.to_owned(), secret));
+            }
+        }
+        None
     }
 
     /// The scope is ending (its source was dropped): the card sessions the

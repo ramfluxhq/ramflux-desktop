@@ -305,30 +305,18 @@ fn a_daemon_asking_for_the_local_code_gets_it_on_the_same_job(cx: &mut TestAppCo
     advance(cx, 50);
     assert!(requests(&world, "account.restore.install")[0].get("passphrase").is_none());
     assert!(exists(cx, world.handle, "backup-refused"), "the refusal is said in the review");
-    assert!(exists(cx, world.handle, "restore-code"), "and the code is asked for again");
     assert_eq!(phase(cx, &world), Some(BackupPhase::Verified), "the same job stays checked");
-    assert_eq!(disabled(cx, &world, "restore-install"), Some(true), "not before a good code");
-    let settings = panel(cx, &world);
-    let typed = settings.clone();
-    in_window(cx, world.handle, move |window, cx| {
-        for input in typed.read(cx).code_inputs().map(Clone::clone) {
-            input.update(cx, |input, cx| input.set_value("483926", window, cx));
-        }
-    });
-    cx.run_until_parked();
+    assert_ne!(disabled(cx, &world, "restore-install"), Some(true), "install auto-generates code");
     click(cx, world.handle, "restore-install");
     wait(cx, "installing", |cx| phase(cx, &world) == Some(BackupPhase::Installing));
     let sent = requests(&world, "account.restore.install");
     assert_eq!(sent.len(), 2);
-    assert_eq!(
-        (&sent[1]["passphrase"], &sent[1]["job_id"]),
-        (&"483926".into(), &id.as_str().into())
-    );
+    let generated = sent[1]["passphrase"].as_str().expect("auto-generated code sent");
     assert!(
-        settings
-            .read_with(cx, |p, cx| p.code_inputs().iter().all(|i| i.read(cx).value().is_empty())),
-        "the code leaves the inputs at once"
+        ramflux_desktop_core::check_account_code(generated).is_ok(),
+        "auto-generated code must pass account code policy: {generated:?}"
     );
+    assert_eq!(sent[1]["job_id"].as_str(), Some(id.as_str()));
 }
 
 #[gpui_kit::test]
@@ -432,24 +420,6 @@ fn entry_panel(
     shell: &gpui_kit::Entity<Shell>,
 ) -> gpui_kit::Entity<BackupPanel> {
     cx.update(|cx| shell.read(cx).entry().read(cx).full_restore().clone())
-}
-
-/// Types the new local code and its repetition into the review of a fresh
-/// installation.
-fn enter_code(
-    cx: &mut TestAppContext,
-    handle: Handle,
-    panel: &gpui_kit::Entity<BackupPanel>,
-    code: &'static str,
-    repeat: &'static str,
-) {
-    let panel = panel.clone();
-    in_window(cx, handle, move |window, cx| {
-        let [first, second] = panel.read(cx).code_inputs().map(Clone::clone);
-        first.update(cx, |input, cx| input.set_value(code, window, cx));
-        second.update(cx, |input, cx| input.set_value(repeat, window, cx));
-    });
-    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -563,29 +533,10 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
         "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
                               "state": "locked" }],
     }));
-    // A fresh installation asks for its own six-digit code, twice, and sends
-    // nothing until the code is acceptable and typed the same both times.
-    assert!(exists(cx, handle, "restore-code"), "a new account asks for its local code");
-    for (code, repeat) in [("", ""), ("12345", "12345"), ("111111", "111111"), ("483926", "483927")]
-    {
-        enter_code(cx, handle, &panel, code, repeat);
-        click(cx, handle, "restore-install");
-        advance(cx, 50);
-        assert!(
-            requests_of(&fake, "account.restore.install").is_empty(),
-            "nothing is sent for code {code:?} / {repeat:?}"
-        );
-    }
-    // A mismatch says so under the repeat field and never together with
-    // "This code can be used."
-    enter_code(cx, handle, &panel, "483926", "483927");
-    advance(cx, 50);
-    assert!(exists(cx, handle, "restore-code-mismatch"));
-    assert!(!exists(cx, handle, "restore-code-hint"), "no 'usable' line beside the mismatch");
-    enter_code(cx, handle, &panel, "483926", "483926");
-    advance(cx, 50);
-    assert!(!exists(cx, handle, "restore-code-mismatch"));
-    assert!(exists(cx, handle, "restore-code-hint"), "usable once both match");
+    // A fresh installation does NOT prompt for a manual 6-digit code; it
+    // auto-generates a strong 6-digit code, saves it to the credential store,
+    // and passes it to `account.restore.install` immediately.
+    assert!(!exists(cx, handle, "restore-code"), "no manual 6-digit code setup prompt");
     click(cx, handle, "restore-install");
     wait(cx, "installing", |cx| {
         with_store(cx, &shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
@@ -593,8 +544,21 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
     });
     let sent = requests_of(&fake, "account.restore.install");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["passphrase"], "483926", "the new code travels as the passphrase");
-    assert_ne!(sent[0]["passphrase"], PASSPHRASE, "never the archive passphrase");
+    let generated = sent[0]["passphrase"].as_str().expect("auto-generated code");
+    assert!(
+        ramflux_desktop_core::check_account_code(generated).is_ok(),
+        "auto-generated code passes policy"
+    );
+    assert_ne!(generated, PASSPHRASE, "never the archive passphrase");
+    let stored = cx.update(|cx| {
+        let store = shell.read(cx).store().read(cx);
+        store
+            .credentials()
+            .load(&store.credential_scope(), ACCOUNT)
+            .expect("load")
+            .map(|s| s.expose().to_owned())
+    });
+    assert_eq!(stored.as_deref(), Some(generated), "auto-generated code saved to credential store");
     backup.run_out();
     wait(cx, "restored", |cx| {
         with_store(cx, &shell, |s| selectors::latest_backup_job(s).map(|j| j.phase))
@@ -637,56 +601,16 @@ fn a_fresh_device_restores_a_full_backup_from_the_entry_page(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_typed_code_does_not_survive_a_discard(cx: &mut TestAppContext) {
+fn discarding_a_fresh_restore_installs_nothing(cx: &mut TestAppContext) {
     // The standalone fresh-install restore panel of the entry page.
     let world = restoring(cx, "ui-backup-discard-code");
-    let panel = entry_panel(cx, &world.shell);
-    enter_code(cx, world.handle, &panel, "483926", "483926");
     click(cx, world.handle, "restore-discard");
     advance(cx, 50);
-    let typed = panel.clone();
-    assert!(
-        typed.read_with(cx, |p, cx| {
-            p.code_inputs().iter().all(|i| i.read(cx).value().is_empty())
-        }),
-        "the typed code does not survive a discard"
-    );
     assert!(
         requests_of(&world.fake, "account.restore.install").is_empty(),
         "a discard installs nothing"
     );
-}
-
-#[gpui_kit::test]
-fn a_discard_in_settings_clears_the_typed_code_too(cx: &mut TestAppContext) {
-    let world = open_backup(cx, "ui-backup-discard-settings", true);
-    world.backup.archive("/b/personal.rfbackup", archive(0));
-    world.backup.demand_local_code(true);
-    click(cx, world.handle, "restore-open");
-    choose_file(cx, &world, "/b/personal.rfbackup");
-    set_input(cx, &world, 2, PASSPHRASE);
-    click(cx, world.handle, "restore-verify");
-    wait(cx, "checking", |cx| phase(cx, &world) == Some(BackupPhase::Verifying));
-    world.backup.run_out();
-    wait(cx, "checked", |cx| phase(cx, &world) == Some(BackupPhase::Verified));
-    advance(cx, 50);
-    click(cx, world.handle, "restore-install");
-    wait(cx, "the code asked for", |cx| exists(cx, world.handle, "restore-code"));
-    let settings = panel(cx, &world);
-    let typed = settings.clone();
-    in_window(cx, world.handle, move |window, cx| {
-        for input in typed.read(cx).code_inputs().map(Clone::clone) {
-            input.update(cx, |input, cx| input.set_value("483926", window, cx));
-        }
-    });
-    cx.run_until_parked();
-    click(cx, world.handle, "restore-discard");
-    advance(cx, 50);
-    assert!(
-        settings
-            .read_with(cx, |p, cx| p.code_inputs().iter().all(|i| i.read(cx).value().is_empty())),
-        "the typed code does not survive a discard"
-    );
+    world.finish();
 }
 
 /// A fresh device whose full restore is checked and awaits Restore on the
@@ -847,8 +771,6 @@ impl Restoring {
         self.set_account(cx, "unlocked");
         let account_jobs = self.state.lock().expect("state").account_jobs.clone();
         account_jobs.close();
-        let panel = entry_panel(cx, &self.shell);
-        enter_code(cx, self.handle, &panel, "483926", "483926");
         click(cx, self.handle, "restore-install");
         self.backup.run_out();
         wait(cx, "the account's own session", |cx| {
@@ -896,8 +818,6 @@ fn a_restored_account_left_closed_is_unlocked_from_the_done_page(cx: &mut TestAp
         "account_details": [{ "id": ACCOUNT, "label": "Personal", "kind": "human",
                               "state": "locked" }],
     }));
-    let panel = entry_panel(cx, &world.shell);
-    enter_code(cx, world.handle, &panel, "483926", "483926");
     click(cx, world.handle, "restore-install");
     world.backup.run_out();
     wait(cx, "restored, the account closed", |cx| {
@@ -910,12 +830,12 @@ fn a_restored_account_left_closed_is_unlocked_from_the_done_page(cx: &mut TestAp
     assert!(exists(cx, world.handle, "backup-result"));
     assert!(exists(cx, world.handle, "restore-recover-networking"), "recover stays");
     assert!(exists(cx, world.handle, "backup-job-close"), "done stays");
-    assert!(exists(cx, world.handle, "entry-open-account"), "unlock is offered");
+    assert!(exists(cx, world.handle, "entry-open-account"), "open account is offered");
     click(cx, world.handle, "entry-open-account");
-    advance(cx, 300);
-    assert!(!exists(cx, world.handle, "backup-result"), "the result gives way to the lock page");
-    let target = cx.update(|cx| world.shell.read(cx).entry().read(cx).unlock_target(cx));
-    assert_eq!(target.as_ref().map(|id| id.as_str()), Some(ACCOUNT), "that account's page");
+    wait(cx, "auto-unlock sends account.unlock with stored credential", |_| {
+        !requests_of(&world.fake, "account.unlock").is_empty()
+    });
+    assert!(!exists(cx, world.handle, "backup-result"), "the result closes on open");
     world.finish();
 }
 
@@ -942,8 +862,6 @@ fn job_id(cx: &mut TestAppContext, world: &Restoring) -> ramflux_desktop_core::B
 /// outcome is unknown, the job still reads checked and the account it adds
 /// is not on the device (its presence would prove the install committed).
 fn lost_install(world: &Restoring, cx: &mut TestAppContext) -> ramflux_desktop_core::BackupJobId {
-    let panel = entry_panel(cx, &world.shell);
-    enter_code(cx, world.handle, &panel, "483926", "483926");
     world.backup.lose_next_install_reply();
     click(cx, world.handle, "restore-install");
     wait(cx, "the unknown outcome said", |cx| exists(cx, world.handle, "restore-install-unknown"));
@@ -951,25 +869,18 @@ fn lost_install(world: &Restoring, cx: &mut TestAppContext) -> ramflux_desktop_c
     job_id(cx, world)
 }
 
-/// Types a valid code again into `panel` and asks it to install `id`; the
-/// code is ready, so only the rule-7 guard can stop the request.
+/// Asks `panel` to install `id` again; only the rule-7 guard can stop the request.
 fn install_again(
     cx: &mut TestAppContext,
     world: &Restoring,
     panel: &gpui_kit::Entity<BackupPanel>,
     id: &ramflux_desktop_core::BackupJobId,
 ) {
-    enter_code(cx, world.handle, panel, "582947", "582947");
-    assert!(cx.update(|cx| panel.read(cx).code_ready(cx)), "a valid code is typed again");
     let (held, id) = (panel.clone(), id.clone());
     in_window(cx, world.handle, move |window, cx| {
         held.update(cx, |panel, cx| panel.install(id, true, window, cx));
     });
     let_the_bus_answer(cx);
-}
-
-fn code_left_in_inputs(cx: &mut TestAppContext, panel: &gpui_kit::Entity<BackupPanel>) -> bool {
-    cx.update(|cx| panel.read(cx).code_inputs().iter().all(|i| !i.read(cx).value().is_empty()))
 }
 
 #[gpui_kit::test]
@@ -986,10 +897,9 @@ fn a_lost_install_reply_is_never_answered_with_a_second_install(cx: &mut TestApp
     assert!(!exists(cx, world.handle, "restore-code"), "no new code to type");
     assert!(exists(cx, world.handle, "restore-discard"), "discard is the way out");
     assert!(cx.update(|cx| panel.read(cx).install_outcome_unknown(&id, cx)));
-    // The code is typed AGAIN, valid, and the caller asks anyway.
+    // The caller asks anyway; rule-7 blocks a second install.
     install_again(cx, &world, &panel, &id);
     assert_eq!(installs(&world), 1, "no second install, whatever the caller does");
-    assert!(code_left_in_inputs(cx, &panel), "a refused install does not take the code");
     assert!(cx.update(|cx| panel.read(cx).holds_install()), "the job id stays held");
     // The same through the intent root, with no panel in between: policy
     // refuses a marked job whoever sends it.
@@ -1031,7 +941,6 @@ fn the_other_panel_refuses_the_install_of_a_job_the_first_lost(cx: &mut TestAppC
     );
     install_again(cx, &world, &other, &id);
     assert_eq!(installs(&world), 1, "the second panel sends no second install");
-    assert!(code_left_in_inputs(cx, &other), "and does not take the code");
     world.finish();
 }
 
@@ -1080,8 +989,6 @@ fn install_in_flight(
     file: Option<&std::path::Path>,
 ) -> ramflux_desktop_core::BackupJobId {
     let id = job_id(cx, world);
-    let panel = entry_panel(cx, &world.shell);
-    enter_code(cx, world.handle, &panel, "483926", "483926");
     world.fake.hold_next_answer("account.restore.install");
     click(cx, world.handle, "restore-install");
     wait(cx, "the install at the daemon", |_| world.fake.answer_held());
@@ -1230,7 +1137,6 @@ fn two_lost_jobs_are_each_installed_once_at_most_through_either_panel_and_after_
     let first = lost_install(&world, cx);
     let second = second_job(cx, &world);
     let entry = entry_panel(cx, &world.shell);
-    enter_code(cx, world.handle, &entry, "483926", "483926");
     world.backup.lose_next_install_reply();
     let (panel, id) = (entry.clone(), second.clone());
     in_window(cx, world.handle, move |window, cx| {
@@ -1656,7 +1562,6 @@ fn an_install_that_times_out_is_held_like_a_lost_reply(cx: &mut TestAppContext) 
                               "state": "locked" }],
     }));
     let panel = entry_panel(cx, &world.shell);
-    enter_code(cx, world.handle, &panel, "483926", "483926");
     // The reply comes after the 1 s budget: the client gives up first.
     world.backup.stall_next_install_reply(std::time::Duration::from_secs(3));
     click(cx, world.handle, "restore-install");

@@ -16,6 +16,7 @@
 //! unlocked and disappear when it reports it locked. See `live`.
 
 mod agent_sync;
+mod auto_unlock;
 mod call_audio;
 mod changes;
 mod clock;
@@ -196,6 +197,24 @@ pub struct StoreHandle {
     ringing: bool,
     /// The periodic agent reads of a live store (see [`agent_sync`]).
     agent_sync: agent_sync::AgentSync,
+    /// Fallback in-memory credential store outside live mode.
+    fallback_credentials: ramflux_desktop_sdk::local::CredentialStore,
+    /// Accounts explicitly locked during this run (for example via "Lock now").
+    manual_locked: BTreeSet<AccountId>,
+    /// Accounts whose startup auto-unlock failed or was refused this run.
+    auto_unlock_failed: BTreeSet<AccountId>,
+    /// Accounts confirmed to have no stored credential this run.
+    auto_unlock_missing: BTreeSet<AccountId>,
+    /// Active background startup auto-unlock state machine.
+    auto_unlock: auto_unlock::AutoUnlockState,
+    /// Suppresses startup auto-unlock while an entry overlay is open.
+    auto_unlock_suppressed: bool,
+    /// Accounts currently running a background credential presence probe.
+    credential_probes: BTreeSet<AccountId>,
+    /// Inline Settings -> Account App Lock code setup state.
+    app_lock_setup: Option<auto_unlock::AppLockSetup>,
+    /// Pending `ConfigureAppLock { enabled: true }` awaiting `RotatePassphrase`.
+    pending_app_lock_enable: Option<auto_unlock::PendingAppLockEnable>,
 }
 
 impl EventEmitter<StoreEvent> for StoreHandle {}
@@ -241,6 +260,15 @@ impl StoreHandle {
             ringer: None,
             ringing: false,
             agent_sync: agent_sync::AgentSync::default(),
+            fallback_credentials: ramflux_desktop_sdk::local::CredentialStore::in_memory(),
+            manual_locked: BTreeSet::new(),
+            auto_unlock_failed: BTreeSet::new(),
+            auto_unlock_missing: BTreeSet::new(),
+            auto_unlock: auto_unlock::AutoUnlockState::Idle,
+            auto_unlock_suppressed: false,
+            credential_probes: BTreeSet::new(),
+            app_lock_setup: None,
+            pending_app_lock_enable: None,
         }
     }
 
@@ -293,6 +321,7 @@ impl StoreHandle {
             }
         }
         self.active = Some(account);
+        self.reset_auto_unlock_state();
         self.inspector.clear();
         self.emit_reset(cx);
     }
@@ -866,7 +895,9 @@ impl StoreHandle {
             }
         }
         if let Some(applied) = foreground {
+            let succeeded = applied.changes.domain().succeeded_methods.clone();
             self.publish(applied, cx);
+            self.check_pending_app_lock_enable(&succeeded, cx);
         }
         for account in background {
             cx.emit(StoreEvent::BackgroundChanged(account));

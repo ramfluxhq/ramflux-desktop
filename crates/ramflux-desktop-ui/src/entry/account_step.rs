@@ -432,9 +432,11 @@ impl EntryPage {
             // The ceremony takes the place of the forms; every way out
             // (cancel, done, close) comes back to them.
             self.ceremony.clone().into_any_element()
-        } else if self.pairing_join_open && (accounts.is_empty() || self.adding_account) {
+        } else if self.pairing_join_open {
             self.pairing_join.clone().into_any_element()
-        } else if self.awaits_session(cx) && !self.adding_account {
+        } else if (self.awaits_session(cx) || self.store.read(cx).is_auto_unlocking())
+            && !self.adding_account
+        {
             self.render_session_wait(cx).into_any_element()
         } else if accounts.is_empty() && !self.adding_account {
             self.render_paths(&store, cx).into_any_element()

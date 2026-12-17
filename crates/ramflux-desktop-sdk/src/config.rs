@@ -78,6 +78,11 @@ pub struct SdkConfig {
     /// by default). Off, a message's media always shows as a file row and no
     /// thumbnail is checked or decoded.
     pub inline_thumbnails: bool,
+    /// Secure local credential store for automatic account unlock when App Lock
+    /// is off. Defaults to [`crate::local::CredentialStore::in_memory`] so tests
+    /// never touch the developer's OS Keychain; production desktop launches set
+    /// [`crate::local::CredentialStore::os_keychain`].
+    pub credentials: crate::local::CredentialStore,
 }
 
 impl SdkConfig {
@@ -97,6 +102,7 @@ impl SdkConfig {
             call_api: true,
             backup_api: true,
             inline_thumbnails: false,
+            credentials: crate::local::CredentialStore::in_memory(),
             schema_support: SchemaSupport::V1,
         }
     }

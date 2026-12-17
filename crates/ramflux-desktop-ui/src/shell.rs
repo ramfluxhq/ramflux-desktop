@@ -159,6 +159,9 @@ impl Shell {
                 if config.settings_path.is_none() {
                     config.settings_path = ramflux_desktop_sdk::local::paths::settings_file();
                 }
+                if config.credentials.is_in_memory() {
+                    config.credentials = ramflux_desktop_sdk::local::CredentialStore::os_keychain();
+                }
                 // Calls follow the daemon's call API unless turned off.
                 if std::env::var(CALLS_ENV).is_ok_and(|value| value == "0") {
                     config.call_api = false;
@@ -407,7 +410,19 @@ impl Shell {
     }
 
     fn sync_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let suppress_auto_unlock = {
+            let entry = self.entry.read(cx);
+            entry.pairing_join_open()
+                || entry.ceremony_open()
+                || entry.recovery_open()
+                || entry.adds_account()
+                || entry.holds_restore(cx)
+        };
+        self.store.update(cx, |handle, cx| {
+            handle.set_auto_unlock_suppressed(suppress_auto_unlock, cx);
+        });
         let handle = self.store.read(cx);
+        let auto_unlocking = handle.is_auto_unlocking();
         // Lead decision 10.17: one rule for which account the window shows,
         // covers and binds to (`route::accounts`).
         let rule = crate::route::accounts(
@@ -464,6 +479,18 @@ impl Shell {
             // "Add another account" on the picker of held accounts: the
             // account step's create and restore paths.
             if account_lock && entry.adds_account() {
+                page = Page::Entry(EntryStep::Account);
+            }
+            // Active device-pairing join stays on the account step even when
+            // background daemon refreshes list locked accounts or transient
+            // node states, so Shell never snaps to Page::Lock and cancels QR.
+            if entry.pairing_join_open() && (account_lock || page == Page::Entry(EntryStep::Node)) {
+                page = Page::Entry(EntryStep::Account);
+            }
+            // While startup auto-unlock is silently opening a saved account
+            // (App Lock is off), hold the account step's loading state instead
+            // of flashing Page::Lock.
+            if account_lock && auto_unlocking {
                 page = Page::Entry(EntryStep::Account);
             }
             if entry.restore_session_lost(cx) {

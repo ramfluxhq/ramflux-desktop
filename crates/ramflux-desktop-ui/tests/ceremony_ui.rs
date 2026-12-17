@@ -115,34 +115,6 @@ fn type_words(cx: &mut TestAppContext, handle: Handle, words: [&str; 3]) {
     }
 }
 
-/// Types the passphrase twice on the passphrase step.
-fn type_passphrase(
-    cx: &mut TestAppContext,
-    handle: Handle,
-    shell: &Entity<Shell>,
-    first: &str,
-    second: &str,
-) {
-    // Typing appends: start from empty inputs.
-    let panel = panel(cx, shell);
-    in_window(cx, handle, |window, cx| {
-        let inputs: Vec<_> = panel.read(cx).passphrase_inputs().into_iter().cloned().collect();
-        for input in inputs {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-    });
-    type_into(cx, handle, "ceremony-passphrase-input", first);
-    type_into(cx, handle, "ceremony-passphrase-repeat", second);
-}
-
-const PASSPHRASE: &str = "482915";
-
-/// The three right words, then the passphrase step.
-fn to_passphrase(cx: &mut TestAppContext, handle: Handle) {
-    type_words(cx, handle, right_words());
-    click(cx, handle, "ceremony-next");
-}
-
 fn right_words() -> [&'static str; 3] {
     DEMO_POSITIONS.map(|p| demo_word(usize::from(p)))
 }
@@ -301,7 +273,7 @@ fn the_asked_words_complete_from_a_prefix_and_confirming_creates_the_account(
         assert!(has_label(cx, handle, &label), "word {position} is asked");
     }
     assert!(has_label(cx, handle, &tr("ceremony.confirm.once")), "the one attempt is said");
-    assert_eq!(disabled(cx, handle, "ceremony-next"), Some(true));
+    assert_eq!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true));
 
     let [a, b, c] = right_words();
     // The first word as its first four letters.
@@ -309,21 +281,16 @@ fn the_asked_words_complete_from_a_prefix_and_confirming_creates_the_account(
     type_words(cx, handle, [&prefix, b, c]);
     // The completed word is never echoed beside its masked field.
     assert!(!has_label(cx, handle, a), "the resolved word is not shown");
-    assert_ne!(disabled(cx, handle, "ceremony-next"), Some(true));
+    assert_ne!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true));
 
-    // The words alone send nothing: the passphrase comes next, and only
-    // then is the one confirm sent.
-    click(cx, handle, "ceremony-next");
-    assert!(exists(cx, handle, "ceremony-passphrase"));
-    assert!(!exists(cx, handle, "ceremony-word-1"), "the words are no longer on screen");
-    assert!(!effects(cx, &shell).iter().any(|l| l.starts_with("account.create.confirm")));
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
+    // Confirming submits directly with an auto-generated OS-keychain code (no manual 6-digit code screen).
     click(cx, handle, "ceremony-confirm-submit");
+    assert!(!exists(cx, handle, "ceremony-passphrase"));
     advance(cx, 200);
     assert_eq!(
         effects(cx, &shell).iter().filter(|l| l.starts_with("account.create.confirm")).count(),
         1,
-        "one confirm: the words and the passphrase together"
+        "one confirm: the words and the auto-generated local code together"
     );
     assert!(matches!(phase(cx, &shell), Some(CeremonyPhase::Created(_))));
     // The typed words are gone from the inputs.
@@ -331,8 +298,6 @@ fn the_asked_words_complete_from_a_prefix_and_confirming_creates_the_account(
     cx.update(|cx| {
         let panel = panel.read(cx);
         assert!(panel.word_inputs().iter().all(|i| i.read(cx).value().is_empty()));
-        assert!(panel.passphrase_inputs().iter().all(|i| i.read(cx).value().is_empty()));
-        assert!(!panel.holds_typed_words());
     });
     // The result says what is true and no more.
     assert!(exists(cx, handle, "ceremony-done"));
@@ -365,8 +330,8 @@ fn a_word_that_is_not_a_recovery_word_does_not_spend_the_attempt(cx: &mut TestAp
     let [_, b, c] = right_words();
     type_words(cx, handle, ["zzzzz", b, c]);
     assert!(has_label(cx, handle, &tr("ceremony.confirm.unknown")));
-    assert_eq!(disabled(cx, handle, "ceremony-next"), Some(true));
-    click(cx, handle, "ceremony-next");
+    assert_eq!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true));
+    click(cx, handle, "ceremony-confirm-submit");
     advance(cx, 200);
     assert_eq!(
         phase(cx, &shell),
@@ -383,8 +348,6 @@ fn a_wrong_word_ends_the_setup_with_the_backends_error(cx: &mut TestAppContext) 
     let [a, b, _] = right_words();
     // A real recovery word, but not the one asked for.
     type_words(cx, handle, [a, b, demo_word(5)]);
-    click(cx, handle, "ceremony-next");
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
     click(cx, handle, "ceremony-confirm-submit");
     advance(cx, 200);
     assert_eq!(phase(cx, &shell), Some(CeremonyPhase::Failed(CeremonyFailure::ConfirmationFailed)));
@@ -396,8 +359,7 @@ fn a_wrong_word_ends_the_setup_with_the_backends_error(cx: &mut TestAppContext) 
     let panel = panel(cx, &shell);
     cx.update(|cx| {
         let panel = panel.read(cx);
-        assert!(!panel.holds_typed_words());
-        assert!(panel.passphrase_inputs().iter().all(|i| i.read(cx).value().is_empty()));
+        assert!(panel.word_inputs().iter().all(|i| i.read(cx).value().is_empty()));
     });
 
     // Starting over begins with the name again and a fresh ceremony.
@@ -462,21 +424,6 @@ fn cancel_is_on_every_screen_and_erases_the_phrase(cx: &mut TestAppContext) {
     cx.update(|cx| {
         assert!(panel.read(cx).word_inputs().iter().all(|i| i.read(cx).value().is_empty()));
     });
-    // And from the passphrase step: the words and the passphrase go.
-    click(cx, handle, "ceremony-restart");
-    challenged(cx, handle);
-    to_passphrase(cx, handle);
-    type_passphrase(cx, handle, &shell, PASSPHRASE, "");
-    assert!(exists(cx, handle, "ceremony-cancel"), "passphrase step");
-    assert!(cx.update(|cx| panel.read(cx).holds_typed_words()));
-    click(cx, handle, "ceremony-cancel");
-    advance(cx, 200);
-    assert_eq!(phase(cx, &shell), Some(CeremonyPhase::Cancelled));
-    cx.update(|cx| {
-        let panel = panel.read(cx);
-        assert!(!panel.holds_typed_words());
-        assert!(panel.passphrase_inputs().iter().all(|i| i.read(cx).value().is_empty()));
-    });
     // Closing returns to the forms.
     click(cx, handle, "ceremony-close");
     assert!(exists(cx, handle, "account-create-phrase"));
@@ -524,9 +471,7 @@ fn every_control_of_the_ceremony_has_a_role_and_a_name(cx: &mut TestAppContext) 
         first.update(cx, |input, cx| input.set_value("", window, cx));
     });
     type_words(cx, handle, right_words());
-    click(cx, handle, "ceremony-next");
-    type_passphrase(cx, handle, &shell, "short", "other");
-    assert_eq!(unnamed(cx, handle), Vec::<String>::new(), "passphrase step");
+    assert_eq!(unnamed(cx, handle), Vec::<String>::new(), "confirm screen ready");
 }
 
 fn count(cx: &mut TestAppContext, shell: &Entity<Shell>, label: &str) -> usize {
@@ -567,8 +512,6 @@ fn a_double_press_sends_each_request_once(cx: &mut TestAppContext) {
     advance(cx, 200);
     assert_eq!(count(cx, &shell, "account.create.hidden_challenge"), 1);
     type_words(cx, handle, right_words());
-    click(cx, handle, "ceremony-next");
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
     in_window(cx, handle, |window, cx| {
         panel.update(cx, |panel, cx| {
             panel.confirm(window, cx);
@@ -606,35 +549,10 @@ fn waiting_for_the_hide_answer_is_neutral_not_an_error(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn the_account_code_follows_the_daemons_rule(cx: &mut TestAppContext) {
-    let (handle, shell) = offered(cx);
-    challenged(cx, handle);
-    to_passphrase(cx, handle);
-    assert!(exists(cx, handle, "ceremony-passphrase"));
-    assert_eq!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true), "nothing typed");
-
-    type_passphrase(cx, handle, &shell, "short", "short");
-    let hint = tr("ceremony.code.not_six_digits").to_string();
-    assert!(has_label(cx, handle, &hint), "the rule is said: {hint}");
-    assert_eq!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true), "not six digits");
-
-    type_passphrase(cx, handle, &shell, PASSPHRASE, "482916");
-    assert!(has_label(cx, handle, &tr("ceremony.code.mismatch")), "a mismatch is named");
-    assert_eq!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true));
-    // Nothing was sent meanwhile.
-    assert_eq!(count(cx, &shell, "account.create.confirm"), 0);
-
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
-    assert!(!has_label(cx, handle, &tr("ceremony.code.mismatch")));
-    assert_ne!(disabled(cx, handle, "ceremony-confirm-submit"), Some(true));
-}
-
-#[gpui_kit::test]
 fn the_account_carries_its_networking_state_from_the_list(cx: &mut TestAppContext) {
     let (handle, shell) = offered(cx);
     challenged(cx, handle);
-    to_passphrase(cx, handle);
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
+    type_words(cx, handle, right_words());
     click(cx, handle, "ceremony-confirm-submit");
     advance(cx, 200);
     let account = with_store(cx, &shell, |s| s.accounts().next().cloned()).expect("listed");
@@ -690,9 +608,6 @@ fn focus_goes_to_where_typing_or_reading_starts_never_to_an_irreversible_button(
     advance(cx, 200);
     assert_eq!(focused(cx), Some("ceremony-word-1"), "the first asked word");
     type_words(cx, handle, right_words());
-    click(cx, handle, "ceremony-next");
-    assert_eq!(focused(cx), Some("ceremony-passphrase-input"));
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
     click(cx, handle, "ceremony-confirm-submit");
     advance(cx, 200);
     assert_eq!(focused(cx), Some("ceremony-heading"), "the result: its heading, not Done");
@@ -830,19 +745,16 @@ fn the_word_cells_keep_their_width_at_the_minimum_window_width(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn an_expired_setup_drops_the_typed_words_and_the_passphrase(cx: &mut TestAppContext) {
+fn an_expired_setup_drops_the_typed_words(cx: &mut TestAppContext) {
     let (handle, shell) = offered(cx);
     challenged(cx, handle);
-    to_passphrase(cx, handle);
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
+    type_words(cx, handle, right_words());
     let panel = panel(cx, &shell);
-    assert!(cx.update(|cx| panel.read(cx).holds_typed_words()));
     jump(cx, &shell, u64::try_from(CEREMONY_TTL_MS).unwrap_or(0));
     assert!(has_label(cx, handle, &tr("ceremony.ended.expired")));
     cx.update(|cx| {
         let panel = panel.read(cx);
-        assert!(!panel.holds_typed_words(), "the words are gone");
-        assert!(panel.passphrase_inputs().iter().all(|i| i.read(cx).value().is_empty()));
+        assert!(panel.word_inputs().iter().all(|i| i.read(cx).value().is_empty()));
     });
     assert_eq!(count(cx, &shell, "account.create.confirm"), 0, "nothing was sent");
 }
@@ -1047,8 +959,7 @@ fn every_screen_focuses_a_named_container_that_draws_the_ring(cx: &mut TestAppCo
     click(cx, handle, "ceremony-hide");
     check_after(cx, 0, "ceremony-hiding-text", Role::Status, tr("ceremony.hiding").to_string());
     advance(cx, 200);
-    to_passphrase(cx, handle);
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
+    type_words(cx, handle, right_words());
     click(cx, handle, "ceremony-confirm-submit");
     advance(cx, 200);
     // The result: its heading, not the Done button.
@@ -1183,8 +1094,7 @@ fn fresh_launch_gates_into_onboarding_and_confirm_shows_progress_status(cx: &mut
     assert!(!exists(cx, handle, "navigation-rail"), "rail stays unmounted without accounts");
 
     challenged(cx, handle);
-    to_passphrase(cx, handle);
-    type_passphrase(cx, handle, &shell, PASSPHRASE, PASSPHRASE);
+    type_words(cx, handle, right_words());
     assert!(!exists(cx, handle, "ceremony-creating-status"), "idle before confirm");
 
     click(cx, handle, "ceremony-confirm-submit");

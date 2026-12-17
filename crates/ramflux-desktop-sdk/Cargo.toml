@@ -43,6 +43,14 @@ thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in Cargo.lock via ramflux-sdk; provides safe Data Protection & Login Keychain APIs.
+security-framework = { version = "=3.7.0", features = ["OSX_10_15"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already in Cargo.lock via ramflux-sdk; provides Freedesktop Secret Service storage.
+keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 ramflux-desktop-test = { workspace = true, features = ["fake-bus", "live-daemon", "v1-fixtures"] }

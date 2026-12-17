@@ -105,9 +105,6 @@ fn a_created_account_is_locked_restarted_and_unlocked_with_its_passphrase(cx: &m
     {
         type_into(cx, handle, id, demo_word(usize::from(position)));
     }
-    click(cx, handle, "ceremony-next");
-    type_into(cx, handle, "ceremony-passphrase-input", PASSPHRASE);
-    type_into(cx, handle, "ceremony-passphrase-repeat", PASSPHRASE);
     click(cx, handle, "ceremony-confirm-submit");
     wait(cx, "created", |cx| matches!(ceremony_phase(cx, &shell), Some(CeremonyPhase::Created(_))));
     let Some(CeremonyPhase::Created(made)) = ceremony_phase(cx, &shell) else { panic!("created") };
@@ -130,10 +127,23 @@ fn a_created_account_is_locked_restarted_and_unlocked_with_its_passphrase(cx: &m
     let connection = custody.connections_of("account.create");
     assert_eq!(connection.len(), 1);
     assert_eq!(custody.connections_of("account.create.confirm"), connection);
-    // The words and the passphrase the daemon received are the typed ones.
+    // The words are the typed ones, and the local account code is an
+    // auto-generated non-weak 6-digit code saved to the credential store.
     let (words, passphrase) = custody.last_confirm().expect("confirm");
     assert_eq!(words, DEMO_POSITIONS.map(|p| demo_word(usize::from(p)).to_owned()));
-    assert_eq!(passphrase, PASSPHRASE);
+    assert!(
+        ramflux_desktop_core::check_account_code(&passphrase).is_ok(),
+        "auto-generated code passes policy"
+    );
+    let saved_code = cx.update(|cx| {
+        let store = shell.read(cx).store().read(cx);
+        store
+            .credentials()
+            .load(&store.credential_scope(), id.as_str())
+            .expect("load")
+            .map(|s| s.expose().to_owned())
+    });
+    assert_eq!(saved_code.as_deref(), Some(passphrase.as_str()));
 
     // Lock it from the app, as a person would.
     click(cx, handle, "ceremony-done-close");
@@ -173,7 +183,7 @@ fn a_created_account_is_locked_restarted_and_unlocked_with_its_passphrase(cx: &m
     );
     let panel = cx.update(|cx| shell.read(cx).entry().read(cx).passphrase().clone());
     in_window(cx, handle, |window, cx| panel.update(cx, |p, cx| p.set_value("", window, cx)));
-    type_into(cx, handle, "passphrase", PASSPHRASE);
+    type_into(cx, handle, "passphrase", &passphrase);
     click(cx, handle, "unlock");
     wait(cx, "unlocked", |cx| page(cx, &shell) == Page::Workspace);
     assert_eq!(
@@ -241,9 +251,6 @@ fn the_banner_of_a_pending_account_clears_the_moment_the_daemon_connects_it(
     {
         type_into(cx, handle, id, demo_word(usize::from(position)));
     }
-    click(cx, handle, "ceremony-next");
-    type_into(cx, handle, "ceremony-passphrase-input", PASSPHRASE);
-    type_into(cx, handle, "ceremony-passphrase-repeat", PASSPHRASE);
     click(cx, handle, "ceremony-confirm-submit");
     wait(cx, "created", |cx| matches!(ceremony_phase(cx, &shell), Some(CeremonyPhase::Created(_))));
     // The done screen says it is connecting, to the node the user chose.

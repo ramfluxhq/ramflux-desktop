@@ -335,6 +335,7 @@ fn known_code(text: &str) -> Option<SharedString> {
         "account_busy" => return Some(tr("backend.call.account_busy")),
         "NoNodeSelected" => return Some(tr("backend.failure.no_node_selected")),
         "NetworkingPending" => return Some(tr("backend.failure.networking_pending")),
+        "CustodySetupFailed" => return Some(tr("backend.failure.custody_setup_failed")),
         _ => {}
     }
     let lower = text.to_ascii_lowercase();
@@ -349,6 +350,12 @@ fn known_code(text: &str) -> Option<SharedString> {
         || lower.contains("networkingpending")
     {
         return Some(tr("backend.failure.networking_pending"));
+    }
+    if lower.contains("did not finish setup")
+        || lower.contains("reservation is latched")
+        || lower.contains("custodysetupfailed")
+    {
+        return Some(tr("backend.failure.custody_setup_failed"));
     }
     if lower.contains("voice call: account busy") || lower.contains("account busy") {
         return Some(tr("backend.call.account_busy"));
@@ -522,6 +529,20 @@ mod tests {
             tr("backend.failure.networking_pending")
         );
         assert_eq!(backend_text("NoNodeSelected"), tr("backend.failure.no_node_selected"));
+        assert_eq!(
+            known_code("CustodySetupFailed"),
+            Some(tr("backend.failure.custody_setup_failed"))
+        );
+        assert_eq!(
+            known_code(
+                "account acct-1 did not finish setup; its reservation is latched and cannot be unlocked"
+            ),
+            Some(tr("backend.failure.custody_setup_failed"))
+        );
+        assert_eq!(
+            backend_text("CustodySetupFailed: did not finish setup"),
+            tr("backend.failure.custody_setup_failed")
+        );
         assert_eq!(known_code("some unknown internal error"), None);
     }
 }

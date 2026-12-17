@@ -29,6 +29,7 @@ use crate::translate::Scope;
 pub struct SdkHub {
     bridge: Bridge,
     socket: String,
+    credentials: crate::local::CredentialStore,
     wake: ramflux_desktop_core::source::SourceWake,
 }
 
@@ -45,8 +46,9 @@ impl SdkHub {
     ///
     /// Returns the I/O error when the bridge thread cannot start.
     pub fn start(config: SdkConfig) -> std::io::Result<Self> {
-        let socket = config.socket_path.to_string_lossy().into_owned();
-        Ok(Self { bridge: Bridge::start(config)?, socket, wake: Default::default() })
+        let socket = crate::local::scope_for_socket(&config.socket_path);
+        let credentials = config.credentials.clone();
+        Ok(Self { bridge: Bridge::start(config)?, socket, credentials, wake: Default::default() })
     }
 
     /// Completion notification shared by every scope and completion channel.
@@ -57,6 +59,11 @@ impl SdkHub {
     /// The daemon socket the hub attaches to.
     pub fn socket(&self) -> &str {
         &self.socket
+    }
+
+    /// Secure credential store shared between the SDK bridge and UI.
+    pub fn credentials(&self) -> &crate::local::CredentialStore {
+        &self.credentials
     }
 
     /// How the recovery phrase and typed secrets were handled by the bridge

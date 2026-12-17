@@ -30,9 +30,9 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::{AnyElement, App, Context, Entity, EventEmitter, Subscription, Window};
 use ramflux_desktop_core::{
     AccountId, BackupJob, BackupJobId, BackupJobKind, BackupPhase, EffectFailure, Intent,
-    IntentKind, Listing, LockState, RestorePreview, SecretInput, Store, check_account_code,
-    methods, selectors,
+    IntentKind, Listing, LockState, RestorePreview, SecretInput, Store, methods, selectors,
 };
+use ramflux_desktop_sdk::local::generate_account_code;
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::tr;
@@ -97,10 +97,9 @@ pub struct BackupPanel {
     passphrase: Entity<InputState>,
     repeat: Entity<InputState>,
     restore_secret: Entity<InputState>,
-    /// The new six-digit local code of a fresh installation, and its
-    /// repetition (the review step of a restore that adds an account).
-    new_code: Entity<InputState>,
-    new_code_repeat: Entity<InputState>,
+    /// Auto-generated credential staged for an installing fresh restore
+    /// (`(job_id, account_id)`); kept on Done, deleted on Failed/Cancelled.
+    staged_restore_credential: Option<(BackupJobId, String)>,
     /// The failed effects counted when a form was submitted: a later
     /// failure of a backup request is shown in the form.
     failures_mark: Option<u64>,
@@ -150,8 +149,6 @@ impl BackupPanel {
         let passphrase = masked("settings.backup.passphrase", window, cx);
         let repeat = masked("settings.backup.repeat", window, cx);
         let restore_secret = masked("settings.backup.passphrase", window, cx);
-        let new_code = masked("settings.backup.code.label", window, cx);
-        let new_code_repeat = masked("settings.backup.code.repeat", window, cx);
         let mut subscriptions = vec![cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
             if let StoreEvent::Changed(_) = event
                 && this.installed.is_some()
@@ -167,7 +164,7 @@ impl BackupPanel {
                 cx.notify();
             }
         })];
-        for input in [&passphrase, &repeat, &restore_secret, &new_code, &new_code_repeat] {
+        for input in [&passphrase, &repeat, &restore_secret] {
             subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -184,8 +181,7 @@ impl BackupPanel {
             passphrase,
             repeat,
             restore_secret,
-            new_code,
-            new_code_repeat,
+            staged_restore_credential: None,
             failures_mark: None,
             followed: BTreeSet::new(),
             asked: None,
@@ -276,24 +272,13 @@ impl BackupPanel {
     }
 
     /// Every masked input the panel holds: cleared together.
-    fn typed_inputs(&self) -> [&Entity<InputState>; 5] {
-        [
-            &self.passphrase,
-            &self.repeat,
-            &self.restore_secret,
-            &self.new_code,
-            &self.new_code_repeat,
-        ]
-    }
-
-    /// The new-code inputs: the code and its repetition.
-    pub fn code_inputs(&self) -> [&Entity<InputState>; 2] {
-        [&self.new_code, &self.new_code_repeat]
+    fn typed_inputs(&self) -> [&Entity<InputState>; 3] {
+        [&self.passphrase, &self.repeat, &self.restore_secret]
     }
 
     /// Follows a running job: its result is shown when it ends, and the
     /// form that started it closes.
-    fn follow_jobs(&mut self, cx: &App) {
+    fn follow_jobs(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx).store();
         let asked = self.asked.as_ref().and_then(|known| {
             selectors::latest_backup_job(store).filter(|job| !known.contains(&job.id))
@@ -321,12 +306,34 @@ impl BackupPanel {
             }
         }
         if let Some(job) = self.shown(store).filter(|job| self.followed.contains(&job.id)) {
-            self.last_followed = Some(job.clone());
-            if job.kind == BackupJobKind::Restore
-                && job.phase == BackupPhase::Done
-                && let Some(preview) = job.preview.as_ref().filter(|p| !p.merge)
-            {
-                self.restored_pending.insert(preview.account_id.clone());
+            let job_clone = job.clone();
+            self.last_followed = Some(job_clone.clone());
+            if job_clone.kind == BackupJobKind::Restore {
+                match job_clone.phase {
+                    BackupPhase::Done => {
+                        if let Some(preview) = job_clone.preview.as_ref().filter(|p| !p.merge) {
+                            self.restored_pending.insert(preview.account_id.clone());
+                        }
+                        if self
+                            .staged_restore_credential
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id == job_clone.id)
+                        {
+                            // Keep the OS-keychain credential for the restored account.
+                            self.staged_restore_credential = None;
+                        }
+                    }
+                    BackupPhase::Failed | BackupPhase::Cancelled => {
+                        if let Some((_, account_id)) =
+                            self.staged_restore_credential.take_if(|(id, _)| *id == job_clone.id)
+                        {
+                            self.store.update(cx, |handle, cx| {
+                                handle.delete_credential_async(account_id, cx);
+                            });
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         if let Some(id) = new {
@@ -531,23 +538,17 @@ impl BackupPanel {
         })
     }
 
-    /// Whether the review asks for the new local code: the backup adds an
-    /// account (a merge into one already here takes none), or the daemon
-    /// asked for it.
+    /// Whether the install needs a fresh local account code (auto-generated
+    /// and stored in the OS Keychain): the backup adds an account (a merge
+    /// into one already here takes none), or the daemon asked for one.
     pub fn needs_code(&self, preview: &RestorePreview, cx: &App) -> bool {
         !preview.merge || self.code_requested(cx)
     }
 
-    /// Whether the new code is acceptable (six digits the daemon admits)
-    /// and typed twice the same.
-    pub fn code_ready(&self, cx: &App) -> bool {
-        let typed = self.new_code.read(cx).value();
-        check_account_code(&typed).is_ok() && typed == self.new_code_repeat.read(cx).value()
-    }
-
-    /// Installs a checked backup the user reviewed. `with_code`: it adds an
-    /// account, so the new local code leaves the inputs now and goes with
-    /// the request (never anywhere else).
+    /// Installs a checked backup the user reviewed. When `with_code` is true
+    /// (adding a new account), Desktop automatically generates a strong
+    /// 6-digit local code, saves it in the OS credential store, and supplies
+    /// it to `account.restore.install` without prompting the user.
     pub fn install(
         &mut self,
         job_id: BackupJobId,
@@ -561,12 +562,21 @@ impl BackupPanel {
             return;
         }
         let code = if with_code {
-            if !self.code_ready(cx) {
+            let Ok(generated) = generate_account_code() else {
                 return;
+            };
+            if let Some(account_id) = self
+                .displayed(cx)
+                .filter(|job| job.id == job_id)
+                .and_then(|job| job.preview.map(|p| p.account_id.to_string()))
+            {
+                let copy = SecretInput::new(generated.expose().to_owned());
+                self.staged_restore_credential = Some((job_id.clone(), account_id.clone()));
+                self.store.update(cx, |handle, cx| {
+                    handle.store_credential_async(account_id, copy, cx);
+                });
             }
-            let code = Self::take(&self.new_code, window, cx);
-            self.new_code_repeat.update(cx, |input, cx| input.set_value("", window, cx));
-            code
+            generated
         } else {
             SecretInput::new("")
         };
@@ -575,11 +585,19 @@ impl BackupPanel {
     }
 
     /// Cancels a job (a checked restore's staged copy is discarded). Every
-    /// secret typed in the panel, the new local code included, goes with it.
+    /// secret typed in the panel goes with it, and any staged auto-generated
+    /// credential for this job is removed.
     pub fn cancel(&mut self, job_id: BackupJobId, window: &mut Window, cx: &mut Context<Self>) {
         if self.installed.as_ref().is_some_and(|i| i.id == job_id) {
             // Discarding ends the hold on a restore of unknown outcome.
             self.installed = None;
+        }
+        if let Some((_, account_id)) =
+            self.staged_restore_credential.take_if(|(id, _)| *id == job_id)
+        {
+            self.store.update(cx, |handle, cx| {
+                handle.delete_credential_async(account_id, cx);
+            });
         }
         self.clear_inputs(window, cx);
         self.submit(IntentKind::CancelBackupJob { job_id }, window, cx);

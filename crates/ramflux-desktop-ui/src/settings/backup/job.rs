@@ -14,14 +14,13 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
-    AccountCodeProblem, AttachmentCheck, BackupFailure, BackupJob, BackupJobKind, BackupPhase,
-    BackupProgress, LockState, check_account_code,
+    AttachmentCheck, BackupFailure, BackupJob, BackupJobKind, BackupPhase, BackupProgress,
+    LockState,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_secondary};
@@ -263,7 +262,6 @@ impl BackupPanel {
         // Too many restores of unknown outcome are held: policy refuses this
         // install, so the page says why and offers no Install.
         let capped = self.install_cap_reached(cx);
-        let code_ready = !needs_code || self.code_ready(cx);
         v_flex()
             .id("backup-review")
             .test_support()
@@ -285,7 +283,6 @@ impl BackupPanel {
                     .test_support()
                     .child(Alert::info("backup-review-effect-alert", effect).small()),
             )
-            .children(needs_code.then(|| self.render_code_entry(cx)))
             .children(capped.then(|| {
                 div().id("restore-install-cap").test_support().child(
                     Alert::warning("restore-install-cap-alert", tr("settings.backup.install_cap"))
@@ -311,69 +308,12 @@ impl BackupPanel {
                             .small()
                             .design_primary(cx)
                             .design_label(tr("settings.backup.verified.install"))
-                            .design_disabled(!code_ready || capped, cx)
+                            .design_disabled(capped, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.install(install.clone(), needs_code, window, cx);
                             })),
                     ),
             )
-            .into_any_element()
-    }
-
-    /// The new six-digit local code of a fresh installation, typed twice.
-    /// It is not the backup passphrase.
-    fn render_code_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let typed = self.new_code.read(cx).value();
-        let repeated = self.new_code_repeat.read(cx).value();
-        let problem = check_account_code(&typed).err();
-        let mismatch = !repeated.is_empty() && repeated != typed;
-        let hint = match problem {
-            Some(AccountCodeProblem::NotSixDigits) => tr("ceremony.code.not_six_digits"),
-            Some(AccountCodeProblem::Trivial) => tr("ceremony.code.trivial"),
-            None => tr("ceremony.code.ok"),
-        };
-        let hint_color =
-            if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
-        // "Usable" is never shown together with the mismatch line.
-        let show_hint = !typed.is_empty() && (problem.is_some() || !mismatch);
-        let secret = |input: &gpui_kit::Entity<InputState>, id: &'static str, key: &'static str| {
-            crate::settings::presentation::field(
-                tr(key),
-                crate::secret_field::no_copy(
-                    Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
-                ),
-                cx,
-            )
-        };
-        v_flex()
-            .id("restore-code")
-            .test_support()
-            .gap(space(2.))
-            .child(muted(tr("settings.backup.code.help"), cx))
-            .child(secret(&self.new_code, "restore-new-code", "settings.backup.code.label"))
-            .children(show_hint.then(|| {
-                status_text(
-                    "restore-code-hint",
-                    hint.clone(),
-                    div().text_size(text_secondary()).text_color(hint_color).child(hint.clone()),
-                )
-            }))
-            .child(secret(
-                &self.new_code_repeat,
-                "restore-new-code-repeat",
-                "settings.backup.code.repeat",
-            ))
-            .children(mismatch.then(|| {
-                let text = tr("ceremony.code.mismatch");
-                div()
-                    .id("restore-code-mismatch")
-                    .role(Role::Alert)
-                    .aria_label(text.clone())
-                    .test_support()
-                    .text_size(text_secondary())
-                    .text_color(cx.theme().danger)
-                    .child(text)
-            }))
             .into_any_element()
     }
 

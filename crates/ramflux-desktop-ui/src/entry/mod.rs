@@ -224,7 +224,14 @@ impl EntryPage {
                         this.open_recovery(account.clone(), window, cx);
                     }
                     crate::settings::backup::BackupEvent::Unlock(account) => {
-                        this.choose_account(account.clone(), window, cx);
+                        if this.store.read(cx).has_stored_credential(account) {
+                            this.store.update(cx, |handle, _| {
+                                handle.prefer_account(account.clone());
+                            });
+                            cx.notify();
+                        } else {
+                            this.choose_account(account.clone(), window, cx);
+                        }
                     }
                 },
             ),
@@ -561,8 +568,12 @@ impl EntryPage {
         }
         // A restore waiting for the session that took over to list its
         // jobs: that session's store is empty, so its own step would be an
-        // earlier one (the daemon step).
-        if self.awaits_restore_listing(cx) || self.awaits_session(cx) {
+        // earlier one (the daemon step). Likewise an active device-pairing
+        // join stays on the account step while the daemon is reachable.
+        if self.awaits_restore_listing(cx)
+            || self.awaits_session(cx)
+            || (self.pairing_join_open && !self.store.read(cx).daemon_unreachable())
+        {
             return EntryStep::Account;
         }
         let handle = self.store.read(cx);
@@ -639,7 +650,8 @@ impl EntryPage {
         // The recovered account's result is no part of setting up either:
         // the page is titled for the recovery, with no stepper or setup text.
         let recovered = self.holds_recovery(cx);
-        let setting_up = !adding && !self.session_failed(cx) && !recovered;
+        let auto_unlocking = self.store.read(cx).is_auto_unlocking();
+        let setting_up = !adding && !self.session_failed(cx) && !recovered && !auto_unlocking;
         let content = match step {
             EntryStep::Daemon => self.render_daemon(cx).into_any_element(),
             EntryStep::Node => self.render_node_step(cx).into_any_element(),

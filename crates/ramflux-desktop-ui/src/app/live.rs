@@ -29,6 +29,11 @@ pub(super) struct LiveLink {
 }
 
 impl LiveLink {
+    /// The SDK hub.
+    pub(super) fn hub(&self) -> &SdkHub {
+        &self.hub
+    }
+
     /// The daemon session.
     pub(super) fn daemon(&self) -> &AccountSession {
         &self.daemon
@@ -66,6 +71,7 @@ impl StoreHandle {
         // P is chosen afresh on every attach (memory only, lead decision 10.17).
         self.presented = None;
         self.prefer = None;
+        self.reset_auto_unlock_state();
         self.inspector.clear();
         let executor = cx.background_executor().clone();
         let mut daemon = AccountSession::live_with_clock(
@@ -134,6 +140,7 @@ impl StoreHandle {
         // and the credential exports are the daemon session's, also while
         // an account is open (its settings show them).
         let daemon_part = applied.changes.daemon_part();
+        let daemon_succeeded = applied.changes.domain().succeeded_methods.clone();
         let refused = self.unlock_refused(&applied.changes);
         if let (Some(part), Some(_)) = (daemon_part, self.active.as_ref()) {
             cx.emit(StoreEvent::Changed(std::rc::Rc::new(part)));
@@ -159,7 +166,9 @@ impl StoreHandle {
             cx.emit(super::StoreEvent::Changed(std::rc::Rc::new(set)));
         }
         self.daemon_status = Some(status);
+        self.check_pending_app_lock_enable(&daemon_succeeded, cx);
         self.reconcile_live(refused, cx);
+        self.sync_auto_unlock(cx);
         self.refresh_bus_trace(cx);
     }
 
@@ -336,6 +345,15 @@ impl StoreHandle {
         intent: Intent,
         cx: &mut Context<Self>,
     ) -> DispatchOutcome {
+        match &intent.kind {
+            IntentKind::LockAccount { account_id } | IntentKind::LockAppNow { account_id } => {
+                self.note_manual_lock(account_id);
+            }
+            IntentKind::RemoveLocalAccount { account } => {
+                self.note_account_removed(account);
+            }
+            _ => {}
+        }
         // The entry page's ceremonies belong to the daemon's session, also
         // once the account one of them opened is rendered. So do the app lock
         // and the unlock: the daemon's store is where the lock is decided.

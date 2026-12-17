@@ -235,13 +235,6 @@ mod shots {
             self.advance(300);
         }
 
-        fn go_passphrase(&mut self) {
-            self.go_words();
-            self.type_words(Self::right_words());
-            self.click("ceremony-next");
-            self.advance(100);
-        }
-
         fn account(id: &str, lock_state: LockState) -> DomainEvent {
             DomainEvent::AccountUpdated(Account {
                 id: AccountId::new(id),
@@ -300,21 +293,7 @@ mod shots {
             }
         });
         run.type_words(Run::right_words());
-        run.click("ceremony-next");
-        run.advance(100);
-        run.shot("c10_passphrase_empty");
-        run.type_into("ceremony-passphrase-input", "short");
-        run.type_into("ceremony-passphrase-repeat", "other");
-        run.shot("c11_passphrase_mismatch");
-        run.window(|window, cx| {
-            let inputs: Vec<_> = panel.read(cx).passphrase_inputs().into_iter().cloned().collect();
-            for input in inputs {
-                input.update(cx, |input, cx| input.set_value("", window, cx));
-            }
-        });
-        run.type_into("ceremony-passphrase-input", PASSPHRASE);
-        run.type_into("ceremony-passphrase-repeat", PASSPHRASE);
-        run.shot("c12_passphrase_ready");
+        run.shot("c12_words_ready");
         run.click("ceremony-confirm-submit");
         run.advance(300);
         run.shot("c13_done_pending");
@@ -333,9 +312,6 @@ mod shots {
         run.create_entry();
         run.go_words();
         run.type_words(["abandon", "ability", "able"]);
-        run.click("ceremony-next");
-        run.type_into("ceremony-passphrase-input", PASSPHRASE);
-        run.type_into("ceremony-passphrase-repeat", PASSPHRASE);
         run.click("ceremony-confirm-submit");
         run.advance(300);
         run.shot("c16_ended_mismatch");
@@ -352,9 +328,8 @@ mod shots {
         let mut live = Run::open(out, locale);
         live.mock(|m| m.ceremony_mut().set_networking(Networking::Live));
         live.create_entry();
-        live.go_passphrase();
-        live.type_into("ceremony-passphrase-input", PASSPHRASE);
-        live.type_into("ceremony-passphrase-repeat", PASSPHRASE);
+        live.go_words();
+        live.type_words(Run::right_words());
         live.click("ceremony-confirm-submit");
         live.advance(300);
         live.shot("c19_done_live");

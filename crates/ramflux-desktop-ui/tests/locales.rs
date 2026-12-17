@@ -440,6 +440,7 @@ fn every_reason_the_sdk_source_writes_is_translated() {
             ramflux_desktop_sdk::bus::TRANSPORT_SECURITY_KEY,
             ramflux_desktop_sdk::bus::NO_NODE_SELECTED_KEY,
             ramflux_desktop_sdk::bus::NETWORKING_PENDING_KEY,
+            ramflux_desktop_sdk::bus::CUSTODY_SETUP_FAILED_KEY,
         ]);
     for key in reasons {
         assert!(keys.contains(key), "{key} has no translation");

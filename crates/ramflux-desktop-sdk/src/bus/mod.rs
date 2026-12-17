@@ -365,6 +365,9 @@ impl BusError {
             Self::Daemon { code, .. } if code == "NetworkingPending" => {
                 NETWORKING_PENDING_KEY.to_owned()
             }
+            Self::Daemon { code, .. } if code == "CustodySetupFailed" => {
+                CUSTODY_SETUP_FAILED_KEY.to_owned()
+            }
             Self::Daemon { message, .. } => message.clone(),
             // Transport text (a socket path, an OS error) is never a label.
             Self::Transport(_) => NETWORK_KEY.to_owned(),
@@ -413,6 +416,9 @@ pub const NO_NODE_SELECTED_KEY: &str = "backend.failure.no_node_selected";
 /// Locale key of the message when the account's node registration is still pending.
 pub const NETWORKING_PENDING_KEY: &str = "backend.failure.networking_pending";
 
+/// Locale key of the message when an account did not finish setup and cannot be unlocked.
+pub const CUSTODY_SETUP_FAILED_KEY: &str = "backend.failure.custody_setup_failed";
+
 /// Typed refusal when the daemon cannot safely replay an operation.
 const RECONCILE_CODE: &str = "OperationReconciliationRequired";
 
@@ -428,7 +434,7 @@ const DEADLINE_EXCEEDED: &str = "request deadline exceeded";
 /// `docs/local_bus_errors.md`: `Unavailable` is a transient outage (a
 /// retry may work), `Unauthenticated` and `TransportSecurity` are not
 /// retried (sign in again, or repair the trusted binding, first).
-const DAEMON_CODES: [&str; 15] = [
+const DAEMON_CODES: [&str; 16] = [
     "ValidationFailed",
     // The app lock holds the account closed (the lock screen, never a failure).
     "app_locked",
@@ -438,6 +444,7 @@ const DAEMON_CODES: [&str; 15] = [
     "TransportSecurity",
     "NoNodeSelected",
     "NetworkingPending",
+    "CustodySetupFailed",
     "CapabilityDenied",
     "GrantInvalidated",
     "SignatureVerificationFailed",
@@ -748,6 +755,19 @@ mod tests {
             "NetworkingPending: born-v3 network registration is pending".to_owned(),
         ));
         assert_eq!(flattened_pending.message(), NETWORKING_PENDING_KEY);
+
+        let setup_failed = BusError::daemon(
+            "CustodySetupFailed",
+            "account acct-1 did not finish setup; its reservation is latched and cannot be unlocked",
+        );
+        assert_eq!(setup_failed.message(), CUSTODY_SETUP_FAILED_KEY);
+        assert!(!setup_failed.is_connection_lost());
+        assert!(!setup_failed.is_retryable());
+
+        let flattened_setup_failed = BusError::from(SdkError::LocalBus(
+            "CustodySetupFailed: account acct-1 did not finish setup".to_owned(),
+        ));
+        assert_eq!(flattened_setup_failed.message(), CUSTODY_SETUP_FAILED_KEY);
     }
 
     #[test]

@@ -134,7 +134,8 @@ fn entry_exposes_link_this_device_and_advances_to_account_code_step(cx: &mut Tes
     assert!(exists(cx, handle, "pairing-join-qr-node"));
     assert!(exists(cx, handle, "pairing-join-switch-manual"));
 
-    // Switch to manual link code, enter a valid future code, and advance to Step 2.
+    // Switch to manual link code, enter a valid future code, and link directly
+    // without prompting for a manual 6-digit account code.
     click(cx, handle, "pairing-join-switch-manual");
     assert!(exists(cx, handle, "pairing-join-step-invitation"));
     assert!(exists(cx, handle, "pairing-join-code-input"));
@@ -152,23 +153,18 @@ fn entry_exposes_link_this_device_and_advances_to_account_code_step(cx: &mut Tes
     cx.run_until_parked();
 
     click(cx, handle, "pairing-join-continue");
-    assert!(exists(cx, handle, "pairing-join-step-code"));
-    assert!(exists(cx, handle, "pairing-join-passphrase-input"));
-    assert!(exists(cx, handle, "pairing-join-passphrase-repeat"));
-
-    // The invitation code input must be cleared immediately after advancing.
+    // No manual 6-digit account code step appears; the invitation code is cleared at once.
+    assert!(!exists(cx, handle, "pairing-join-step-code"));
+    assert!(!exists(cx, handle, "pairing-join-passphrase-input"));
     let cleared = cx.update(|cx| code_input.read(cx).value().is_empty());
-    assert!(cleared, "invitation token input must be cleared on leaving Step 1");
+    assert!(cleared, "invitation token input must be cleared immediately on submit");
 
-    // Going back returns to Step 1 and keeps all secret inputs empty.
-    click(cx, handle, "pairing-join-code-back");
-    assert!(exists(cx, handle, "pairing-join-step-invitation"));
-    let all_cleared = cx
-        .update(|cx| panel.read(cx).secret_inputs().iter().all(|i| i.read(cx).value().is_empty()));
-    assert!(all_cleared, "all secret inputs must be cleared on back");
-
-    // Going back from manual Step 1 closes the pairing panel cleanly.
-    click(cx, handle, "pairing-join-back");
+    // Going back from manual/refused closes the pairing panel cleanly.
+    if exists(cx, handle, "pairing-join-refused-back") {
+        click(cx, handle, "pairing-join-refused-back");
+    } else if exists(cx, handle, "pairing-join-back") {
+        click(cx, handle, "pairing-join-back");
+    }
     assert!(!cx.update(|cx| entry.read(cx).pairing_join_open()));
     assert!(exists(cx, handle, "entry-path-2"));
 }
@@ -221,7 +217,7 @@ fn instant_qr_renders_code_countdown_expiry_and_delivered_setup(cx: &mut TestApp
     });
     assert!(matches!(
         phase,
-        ramflux_desktop_ui::entry::JoinerPhase::QrDeliveredSetup { ref rendezvous_id, .. }
+        ramflux_desktop_ui::entry::JoinerPhase::Accepting { ref rendezvous_id, .. }
             if rendezvous_id == "rid-gpui-1"
     ));
 

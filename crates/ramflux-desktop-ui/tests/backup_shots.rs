@@ -349,24 +349,9 @@ mod shots {
         run.wait_phase(BackupPhase::Verifying);
         backup.run_out();
         run.wait_phase(BackupPhase::Verified);
-        // A fresh installation asks for its own six-digit code, twice.
+        // A fresh installation auto-generates an OS-keychain local code without prompting.
         run.settle();
-        run.shot("f22_18_restore_code_review");
-        let typed = panel.clone();
-        run.window(move |window, cx| {
-            let [first, second] = typed.read(cx).code_inputs().map(Clone::clone);
-            first.update(cx, |input, cx| input.set_value("483926", window, cx));
-            second.update(cx, |input, cx| input.set_value("483927", window, cx));
-        });
-        run.settle();
-        run.shot("f22_19_restore_code_mismatch");
-        let typed = panel.clone();
-        run.window(move |window, cx| {
-            let second = typed.read(cx).code_inputs()[1].clone();
-            second.update(cx, |input, cx| input.set_value("483926", window, cx));
-        });
-        run.settle();
-        run.shot("f22_20_restore_code_ready");
+        run.shot("f22_18_restore_review");
         // The daemon installs, reopens the account, unlocked.
         {
             let state = state.lock().expect("state");

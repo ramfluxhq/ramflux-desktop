@@ -105,11 +105,14 @@ impl DemoDaemon for FakeDaemon {
         self.restart_window.store(true, Ordering::SeqCst);
         self.history_read.store(false, Ordering::SeqCst);
         self.serve();
+        self.bus.as_ref().expect("bus").hold_next_account_subscribe();
         Ok(())
     }
 
     fn arm_restart_snapshot(&self) {
-        self.bus.as_ref().expect("bus").hold_next_account_subscribe();
+        if !self.restart_window.load(Ordering::SeqCst) {
+            self.bus.as_ref().expect("bus").hold_next_account_subscribe();
+        }
     }
 
     fn restart_snapshot_ready(&self) -> Option<bool> {

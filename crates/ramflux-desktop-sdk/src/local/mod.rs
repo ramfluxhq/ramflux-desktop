@@ -23,6 +23,7 @@
 pub mod app_log;
 pub mod appearance;
 pub mod avatar_cache;
+pub mod credentials;
 pub mod daemon_process;
 pub mod identity;
 pub mod launch;
@@ -33,6 +34,7 @@ pub mod platform_dirs;
 pub mod settings_file;
 
 pub use appearance::{AppearanceSettings, AppearanceStore, FOLLOW_SYSTEM};
+pub use credentials::{CredentialError, CredentialStore, generate_account_code, scope_for_socket};
 pub use daemon_process::{DaemonCommand, DaemonProcess, LaunchError};
 pub use launch::{DaemonBinary, LaunchSettings, LaunchStore, SourceKind};
 pub use notifications::{NotificationSettings, NotificationStore, PreviewLevel};

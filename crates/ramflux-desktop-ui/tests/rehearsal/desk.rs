@@ -103,6 +103,22 @@ impl Desk {
         host.app(|cx| f(self.shell.read(cx).store().read(cx).entry_store()))
     }
 
+    /// Reads the auto-generated local account code held in this desktop's
+    /// test credential store, if any.
+    pub fn stored_credential(&self, host: &mut impl Host, account: &str) -> Option<String> {
+        let account = account.to_owned();
+        host.app(|cx| {
+            let handle = self.shell.read(cx).store().read(cx);
+            let scope = handle.credential_scope();
+            handle
+                .credentials()
+                .load(&scope, &account)
+                .ok()
+                .flatten()
+                .map(|secret| secret.expose().to_owned())
+        })
+    }
+
     /// The page shown.
     pub fn page(&self, host: &mut impl Host) -> Page {
         host.app(|cx| self.shell.read(cx).page())

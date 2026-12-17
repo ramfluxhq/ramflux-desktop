@@ -39,18 +39,24 @@ pub fn lock_and_restart<H: Host, D: DemoDaemon>(
     notes.add("unlocked: history shown");
 
     demo.sides[0].daemon.restart()?;
-    // A restarted daemon opens its accounts locked; the desktop shows that
-    // once it has reconnected. (Before it notices, the old state is shown.)
+    // A restarted daemon opens its accounts locked; when App Lock is off and
+    // a stored credential exists, Desktop automatically unlocks it on reconnect.
     let discover = demo.config.limits.discover;
-    let locked = demo.wait(0, discover.max(limit / 3), "the restarted daemon", |desk, host| {
-        desk.store(host, |s| {
+    let settled = demo.wait(0, discover.max(limit / 3), "the restarted daemon", |desk, host| {
+        let locked = desk.store(host, |s| {
             s.source_status() == SourceStatus::Connected
                 && probe::account(s).is_some_and(|a| a.lock_state == LockState::Locked)
         }) && desk.entry_store(host, |s| {
             probe::account(s).is_some_and(|a| a.lock_state == LockState::Locked)
-        })
+        });
+        locked || desk.page(host) == Page::Lock
     });
-    if locked.is_ok() {
+    let still_locked = settled.is_ok()
+        && demo.sides[0].desk()?.entry_store(demo.host, |s| {
+            probe::account(s).is_some_and(|a| a.lock_state == LockState::Locked)
+        })
+        && demo.sides[0].desk()?.page(demo.host) == Page::Lock;
+    if still_locked {
         notes.add("daemon restarted: the account is locked again");
         demo.shots(0, "07_restarted_locked", notes)?;
         demo.sides[0].daemon.arm_restart_snapshot();
@@ -60,7 +66,7 @@ pub fn lock_and_restart<H: Host, D: DemoDaemon>(
             desk.page(host) == Page::Workspace
                 && desk.store(host, |s| s.source_status() == SourceStatus::Connected)
         })?;
-        notes.add("daemon restarted: the account stayed open");
+        notes.add("daemon restarted: the account auto-unlocked");
     }
     if demo.sides[0].daemon.restart_snapshot_ready().is_some() {
         let desk = demo.sides[0].desk()?;

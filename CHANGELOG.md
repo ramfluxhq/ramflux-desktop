@@ -7,6 +7,14 @@ Versioning.
 
 ## [Unreleased]
 
+- Fix Desktop QR pairing self-cancellation, filter incomplete/failed setup staging accounts, and eliminate mandatory default account locking via OS-keychain credential management:
+  - Filtered `setup_failed`, `setup_failed_before_authority`, and locked `setup_incomplete` staging rows out of `account.list` in `translate::daemon::account_list`, and mapped `CustodySetupFailed` (`"did not finish setup"` / `"reservation is latched"`) cleanly in `BusError::message` and `i18n::known_code` across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`).
+  - Held `Page::Entry(EntryStep::Account)` in `Shell::sync_page`, `EntryPage::step`, and `AccountStep` whenever `PairingJoinPanel` is open so background `refresh_daemon()` snapshots never snap to `Page::Lock` or invoke `cancel_for_close()` on an active QR rendezvous.
+  - Added `CredentialStore` (`local::credentials`) backed by macOS Data Protection Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, `synchronizable = false`, automatic Login Keychain fallback on `errSecMissingEntitlement`), Linux Freedesktop Secret Service (`keyring`), and an isolated in-memory store for headless tests; keys are domain-separated SHA-256 digests of `(socket_scope, account_id)` and plaintext codes are never persisted to JSON or settings files.
+  - Removed mandatory 6-digit account code prompts from Instant-QR pairing (`delivered` now auto-generates a non-trivial CSPRNG 6-digit code, stores it in `CredentialStore`, and submits `device.pair.join_qr.accept` straight to the 7-symbol SAS screen), manual link-code pairing, born-v3 account creation, and fresh backup restore.
+  - Added automatic startup unlock (`app::auto_unlock`) when App Lock is off and a stored credential exists (holding a clean loading state instead of flashing `Page::Lock`, respecting App Lock enabled/engaged and explicit "Lock now", saving verified codes on manual unlock while App Lock is off, clearing stale credentials on `Wrong` without looping, deleting stored credentials on local account removal, and prompting for a custom 6-digit App Lock code with automatic rotation when enabling App Lock in Settings › Account).
+  - Synced all 15 locale catalogues and `docs/i18n-coverage.md`, updated ceremony/backup/page tests, and added end-to-end GPUI + FakeBus coverage in `tests/pair_autounlock_ui.rs`.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `fd43e0b357a05fa686bc06b024d16379ace8ed33` (Wave C federated calls, hangup race cleanup, and mid-call voice-to-video).
 
 - Support mid-call Voice → Video upgrades for 1:1 calls:

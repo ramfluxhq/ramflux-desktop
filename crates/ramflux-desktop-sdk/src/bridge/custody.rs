@@ -284,6 +284,7 @@ pub(super) struct Context {
     #[cfg(feature = "test-support")]
     pub(super) phrase_handoff_gate: Option<Arc<crate::test_support::PhraseHandoffGate>>,
     pub(super) socket: std::path::PathBuf,
+    pub(super) credentials: crate::local::CredentialStore,
     pub(super) budget: Duration,
     pub(super) internal: mpsc::UnboundedSender<Internal>,
     pub(super) phrases: crate::completion::CompletionSender<Handoff>,
@@ -589,6 +590,20 @@ async fn confirm(
     let words = Secrets::new([first, second, third], &context.audit);
     let code = Secrets::new([code], &context.audit);
     let result = client.confirm(&words.buffers, &code.buffers[0]).await;
+    if let Ok(ref created) = result {
+        let credentials = context.credentials.clone();
+        let scope = crate::local::scope_for_socket(&context.socket);
+        let account_id = created.account_id.clone();
+        let secret = SecretInput::new(code.buffers[0].as_str().to_owned());
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(err) = credentials.store(&scope, &account_id, &secret) {
+                crate::local::app_log::warn(&format!(
+                    "created account code not saved to credential store: {err}"
+                ));
+            }
+        })
+        .await;
+    }
     drop((words, code));
     match result {
         Ok(created) => {

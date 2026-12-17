@@ -44,8 +44,9 @@ use gpui_kit::{
 };
 use ramflux_desktop_core::{
     Ceremony, CeremonyPhase, IntentKind, NodeId, RecoveryPhrase, SecretInput, Timestamp, WordInput,
-    check_account_code, methods, resolve_word,
+    methods, resolve_word,
 };
+use ramflux_desktop_sdk::local::generate_account_code;
 
 use crate::actions::CeremonyEscape;
 use crate::app::{StoreEvent, StoreHandle};
@@ -157,7 +158,6 @@ pub(crate) enum Screen {
     PhraseMissing,
     Hiding,
     Words,
-    Passphrase,
     Done,
     Ended,
 }
@@ -168,13 +168,7 @@ pub struct CeremonyPanel {
     root: Entity<IntentRoot>,
     name: Entity<InputState>,
     words: [Entity<InputState>; 3],
-    passphrase: Entity<InputState>,
-    repeat: Entity<InputState>,
     held: Held,
-    /// The three words, once typed and before the passphrase step ends in
-    /// the one confirm. Secrets: zeroized on drop, dropped on cancel,
-    /// expiry, failure and close.
-    typed: Option<Vec<SecretInput>>,
     /// The node the new account connects to (the entry page's choice): made
     /// the daemon's default first. `None`: there is none to choose, and
     /// nothing begins.
@@ -249,11 +243,6 @@ impl CeremonyPanel {
             })
         };
         let words = [word(window, cx), word(window, cx), word(window, cx)];
-        let secret = |key: &'static str, window: &mut Window, cx: &mut App| {
-            i18n::localized_input(key, window, cx, |input| input.masked(true))
-        };
-        let passphrase = secret("ceremony.passphrase.label", window, cx);
-        let repeat = secret("ceremony.passphrase.repeat", window, cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if matches!(event, StoreEvent::Changed(_)) {
@@ -275,16 +264,11 @@ impl CeremonyPanel {
             }),
             cx.subscribe_in(&words[2], window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.next(window, cx);
-                }
-            }),
-            cx.subscribe_in(&repeat, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
                     this.confirm(window, cx);
                 }
             }),
         ];
-        for input in words.iter().chain([&passphrase, &repeat]) {
+        for input in &words {
             subscriptions.push(cx.subscribe(input, |_, _, event, cx| redraw_on_change(event, cx)));
         }
         let revision = store.read(cx).entry_store().ceremony_revision();
@@ -293,10 +277,7 @@ impl CeremonyPanel {
             root,
             name,
             words,
-            passphrase,
-            repeat,
             held: Held::new(),
-            typed: None,
             node: None,
             begin_after_node: false,
             baseline: revision,
@@ -324,11 +305,6 @@ impl CeremonyPanel {
     /// What the screen holds of the recovery phrase.
     pub fn held(&self) -> &Held {
         &self.held
-    }
-
-    /// Whether the three words are held, waiting for the passphrase.
-    pub fn holds_typed_words(&self) -> bool {
-        self.typed.is_some()
     }
 
     /// Chooses the node the next account connects to (`None`: there is no
@@ -363,11 +339,6 @@ impl CeremonyPanel {
         &self.words
     }
 
-    /// The passphrase and repeat inputs.
-    pub fn passphrase_inputs(&self) -> [&Entity<InputState>; 2] {
-        [&self.passphrase, &self.repeat]
-    }
-
     /// Whether the word list has keyboard focus.
     pub fn grid_has_focus(&self, window: &Window) -> bool {
         self.grid_focus.is_focused(window)
@@ -393,8 +364,6 @@ impl CeremonyPanel {
             (&self.words[0], "ceremony-word-1"),
             (&self.words[1], "ceremony-word-2"),
             (&self.words[2], "ceremony-word-3"),
-            (&self.passphrase, "ceremony-passphrase-input"),
-            (&self.repeat, "ceremony-passphrase-repeat"),
         ];
         if let Some((_, id)) =
             inputs.into_iter().find(|(input, _)| input.read(cx).focus_handle(cx).is_focused(window))
@@ -427,7 +396,6 @@ impl CeremonyPanel {
     /// one's, and nothing from before is held.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.held = Held::new();
-        self.typed = None;
         self.expired = false;
         self.pending = None;
         self.confirming_cancel = false;
@@ -462,18 +430,15 @@ impl CeremonyPanel {
     }
 
     fn clear_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let all =
-            std::iter::once(&self.name).chain(&self.words).chain([&self.passphrase, &self.repeat]);
+        let all = std::iter::once(&self.name).chain(&self.words);
         for input in all {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 
-    /// Drops every secret the panel holds: the phrase, the typed words and
-    /// what is in the inputs.
+    /// Drops every secret the panel holds: the phrase and what is in the inputs.
     fn wipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.held.erase();
-        self.typed = None;
         self.clear_inputs(window, cx);
     }
 
@@ -549,12 +514,10 @@ impl CeremonyPanel {
             // Whatever else the ceremony is, the words are not on screen.
             _ => self.held.erase(),
         }
-        // The typed words and passphrase live only while the confirmation
-        // is being typed.
+        // The typed words live only while the confirmation is being typed.
         let confirming =
             matches!(ceremony.as_ref().map(|c| &c.phase), Some(CeremonyPhase::Challenged { .. }));
-        if !confirming && (self.typed.is_some() || self.secrets_typed(cx)) {
-            self.typed = None;
+        if !confirming && self.secrets_typed(cx) {
             self.clear_inputs(window, cx);
         }
         if let Some(ceremony) = ceremony.filter(Ceremony::is_active) {
@@ -573,13 +536,10 @@ impl CeremonyPanel {
         cx.notify();
     }
 
-    /// Whether a word or passphrase input has text (read from the input's
-    /// own buffer: nothing is copied).
+    /// Whether a word input has text (read from the input's own buffer:
+    /// nothing is copied).
     fn secrets_typed(&self, cx: &App) -> bool {
-        self.words
-            .iter()
-            .chain([&self.passphrase, &self.repeat])
-            .any(|input| input.read(cx).text().len() > 0)
+        self.words.iter().any(|input| input.read(cx).text().len() > 0)
     }
 
     /// The ceremony a Back or Escape left behind while its begin was in
@@ -713,43 +673,16 @@ impl CeremonyPanel {
         self.resolved_words(cx).is_some()
     }
 
-    /// The three words are typed: keep them as secrets and ask for the
-    /// passphrase. Nothing is sent yet.
-    pub fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(resolved) = self.resolved_words(cx) else { return };
-        if self.typed.is_some() || self.pending.is_some() {
-            return;
-        }
-        self.typed = Some(resolved.iter().map(|word| SecretInput::new(*word)).collect());
-        for input in &self.words {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        cx.notify();
-    }
-
-    /// The account code is acceptable: six digits the daemon admits, typed
-    /// twice.
-    pub fn can_confirm(&self, cx: &App) -> bool {
-        let typed = self.passphrase.read(cx).value();
-        check_account_code(&typed).is_ok() && typed == self.repeat.read(cx).value()
-    }
-
-    /// Sends the words and the passphrase (the one attempt) and clears
+    /// Sends the three verified challenge words with an auto-generated
+    /// OS-keychain-backed 6-digit local code (the one attempt) and clears
     /// everything typed.
     pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() || self.typed.is_none() {
+        if self.pending.is_some() {
             return;
         }
-        // Each input is materialized once (the rating, the comparison and the
-        // secret all use these two), then the one `String` that becomes the
-        // `SecretInput`: three transient copies, the last zeroized with it.
-        let typed = self.passphrase.read(cx).value();
-        if check_account_code(&typed).is_err() || typed != self.repeat.read(cx).value() {
-            return;
-        }
-        let passphrase = SecretInput::new(typed.to_string());
-        drop(typed);
-        let Some(words) = self.typed.take() else { return };
+        let Some(resolved) = self.resolved_words(cx) else { return };
+        let Ok(passphrase) = generate_account_code() else { return };
+        let words: Vec<SecretInput> = resolved.iter().map(|word| SecretInput::new(*word)).collect();
         self.clear_inputs(window, cx);
         self.submit(
             IntentKind::ConfirmCeremony { words, passphrase },
@@ -860,7 +793,6 @@ fn redraw_on_change<T: 'static>(event: &InputEvent, cx: &mut Context<T>) {
 impl Drop for CeremonyPanel {
     fn drop(&mut self) {
         self.held.erase();
-        self.typed = None;
     }
 }
 

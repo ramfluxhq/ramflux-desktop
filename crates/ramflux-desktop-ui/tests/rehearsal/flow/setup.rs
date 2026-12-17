@@ -163,6 +163,10 @@ pub fn accounts<H: Host, D: DemoDaemon>(
                 })
         })?;
         let account = demo.read(ix, |s| probe::account(s).cloned())?.ok_or("no account")?;
+        if let Some(code) = demo.sides[ix].desk()?.stored_credential(demo.host, account.id.as_str())
+        {
+            demo.sides[ix].passphrase = code;
+        }
         let principal = account.self_participant_id.map(|p| p.to_string()).unwrap_or_default();
         let status = demo.sides[ix].daemon.account_status(account.id.as_str())?;
         if status["node_id"] != node.as_str() || status["principal_id"] != principal.as_str() {
@@ -202,7 +206,7 @@ fn create_with_phrase<H: Host, D: DemoDaemon>(
     demo: &mut Demo<'_, H, D>,
     ix: usize,
     name: &str,
-    passphrase: &str,
+    _passphrase: &str,
 ) -> Result<(), String> {
     use ramflux_desktop_core::CeremonyPhase;
     use ramflux_desktop_ui::i18n::tr_args;
@@ -254,9 +258,6 @@ fn create_with_phrase<H: Host, D: DemoDaemon>(
         let word = words.get(usize::from(position) - 1).ok_or("a position is out of range")?;
         desk.type_into(demo.host, id, word)?;
     }
-    desk.click(demo.host, None, "ceremony-next")?;
-    desk.type_into(demo.host, "ceremony-passphrase-input", passphrase)?;
-    desk.type_into(demo.host, "ceremony-passphrase-repeat", passphrase)?;
     desk.click(demo.host, None, "ceremony-confirm-submit")?;
     demo.wait(ix, limit, "the result", |desk, host| {
         matches!(phase(desk, host), Some(CeremonyPhase::Created(_)))

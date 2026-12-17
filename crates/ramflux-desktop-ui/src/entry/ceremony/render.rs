@@ -20,8 +20,8 @@ use gpui_kit::{
     AnyElement, App, Context, IntoElement, Render, Role, SharedString, Styled, Window, div, rems,
 };
 use ramflux_desktop_core::{
-    AccountCodeProblem, CHALLENGE_WORDS, Ceremony, CeremonyAccount, CeremonyFailure, CeremonyPhase,
-    Networking, PHRASE_WORDS, check_account_code,
+    CHALLENGE_WORDS, Ceremony, CeremonyAccount, CeremonyFailure, CeremonyPhase, Networking,
+    PHRASE_WORDS,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex, h_flex_ltr};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary, text_subheading};
@@ -460,6 +460,7 @@ impl CeremonyPanel {
                     .into_any_element()
             })
             .collect();
+        let creating = self.pending == Some(Pending::Confirm);
         v_flex()
             .id("ceremony-confirm")
             .test_support()
@@ -467,87 +468,6 @@ impl CeremonyPanel {
             .child(self.heading("ceremony.confirm.title", window, cx))
             .child(warning("ceremony-confirm-once", "ceremony.confirm.once"))
             .children(fields)
-            .child(self.countdown(ceremony, cx))
-            .child(
-                h_flex()
-                    .justify_row_end()
-                    .gap(space(2.))
-                    .child(self.cancel_button("ceremony.cancel", cx))
-                    .child(
-                        Button::new("ceremony-next")
-                            .design_primary(cx)
-                            .design_label(tr("ceremony.confirm.next"))
-                            .design_disabled(!ready, cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.next(window, cx))),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// The passphrase that unlocks the account on this device, typed twice
-    /// under the rules of the backup passphrase. Sent with the words, once.
-    fn passphrase_screen(
-        &self,
-        ceremony: &Ceremony,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // One materialized copy of each input per frame (the input hands
-        // out nothing borrowed), compared and rated once: nothing below
-        // copies them again.
-        let typed = self.passphrase.read(cx).value();
-        let repeated = self.repeat.read(cx).value();
-        let problem = check_account_code(&typed).err();
-        let mismatch = !repeated.is_empty() && repeated != typed;
-        let ready = problem.is_none() && repeated == typed;
-        let hint = match problem {
-            Some(AccountCodeProblem::NotSixDigits) => tr("ceremony.code.not_six_digits"),
-            Some(AccountCodeProblem::Trivial) => tr("ceremony.code.trivial"),
-            None => tr("ceremony.code.ok"),
-        };
-        let hint_color =
-            if problem.is_some() { cx.theme().warning } else { cx.theme().muted_foreground };
-        let field = |key: &'static str,
-                     input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
-                     id: &'static str| {
-            v_flex().gap(space(1.)).child(muted(tr(key), cx)).child(crate::secret_field::no_copy(
-                Input::new(input).id(id).aria_label(tr(key)).mask_toggle(),
-            ))
-        };
-        let creating = self.pending == Some(Pending::Confirm);
-        v_flex()
-            .id("ceremony-passphrase")
-            .test_support()
-            .gap(space(3.))
-            .child(self.heading("ceremony.passphrase.title", window, cx))
-            .child(muted(tr("ceremony.passphrase.help"), cx))
-            .child(field(
-                "ceremony.passphrase.label",
-                &self.passphrase,
-                "ceremony-passphrase-input",
-            ))
-            .child(field("ceremony.passphrase.repeat", &self.repeat, "ceremony-passphrase-repeat"))
-            .child(
-                v_flex()
-                    .gap(space(1.))
-                    .text_size(text_secondary())
-                    .children((!typed.is_empty()).then(|| {
-                        announced(
-                            "ceremony-strength",
-                            Role::Status,
-                            hint.clone(),
-                            div().text_color(hint_color).child(hint.clone()),
-                        )
-                    }))
-                    .children(mismatch.then(|| {
-                        announced(
-                            "ceremony-mismatch",
-                            Role::Alert,
-                            tr("ceremony.code.mismatch"),
-                            div().text_color(cx.theme().danger).child(tr("ceremony.code.mismatch")),
-                        )
-                    })),
-            )
             .child(self.countdown(ceremony, cx))
             .when(creating, |col| {
                 let accent = crate::style::active_accent(cx);
@@ -750,7 +670,6 @@ impl CeremonyPanel {
                     let input = match screen {
                         Screen::Name => Some(panel.name.clone()),
                         Screen::Words => Some(panel.words[0].clone()),
-                        Screen::Passphrase => Some(panel.passphrase.clone()),
                         _ => None,
                     };
                     match (input, screen) {
@@ -814,13 +733,8 @@ impl Render for CeremonyPanel {
                     };
                     (screen, self.phrase_screen(&ceremony, window, cx))
                 }
-                CeremonyPhase::Challenged { positions }
-                    if self.typed.is_none() && self.pending != Some(Pending::Confirm) =>
-                {
+                CeremonyPhase::Challenged { positions } => {
                     (Screen::Words, self.words_screen(&ceremony, positions, window, cx))
-                }
-                CeremonyPhase::Challenged { .. } => {
-                    (Screen::Passphrase, self.passphrase_screen(&ceremony, window, cx))
                 }
                 CeremonyPhase::Created(account) => {
                     (Screen::Done, self.done_screen(&account, window, cx))

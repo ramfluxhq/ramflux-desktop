@@ -233,15 +233,22 @@ impl Translator {
         for id in locked_elsewhere {
             out.events.extend(self.set_lock(&id, LockState::Locked));
         }
+        let mut ignored = std::collections::BTreeSet::new();
         for detail in list(value, "account_details") {
             let Some(id) = field(detail, "id").map(AccountId::new) else { continue };
+            let is_unlocked = detail["state"].as_str() == Some("unlocked") || open.contains(&id);
+            let setup_failed = detail["setup_failed"].as_bool() == Some(true)
+                || detail["reason"].as_str() == Some("setup_failed_before_authority");
+            let setup_incomplete = detail["setup_incomplete"].as_bool() == Some(true);
+            // Incomplete or failed custody staging directories (for example an
+            // in-progress or aborted pairing join) cannot be unlocked and must
+            // never surface as selectable locked accounts.
+            if setup_failed || (setup_incomplete && !is_unlocked) {
+                ignored.insert(id);
+                continue;
+            }
             let mut account = self.account_record(&id);
-            account.lock_state =
-                if detail["state"].as_str() == Some("unlocked") || open.contains(&id) {
-                    LockState::Unlocked
-                } else {
-                    LockState::Locked
-                };
+            account.lock_state = if is_unlocked { LockState::Unlocked } else { LockState::Locked };
             // The account's own display name names it (core falls back to
             // the label itself); the bare label only when no name is listed.
             if let Some(label) = field(detail, "display_name")
@@ -268,6 +275,9 @@ impl Translator {
             out.follow.push(Fetch::AppLock(id.clone()));
         }
         for id in open {
+            if ignored.contains(&id) {
+                continue;
+            }
             // Held closed again later, it is asked again.
             self.names_asked.remove(&id);
             let unknown = self.accounts.get(&id).is_none_or(|a| a.node_id.is_none());
@@ -423,5 +433,51 @@ mod tests {
         // Locked by another client: the next listing locks it.
         let locked = t.fetched(&Fetch::AccountList, &listing(false), Timestamp(3));
         assert_eq!(updates(&locked), vec![("acct-main".to_owned(), LockState::Locked)]);
+    }
+
+    #[test]
+    fn account_list_filters_setup_failed_and_incomplete_staging_rows() {
+        let mut t = Translator::new(Scope::Daemon, "test.sock");
+        let payload = json!({
+            "active_account_id": Value::Null,
+            "accounts": [
+                {"id": "acct-zombie-failed", "locked": true},
+                {"id": "acct-staging-incomplete", "locked": true},
+                {"id": "acct-real-locked", "display_name": "Real", "locked": true},
+            ],
+            "account_details": [
+                {
+                    "id": "acct-zombie-failed",
+                    "local_account_id": "acct-zombie-failed",
+                    "state": "networking_pending",
+                    "locked": true,
+                    "setup_incomplete": true,
+                    "setup_failed": true,
+                    "reason": "setup_failed_before_authority",
+                    "setup_error": "CustodySetupInvalid"
+                },
+                {
+                    "id": "acct-staging-incomplete",
+                    "local_account_id": "acct-staging-incomplete",
+                    "state": "networking_pending",
+                    "locked": true,
+                    "setup_incomplete": true,
+                    "setup_failed": false
+                },
+                {
+                    "id": "acct-real-locked",
+                    "label": "Real",
+                    "display_name": "Real",
+                    "kind": "human",
+                    "state": "locked",
+                    "locked": true
+                }
+            ],
+        });
+        let out = t.fetched(&Fetch::AccountList, &payload, Timestamp(1));
+        assert_eq!(updates(&out), vec![("acct-real-locked".to_owned(), LockState::Locked)]);
+        let app_locks: Vec<&Fetch> =
+            out.follow.iter().filter(|f| matches!(f, Fetch::AppLock(_))).collect();
+        assert_eq!(app_locks, vec![&Fetch::AppLock(AccountId::new("acct-real-locked"))]);
     }
 }

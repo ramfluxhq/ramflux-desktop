@@ -190,6 +190,12 @@ impl Translator {
         self.app_locks.get(account).is_some_and(|lock| lock.state != AppLockState::Locked)
     }
 
+    /// Whether the app lock of `account` is known to be enabled (`Some(true)`),
+    /// disabled (`Some(false)`), or unread (`None`).
+    pub(crate) fn app_lock_enabled(&self, account: &AccountId) -> Option<bool> {
+        self.app_locks.get(account).map(|lock| lock.enabled)
+    }
+
     fn set_app_lock(&mut self, account: &AccountId, lock: AppLock) -> Vec<DomainEvent> {
         self.app_locks.insert(account.clone(), lock.clone());
         vec![DomainEvent::AppLockChanged { account_id: account.clone(), lock }]

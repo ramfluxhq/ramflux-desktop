@@ -55,6 +55,10 @@ pub(super) struct AppLockCode {
     reply: Option<std::sync::mpsc::SyncSender<SecretInput>>,
     /// The window dismissed the sheet during the configure in flight.
     cancelled: bool,
+    /// Zeroizing copy of the last non-empty code answered for this configure;
+    /// persisted to the OS credential store only if disabling App Lock succeeds,
+    /// and always dropped/zeroized on [`Self::finish`].
+    last_answer: Option<SecretInput>,
 }
 
 impl AppLockCode {
@@ -64,6 +68,11 @@ impl AppLockCode {
     /// this record's.
     pub(super) fn begin(&mut self, account: Option<AccountId>) {
         *self = Self { account, ..Self::default() };
+    }
+
+    /// Takes the last answered code for post-configure credential persistence.
+    pub(super) fn take_answer(&mut self) -> Option<SecretInput> {
+        self.last_answer.take()
     }
 
     /// The configure ended: a prompt still waiting is dropped (refused).
@@ -79,6 +88,7 @@ impl AppLockCode {
             return None;
         }
         self.cancelled = true;
+        self.last_answer = None;
         self.reply
             .take()
             .map(|_| DomainEvent::AppLockCodeSheet { account_id: account.clone(), open: false })
@@ -247,6 +257,9 @@ impl Task {
         let secret = secrets.into_iter().next().unwrap_or_else(|| SecretInput::new(String::new()));
         if secret.is_empty() {
             self.app_lock_code.cancelled = true;
+            self.app_lock_code.last_answer = None;
+        } else {
+            self.app_lock_code.last_answer = Some(SecretInput::new(secret.expose().to_owned()));
         }
         if let Some(reply) = self.app_lock_code.reply.take() {
             let _ = reply.send(secret);
