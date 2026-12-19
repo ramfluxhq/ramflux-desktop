@@ -113,8 +113,8 @@ impl MockAgents {
         nonce: u64,
         refusal: AgentRefusal,
     ) -> Option<DomainEvent> {
-        self.held_restarts.remove(&nonce).then(|| {
-            DomainEvent::AgentHostUpdated(AgentHostStatus {
+        self.held_restarts.remove(&nonce).then_some(DomainEvent::AgentHostUpdated(
+            AgentHostStatus {
                 state: AgentHostState::Unknown,
                 prx_version: None,
                 refusal: Some(refusal),
@@ -122,8 +122,8 @@ impl MockAgents {
                 applied: false,
                 nonce,
                 changes_runtime: true,
-            })
-        })
+            },
+        ))
     }
 
     /// Adds a record, as the daemon would list it.
