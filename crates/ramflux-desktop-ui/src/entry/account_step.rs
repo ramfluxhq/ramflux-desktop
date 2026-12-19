@@ -898,6 +898,7 @@ impl EntryPage {
                         })),
                 ),
             )
+            .child(self.render_legal_notice("account-add", cx))
             .into_any_element();
         v_flex().id("entry-add-account").test_support().gap(space(3.)).child(back).child(body)
     }
@@ -944,6 +945,62 @@ impl EntryPage {
                             this.open_pairing_join(window, cx);
                         })),
                 ),
+            )
+            .child(self.render_legal_notice("entry", cx))
+            .into_any_element()
+    }
+
+    /// Non-blocking legal notice links shown at the bottom of the onboarding
+    /// device-linking view.
+    fn render_legal_notice(&self, prefix: &'static str, cx: &App) -> AnyElement {
+        let palette = ramflux_desktop_navigation::palette(cx);
+        let privacy_label = tr("legal.privacy_policy");
+        let terms_label = tr("legal.terms_of_use");
+        v_flex()
+            .id(SharedString::from(format!("{prefix}-legal-notice")))
+            .test_support()
+            .gap(space(1.))
+            .pt(space(2.))
+            .border_t_1()
+            .border_color(palette.line)
+            .child(
+                div()
+                    .text_size(text_caption())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("legal.onboarding.notice")),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(space(1.))
+                    .items_center()
+                    .margin_start(ramflux_desktop_navigation::scale::design_px(-12.0))
+                    .child(
+                        Button::new(SharedString::from(format!("{prefix}-legal-privacy")))
+                            .small()
+                            .design_text(cx)
+                            .design_label(privacy_label.clone())
+                            .tooltip(privacy_label)
+                            .on_click(|_, _, cx| {
+                                crate::settings::about::open_external_url(
+                                    crate::settings::about::PRIVACY_POLICY_URL,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("{prefix}-legal-terms")))
+                            .small()
+                            .design_text(cx)
+                            .design_label(terms_label.clone())
+                            .tooltip(terms_label)
+                            .on_click(|_, _, cx| {
+                                crate::settings::about::open_external_url(
+                                    crate::settings::about::TERMS_OF_USE_URL,
+                                    cx,
+                                );
+                            }),
+                    ),
             )
             .into_any_element()
     }

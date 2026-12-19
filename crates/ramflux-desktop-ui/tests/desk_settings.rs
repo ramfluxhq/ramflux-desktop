@@ -2010,3 +2010,32 @@ fn settings_account_offers_unlink_and_remove_local_with_single_tap_confirm_and_o
     assert!(exists(cx, handle, "settings-unlink-self-retry"));
     assert!(exists(cx, handle, "settings-unlink-self-force-local"));
 }
+
+#[gpui_kit::test]
+fn settings_about_exposes_version_and_legal_support_links(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Account);
+    assert!(exists(cx, handle, "settings-section-about"));
+    click(cx, handle, "settings-section-about");
+    assert_eq!(
+        cx.update(|cx| shell.read(cx).settings().read(cx).section()),
+        SettingsSection::About,
+        "sidebar About entry opens the About section"
+    );
+    assert!(exists(cx, handle, "settings-about"));
+    assert!(exists(cx, handle, "about-version-row"));
+    for (id, expected_label) in [
+        ("about-link-privacy", "Privacy Policy"),
+        ("about-link-terms", "Terms of Use"),
+        ("about-link-support", "Support"),
+    ] {
+        let label = in_window(cx, handle, |w, _| w.find(id).label().map(str::to_owned));
+        assert_eq!(
+            label.as_deref(),
+            Some(expected_label),
+            "{id} exposes its localized accessible label"
+        );
+    }
+}

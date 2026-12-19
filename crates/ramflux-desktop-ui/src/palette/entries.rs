@@ -277,6 +277,11 @@ fn actions(
             IconName::Globe,
             &["nodes", "server", "network"][..],
         ),
+        (
+            crate::settings::SettingsSection::About,
+            IconName::Info,
+            &["about", "privacy", "terms", "support", "legal", "version"][..],
+        ),
     ] {
         let title = tr(&format!("settings.section.{}", section.key()));
         let mut e = entry(

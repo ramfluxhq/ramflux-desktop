@@ -86,6 +86,10 @@ fn entry_hides_create_and_restore_paths_on_desktop_l1(cx: &mut TestAppContext) {
     let (handle, _shell) = harbor_confirmed(cx);
     // Desktop L1 defaults directly to linking with the primary mobile device.
     assert!(exists(cx, handle, "account-link-device"));
+    // Non-blocking GDPR Art. 13 transparency links appear below the link action.
+    assert!(exists(cx, handle, "entry-legal-notice"));
+    assert!(exists(cx, handle, "entry-legal-privacy"));
+    assert!(exists(cx, handle, "entry-legal-terms"));
     assert!(!exists(cx, handle, "entry-path-0"));
     assert!(!exists(cx, handle, "entry-path-1"));
     assert!(!exists(cx, handle, "entry-full-restore"));

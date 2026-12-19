@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Add non-blocking Privacy Policy and Terms of Use links to the Desktop onboarding device-linking view and add a persistent Settings › About section with version info and clickable Privacy Policy, Terms of Use, and Support links across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`).
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `198aa612325fee9e8c1032c3246aa2e99f946b0c` (account deletion, self-unlink, `account.session.changed`, and multi-device DM delivery).
 
 - Switch direct text messages and new DM starts from single-device `message.submit` to `conversation.send` (`plan/message.rs`, `plan/conversation.rs`, `bus/deadline.rs`, `bridge/effects.rs`, `bridge/sends.rs`) so Mac-sent direct messages fan out to all recipient devices, self-sync across sibling devices, and preserve federated routing.

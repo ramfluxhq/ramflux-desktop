@@ -24,7 +24,9 @@
 //! - [`notifications`]: how much a system notification shows (local
 //!   preference).
 //! - [`appearance`]: theme and language (local preference).
+//! - [`about`]: application version, legal notices, and support links.
 
+pub mod about;
 pub(crate) mod account;
 pub mod agents;
 pub mod appearance;
@@ -87,11 +89,13 @@ pub enum SettingsSection {
     Integrations,
     /// Diagnostics.
     Diagnostics,
+    /// About, legal notices, and support links.
+    About,
 }
 
 impl SettingsSection {
     /// Every section in sidebar order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
@@ -101,6 +105,7 @@ impl SettingsSection {
         Self::Agents,
         Self::Integrations,
         Self::Diagnostics,
+        Self::About,
     ];
 
     /// Stable key, used for scopes and element ids.
@@ -113,6 +118,7 @@ impl SettingsSection {
             Self::Nodes => "nodes",
             Self::Integrations => "integrations",
             Self::Diagnostics => "diagnostics",
+            Self::About => "about",
             Self::Notifications => "notifications",
             Self::Appearance => "appearance",
         }
@@ -678,6 +684,7 @@ impl Render for SettingsPage {
             SettingsSection::Nodes => nodes::page(context, cx),
             SettingsSection::Integrations => integrations::page(context, cx),
             SettingsSection::Diagnostics => diagnostics::page(context, &self.launch_inputs, cx),
+            SettingsSection::About => about::page(cx),
             SettingsSection::Notifications => notifications::page(cx),
             SettingsSection::Appearance => appearance::page(cx),
         };
