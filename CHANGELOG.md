@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `d8cdd3926de4422d2043133c15a8f5457c8ee9b7` (gateway delete close-frame delivery, deleted-anchor directory/tombstone convergence, idempotent recovery delete, and `account.session.changed` ordering ahead of terminal `stream.lagged`).
+
 - Add non-blocking Privacy Policy and Terms of Use links to the Desktop onboarding device-linking view and add a persistent Settings › About section with version info and clickable Privacy Policy, Terms of Use, and Support links across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`).
 
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `198aa612325fee9e8c1032c3246aa2e99f946b0c` (account deletion, self-unlink, `account.session.changed`, and multi-device DM delivery).
