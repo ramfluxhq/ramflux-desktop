@@ -360,6 +360,9 @@ pub struct Device {
     /// The device running this client.
     #[serde(default)]
     pub this_device: bool,
+    /// Whether this device holds primary account custody.
+    #[serde(default)]
+    pub is_primary: bool,
     /// Revoked; kept for the record.
     #[serde(default)]
     pub revoked: bool,
@@ -367,6 +370,20 @@ pub struct Device {
     /// UTC day): a day, not a time.
     #[serde(default)]
     pub last_seen: Option<Timestamp>,
+}
+
+/// Why an account session ended and its local data was removed from this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountRemovalReason {
+    /// Local data was removed from this device (`account.remove_local`).
+    Removed,
+    /// The account was deleted (`account.delete`).
+    Deleted,
+    /// The account was deleted remotely on the primary device (`remote_deleted`).
+    RemoteDeleted,
+    /// This secondary device was unlinked from the account (`device.unlink_self`).
+    Unlinked,
 }
 
 /// The six daemon networking reason kinds.

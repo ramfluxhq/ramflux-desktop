@@ -3,28 +3,21 @@
 
 //! Starting a direct conversation: its first message.
 //!
-//! The daemon has no "create conversation" request: a direct conversation
-//! exists once a message was submitted in it, and `conversation.directory`
-//! lists it with the route of that submission. So the desktop sends the
-//! first message with `message.submit` under a fresh conversation id (a
-//! random UUID v4; never derived from either identity) to a route it takes
-//! from `identity.directory`:
+//! A direct conversation's first message goes out via `conversation.send`
+//! `{conversation_id, text}` so the daemon resolves every verified peer
+//! device, sender sibling self-sync copies, and any federated route itself
+//! (never pinpointing one device or hardcoding `federation: None`).
 //!
-//! - the contact's principal commitment;
-//! - the first of the contact's devices, in the daemon's order, that has
-//!   both a verified signing key and a delivery target.
-//!
-//! When no such device is listed the start is refused, saying which part
-//! is missing (the identity, a delivery target, or a verified key), so the
-//! user knows what to do; no route is guessed. The contact's name as the
-//! user sees it rides along as the conversation's local title (the daemon
-//! records `title` from the submission).
+//! Before submitting, we verify that `identity.directory` lists the contact's
+//! commitment and at least one verified device with a signing key and a
+//! delivery target. When no such device is listed the start is refused,
+//! saying which part is missing (the identity, a delivery target, or a
+//! verified key), so the user knows what to do; no route is guessed.
 
 use ramflux_desktop_core::ContextId;
 use serde_json::{Value, json};
 
 use super::fetch::{Fetch, Paged};
-use super::message::{SubmitParts, fresh_id, submit_request};
 use super::{Known, Plan, refuse, refuse_invalid, text};
 use crate::bus::BusRequest;
 use crate::directory::{Identity, IdentityDevice};
@@ -81,49 +74,27 @@ pub(super) fn start(acct: Option<&str>, body: &Value, known: &impl Known) -> Pla
     let name = title.unwrap_or(participant);
     let Some(directory) = known.directory() else { return refuse(key::NO_SELF) };
     let identity = directory.identities.get(participant);
-    let device = match route(identity, name) {
+    let _device = match route(identity, name) {
         Ok(device) => device,
         Err(reason) => return refuse(&reason),
     };
-    let (Some(commitment), Some(target)) =
-        (identity.and_then(|i| i.commitment.clone()), device.target.as_deref())
-    else {
+    let Some(_commitment) = identity.and_then(|i| i.commitment.as_ref()) else {
         return refuse(key::NO_COMMITMENT);
     };
-    let (Some(source), Some(sender)) = (directory.self_principal.as_ref(), known.self_device())
-    else {
+    if directory.self_principal.is_none() || known.self_device().is_none() {
         return refuse(key::NO_SELF);
-    };
-    // One id for the message and its envelope: the daemon binds the
-    // envelope id into the AEAD associated data, and the recipient's daemon
-    // (and the receipt) name the message by it.
-    let (message_id, envelope_id) = match fresh_id("desk-msg-") {
-        Ok(id) => (id.clone(), id),
-        Err(error) => return refuse_invalid(&error),
-    };
-    let request = submit_request(SubmitParts {
-        conversation: &context,
-        message_id,
-        envelope_id,
-        source,
-        sender,
-        device: &device.device_id,
-        commitment: Some(commitment),
-        target,
-        text: text(body, "text"),
-        federation: None,
-    });
-    match request {
-        Ok(mut request) => {
-            if let (Some(title), Value::Object(map)) = (title, &mut request) {
-                map.insert("title".to_owned(), json!(title));
-            }
-            Plan::Call {
-                request: BusRequest::new(acct, "message", "message.submit", request),
-                refresh: vec![Fetch::first(Paged::Conversations), Fetch::Messages(context.clone())],
-            }
-        }
-        Err(error) => refuse_invalid(&error.to_string()),
+    }
+    Plan::Call {
+        request: BusRequest::new(
+            acct,
+            "conversation",
+            "conversation.send",
+            json!({
+                "conversation_id": context.as_str(),
+                "text": text(body, "text"),
+            }),
+        ),
+        refresh: vec![Fetch::first(Paged::Conversations), Fetch::Messages(context.clone())],
     }
 }
 

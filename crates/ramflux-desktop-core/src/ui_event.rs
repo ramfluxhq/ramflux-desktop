@@ -283,6 +283,19 @@ pub enum UiEventKind {
         /// `true` for open (`Anyone with my username`), `false` for `Contacts only`.
         open: bool,
     },
+    /// "Unlink this device" pressed in Settings -> Account.
+    UnlinkSelfDevicePressed {
+        /// The active account on this device.
+        account_id: AccountId,
+        /// Fall back to erasing local data when the home node is unreachable.
+        #[serde(default)]
+        allow_offline_force_local: bool,
+    },
+    /// "Remove local data" pressed in Settings -> Account.
+    RemoveLocalAccountPressed {
+        /// The active account on this device.
+        account_id: AccountId,
+    },
     /// The "Always relay calls" privacy switch was toggled.
     CallAlwaysRelaySwitched {
         /// `true` to route voice and video calls through the node's relay server.

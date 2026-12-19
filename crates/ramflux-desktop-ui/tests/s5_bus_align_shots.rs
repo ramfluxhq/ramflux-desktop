@@ -151,7 +151,7 @@ mod shots {
         ))
         .expect("frames");
         let fake = FakeBus::start(&path, move |method, _, _| {
-            if method == "message.submit" {
+            if method == "conversation.send" {
                 return Reply::Refused {
                     code: "NetworkingPending",
                     message: "offline".into(),

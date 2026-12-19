@@ -376,6 +376,19 @@ fn map(
             )
             .with_json("confirmation", json!(text(body, "account_id"))),
         ),
+        methods::DEVICE_UNLINK_SELF => call(
+            BusRequest::new(
+                Some(text(body, "account_id")),
+                "device",
+                "device.unlink_self",
+                json!({
+                    "allow_offline_force_local": body["allow_offline_force_local"]
+                        .as_bool()
+                        .unwrap_or(false),
+                }),
+            )
+            .with_json("confirmation", json!(text(body, "account_id"))),
+        ),
         methods::APP_LOCK_CONFIGURE => call(BusRequest::new(
             Some(text(body, "account_id")),
             "account",

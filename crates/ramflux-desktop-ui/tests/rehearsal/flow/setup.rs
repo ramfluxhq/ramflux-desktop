@@ -152,8 +152,15 @@ pub fn accounts<H: Host, D: DemoDaemon>(
     for ix in 0..2 {
         let name = demo.sides[ix].label.clone();
         let secret = demo.sides[ix].passphrase.clone();
-        create_with_phrase(demo, ix, &name, &secret)?;
         let limit = demo.config.limits.answer;
+        let desk = demo.sides[ix].desk()?;
+        desk.activate(demo.host)?;
+        demo.wait(ix, limit, "Desktop L1 link onboarding", |desk, host| {
+            desk.exists(host, "account-link-device")
+        })?;
+        if !demo.sides[ix].daemon.provision_account(&name, &secret)? {
+            create_with_phrase(demo, ix, &name, &secret)?;
+        }
         demo.wait(ix, limit, "the new account's workspace", |desk, host| {
             desk.page(host) == Page::Workspace
                 && desk.store(host, |s| {

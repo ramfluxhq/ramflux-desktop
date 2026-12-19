@@ -331,8 +331,33 @@ fn prepared_media(state: &Shared, method: &str, body: &Value) -> Option<Reply> {
                 return Some(Reply::Error("ValidationFailed", message));
             }
             let conversation = body["conversation_id"].as_str().unwrap_or_default().to_owned();
-            let message = format!("msg-prepared-{}", state.objects.len() + 1);
-            for prepare in body["prepares"].as_array().into_iter().flatten() {
+            let prepares = body["prepares"].as_array().map_or(&[][..], Vec::as_slice);
+            let message = if prepares.is_empty() {
+                format!("msg-direct-{}", state.messages.values().map(Vec::len).sum::<usize>() + 1)
+            } else {
+                format!("msg-prepared-{}", state.objects.len() + 1)
+            };
+            if !state.conversations.iter().any(|c| c["id"] == conversation.as_str())
+                && conversation != "dm-ana"
+            {
+                state.conversations.push(json!({
+                    "id": conversation, "archived": false, "hidden": false, "unread_count": 0,
+                    "is_unread": false, "muted": false, "disappearing": null, "kind": "direct",
+                    "title": "Bo", "participants": ["principal-me", "principal-bo"],
+                    "group_id": null, "self_principal_id": "principal-me",
+                    "direct_route": { "recipient_principal_commitment": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+                                      "recipient_device_ids": ["device-bo"],
+                                      "target_delivery_id": "target-bo", "federation": null },
+                }));
+            }
+            if prepares.is_empty() {
+                let text = body["text"].as_str().unwrap_or_default().as_bytes().to_vec();
+                state.messages.entry(conversation.clone()).or_default().push(json!({
+                    "conversation_id": conversation, "message_id": message, "sender_id": "device-me",
+                    "encrypted_body": text, "deleted": false, "created_at": 1_790_000_500, "receipts": [],
+                }));
+            }
+            for prepare in prepares {
                 let id = prepare["prepare_id"].as_str().unwrap_or_default();
                 let Some(held) = state.prepares.get(id).cloned() else { continue };
                 state.objects.push(json!({
@@ -343,7 +368,11 @@ fn prepared_media(state: &Shared, method: &str, body: &Value) -> Option<Reply> {
                 }));
             }
             Some(Reply::Ok(json!({
-                "message_id": message, "delivery_state": "submitted", "deliveries": [],
+                "message_id": message,
+                "client_message_id": message,
+                "conversation_id": conversation,
+                "delivery_state": "submitted",
+                "deliveries": [],
             })))
         }
         _ => None,
@@ -491,10 +520,12 @@ pub fn start_with_custody(
                         .as_str()
                         .or_else(|| body["contact"].as_str())
                         .unwrap_or_default();
-                    let changed = state
-                        .changed
-                        .iter()
-                        .any(|p| p == contact || p.replacen("principal-", "cm-", 1) == contact);
+                    let changed = state.changed.iter().any(|p| {
+                        p == contact
+                            || p.replacen("principal-", "cm-", 1) == contact
+                            || (p == "principal-ana"
+                                && contact == "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE")
+                    });
                     json!({ "verification_state": if changed { "changed" } else { "unverified" } })
                 }
                 "contact.list" => {

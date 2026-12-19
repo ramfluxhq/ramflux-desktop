@@ -160,7 +160,7 @@ fn summary(n: usize, dir: &str, body: &[u8]) -> Value {
         line["message_ids"] = rows.iter().map(|r| r["id"].clone()).collect();
         line["sender_ids"] = rows.iter().map(|r| r["author"]["device_id"].clone()).collect();
     }
-    if method == "message.submit" {
+    if method == "message.submit" || method == "conversation.send" {
         // Ids only: the ids the desktop chose and the ones the daemon answers.
         let body = &frame["body"];
         line["message_id"] = body["message_id"].clone();

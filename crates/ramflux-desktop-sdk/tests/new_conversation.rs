@@ -25,7 +25,6 @@ use ramflux_desktop_sdk::directory::Directory;
 use ramflux_desktop_sdk::plan::fetch::{Fetch, Paged};
 use ramflux_desktop_sdk::plan::{Known, Plan, plan};
 use ramflux_desktop_sdk::translate::reason::key;
-use ramflux_sdk::LocalBusMessageSubmitRequest;
 use serde_json::{Value, json};
 
 struct Listed(Directory);
@@ -71,45 +70,35 @@ fn refusal(plan: Plan) -> String {
 const NEW: &str = "0f3c2a91-5b7e-4d0a-9c1e-2f4b6d8a0c13";
 
 #[test]
-fn the_first_message_goes_to_the_listed_identity_route() {
+fn the_first_message_goes_over_conversation_send() {
     let Plan::Call { request, refresh } =
         planned_with(common::directory(), start_body(NEW, "principal-ana"))
     else {
         panic!("one request expected");
     };
     let request: BusRequest = request;
-    assert_eq!(request.method, "message.submit");
+    assert_eq!(request.method, "conversation.send");
+    assert_eq!(request.sdk_api, "conversation");
     assert!(request.operation_id.is_some(), "a start carries a retry key");
     let body = request.wire_body();
-    assert_eq!(body["title"], "Ana", "the contact's name is the local title");
-    let submit: LocalBusMessageSubmitRequest =
-        serde_json::from_value(body.clone()).expect("the SDK's request type");
-    assert_eq!(submit.conversation_id, NEW);
-    assert_eq!(submit.source_principal_id, "principal-me");
-    assert_eq!(submit.sender_id, "device-me");
-    assert_eq!(submit.recipient_device_id.as_deref(), Some("device-ana"));
-    assert_eq!(submit.recipient_principal_commitment.as_deref(), Some("cm-ana"));
-    assert_eq!(submit.target_delivery_id, "target-ana");
-    assert_eq!(
-        submit.plaintext_body_base64,
-        Some(ramflux_protocol::encode_base64url(b"Hello Ana"))
-    );
-    assert!(submit.federation.is_none() && submit.attachments.is_empty());
+    assert_eq!(body, json!({ "conversation_id": NEW, "text": "Hello Ana" }));
+    assert!(body.get("recipient_device_id").is_none());
+    assert!(body.get("federation").is_none());
     assert_eq!(refresh, [Fetch::first(Paged::Conversations), Fetch::Messages(ContextId::new(NEW))]);
 }
 
 #[test]
-fn the_first_verified_device_with_a_target_is_chosen() {
+fn any_verified_device_with_a_target_allows_starting() {
     let mut directory = common::directory();
-    // Cy has two devices; the first loses its target.
+    // Cy has two devices; the first loses its target, the second keeps it.
     let cy = directory.identities.get_mut("principal-cy").expect("cy");
     cy.devices[0].target = None;
     let Plan::Call { request, .. } = planned_with(directory, start_body(NEW, "principal-cy"))
     else {
         panic!("one request expected");
     };
-    assert_eq!(request.wire_body()["recipient_device_id"], "device-cy-2");
-    assert_eq!(request.wire_body()["target_delivery_id"], "target-cy-2");
+    assert_eq!(request.method, "conversation.send");
+    assert_eq!(request.wire_body(), json!({ "conversation_id": NEW, "text": "Hello Ana" }));
 }
 
 #[test]
@@ -170,9 +159,15 @@ fn a_started_conversation_is_shown_with_its_first_message() {
     let started = Arc::new(AtomicBool::new(false));
     let flag = started.clone();
     let fake = FakeBus::start(&path, move |method, _, body| match method {
-        "message.submit" => {
+        "conversation.send" => {
             flag.store(true, Ordering::SeqCst);
-            Reply::Ok(json!({ "message_id": "desk-msg-first", "envelope_id": "e" }))
+            Reply::Ok(json!({
+                "message_id": "desk-msg-first",
+                "client_message_id": "desk-msg-first",
+                "conversation_id": body["conversation_id"],
+                "delivery_state": "submitted",
+                "deliveries": []
+            }))
         }
         "conversation.directory" => Reply::Ok(conversations(flag.load(Ordering::SeqCst))),
         "message.read" if body["conversation_id"] == NEW => Reply::Ok(new_messages()),
@@ -206,7 +201,7 @@ fn a_started_conversation_is_shown_with_its_first_message() {
         "never removed while the directory caught up"
     );
     let submits: Vec<_> =
-        fake.seen().into_iter().filter(|s| s.method == "message.submit").collect();
+        fake.seen().into_iter().filter(|s| s.method == "conversation.send").collect();
     assert_eq!(submits.len(), 1);
     assert_eq!(submits[0].body["conversation_id"], NEW);
     drop(account);
@@ -224,9 +219,15 @@ fn a_listing_read_before_the_start_and_answered_last_removes_nothing() {
     let hold = Arc::new(AtomicBool::new(false));
     let (flag, held) = (started.clone(), hold.clone());
     let fake = FakeBus::start(&path, move |method, _, body| match method {
-        "message.submit" => {
+        "conversation.send" => {
             flag.store(true, Ordering::SeqCst);
-            Reply::Ok(json!({ "message_id": "desk-msg-first", "envelope_id": "e" }))
+            Reply::Ok(json!({
+                "message_id": "desk-msg-first",
+                "client_message_id": "desk-msg-first",
+                "conversation_id": body["conversation_id"],
+                "delivery_state": "submitted",
+                "deliveries": []
+            }))
         }
         "conversation.directory" => {
             let listed = flag.load(Ordering::SeqCst);
@@ -263,7 +264,7 @@ fn a_listing_read_before_the_start_and_answered_last_removes_nothing() {
     let id = ContextId::new(NEW);
     account.until("a listing read after the start", |_, _| {
         let seen = fake.seen();
-        seen.iter().position(|s| s.method == "message.submit").is_some_and(|submit| {
+        seen.iter().position(|s| s.method == "conversation.send").is_some_and(|submit| {
             seen[submit + 1..].iter().any(|s| s.method == "conversation.directory")
         })
     });
@@ -297,7 +298,7 @@ fn a_refused_start_reports_the_reason_and_creates_nothing() {
     assert_eq!(failure.method, methods::CONVERSATION_START);
     assert!(failure.message.starts_with(key::START_NO_IDENTITY), "{}", failure.message);
     assert!(account.store.context(&ContextId::new(NEW)).is_none());
-    assert!(!fake.seen().iter().any(|s| s.method == "message.submit"), "nothing was sent");
+    assert!(!fake.seen().iter().any(|s| s.method == "conversation.send"), "nothing was sent");
     drop(account);
     fake.shutdown();
 }

@@ -157,10 +157,16 @@ impl Translator {
             new_anchor: new.to_owned(),
             ai_flag,
         });
-        let follow = vec![Fetch::IdentityStatus {
-            participant: participant.to_string(),
-            contact: contact.to_owned(),
-        }];
+        let commitment = if crate::plan::fetch::is_valid_commitment(contact) {
+            Some(contact.to_owned())
+        } else {
+            crate::plan::Known::identity_contact(self, participant.as_str())
+                .filter(|c| crate::plan::fetch::is_valid_commitment(c))
+        };
+        let follow = commitment
+            .map(|contact| Fetch::IdentityStatus { participant: participant.to_string(), contact })
+            .into_iter()
+            .collect();
         (events, follow)
     }
 
@@ -319,9 +325,11 @@ impl Translator {
             participant: participant.clone(),
             moment,
         });
-        let contact = crate::plan::Known::identity_contact(self, participant.as_str())
-            .unwrap_or_else(|| participant.to_string());
-        let follow = vec![Fetch::IdentityStatus { participant: participant.to_string(), contact }];
+        let follow = crate::plan::Known::identity_contact(self, participant.as_str())
+            .filter(|c| crate::plan::fetch::is_valid_commitment(c))
+            .map(|contact| Fetch::IdentityStatus { participant: participant.to_string(), contact })
+            .into_iter()
+            .collect();
         Some((events, follow))
     }
 

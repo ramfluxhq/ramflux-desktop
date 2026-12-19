@@ -68,6 +68,7 @@ impl FakeDaemon {
             if matches!(
                 method,
                 "message.submit"
+                    | "conversation.send"
                     | "group.send"
                     | "group.create"
                     | "contact.add"
@@ -151,5 +152,14 @@ impl DemoDaemon for FakeDaemon {
         world.receive(self.side, account, conversation);
         world.announce_changes();
         Ok(())
+    }
+
+    fn provision_account(&mut self, label: &str, passphrase: &str) -> Result<bool, String> {
+        self.world.lock().expect("world").provision_account(self.side, label, passphrase);
+        if let Some(bus) = self.bus.take() {
+            bus.shutdown();
+        }
+        self.serve();
+        Ok(true)
     }
 }

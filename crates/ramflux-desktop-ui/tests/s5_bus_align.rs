@@ -821,7 +821,7 @@ fn hidden_waiting_send_expires_without_render_ticks(cx: &mut TestAppContext) {
     ))
     .expect("frames");
     let fake = FakeBus::start(&path, move |method, _, _| {
-        if method == "message.submit" {
+        if method == "conversation.send" {
             return Reply::Refused {
                 code: "NetworkingPending",
                 message: "arbitrary wording".into(),
@@ -871,7 +871,7 @@ fn hidden_waiting_send_expires_without_render_ticks(cx: &mut TestAppContext) {
     let elapsed = cx.update(|cx| store.read(cx).session().expect("session").clock_ms());
     hub.advance_test_time(Duration::from_secs(599));
     without_time(cx, |cx| {
-        fake.seen().iter().filter(|r| r.method == "message.submit").count() >= 2
+        fake.seen().iter().filter(|r| r.method == "conversation.send").count() >= 2
             && with_store(cx, &shell, |s| {
                 s.moments().any(|m| matches!(&m.kind, MomentKind::Message(p) if matches!(p.receipt, Receipt::WaitingForNode { .. })))
             })
@@ -959,7 +959,7 @@ fn failed_outgoing_message_shows_left_badge_and_retries_in_place(cx: &mut TestAp
     let submits = Arc::new(AtomicUsize::new(0));
     let submits_bus = submits.clone();
     let fake = FakeBus::start(&path, move |method, _, _| {
-        if method == "message.submit" {
+        if method == "conversation.send" {
             let attempt = submits_bus.fetch_add(1, Ordering::SeqCst);
             // Fail on the first two attempts (testing both the left `!` badge
             // and the subtle footer retry hint), then succeed on the third.

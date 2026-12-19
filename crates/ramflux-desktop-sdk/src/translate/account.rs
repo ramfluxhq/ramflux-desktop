@@ -32,6 +32,20 @@ fn secure_sessions(value: &Value) -> Option<SecureSessions> {
 }
 
 impl Translator {
+    /// Removes `id` from the translator's account table and emits both the
+    /// session-ended notice and the account removal event.
+    pub(crate) fn account_session_ended(
+        &mut self,
+        id: &AccountId,
+        reason: ramflux_desktop_core::AccountRemovalReason,
+    ) -> Vec<DomainEvent> {
+        self.accounts.remove(id);
+        vec![
+            DomainEvent::AccountSessionEnded { account_id: id.clone(), reason },
+            DomainEvent::AccountRemoved { account_id: id.clone() },
+        ]
+    }
+
     /// Apply the additive custody/session networking event without reading status.
     pub fn networking_changed(&mut self, body: &Value) -> Vec<DomainEvent> {
         let Some(id) = body["account_id"].as_str().filter(|id| !id.is_empty()) else {
@@ -135,6 +149,7 @@ impl Translator {
                         .map(str::to_owned),
                     linked_at: millis("linked_at"),
                     this_device: d["is_local"].as_bool().unwrap_or(false),
+                    is_primary: d["is_primary"].as_bool().unwrap_or(false),
                     revoked: false,
                     last_seen: millis("last_active_at"),
                 };

@@ -231,11 +231,18 @@ impl StoreHandle {
         let fresh: Vec<AccountId> =
             unlocked.iter().filter(|id| !self.sessions.contains_key(*id)).cloned().collect();
         let sessions_changed = !stale.is_empty() || !fresh.is_empty();
+        let removed_accounts: Vec<AccountId> =
+            stale.iter().filter(|id| daemon.account(id).is_none()).cloned().collect();
+        let mut ended_notices = Vec::new();
         for id in stale {
             // The account locked, signed out or was removed: the daemon
             // dropped its card sessions, so nothing is disposed here; the
             // session and its pool go, and the resumed budget is given back.
-            self.sessions.remove(&id);
+            if let Some(session) = self.sessions.remove(&id)
+                && let Some((ended_id, reason)) = session.store().last_session_ended().cloned()
+            {
+                ended_notices.push((ended_id, reason));
+            }
             self.wedged_reloads.remove(&id);
             self.wedged_reload_tasks.remove(&id);
         }
@@ -253,6 +260,14 @@ impl StoreHandle {
                 (id, session)
             })
             .collect();
+        if let Some(link) = self.live.as_mut() {
+            for (ended_id, reason) in ended_notices {
+                link.daemon.record_session_ended(ended_id, reason);
+            }
+        }
+        for id in removed_accounts {
+            self.note_account_removed(&id);
+        }
         for (id, session) in opened {
             self.install_session(id, session);
         }
@@ -352,6 +367,7 @@ impl StoreHandle {
             IntentKind::RemoveLocalAccount { account } => {
                 self.note_account_removed(account);
             }
+            IntentKind::UnlinkSelfDevice { .. } => {}
             _ => {}
         }
         // The entry page's ceremonies belong to the daemon's session, also
@@ -444,6 +460,7 @@ fn runs_on_daemon(kind: &IntentKind) -> bool {
                 | IntentKind::AppLockLifecycle { .. }
                 | IntentKind::Unlock { .. }
                 | IntentKind::RemoveLocalAccount { .. }
+                | IntentKind::UnlinkSelfDevice { .. }
         )
 }
 

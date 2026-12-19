@@ -292,6 +292,15 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::CallAlwaysRelaySwitched { always_relay } => {
             IntentKind::SetCallAlwaysRelay { always_relay: *always_relay }
         }
+        UiEventKind::UnlinkSelfDevicePressed { account_id, allow_offline_force_local } => {
+            IntentKind::UnlinkSelfDevice {
+                account: account_id.clone(),
+                allow_offline_force_local: *allow_offline_force_local,
+            }
+        }
+        UiEventKind::RemoveLocalAccountPressed { account_id } => {
+            IntentKind::RemoveLocalAccount { account: account_id.clone() }
+        }
         UiEventKind::StartOpenConversationSubmitted { name, text } => {
             IntentKind::StartOpenConversation { name: name.clone(), text: text.clone() }
         }

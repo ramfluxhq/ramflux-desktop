@@ -282,9 +282,7 @@ impl EntryPage {
             cx.subscribe(&pairing_join, |this, _, event: &PairingJoinEvent, cx| {
                 let PairingJoinEvent::Closed = event;
                 this.pairing_join_open = false;
-                if this.path == AccountPath::Link {
-                    this.path = AccountPath::Create;
-                }
+                this.path = AccountPath::Link;
                 cx.notify();
             }),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
@@ -360,7 +358,7 @@ impl EntryPage {
             root,
             launcher,
             inputs,
-            path: AccountPath::Create,
+            path: AccountPath::Link,
             full_restore,
             ceremony,
             ceremony_open: false,

@@ -182,19 +182,33 @@ impl Task {
             self.emit(events);
         }
         let operation = match planned.plan {
-            // A direct send is tracked by its message id (shown at once,
-            // resent after a lost answer); an MLS `group.send` carries none
-            // and runs as a plain call whose post comes back with the history.
+            // A direct send is tracked by a local id (shown at once, resent
+            // after a pre-acceptance refusal); an MLS `group.send` runs as a
+            // plain call whose post comes back with the history.
             Plan::Call { request, refresh }
-                if method == methods::SEND_MESSAGE && request.body["message_id"].is_string() =>
+                if method == methods::SEND_MESSAGE
+                    && (request.method == "conversation.send"
+                        || request.body["message_id"].is_string()) =>
             {
-                if let (Some(retry_moment), Some(new_id)) =
-                    (body["retry_moment"].as_str(), request.body["message_id"].as_str())
-                {
+                let tracking_id = match request.body["message_id"].as_str().map(str::to_owned) {
+                    Some(id) => id,
+                    None => match crate::plan::message::fresh_id("desk-msg-") {
+                        Ok(id) => id,
+                        Err(error) => {
+                            self.emit(vec![DomainEvent::EffectFailed(EffectFailure {
+                                method,
+                                code: FailureCode::Daemon("InvalidArgument".to_owned()),
+                                message: error,
+                            })]);
+                            return;
+                        }
+                    },
+                };
+                if let Some(retry_moment) = body["retry_moment"].as_str() {
                     let context = ramflux_desktop_core::ContextId::new(text(&body, "context_id"));
-                    self.translator.begin_retry(&context, retry_moment, new_id);
+                    self.translator.begin_retry(&context, retry_moment, &tracking_id);
                 }
-                self.start_send(body, request, refresh);
+                self.start_send_with_id(tracking_id, body, request, refresh);
                 return;
             }
             other => other,
@@ -356,7 +370,7 @@ impl Task {
             }
             return;
         }
-        if method.starts_with("account.") {
+        if method.starts_with("account.") || method == methods::DEVICE_UNLINK_SELF {
             self.refresh_daemon();
         }
         match result {
@@ -432,6 +446,13 @@ impl Task {
                         self.account_removed(id);
                     }
                     self.removal_ended(id, removed);
+                }
+                if method == ramflux_desktop_core::methods::DEVICE_UNLINK_SELF
+                    && let Some(id) = body["account_id"].as_str()
+                    && (answer["unlinked"].as_bool() == Some(true)
+                        || answer["local_erased"].as_bool() == Some(true))
+                {
+                    self.account_removed(id);
                 }
                 self.emit(events);
                 self.spawn_fetches(refresh);
@@ -621,6 +642,7 @@ impl Task {
                     }
                     BusError::Daemon { reason_code: Some(reason), .. }
                         if method == ramflux_desktop_core::methods::APP_LOCK_CONFIGURE
+                            || method == ramflux_desktop_core::methods::DEVICE_UNLINK_SELF
                             || (method == ramflux_desktop_core::methods::ACCOUNT_UNLOCK
                                 && reason == "invalid_argument") =>
                     {
@@ -878,16 +900,17 @@ impl Task {
     /// recorded first (so the account list the translator keeps agrees with
     /// the ceremony's end), then the ceremony's events.
     /// The daemon removed `id` from this device: its read plan ends and the
-    /// desktop's private media folder and its entries in the settings file
-    /// (pins, stream cursors, name changes, agent creations) are erased
-    /// (best effort, off the bridge task).
-    fn account_removed(&mut self, id: &str) {
+    /// desktop's private media folder, stored credential, settings entries
+    /// (pins, stream cursors, name changes, agent creations), and local PRX
+    /// runtime are torn down (best effort, off the bridge task).
+    pub(super) fn account_removed(&mut self, id: &str) {
         let account = ramflux_desktop_core::AccountId::new(id);
         self.app_lock_watch.forget(&account);
         let credentials = self.config.credentials.clone();
+        let in_memory = credentials.is_in_memory();
         let scope = crate::local::scope_for_socket(&self.config.socket_path);
         let removed_id = id.to_owned();
-        if credentials.is_in_memory() {
+        if in_memory {
             let _ = credentials.delete(&scope, &removed_id);
         } else {
             tokio::task::spawn_blocking(move || {
@@ -896,6 +919,19 @@ impl Task {
                         "stored account code of a removed account not erased: {err}"
                     ));
                 }
+            });
+            // Stop the local PRX runtime when a custodian account is removed,
+            // unlinked, or remotely deleted so hosted agents do not keep
+            // running for a wiped account.
+            tokio::spawn(async {
+                let _ = crate::prx_host::run(
+                    ramflux_desktop_core::AgentRuntimeAction::Stop,
+                    "",
+                    "",
+                    None,
+                    None,
+                )
+                .await;
             });
         }
         if let Some(path) = self.config.settings_path.clone() {

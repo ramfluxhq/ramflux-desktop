@@ -69,19 +69,21 @@ pub const AUTO_RESTART_BACKOFFS: [Duration; AUTO_RESTART_MAX] =
     [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
 
 /// Maximum time `on_app_quit` waits asynchronously for the background daemon
-/// shutdown thread before yielding back to GPUI shutdown.
-const QUIT_ASYNC_BOUND: Duration = Duration::from_secs(6);
+/// shutdown thread before yielding back to GPUI shutdown. Covers the worst-case
+/// stop sequence (graceful answer wait + exit wait + SIGTERM grace + margin) so
+/// `owned-daemon.json` is cleared only once the daemon has actually stopped.
+const QUIT_ASYNC_BOUND: Duration = Duration::from_secs(12);
 
 /// How long `on_app_quit` waits on its background thread for the daemon's
 /// graceful stop answer before falling back to `SIGTERM` + `SIGKILL`.
-const QUIT_ON_QUIT_ANSWER_WAIT: Duration = Duration::from_secs(2);
+const QUIT_ON_QUIT_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// How long `on_app_quit` waits on its background thread for exit after a
 /// graceful stop answer before signalling.
-const QUIT_ON_QUIT_EXIT_WAIT: Duration = Duration::from_secs(2);
+const QUIT_ON_QUIT_EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Grace period after `SIGTERM` during `on_app_quit` before `SIGKILL`.
-const QUIT_ON_QUIT_STOP_GRACE: Duration = Duration::from_secs(1);
+const QUIT_ON_QUIT_STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// How long quitting waits for the daemon's answer to a graceful stop: the
 /// daemon answers after its shutdown ran (bounded by its own 4.5 s watchdog).
@@ -270,8 +272,15 @@ impl DaemonLauncher {
         // main thread so quitting never freezes rendering for up to 13 s.
         cx.on_app_quit(|this: &mut Self, cx| this.stop_on_quit(cx)).detach();
         let store_sub = cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
-            if let StoreEvent::Changed(_) = event {
-                let attached = store.read(cx).store().source_status() != SourceStatus::Disconnected;
+            if let StoreEvent::Changed(changes) = event {
+                let handle = store.read(cx);
+                let attached = handle.store().source_status() != SourceStatus::Disconnected;
+                if handle.entry_store().last_session_ended().is_some()
+                    && (changes.is_reset() || !changes.domain().accounts.is_empty())
+                    && this.runtime_state_dir.take().is_some()
+                {
+                    cx.notify();
+                }
                 if attached {
                     let was_auto_starting = this.auto_start_task.take().is_some();
                     this.auto_started = true;
@@ -525,6 +534,14 @@ impl DaemonLauncher {
         })
     }
 
+    /// Clears any adopted PRX runtime state directory (e.g. when the custodian
+    /// account is removed, unlinked, or deleted).
+    pub fn clear_runtime_state_dir(&mut self, cx: &mut Context<Self>) {
+        if self.runtime_state_dir.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Restarts the owned daemon so it adopts the PRX runtime in
     /// `state_dir` (after an install or a restart of the runtime). A daemon
     /// that is running is stopped first and started again once it has
@@ -586,7 +603,7 @@ impl DaemonLauncher {
         };
         let pid = process.pid();
         let request = self.store.read(cx).request_daemon_stop();
-        self.owned_file.clear();
+        let owned_file = self.owned_file.clone();
         self.stopping = None;
         self.state = LaunchState::Idle;
         let done = ramflux_desktop_core::source::SourceWake::default();
@@ -602,6 +619,7 @@ impl DaemonLauncher {
                 app_log::info(&format!("local daemon terminated on quit pid={pid}"));
                 process.stop(QUIT_ON_QUIT_STOP_GRACE);
             }
+            owned_file.clear();
             done_bg.notify();
         });
         let executor = cx.background_executor().clone();

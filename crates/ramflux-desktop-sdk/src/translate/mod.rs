@@ -800,7 +800,15 @@ impl Known for Translator {
         self.people
             .get(&id)
             .and_then(|p| p.identity.contact_ref.clone())
-            .or_else(|| self.directory.identities.get(participant)?.commitment.clone())
+            .filter(|c| crate::plan::fetch::is_valid_commitment(c))
+            .or_else(|| {
+                self.directory
+                    .identities
+                    .get(participant)?
+                    .commitment
+                    .clone()
+                    .filter(|c| crate::plan::fetch::is_valid_commitment(c))
+            })
     }
 
     fn contact_link(&self, participant: &str) -> Option<&crate::plan::KnownLink> {

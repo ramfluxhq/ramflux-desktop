@@ -15,15 +15,14 @@ use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, SharedString, TestSupportExt as _, Window, div};
 use ramflux_desktop_core::{
-    Account, AccountId, AppLockCodeRefusal, AppLockState, IntentKind, LockState, SecretInput,
-    Store, UiEventKind, UsernameClaim, methods,
+    Account, AccountId, AppLockCodeRefusal, AppLockState, FailureCode, IntentKind, LockState,
+    SecretInput, UiEventKind, methods,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::space;
 
 use super::{SectionContext, SettingsSection, design, note};
 use crate::i18n::{self, tr, tr_args};
-use crate::root::SUBMITTED;
 use crate::style::DesignButton as _;
 
 /// The masked inputs of the account section, owned by the settings page.
@@ -34,16 +33,6 @@ pub struct AccountInputs {
     pub next: Entity<InputState>,
     /// The new passphrase typed a second time (rotation).
     pub repeat: Entity<InputState>,
-    /// The username to claim (or change to), typed with or without `@`.
-    pub username: Entity<InputState>,
-    /// The recovery phrase that authorizes the username change.
-    pub username_phrase: Entity<InputState>,
-    /// Whether this computer has a username centre to claim against, read
-    /// once when the settings page opens.
-    pub username_configured: bool,
-    /// Set for a moment after the username status was asked for again, so
-    /// repeated presses do not repeat the read.
-    pub refresh_cooldown: std::rc::Rc<std::cell::Cell<bool>>,
     /// The account code typed into the app lock sheet (masked).
     pub app_lock_code: Entity<InputState>,
     /// The last app lock wait the window saw, and when it saw it.
@@ -58,16 +47,14 @@ pub struct AccountInputs {
     pub username_copied: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
-/// How long the status refresh ignores further presses.
+/// How long the copy feedback stays visible.
 const REFRESH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Clears every masked and typed input of the account section (leaving the
 /// section, locking the account or switching accounts), the account code
 /// included.
 pub(super) fn clear_inputs(inputs: &AccountInputs, window: &mut Window, cx: &mut App) {
-    for input in
-        [&inputs.current, &inputs.next, &inputs.repeat, &inputs.username, &inputs.username_phrase]
-    {
+    for input in [&inputs.current, &inputs.next, &inputs.repeat] {
         input.update(cx, |input, cx| input.set_value("", window, cx));
     }
     clear_code(&inputs.app_lock_code, window, cx);
@@ -99,37 +86,6 @@ pub(super) fn active_account(context: &SectionContext, cx: &App) -> Option<Accou
         .cloned()
 }
 
-/// The line under the username form: what the last claim or change of
-/// `account` says, whether it is a failure, and whether the status can be
-/// read again (the claim is still publishing and waits for a refresh).
-struct ClaimStatus {
-    text: SharedString,
-    failed: bool,
-    refresh: Option<Option<String>>,
-}
-
-fn claim_status(store: &Store, account: &AccountId) -> Option<ClaimStatus> {
-    let claim = store.username_claim(account)?;
-    let refresh = match claim {
-        UsernameClaim::StillPublishing { operation_id, .. } => Some(operation_id.clone()),
-        _ => None,
-    };
-    let failed = matches!(claim, UsernameClaim::Failed { .. });
-    let text = match claim {
-        UsernameClaim::Publishing { .. } => tr("settings.account.username_publishing"),
-        UsernameClaim::StillPublishing { .. } => tr("settings.account.username_unsettled"),
-        UsernameClaim::Committed { .. } => tr("settings.account.username_committed"),
-        UsernameClaim::Failed { code, retry_after_ms, .. } => match code.as_str() {
-            "username_taken" => tr("username.error.taken"),
-            "authentication_required" => tr("username.error.authentication"),
-            "invalid_username" => tr("username.error.invalid"),
-            "aborted" => tr("username.error.aborted"),
-            _ => i18n::username_refusal(code, *retry_after_ms),
-        },
-    };
-    Some(ClaimStatus { text, failed, refresh })
-}
-
 fn take(input: &Entity<InputState>, window: &mut Window, cx: &mut App) -> SecretInput {
     let secret = SecretInput::new(input.read(cx).value().to_string());
     input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -141,7 +97,6 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
     let account = active_account(context, cx);
     let app_lock = app_lock_item(context, account.as_ref().map(|a| a.id.clone()), inputs);
     let sink = context.sink(SettingsSection::Account);
-    let username_configured = inputs.username_configured;
     // Design G01: the current account (its row with a "Current" chip, the
     // default node and device) and the passphrase change, each a section of
     // the 760 px column. The one manual lock is the app lock's Lock now.
@@ -533,148 +488,21 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 .into_any_element()
         })
     };
-    // Claim or change this account's username. The recovery phrase is taken
-    // with the name and handed to the root as a secret; it never stays in
-    // the field.
+    // Desktop L1 secondary device: usernames are claimed or changed from the
+    // primary mobile device (never via a 24-word recovery phrase on desktop).
     let claim = {
-        let name = inputs.username.clone();
-        let phrase = inputs.username_phrase.clone();
-        let root = context.root.clone();
-        let store = context.store.clone();
         let account = account.as_ref().map(|a| a.id.clone());
-        let sink = sink.clone();
-        let cooldown = inputs.refresh_cooldown.clone();
         SettingItem::render(move |_, _, cx: &mut App| {
-            let Some(account_id) = account.clone() else { return h_flex().into_any_element() };
-            // A build or computer without a username centre cannot claim one:
-            // the section says so and offers no form.
-            if !username_configured {
-                return design::section(
-                    "account-username-claim",
-                    tr("settings.account.username_claim_title"),
-                    cx,
-                )
-                .child(design::help(tr("settings.account.username_not_set_up"), cx))
-                .into_any_element();
+            if account.is_none() {
+                return h_flex().into_any_element();
             }
-            // Hide the claim form when the active node reports usernames are
-            // unavailable so the page does not show contradictory copy and inputs.
-            if matches!(
-                store.read(cx).store().username(),
-                Some(ramflux_desktop_core::UsernameStatus::Unavailable(_))
-            ) {
-                return design::section(
-                    "account-username-claim",
-                    tr("settings.account.username_claim_title"),
-                    cx,
-                )
-                .child(design::help(tr("settings.account.username_unavailable"), cx))
-                .into_any_element();
-            }
-            let (name, phrase, root, store, sink) =
-                (name.clone(), phrase.clone(), root.clone(), store.clone(), sink.clone());
-            let status = claim_status(store.read(cx).store(), &account_id);
-            let section = design::section(
+            design::section(
                 "account-username-claim",
                 tr("settings.account.username_claim_title"),
                 cx,
             )
-            .child(design::help(tr("settings.account.username_help"), cx))
-            .child(super::presentation::field(
-                tr("settings.account.username_name"),
-                Input::new(&name)
-                    .id("username-name")
-                    .aria_label(tr("settings.account.username_name"))
-                    .large(),
-                cx,
-            ))
-            .child(super::presentation::field(
-                tr("settings.account.username_phrase"),
-                crate::secret_field::no_copy(
-                    Input::new(&phrase)
-                        .id("username-phrase")
-                        .aria_label(tr("settings.account.username_phrase"))
-                        .mask_toggle()
-                        .large(),
-                ),
-                cx,
-            ))
-            .children(status.as_ref().map(|status| {
-                if status.failed {
-                    div()
-                        .id("account-username-error")
-                        .role(gpui_kit::Role::Alert)
-                        .test_support()
-                        .text_size(ramflux_desktop_navigation::scale::text_secondary())
-                        .text_color(ramflux_desktop_navigation::palette(cx).danger)
-                        .child(status.text.clone())
-                        .into_any_element()
-                } else {
-                    design::help(status.text.clone(), cx).into_any_element()
-                }
-            }));
-            let cooling = cooldown.get();
-            let refresh = status.and_then(|s| s.refresh).map(|operation_id| {
-                let cooldown = cooldown.clone();
-                h_flex().child(
-                    crate::style::secondary_button("settings-username-refresh", cx)
-                        .label(tr("settings.account.username_refresh"))
-                        .design_disabled(cooling, cx)
-                        .on_click(move |_, window, cx| {
-                            if cooldown.replace(true) {
-                                return;
-                            }
-                            sink.emit(
-                                UiEventKind::UsernameStatusRefreshRequested {
-                                    operation_id: operation_id.clone(),
-                                },
-                                window,
-                                cx,
-                            );
-                            window.refresh();
-                            let cooldown = cooldown.clone();
-                            window
-                                .spawn(cx, async move |cx| {
-                                    cx.background_executor().timer(REFRESH_COOLDOWN).await;
-                                    cooldown.set(false);
-                                    cx.update(|window, _| window.refresh()).ok();
-                                })
-                                .detach();
-                        }),
-                )
-            });
-            let ready = !name.read(cx).value().trim().is_empty()
-                && !phrase.read(cx).value().trim().is_empty();
-            section
-                .child(
-                    h_flex().child(
-                        crate::style::primary_button("settings-username-claim", cx)
-                            .label(tr("settings.account.username_submit"))
-                            .design_disabled(!ready, cx)
-                            .on_click(move |_, window, cx| {
-                                let typed = name.read(cx).value().trim().to_owned();
-                                if typed.is_empty() || phrase.read(cx).value().trim().is_empty() {
-                                    return;
-                                }
-                                // The phrase is taken (and cleared) only after both
-                                // fields are non-empty. The name stays while the claim
-                                // is refused before it is sent.
-                                let secret = take(&phrase, window, cx);
-                                let kind = IntentKind::ClaimUsername {
-                                    account_id: account_id.clone(),
-                                    name: typed,
-                                    secret,
-                                };
-                                let answer = root
-                                    .update(cx, |root, cx| root.submit_secret(kind, window, cx));
-                                if answer.starts_with(SUBMITTED) {
-                                    name.update(cx, |input, cx| input.set_value("", window, cx));
-                                }
-                            }),
-                    ),
-                )
-                .children(refresh)
-                .into_any_element()
+            .child(design::help(tr("settings.account.username_mobile_only"), cx))
+            .into_any_element()
         })
     };
     let privacy = {
@@ -740,8 +568,157 @@ pub fn page(context: &SectionContext, inputs: &AccountInputs, cx: &App) -> Setti
                 .into_any_element()
         })
     };
+    // Desktop L1 device management: Unlink This Device (`device.unlink_self`)
+    // and Remove Local Data (`account.remove_local`). Zero Delete Account entry.
+    let this_device = {
+        let store = context.store.clone();
+        let sink = sink.clone();
+        let account = account.as_ref().map(|a| a.id.clone());
+        SettingItem::render(move |_, _, cx: &mut App| {
+            let Some(account_id) = account.clone() else {
+                return h_flex().into_any_element();
+            };
+            let handle = store.read(cx);
+            let is_primary = handle
+                .store()
+                .devices()
+                .any(|d| d.account_id == account_id && d.this_device && d.is_primary);
+            let unlink_failure = handle
+                .store()
+                .failures()
+                .iter()
+                .chain(handle.entry_store().failures().iter())
+                .rev()
+                .find(|f| f.method == methods::DEVICE_UNLINK_SELF)
+                .cloned();
+            let unlink_offline = unlink_failure.as_ref().is_some_and(|f| {
+                matches!(f.code, FailureCode::Transport | FailureCode::Timeout)
+                    || matches!(f.message.as_str(), "home_node_unreachable" | "home_node_timeout")
+            });
+            let unlink_sink = sink.clone();
+            let unlink_id = account_id.clone();
+            let retry_sink = sink.clone();
+            let retry_id = account_id.clone();
+            let force_sink = sink.clone();
+            let force_id = account_id.clone();
+            let remove_sink = sink.clone();
+            let remove_id = account_id.clone();
+            design::section("account-this-device", tr("settings.account.this_device_title"), cx)
+                .child(design::help(tr("settings.account.this_device_help"), cx))
+                .children(unlink_failure.as_ref().map(|failure| {
+                    let message = if unlink_offline {
+                        tr("settings.account.unlink_offline_error")
+                    } else if failure.message == "primary_device_cannot_unlink_self" {
+                        tr("settings.account.unlink_primary_error")
+                    } else {
+                        tr("settings.account.unlink_failed")
+                    };
+                    gpui_kit::component::v_flex()
+                        .id("account-unlink-error")
+                        .role(gpui_kit::Role::Alert)
+                        .test_support()
+                        .gap(space(2.))
+                        .child(
+                            div()
+                                .text_size(ramflux_desktop_navigation::scale::text_secondary())
+                                .text_color(ramflux_desktop_navigation::palette(cx).danger)
+                                .child(message),
+                        )
+                        .when(unlink_offline, |col| {
+                            col.child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(space(2.))
+                                    .child(
+                                        gpui_kit::component::button::Button::new(
+                                            "settings-unlink-self-retry",
+                                        )
+                                        .small()
+                                        .design_secondary(cx)
+                                        .design_label(tr("settings.account.unlink_retry"))
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                retry_sink.emit(
+                                                    UiEventKind::UnlinkSelfDevicePressed {
+                                                        account_id: retry_id.clone(),
+                                                        allow_offline_force_local: false,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        gpui_kit::component::button::Button::new(
+                                            "settings-unlink-self-force-local",
+                                        )
+                                        .small()
+                                        .design_danger_quiet(cx)
+                                        .design_label(tr("settings.account.remove_local"))
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                force_sink.emit(
+                                                    UiEventKind::UnlinkSelfDevicePressed {
+                                                        account_id: force_id.clone(),
+                                                        allow_offline_force_local: true,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    ),
+                            )
+                        })
+                }))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(space(2.))
+                        .when(!is_primary, |row| {
+                            row.child(
+                                gpui_kit::component::button::Button::new("settings-unlink-self")
+                                    .design_danger_quiet(cx)
+                                    .design_label(tr("settings.account.unlink_device"))
+                                    .on_click(move |_, window, cx| {
+                                        unlink_sink.emit(
+                                            UiEventKind::UnlinkSelfDevicePressed {
+                                                account_id: unlink_id.clone(),
+                                                allow_offline_force_local: false,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                        })
+                        .child(
+                            gpui_kit::component::button::Button::new("settings-remove-local")
+                                .design_danger_quiet(cx)
+                                .design_label(tr("settings.account.remove_local"))
+                                .on_click(move |_, window, cx| {
+                                    remove_sink.emit(
+                                        UiEventKind::RemoveLocalAccountPressed {
+                                            account_id: remove_id.clone(),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        ),
+                )
+                .into_any_element()
+        })
+    };
     SettingPage::new(tr("settings.section.account")).group(
-        SettingGroup::new().item(current).item(rotation).item(claim).item(app_lock).item(privacy),
+        SettingGroup::new()
+            .item(current)
+            .item(rotation)
+            .item(claim)
+            .item(app_lock)
+            .item(privacy)
+            .item(this_device),
     )
 }
 

@@ -229,19 +229,21 @@ fn device_directory_states_follow_source_and_unknown_origin_stays_cautious(
         !exists(cx, handle, "device-foreign-device"),
         "device rows must stay within the active account"
     );
-    // The empty source layout keeps the unavailable linking control onscreen.
+    // Desktop L1 secondary device hides "Link a new device" and explains it is
+    // performed from the primary mobile device.
     let mut empty = scenario.clone();
     empty.timeline.retain(|(_, event)| !matches!(event, DomainEvent::DeviceUpserted(_)));
     cx.update(|cx| store.update(cx, |s, cx| s.load_scenario(&empty, cx)));
     advance(cx, 1000);
     show(cx, &shell, SettingsSection::Devices);
-    in_window(cx, handle, |w, _| {
-        assert_eq!(
-            w.find("settings-link-device").disabled(),
-            None,
-            "native device linking is available when connected"
-        )
-    });
+    assert!(
+        !exists(cx, handle, "settings-link-device"),
+        "secondary desktop must not show primary-only Link a new device button"
+    );
+    assert!(
+        exists(cx, handle, "settings-link-device-primary-only"),
+        "secondary desktop explains that linking new devices happens on mobile"
+    );
 }
 
 fn host_status(state: AgentHostState, refusal: Option<AgentRefusal>, nonce: u64) -> DomainEvent {
@@ -1694,10 +1696,35 @@ fn live_catalog_from_rfd_overrides_local_prx_lookup_failure_and_completes_wizard
 
 #[gpui_kit::test]
 fn link_new_device_button_opens_and_closes_native_pairing_modal(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::{AccountId, Device, DeviceId};
     let _locale = locale_guard();
     let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
     advance(cx, 1000);
     show(cx, &shell, SettingsSection::Devices);
+    // Secondary desktop does not show the primary-only Link a new device button.
+    assert!(!exists(cx, handle, "settings-link-device"));
+    assert!(exists(cx, handle, "settings-link-device-primary-only"));
+
+    // When this device is marked primary, Link a new device is shown and opens the modal.
+    let account_id = with_store(cx, &shell, |s| {
+        s.bound_account().cloned().or_else(|| s.accounts().next().map(|a| a.id.clone()))
+    })
+    .expect("account");
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::DeviceUpserted(Device {
+            id: DeviceId::new("dev-primary-local"),
+            account_id: AccountId::new(account_id.as_str()),
+            label: "Primary".to_owned(),
+            this_device: true,
+            is_primary: true,
+            revoked: false,
+            linked_at: None,
+            last_seen: None,
+            platform: None,
+        }),
+    );
     assert_eq!(offered(cx, handle, "settings-link-device"), Some(true));
     assert!(!exists(cx, handle, "device-pairing-dialog"));
 
@@ -1928,4 +1955,58 @@ fn settings_error_banner_has_working_dismiss_button(cx: &mut TestAppContext) {
         !exists(cx, handle, "settings-last-error"),
         "dismiss button closes the Settings top error banner"
     );
+}
+
+#[gpui_kit::test]
+fn settings_account_offers_unlink_and_remove_local_with_single_tap_confirm_and_offline_fallback(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{EffectFailure, FailureCode, methods};
+    let _locale = locale_guard();
+    let (handle, shell) = open_at(
+        cx,
+        ramflux_desktop_ui::shell::ShellOptions::for_scenario("s09_multi_account_day", true),
+        1024.,
+        1800.,
+    );
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Account);
+
+    // Desktop L1 Account Settings exposes Unlink this device and Remove local data,
+    // with zero Delete Account button and zero 24-word recovery phrase input.
+    assert!(exists(cx, handle, "account-this-device"));
+    assert!(exists(cx, handle, "settings-unlink-self"));
+    assert!(exists(cx, handle, "settings-remove-local"));
+    assert!(!exists(cx, handle, "settings-delete-account"));
+    assert!(!exists(cx, handle, "username-phrase"));
+
+    // Clicking Unlink this device opens the single-tap confirmation strip.
+    click(cx, handle, "settings-unlink-self");
+    assert!(exists(cx, handle, "confirm-strip"));
+    assert!(exists(cx, handle, "confirm-cancel"));
+    assert!(exists(cx, handle, "confirm-accept"));
+    click(cx, handle, "confirm-cancel");
+    assert!(!exists(cx, handle, "confirm-strip"));
+
+    // Clicking Remove local data also opens a single-tap confirmation strip.
+    click(cx, handle, "settings-remove-local");
+    assert!(exists(cx, handle, "confirm-strip"));
+    assert!(exists(cx, handle, "confirm-cancel"));
+    assert!(exists(cx, handle, "confirm-accept"));
+    click(cx, handle, "confirm-cancel");
+    assert!(!exists(cx, handle, "confirm-strip"));
+
+    // Offline unlink failure surfaces Retry + Remove local data fallback buttons.
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: methods::DEVICE_UNLINK_SELF.to_owned(),
+            code: FailureCode::Daemon("NetworkUnreachable".to_owned()),
+            message: "home_node_unreachable".to_owned(),
+        }),
+    );
+    assert!(exists(cx, handle, "account-unlink-error"));
+    assert!(exists(cx, handle, "settings-unlink-self-retry"));
+    assert!(exists(cx, handle, "settings-unlink-self-force-local"));
 }

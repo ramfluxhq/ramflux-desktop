@@ -69,7 +69,7 @@ fn composer_text(cx: &mut TestAppContext, shell: &ShellEntity) -> String {
 }
 
 fn submits(fake: &ramflux_desktop_test::fake_bus::FakeBus) -> Vec<serde_json::Value> {
-    fake.seen().into_iter().filter(|s| s.method == "message.submit").map(|s| s.body).collect()
+    fake.seen().into_iter().filter(|s| s.method == "conversation.send").map(|s| s.body).collect()
 }
 
 #[gpui_kit::test]
@@ -89,9 +89,8 @@ fn the_first_message_starts_the_conversation_and_shows_it(cx: &mut TestAppContex
     let sent = submits(&fake);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["conversation_id"], id.as_str(), "the draft's id is the conversation's");
-    assert_eq!(sent[0]["recipient_device_id"], "device-bo");
-    assert_eq!(sent[0]["target_delivery_id"], "target-bo");
-    assert_eq!(sent[0]["recipient_principal_commitment"], "cm-bo");
+    assert_eq!(sent[0]["text"], "Hello Bo");
+    assert!(sent[0].get("recipient_device_id").is_none());
     assert_eq!(id.as_str().len(), 36, "a UUID: {id}");
     let context = with_store(cx, &shell, |s| s.context(&id).cloned()).expect("context");
     assert_eq!(context.kind, ContextKind::Direct);

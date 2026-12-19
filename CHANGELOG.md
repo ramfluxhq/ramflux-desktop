@@ -7,6 +7,24 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `06703b968731829ddb0895de4bd2959f181de7d9` (account deletion, self-unlink, `account.session.changed`, and multi-device DM delivery).
+
+- Switch direct text messages and new DM starts from single-device `message.submit` to `conversation.send` (`plan/message.rs`, `plan/conversation.rs`, `bus/deadline.rs`, `bridge/effects.rs`, `bridge/sends.rs`) so Mac-sent direct messages fan out to all recipient devices, self-sync across sibling devices, and preserve federated routing.
+
+- Update macOS packaging (`scripts/package-macos.sh`) to include `NSCameraUsageDescription`, mention voice and video calls in `NSMicrophoneUsageDescription`, and pass `--options runtime` when signing with a non-ad-hoc signing identity.
+
+- Align Desktop with the secondary-device account lifecycle and add self-unlink and local data removal flows:
+  - Default onboarding to `AccountPath::Link` and hide primary-only Create Account, Restore, `RecoveryPanel`, non-primary device linking, and 24-word recovery-phrase username claims on Desktop, guiding users to manage those actions on their primary mobile device.
+  - Add `IntentKind::UnlinkSelfDevice` (`device.unlink_self`) and allow `IntentKind::RemoveLocalAccount` (`account.remove_local`) from Settings › Account for active accounts, backed by single-tap confirmation strips (Cancel first, no hold/countdown) and offline `home_node_unreachable` retry / force-local fallback, with no Delete Account entry on Desktop.
+  - Subscribe to and forward `account.session.changed` (`deleted`, `remote_deleted`, `unlinked`, `removed`), evict removed accounts from `account.list`, clear stored credentials and local media, stop the local PRX runtime and clear its state directory on session teardown or removal, and surface a clear onboarding notice.
+
+- Harden contact verification, MLS agent controls, history erase routing, quit shutdown, and beta localization:
+  - Guard `contact.verification.status` requests with canonical 32-byte base64url commitment validation so raw principal IDs or usernames are never submitted.
+  - Allow non-admin hosted agent owners to manage and reset their own hosted agent, intercept `@agent /new` in the group composer with admin/owner gating and single-tap confirmation, and filter already-joined agents out of the Add hosted agent picker.
+  - Resolve both DM `conversation_id` and MLS `mls:<group_id>` keys in `prx.history.erase.changed`.
+  - Clear `owned-daemon.json` only after daemon stop/kill completes in `stop_on_quit()` and raise quit wait bounds to avoid orphaned daemons.
+  - Complete 100% of translations across all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), prune unused keys across all 15 locale catalogues, enforce full 6-locale completeness in `tests/locales.rs`, and update `docs/i18n-coverage.md`.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `8db42d97012d74c245cad5935fee56afd2f71fa9` (Born-PQ composite hybrid custody, wire surface budgets, and group pending-join bounds).
 
 - Support compact v4 exported contact cards and 64 KiB offline v3 card paste/import:

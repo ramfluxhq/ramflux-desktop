@@ -262,11 +262,12 @@ fn pairing_join_panel_survives_refresh_daemon_without_cancelling_qr(cx: &mut Tes
     let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
     wait(cx, "entry account step ready", |cx| {
-        page(cx, &shell) == Page::Entry(EntryStep::Account) && exists(cx, handle, "entry-path-2")
+        page(cx, &shell) == Page::Entry(EntryStep::Account)
+            && exists(cx, handle, "account-link-device")
     });
 
     // Click "Link this device" -> QR waiting screen opens.
-    click(cx, handle, "entry-path-2");
+    click(cx, handle, "account-link-device");
     wait(cx, "QR waiting visible", |cx| exists(cx, handle, "pairing-join-qr-waiting"));
     assert!(exists(cx, handle, "pairing-join-qr-code"));
     assert_eq!(seen_count(&fake, "device.pair.join_qr"), 1);
@@ -432,9 +433,9 @@ fn instant_qr_delivered_auto_accepts_straight_to_verify_symbols_and_stores_keych
 
     let (handle, shell) = open_live(cx, &path, credentials.clone());
     wait_daemon_connected(cx, &shell);
-    wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+    wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
-    click(cx, handle, "entry-path-2");
+    click(cx, handle, "account-link-device");
     wait(cx, "QR waiting screen", |cx| exists(cx, handle, "pairing-join-qr-waiting"));
 
     // Phone scans QR -> rendezvous transitions to `delivered`.
@@ -1114,9 +1115,9 @@ fn join_qr_resume_required_auto_retries_once_and_shows_qr_without_error_flash(
 
     let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
-    wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+    wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
-    click(cx, handle, "entry-path-2");
+    click(cx, handle, "account-link-device");
 
     let mut ever_saw_qr_error = false;
     let limit = std::time::Instant::now() + WAIT_LIMIT;
@@ -1168,9 +1169,9 @@ fn join_qr_two_consecutive_resume_required_failures_show_friendly_network_error_
 
     let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
-    wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+    wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
-    click(cx, handle, "entry-path-2");
+    click(cx, handle, "account-link-device");
     wait(cx, "QR error after 2 ResumeRequired failures", |cx| {
         exists(cx, handle, "pairing-join-qr-error")
     });
@@ -1234,9 +1235,9 @@ fn join_qr_non_retryable_errors_fail_immediately_without_retrying(cx: &mut TestA
 
         let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
         wait_daemon_connected(cx, &shell);
-        wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+        wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
-        click(cx, handle, "entry-path-2");
+        click(cx, handle, "account-link-device");
         wait(cx, "immediate QrError for permanent refusal", |cx| {
             exists(cx, handle, "pairing-join-qr-error")
         });
@@ -1287,9 +1288,9 @@ fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_ope
 
         let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
         wait_daemon_connected(cx, &shell);
-        wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+        wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
-        click(cx, handle, "entry-path-2");
+        click(cx, handle, "account-link-device");
 
         // Wait for the first attempt to reach the daemon, then advance past the 40 ms
         // call poll so the task enters its 500 ms backoff without firing it yet.
@@ -1307,7 +1308,9 @@ fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_ope
 
         // Navigate away while sitting inside the 500 ms backoff window.
         click(cx, handle, "pairing-join-back");
-        wait(cx, "returned to entry path selection", |cx| exists(cx, handle, "entry-path-2"));
+        wait(cx, "returned to entry path selection", |cx| {
+            exists(cx, handle, "account-link-device")
+        });
 
         // Advance well past the 500 ms backoff window and verify no stale retry fired.
         for _ in 0..10 {
@@ -1320,7 +1323,7 @@ fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_ope
             1,
             "cancelling during retry backoff must never issue a second device.pair.join_qr"
         );
-        assert!(exists(cx, handle, "entry-path-2"));
+        assert!(exists(cx, handle, "account-link-device"));
         assert!(!exists(cx, handle, "pairing-join-qr-waiting"));
         assert!(!exists(cx, handle, "pairing-join-qr-error"));
 
@@ -1350,9 +1353,9 @@ fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_ope
 
         let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
         wait_daemon_connected(cx, &shell);
-        wait(cx, "entry link button", |cx| exists(cx, handle, "entry-path-2"));
+        wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
-        click(cx, handle, "entry-path-2");
+        click(cx, handle, "account-link-device");
 
         let limit = std::time::Instant::now() + WAIT_LIMIT;
         while seen_count(&fake, "device.pair.join_qr") < 1 {

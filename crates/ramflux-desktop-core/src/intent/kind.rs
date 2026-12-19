@@ -877,12 +877,21 @@ pub enum IntentKind {
     /// Read the changes to the account's agents since the roster's journal
     /// cursor (`agent.watch`). Read only.
     AgentWatchRefresh,
-    /// Remove an app-locked account whose code attempts are used up from
-    /// this device. The client supplies the confirmation (the account id)
-    /// itself; the user's acknowledgement is the dialog's checkbox.
+    /// Remove an account's local data from this device (from Settings or from
+    /// an exhausted lock page). The client supplies the confirmation (the
+    /// account id) itself.
     RemoveLocalAccount {
-        /// The locked account.
+        /// The account to remove locally.
         account: AccountId,
+    },
+    /// Unlink this secondary device from the account on the home node and
+    /// erase its local data (`device.unlink_self`).
+    UnlinkSelfDevice {
+        /// The account on this device.
+        account: AccountId,
+        /// Fall back to erasing local data when the home node is unreachable.
+        #[serde(default)]
+        allow_offline_force_local: bool,
     },
     /// Begin recovering an account that lives on this device, from its 24
     /// words. Only the user starts it, from the account itself; nothing a

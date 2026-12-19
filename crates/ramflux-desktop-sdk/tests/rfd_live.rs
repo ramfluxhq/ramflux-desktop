@@ -473,7 +473,7 @@ fn read_model_requests() -> Vec<ramflux_desktop_sdk::bus::BusRequest> {
             title: None,
             group_id: Some("g-team".to_owned()),
             direct_route: Some(DirectRoute {
-                commitment: Some("cm-ana".to_owned()),
+                commitment: Some("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".to_owned()),
                 device_ids: vec!["device-ana".to_owned()],
                 target: Some("target-ana".to_owned()),
                 federation: None,
@@ -484,7 +484,7 @@ fn read_model_requests() -> Vec<ramflux_desktop_sdk::bus::BusRequest> {
     directory.identities.insert(
         "principal-ana".to_owned(),
         Identity {
-            commitment: Some("cm-ana".to_owned()),
+            commitment: Some("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".to_owned()),
             is_self: false,
             devices: vec![IdentityDevice {
                 device_id: "device-ana".to_owned(),

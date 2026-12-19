@@ -184,27 +184,39 @@ fn contact_of(known: &impl Known, participant: &str) -> String {
 }
 
 /// Plans `identity.status` for account `acct`: `contact.verification.status`.
+/// Skips cleanly when no valid 32-byte base64url commitment is known for the
+/// participant so raw principal ids or usernames are never sent to the daemon.
 pub(super) fn identity_status(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan {
     let participant = text(body, "participant_id");
     if participant.is_empty() {
         return refuse_invalid("no contact named");
     }
-    let fetch = Fetch::IdentityStatus {
-        participant: participant.to_owned(),
-        contact: contact_of(known, participant),
+    let Some(contact) =
+        known.identity_contact(participant).filter(|c| super::fetch::is_valid_commitment(c))
+    else {
+        return Plan::Local;
     };
+    let fetch = Fetch::IdentityStatus { participant: participant.to_owned(), contact };
     super::call(fetch.request(acct))
 }
 
 /// Plans `identity.accept_change` for account `acct`:
 /// `contact.trust.accept_change`. Only the anchor of the shown change is
-/// sent; the status is read again afterwards.
+/// sent; the status is read again afterwards when a valid commitment is known.
 pub(super) fn accept_change(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan {
     let (participant, new_anchor) = (text(body, "participant_id"), text(body, "new_anchor"));
     if participant.is_empty() || new_anchor.is_empty() {
         return refuse_invalid("no identity change named");
     }
     let contact = contact_of(known, participant);
+    let refresh = if super::fetch::is_valid_commitment(&contact) {
+        vec![Fetch::IdentityStatus {
+            participant: participant.to_owned(),
+            contact: contact.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
     Plan::Call {
         request: BusRequest::new(
             acct,
@@ -212,7 +224,7 @@ pub(super) fn accept_change(acct: Option<&str>, body: &Value, known: &impl Known
             "contact.trust.accept_change",
             serde_json::json!({ "contact": contact, "pending_anchor": new_anchor }),
         ),
-        refresh: vec![Fetch::IdentityStatus { participant: participant.to_owned(), contact }],
+        refresh,
     }
 }
 
@@ -264,5 +276,48 @@ mod tests {
         );
         let Plan::Call { request, .. } = plain else { panic!("a call") };
         assert_eq!(request.body, json!({ "contact_requests": "manual" }));
+    }
+
+    #[test]
+    fn identity_status_skips_raw_principal_or_username_without_valid_commitment() {
+        struct Stub(Option<String>);
+        impl Known for Stub {
+            fn context_kind(
+                &self,
+                _: &ramflux_desktop_core::ContextId,
+            ) -> Option<ramflux_desktop_core::ContextKind> {
+                None
+            }
+            fn self_device(&self) -> Option<&str> {
+                None
+            }
+            fn daemon_grant_id(&self, _: &str) -> Option<&str> {
+                None
+            }
+            fn identity_contact(&self, _: &str) -> Option<String> {
+                self.0.clone()
+            }
+        }
+        let body = json!({ "participant_id": "principal-ana" });
+        // No commitment known -> skip cleanly without sending raw principal_id.
+        assert!(matches!(identity_status(Some("a"), &body, &Stub(None)), Plan::Local));
+        // Username or raw principal id -> skip cleanly.
+        assert!(matches!(
+            identity_status(Some("a"), &body, &Stub(Some("@ana".into()))),
+            Plan::Local
+        ));
+        assert!(matches!(
+            identity_status(Some("a"), &body, &Stub(Some("principal-ana".into()))),
+            Plan::Local
+        ));
+        // Valid 32-byte canonical base64url commitment -> emits contact.verification.status.
+        let valid = ramflux_protocol::encode_base64url([7u8; 32]);
+        let Plan::Call { request, .. } =
+            identity_status(Some("a"), &body, &Stub(Some(valid.clone())))
+        else {
+            panic!("valid commitment should produce a call");
+        };
+        assert_eq!(request.method, "contact.verification.status");
+        assert_eq!(request.body, json!({ "contact_identity_commitment": valid }));
     }
 }

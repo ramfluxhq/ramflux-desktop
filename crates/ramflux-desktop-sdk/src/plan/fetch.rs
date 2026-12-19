@@ -20,6 +20,13 @@ pub const PAGE_LIMIT: u32 = 100;
 /// Rows asked for per `group.history` page (the daemon rejects above 200).
 pub const GROUP_PAGE_LIMIT: u32 = 100;
 
+/// Whether `value` is a canonical unpadded base64url-encoded 32-byte custody
+/// commitment accepted by `contact.verification.status`.
+pub(crate) fn is_valid_commitment(value: &str) -> bool {
+    ramflux_protocol::decode_base64url(value)
+        .is_ok_and(|bytes| bytes.len() == 32 && ramflux_protocol::encode_base64url(&bytes) == value)
+}
+
 /// A paged list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Paged {

@@ -224,16 +224,8 @@ impl Translator {
             .map(AccountId::new)
             .collect();
         let mut out = Translated::default();
-        let locked_elsewhere: Vec<AccountId> = self
-            .accounts
-            .values()
-            .filter(|a| a.lock_state == LockState::Unlocked && !open.contains(&a.id))
-            .map(|a| a.id.clone())
-            .collect();
-        for id in locked_elsewhere {
-            out.events.extend(self.set_lock(&id, LockState::Locked));
-        }
         let mut ignored = std::collections::BTreeSet::new();
+        let mut listed = std::collections::BTreeSet::new();
         for detail in list(value, "account_details") {
             let Some(id) = field(detail, "id").map(AccountId::new) else { continue };
             let is_unlocked = detail["state"].as_str() == Some("unlocked") || open.contains(&id);
@@ -247,6 +239,7 @@ impl Translator {
                 ignored.insert(id);
                 continue;
             }
+            listed.insert(id.clone());
             let mut account = self.account_record(&id);
             account.lock_state = if is_unlocked { LockState::Unlocked } else { LockState::Locked };
             // The account's own display name names it (core falls back to
@@ -273,6 +266,38 @@ impl Translator {
             // The app lock is read for every listed account, open or held
             // closed: the daemon's store is where the lock screen is decided.
             out.follow.push(Fetch::AppLock(id.clone()));
+        }
+        for row in list(value, "accounts") {
+            if let Some(id) = field(row, "id").map(AccountId::new)
+                && !ignored.contains(&id)
+            {
+                listed.insert(id);
+            }
+        }
+        // When the daemon includes the authoritative `account_details` array
+        // (every on-disk and open account), any previously known account absent
+        // from the listing (deleted, remotely deleted, unlinked, or locally
+        // removed) is evicted so the UI never stays trapped on a lock screen
+        // for a wiped account. Responses omitting `account_details` only list
+        // open sessions and fall through to `locked_elsewhere` below.
+        if value.get("account_details").is_some() {
+            let gone: Vec<AccountId> =
+                self.accounts.keys().filter(|id| !listed.contains(*id)).cloned().collect();
+            for id in gone {
+                self.accounts.remove(&id);
+                self.names_asked.remove(&id);
+                self.app_locks.remove(&id);
+                out.events.push(DomainEvent::AccountRemoved { account_id: id });
+            }
+        }
+        let locked_elsewhere: Vec<AccountId> = self
+            .accounts
+            .values()
+            .filter(|a| a.lock_state == LockState::Unlocked && !open.contains(&a.id))
+            .map(|a| a.id.clone())
+            .collect();
+        for id in locked_elsewhere {
+            out.events.extend(self.set_lock(&id, LockState::Locked));
         }
         for id in open {
             if ignored.contains(&id) {

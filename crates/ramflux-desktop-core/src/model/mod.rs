@@ -59,8 +59,8 @@ mod task;
 mod vault;
 
 pub use account::{
-    Account, AccountKind, AppLock, AppLockCodeRefusal, AppLockState, Device, LOCK_GUARD,
-    LOCK_REPORT_MAX_AGE, LockReport, LockState, NetworkingCapacity, NetworkingReason,
+    Account, AccountKind, AccountRemovalReason, AppLock, AppLockCodeRefusal, AppLockState, Device,
+    LOCK_GUARD, LOCK_REPORT_MAX_AGE, LockReport, LockState, NetworkingCapacity, NetworkingReason,
     NetworkingReasonKind, Node, NodeHealth, NodeProbe, PinSource, ProbeOutcome,
     RegistrationRefusal, SecureSessions,
 };

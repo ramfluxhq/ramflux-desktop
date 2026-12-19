@@ -60,6 +60,13 @@ pub trait DemoDaemon {
     /// The CLI's failure.
     fn dm_read(&self, account: &str, conversation: &str) -> Result<(), String>;
 
+    /// Provisions an account on the daemon (for Desktop L1 where account
+    /// creation happens on the primary mobile device and Desktop links to it).
+    /// Returns `Ok(true)` if the daemon provisioned the account directly.
+    fn provision_account(&mut self, _label: &str, _passphrase: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Runs the reference CLI with `args` and returns its JSON answer (to
     /// cross-check what a desktop shows; flag values are passed as
     /// `--flag=value`, so a value starting with `-` is never read as a flag).

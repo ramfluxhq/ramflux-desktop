@@ -429,7 +429,7 @@
         ],
         "group_id": null,
         "direct_route": {
-          "recipient_principal_commitment": "cm-ana",
+          "recipient_principal_commitment": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
           "recipient_device_ids": [
             "device-ana"
           ],
@@ -509,8 +509,8 @@
       {
         "id": "principal-ana",
         "principal_id": "principal-ana",
-        "principal_commitment": "cm-ana",
-        "contact_identity_commitment": "cm-ana",
+        "principal_commitment": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        "contact_identity_commitment": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
         "display_name": null,
         "kind": null,
         "is_self": false,

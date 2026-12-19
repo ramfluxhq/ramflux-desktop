@@ -57,9 +57,16 @@ pub(crate) struct ConnectionState {
 /// deadline passed).
 pub(crate) const APP_LOCK_CHANGED: &str = "account.app_lock.changed";
 
-/// An `account.app_lock.changed` event that reached a request connection.
+/// Connection-wide account session fan-out (`deleted`, `remote_deleted`,
+/// `unlinked`, `removed`, `locked`, `unlocked`).
+pub(crate) const SESSION_CHANGED: &str = "account.session.changed";
+
+/// An `account.app_lock.changed` or `account.session.changed` event that
+/// reached a request connection.
 #[derive(Debug, Clone)]
 pub(crate) struct AppLockEvent {
+    /// The event method (`APP_LOCK_CHANGED` or `SESSION_CHANGED`).
+    pub(crate) method: String,
     /// The account the frame named.
     pub(crate) account: Option<String>,
     pub(crate) body: Value,
@@ -310,10 +317,11 @@ impl BusClient {
                     // every connection attached to the account, and a window with
                     // no account stream learns of a lock from them.
                     while let Ok(frame) = client.next_event().await {
-                        if frame.method == APP_LOCK_CHANGED
+                        if matches!(frame.method.as_str(), APP_LOCK_CHANGED | SESSION_CHANGED)
                             && let Some(locks) = &locks
                         {
                             let _ = locks.send(AppLockEvent {
+                                method: frame.method,
                                 account: frame.account_id.clone(),
                                 body: frame.body,
                             });
@@ -457,11 +465,31 @@ mod tests {
             }
         }
         let event = received.expect("the event is forwarded");
+        assert_eq!(event.method, APP_LOCK_CHANGED);
         assert_eq!(event.account.as_deref(), Some("acct"));
         assert_eq!(event.body["state"], "locked");
         while let Ok(more) = locks.try_recv() {
             assert_eq!(more.body["state"], "locked", "an event of another topic is dropped");
         }
+        // `account.session.changed` is also forwarded on request connections.
+        let mut session_event = None;
+        for _ in 0..100 {
+            fake.push_to_connections("acct", "message.received", json!({"x": 2}));
+            fake.push_to_connections(
+                "acct",
+                SESSION_CHANGED,
+                json!({"local_account_id": "acct", "state": "remote_deleted", "reason": "account_deleted"}),
+            );
+            if let Ok(event) = tokio::time::timeout(Duration::from_millis(100), locks.recv()).await
+            {
+                session_event = event;
+                break;
+            }
+        }
+        let session = session_event.expect("session changed is forwarded");
+        assert_eq!(session.method, SESSION_CHANGED);
+        assert_eq!(session.account.as_deref(), Some("acct"));
+        assert_eq!(session.body["state"], "remote_deleted");
         fake.shutdown();
     }
 }

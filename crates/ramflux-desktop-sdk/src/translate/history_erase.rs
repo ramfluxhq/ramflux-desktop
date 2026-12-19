@@ -55,10 +55,28 @@ impl Translator {
         frame: Frame,
         now: Timestamp,
     ) -> Vec<DomainEvent> {
-        let context = ContextId::new(text(body, "conversation_id"));
-        if !self.contexts.contains_key(&context) {
+        let raw = text(body, "conversation_id");
+        let direct = ContextId::new(raw);
+        let context = if self.contexts.contains_key(&direct) {
+            direct
+        } else if let Some(group_id) =
+            raw.strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+        {
+            if self.directory.groups.contains_key(group_id) {
+                ramflux_desktop_core::mls_group::context_id(group_id)
+            } else {
+                let unprefixed = ContextId::new(group_id);
+                if self.contexts.contains_key(&unprefixed) {
+                    unprefixed
+                } else {
+                    return Vec::new();
+                }
+            }
+        } else if self.directory.groups.contains_key(raw) {
+            ramflux_desktop_core::mls_group::context_id(raw)
+        } else {
             return Vec::new();
-        }
+        };
         let (level, note, lifecycle) = match text(body, "state") {
             "in_progress" => (SystemLevel::Info, history_erase::IN_PROGRESS, Lifecycle::InProgress),
             "completed" => (SystemLevel::Info, history_erase::COMPLETED, Lifecycle::Done),
@@ -181,5 +199,33 @@ mod tests {
         assert_eq!(again.body, body);
         assert_eq!(again.operation_id.as_deref(), Some("desk-op-1"));
         assert!(t.erase_request_of(&ContextId::new("conv-2")).is_none());
+    }
+
+    #[test]
+    fn history_erase_resolves_mls_group_keys() {
+        let mut t = translator();
+        let group_rows = json!({
+            "groups": [{
+                "group_id": "grp-1",
+                "name": "Team",
+                "epoch": 1,
+                "members": [],
+            }]
+        });
+        t.fetched(
+            &crate::plan::fetch::Fetch::first(crate::plan::fetch::Paged::Groups),
+            &group_rows,
+            Timestamp(0),
+        );
+        let frame = Frame { seq: Some(9), at: Some(1_900_000_000) };
+        let now = Timestamp(2000);
+        let mls_prefixed = json!({
+            "conversation_id": "mls:grp-1",
+            "agent_id": "agent-a",
+            "attempt": 1,
+            "state": "completed",
+        });
+        let events = t.history_erase(&mls_prefixed, frame, now);
+        assert_eq!(note(&events).map(|n| n.1), Some(history_erase::COMPLETED.into()));
     }
 }

@@ -1344,6 +1344,7 @@ mod tests {
 
     #[test]
     fn agents_carry_the_marker_and_groups_their_name() {
+        crate::i18n::set_locale(crate::i18n::locale::SOURCE);
         let agent = Notice { agent: true, ..notice(NoticeKind::Message) };
         for level in [PreviewLevel::SenderAndText, PreviewLevel::SenderOnly] {
             let shown = compose(&agent, level);

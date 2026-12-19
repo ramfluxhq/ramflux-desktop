@@ -164,10 +164,10 @@ fn a_principal_id_is_added_unverified_and_a_conversation_starts_at_once(cx: &mut
     type_into(cx, handle, "composer-input", "Hello Kai");
     click(cx, handle, "composer-send");
     wait(cx, "the started conversation", |cx| current(cx, &shell).is_some());
-    let submitted = seen(&state, "message.submit");
+    let submitted = seen(&state, "conversation.send");
     assert_eq!(submitted.len(), 1);
-    assert_eq!(submitted[0]["recipient_device_id"], "device-kai");
-    assert_eq!(submitted[0]["recipient_principal_commitment"], "cm-principal-kai");
+    assert_eq!(submitted[0]["text"], "Hello Kai");
+    assert!(submitted[0].get("recipient_device_id").is_none());
     let id = current(cx, &shell).expect("shown");
     assert_eq!(
         with_store(cx, &shell, |s| s.context(&id).map(|c| c.kind)),

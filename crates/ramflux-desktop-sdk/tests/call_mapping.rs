@@ -173,12 +173,24 @@ fn account_methods_map_to_daemon_requests() {
     let (m, _, b, r) =
         mapped(call(methods::SEND_MESSAGE, json!({ "context_id": "dm-ana", "text": "hi" })));
     assert_eq!(
-        (m.as_str(), b["target_delivery_id"].clone()),
-        ("message.submit", json!("target-ana"))
+        (m.as_str(), b),
+        ("conversation.send", json!({ "conversation_id": "dm-ana", "text": "hi" }))
     );
     assert_eq!(
         r,
         vec![Fetch::Messages(ContextId::new("dm-ana")), Fetch::first(Paged::Conversations)]
+    );
+    let (m, _, b, r) = mapped(call(
+        methods::DEVICE_UNLINK_SELF,
+        json!({ "account_id": "acct-main", "allow_offline_force_local": false }),
+    ));
+    assert_eq!(
+        (m.as_str(), b, r),
+        (
+            "device.unlink_self",
+            json!({ "confirmation": "acct-main", "allow_offline_force_local": false }),
+            vec![]
+        )
     );
 }
 

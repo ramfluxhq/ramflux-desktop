@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{AccountId, ContextId, GrantId, MomentId, NodeId, StepId, TaskId, Timestamp};
 use crate::model::{
-    Account, AgentApproval, AgentCatalog, AgentCreation, AgentHostStatus, AgentJob, AgentRecord,
-    AgentRosterState, AgentSettings, AppLock, AuditEntry, BackupJob, Call, Capabilities, Ceremony,
-    ContactCard, ContactRequest, Context, DaemonInfo, Device, Disappearing, EffectFailure, Grant,
-    GrantFailure, GrantState, Integrations, Lifecycle, Listing, LockState, Moment, MomentKind,
-    NeedsMe, Node, NodeHealth, NodeProbe, Object, Participant, RecoveryCeremony, RequestFloors,
-    RequestPolicy, StandingApproval, StepState, SyncStatus, Task, TaskAnswer, TaskState,
+    Account, AccountRemovalReason, AgentApproval, AgentCatalog, AgentCreation, AgentHostStatus,
+    AgentJob, AgentRecord, AgentRosterState, AgentSettings, AppLock, AuditEntry, BackupJob, Call,
+    Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo, Device, Disappearing,
+    EffectFailure, Grant, GrantFailure, GrantState, Integrations, Lifecycle, Listing, LockState,
+    Moment, MomentKind, NeedsMe, Node, NodeHealth, NodeProbe, Object, Participant,
+    RecoveryCeremony, RequestFloors, RequestPolicy, StandingApproval, StepState, SyncStatus, Task,
+    TaskAnswer, TaskState,
 };
 
 use crate::card_event::CardEvent;
@@ -498,6 +499,15 @@ pub enum DomainEvent {
     AccountRemoved {
         /// The removed account.
         account_id: AccountId,
+    },
+    /// The daemon reported that an account session ended (`deleted`,
+    /// `remote_deleted`, `unlinked`, or `removed`), so the UI can show a
+    /// clear notice on the account picker or onboarding screen.
+    AccountSessionEnded {
+        /// The account whose session ended.
+        account_id: AccountId,
+        /// Why the session ended.
+        reason: AccountRemovalReason,
     },
     /// A page of agent records as the daemon lists them. Each record
     /// replaces the one held for its anchor.

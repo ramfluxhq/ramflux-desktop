@@ -82,25 +82,29 @@ fn entry_adds_a_tofu_node_and_one_press_trusts_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn entry_offers_only_the_full_restore(cx: &mut TestAppContext) {
+fn entry_hides_create_and_restore_paths_on_desktop_l1(cx: &mut TestAppContext) {
     let (handle, _shell) = harbor_confirmed(cx);
-    click(cx, handle, "entry-path-1");
-    // Only the full restore is offered: the key backup import is gone.
-    assert!(exists(cx, handle, "entry-full-restore"));
+    // Desktop L1 defaults directly to linking with the primary mobile device.
+    assert!(exists(cx, handle, "account-link-device"));
+    assert!(!exists(cx, handle, "entry-path-0"));
+    assert!(!exists(cx, handle, "entry-path-1"));
+    assert!(!exists(cx, handle, "entry-full-restore"));
     assert!(!exists(cx, handle, "backup-browse"));
     assert!(!exists(cx, handle, "account-restore"));
+    assert!(!exists(cx, handle, "account-create-phrase"));
+    assert!(!exists(cx, handle, "account-create"));
 }
 
 #[gpui_kit::test]
 fn entry_exposes_link_this_device_and_advances_to_account_code_step(cx: &mut TestAppContext) {
     let (handle, shell) = harbor_confirmed(cx);
-    // All three onboarding paths are exposed: Create (0), Restore (1), Link (2).
-    assert!(exists(cx, handle, "entry-path-0"));
-    assert!(exists(cx, handle, "entry-path-1"));
-    assert!(exists(cx, handle, "entry-path-2"));
+    // Desktop L1 exposes "Link this device" directly without Create/Restore tabs.
+    assert!(exists(cx, handle, "account-link-device"));
+    assert!(!exists(cx, handle, "entry-path-0"));
+    assert!(!exists(cx, handle, "entry-path-1"));
 
     // Clicking "Link this device" opens directly to the Instant-QR Rendezvous phase.
-    click(cx, handle, "entry-path-2");
+    click(cx, handle, "account-link-device");
     assert!(exists(cx, handle, "pairing-join-qr-node"));
     assert!(exists(cx, handle, "pairing-join-switch-manual"));
     assert!(exists(cx, handle, "pairing-join-back"));
@@ -166,13 +170,13 @@ fn entry_exposes_link_this_device_and_advances_to_account_code_step(cx: &mut Tes
         click(cx, handle, "pairing-join-back");
     }
     assert!(!cx.update(|cx| entry.read(cx).pairing_join_open()));
-    assert!(exists(cx, handle, "entry-path-2"));
+    assert!(exists(cx, handle, "account-link-device"));
 }
 
 #[gpui_kit::test]
 fn instant_qr_renders_code_countdown_expiry_and_delivered_setup(cx: &mut TestAppContext) {
     let (handle, shell) = harbor_confirmed(cx);
-    click(cx, handle, "entry-path-2");
+    click(cx, handle, "account-link-device");
 
     let entry = cx.update(|cx| shell.read(cx).entry().clone());
     let panel = cx.update(|cx| entry.read(cx).pairing_join().clone());

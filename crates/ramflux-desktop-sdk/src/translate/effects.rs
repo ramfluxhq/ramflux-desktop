@@ -137,8 +137,17 @@ impl Translator {
             // everything held for it leaves the store.
             methods::ACCOUNT_REMOVE_LOCAL if answer["removed"].as_bool() == Some(true) => {
                 let id = AccountId::new(text(body, "account_id"));
-                self.accounts.remove(&id);
-                vec![DomainEvent::AccountRemoved { account_id: id }]
+                self.account_session_ended(&id, ramflux_desktop_core::AccountRemovalReason::Removed)
+            }
+            methods::DEVICE_UNLINK_SELF
+                if answer["unlinked"].as_bool() == Some(true)
+                    || answer["local_erased"].as_bool() == Some(true) =>
+            {
+                let id = AccountId::new(text(body, "account_id"));
+                self.account_session_ended(
+                    &id,
+                    ramflux_desktop_core::AccountRemovalReason::Unlinked,
+                )
             }
             methods::APP_LOCK_STATE | methods::APP_LOCK_CONFIGURE | methods::APP_LOCK_LOCK => {
                 self.app_lock_answer(&AccountId::new(text(body, "account_id")), answer)

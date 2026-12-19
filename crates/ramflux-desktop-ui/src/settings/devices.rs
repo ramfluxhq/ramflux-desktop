@@ -41,6 +41,7 @@ pub(crate) fn page(
         .filter(|device| account.as_ref() == Some(&device.account_id))
         .cloned()
         .collect();
+    let this_device_is_primary = devices.iter().any(|d| d.this_device && d.is_primary);
     // Listed per account: one account's answer never ends another's loading.
     let listed = errors.devices_listed(rendered.as_ref()) && store.is_listed(Listing::Devices);
     let offline = store.source_status() == SourceStatus::Disconnected;
@@ -250,8 +251,8 @@ pub(crate) fn page(
             }))
             .into_any_element()
     };
-    // Design G08: "Linked devices" with the primary "Link a new device" at its
-    // head, the rows, then the sync section.
+    // Design G08: "Linked devices" with the primary-only "Link a new device"
+    // shown only when this device holds primary custody, the rows, then sync.
     let linked = SettingItem::render(move |_, window, cx: &mut App| {
         let rows = render_list(window, cx);
         let offline = store_offline;
@@ -268,15 +269,30 @@ pub(crate) fn page(
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(tr("settings.devices.linked")),
                     )
-                    .child(crate::gate::gated(
-                        crate::style::primary_button("settings-link-device", cx)
-                            .label(tr("settings_ui.link_device"))
-                            .on_click(move |_, window, cx| start_link(window, cx)),
-                        offline_reason.clone(),
-                        cx,
-                    )),
+                    .when(this_device_is_primary, |row| {
+                        row.child(crate::gate::gated(
+                            crate::style::primary_button("settings-link-device", cx)
+                                .label(tr("settings_ui.link_device"))
+                                .on_click(move |_, window, cx| start_link(window, cx)),
+                            offline_reason.clone(),
+                            cx,
+                        ))
+                    }),
             )
-            .children(offline_reason.map(|reason| super::design::help(reason, cx)))
+            .when(!this_device_is_primary, |col| {
+                col.child(
+                    div()
+                        .id("settings-link-device-primary-only")
+                        .test_support()
+                        .child(super::design::help(tr("settings.devices.link_primary_only"), cx)),
+                )
+            })
+            .children(
+                this_device_is_primary
+                    .then_some(offline_reason)
+                    .flatten()
+                    .map(|reason| super::design::help(reason, cx)),
+            )
             .child(rows)
             .into_any_element()
     });

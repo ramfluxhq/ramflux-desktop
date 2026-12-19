@@ -230,18 +230,9 @@ impl SettingsPage {
             crate::i18n::localized_input(key, window, cx, |input| input.masked(true))
         };
         let inputs = account::AccountInputs {
-            refresh_cooldown: std::rc::Rc::default(),
-            username_configured: ramflux_desktop_sdk::username_center::current().is_some(),
             current: masked("settings.account.current", window, cx),
             next: masked("settings.account.next", window, cx),
             repeat: masked("settings.account.repeat", window, cx),
-            username: crate::i18n::localized_input(
-                "settings.account.username_name",
-                window,
-                cx,
-                |input| input,
-            ),
-            username_phrase: masked("settings.account.username_phrase", window, cx),
             app_lock_code: masked("settings.app_lock.code", window, cx),
             code_clock: std::rc::Rc::default(),
             code_ticking: std::rc::Rc::default(),

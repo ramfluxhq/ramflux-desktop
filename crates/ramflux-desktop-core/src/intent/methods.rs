@@ -342,6 +342,8 @@ pub const RECOVER_CONFIRM: &str = "account.recover.confirm";
 pub const RECOVER_CANCEL: &str = "account.recover.cancel";
 /// Revoke a device.
 pub const DEVICE_REVOKE: &str = "device.revoke";
+/// Unlink this secondary device from the account on the home node and erase local data.
+pub const DEVICE_UNLINK_SELF: &str = "device.unlink_self";
 /// Begin a device-pairing ceremony on the primary device.
 pub const DEVICE_PAIR_BEGIN: &str = "device.pair.begin";
 /// Join an existing account as a new device (attended `setup` credential).

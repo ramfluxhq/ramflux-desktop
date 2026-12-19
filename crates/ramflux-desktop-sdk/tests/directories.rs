@@ -184,13 +184,19 @@ fn an_intervention_closes_with_the_decision_on_its_grant() {
     fake.shutdown();
 }
 
+const CM_ANA: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+
 #[test]
-fn a_direct_message_goes_out_over_the_listed_route() {
+fn a_direct_message_goes_out_over_conversation_send() {
     let path = socket_path("direct");
     let fake = FakeBus::start(&path, |method, _, body| match method {
-        "message.submit" => {
-            Reply::Ok(json!({ "message_id": body["message_id"], "accepted": true }))
-        }
+        "conversation.send" => Reply::Ok(json!({
+            "message_id": "msg-sent-1",
+            "client_message_id": "msg-sent-1",
+            "conversation_id": body["conversation_id"],
+            "delivery_state": "submitted",
+            "deliveries": []
+        })),
         _ => fixture(method),
     });
     let hub = hub(&path);
@@ -200,12 +206,9 @@ fn a_direct_message_goes_out_over_the_listed_route() {
     account
         .source
         .submit(call(methods::SEND_MESSAGE, json!({ "context_id": "dm-ana", "text": "hi" })));
-    account.until("submitted", |_, _| fake.seen().iter().any(|s| s.method == "message.submit"));
-    let submit = fake.seen().into_iter().find(|s| s.method == "message.submit").expect("submit");
-    assert_eq!(submit.body["recipient_device_id"], "device-ana");
-    assert_eq!(submit.body["target_delivery_id"], "target-ana");
-    assert_eq!(submit.body["recipient_principal_commitment"], "cm-ana");
-    assert_eq!(submit.body["source_principal_id"], "principal-me");
+    account.until("submitted", |_, _| fake.seen().iter().any(|s| s.method == "conversation.send"));
+    let submit = fake.seen().into_iter().find(|s| s.method == "conversation.send").expect("submit");
+    assert_eq!(submit.body, json!({ "conversation_id": "dm-ana", "text": "hi" }));
     assert!(submit.operation_id.is_some());
     account.settle(200);
     assert!(account.store.failures().is_empty(), "{:?}", account.store.failures());
@@ -217,7 +220,7 @@ fn accepting_an_identity_change_names_the_anchor_shown_and_reads_the_status_agai
     let path = socket_path("accept");
     let fake = FakeBus::start(&path, move |method, _, body| match method {
         "contact.trust.accept_change" if body["pending_anchor"] == "A2" => {
-            Reply::Ok(json!({ "accepted": true, "contact": "cm-ana" }))
+            Reply::Ok(json!({ "accepted": true, "contact": CM_ANA }))
         }
         "contact.verification.status" => Reply::Ok(json!({ "identity_state": "tofu" })),
         _ => fixture(method),
@@ -237,6 +240,6 @@ fn accepting_an_identity_change_names_the_anchor_shown_and_reads_the_status_agai
         .into_iter()
         .find(|s| s.method == "contact.trust.accept_change")
         .expect("accept_change");
-    assert_eq!(accept.body, json!({ "contact": "cm-ana", "pending_anchor": "A2" }));
+    assert_eq!(accept.body, json!({ "contact": CM_ANA, "pending_anchor": "A2" }));
     fake.shutdown();
 }

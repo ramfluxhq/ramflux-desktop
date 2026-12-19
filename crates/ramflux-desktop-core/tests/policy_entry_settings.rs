@@ -115,6 +115,7 @@ fn store() -> Store {
                 platform: None,
                 linked_at: None,
                 this_device,
+                is_primary: false,
                 revoked: false,
                 last_seen: None,
             }),

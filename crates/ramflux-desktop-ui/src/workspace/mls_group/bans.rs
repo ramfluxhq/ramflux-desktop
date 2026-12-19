@@ -202,10 +202,20 @@ impl MlsAdminAuxPanel {
             .mls_members(group_id)
             .map(|p| p.rows.values().filter(|m| m.ai_flag).cloned().collect())
             .unwrap_or_default();
-        let hosted: Vec<_> = store.agents().cloned().collect();
+        let joined_anchors: std::collections::BTreeSet<&str> =
+            members.iter().map(|m| m.anchor.as_str()).collect();
+        let hosted_anchors: std::collections::BTreeSet<String> =
+            store.agents().map(|a| a.agent_anchor.clone()).collect();
+        // Exclude hosted agents that have already joined this group from the
+        // "Add hosted agent" picker.
+        let hosted_available: Vec<_> = store
+            .agents()
+            .filter(|a| !joined_anchors.contains(a.agent_anchor.as_str()))
+            .cloned()
+            .collect();
         let latest_invite = store.mls_invites(group_id).first().cloned();
 
-        if members.is_empty() && (!admin || hosted.is_empty()) {
+        if members.is_empty() && (!admin || hosted_available.is_empty()) {
             return div()
                 .id("mls-agents-empty")
                 .role(Role::Status)
@@ -225,6 +235,9 @@ impl MlsAdminAuxPanel {
                 let anchor_reset = OpaqueId::new(agent.anchor.clone());
                 let agent_id_leave = agent.anchor.clone();
                 let display_reset = agent.display.clone();
+                let is_owner = hosted_anchors.contains(&agent.anchor);
+                let can_reset = admin || is_owner;
+                let can_remove = admin || is_owner;
                 body = body.child(
                     h_flex()
                         .id(gpui_kit::SharedString::from(format!("mls-group-agent-{ix}")))
@@ -258,7 +271,7 @@ impl MlsAdminAuxPanel {
                         .child(
                             h_flex()
                                 .gap(space(2.))
-                                .children(admin.then(|| {
+                                .children(can_reset.then(|| {
                                     Button::new(gpui_kit::SharedString::from(format!(
                                         "mls-agent-reset-{ix}"
                                     )))
@@ -281,7 +294,7 @@ impl MlsAdminAuxPanel {
                                         },
                                     ))
                                 }))
-                                .children(admin.then(|| {
+                                .children(can_remove.then(|| {
                                     Button::new(gpui_kit::SharedString::from(format!(
                                         "mls-agent-remove-{ix}"
                                     )))
@@ -305,8 +318,8 @@ impl MlsAdminAuxPanel {
                 );
             }
         }
-        if admin && !hosted.is_empty() {
-            for (ix, record) in hosted.into_iter().enumerate() {
+        if admin && !hosted_available.is_empty() {
+            for (ix, record) in hosted_available.into_iter().enumerate() {
                 let invite = latest_invite.clone();
                 let agent_id = record.agent_anchor.clone();
                 let name = if record.persona.name.is_empty() {

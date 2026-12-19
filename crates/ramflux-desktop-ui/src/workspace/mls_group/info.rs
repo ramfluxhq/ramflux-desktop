@@ -271,6 +271,7 @@ impl Render for MlsInfo {
         let store = self.store.read(cx).store();
         let admin = store.mls_is_admin(&group);
         let owner = store.mls_is_owner(&group);
+        let has_hosted_agents = store.agents().next().is_some();
         let dissolved_by = store.mls_dissolved_by(&group);
         let has_avatar = summary.avatar.is_some();
         let push_saving = store.mls_push_saving(&group).cloned();
@@ -736,6 +737,27 @@ impl Render for MlsInfo {
                                         cx,
                                     );
                                 })
+                            }),
+                    )
+                    .children(
+                        (!admin && read_only.is_none() && summary.agents > 0 && has_hosted_agents)
+                            .then(|| {
+                                Button::new("mls-info-agents")
+                                    .small()
+                                    .design_secondary(cx)
+                                    .design_label(tr("group.agent.manage"))
+                                    .on_click({
+                                        let group = group.clone();
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.panel(
+                                                mls::MlsPanel::AgentGroup {
+                                                    group_id: group.clone(),
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    })
                             }),
                     ),
             );

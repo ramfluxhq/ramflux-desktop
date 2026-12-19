@@ -205,8 +205,8 @@ impl EntryPage {
             AccountsRequest::Add => {
                 self.lock_choice = None;
                 self.adding_account = true;
-                // The add page opens at its choice, not a form left open.
-                self.path = AccountPath::Create;
+                // Desktop L1 onboarding opens directly on Link this device.
+                self.path = AccountPath::Link;
             }
             AccountsRequest::Picker => {
                 self.lock_choice = None;
@@ -264,14 +264,14 @@ impl EntryPage {
         cx.notify();
     }
 
-    /// "Add another account" on the picker or a lock page: the create and
-    /// restore paths.
+    /// "Add another account" on the picker or a lock page: links this device
+    /// to an existing account on a primary mobile device.
     fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
         self.store.update(cx, |handle, _| handle.forget_preference());
         self.lock_choice = None;
         self.adding_account = true;
-        self.path = AccountPath::Create;
+        self.path = AccountPath::Link;
         if !self.over_open {
             self.note_request(cx);
         }
@@ -763,31 +763,28 @@ impl EntryPage {
             )
     }
 
-    fn segment<T: Copy + PartialEq + 'static>(
-        &self,
-        id: &'static str,
-        options: &[(T, SharedString)],
-        selected: T,
-        set: fn(&mut Self, T, &mut Window, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        h_flex()
-            .id(id)
-            .gap(space(1.))
-            .children(options.iter().enumerate().map(|(ix, (value, label))| {
-                let value = *value;
-                let active = value == selected;
-                let button = Button::new(domain_id(id, &ix)).small();
-                let button =
-                    if active { button.design_primary(cx) } else { button.design_secondary(cx) };
-                button.selected(active).toggled(active).design_label(label.clone()).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        set(this, value, window, cx);
-                        cx.notify();
-                    }),
-                )
-            }))
-            .into_any_element()
+    /// The session-ended notice banner when the daemon reported that the
+    /// previous account was deleted remotely, unlinked, or removed locally.
+    fn render_session_ended_notice(&self, cx: &App) -> Option<AnyElement> {
+        let (_, reason) = self.store.read(cx).entry_store().last_session_ended()?;
+        let key = match reason {
+            ramflux_desktop_core::AccountRemovalReason::Deleted
+            | ramflux_desktop_core::AccountRemovalReason::RemoteDeleted => {
+                "entry.session_ended.deleted"
+            }
+            ramflux_desktop_core::AccountRemovalReason::Unlinked => "entry.session_ended.unlinked",
+            ramflux_desktop_core::AccountRemovalReason::Removed => "entry.session_ended.removed",
+        };
+        let text = tr(key);
+        Some(
+            div()
+                .id("entry-session-ended-notice")
+                .role(gpui_kit::Role::Status)
+                .aria_label(text.clone())
+                .test_support()
+                .child(Alert::info("entry-session-ended-alert", text))
+                .into_any_element(),
+        )
     }
 
     /// The node new accounts bind to, as a row of choices with "Add or
@@ -844,131 +841,65 @@ impl EntryPage {
     }
 
     fn render_paths(&self, store: &Store, cx: &mut Context<Self>) -> impl IntoElement {
-        let paths = [
-            (AccountPath::Create, tr("entry.path.create")),
-            (AccountPath::Restore, tr("entry.path.restore")),
-            (AccountPath::Link, tr("entry.path.link")),
-        ];
-        let form = match self.path {
-            AccountPath::Create => self.render_phrase_entry(cx),
-            AccountPath::Restore => self.render_restore(cx),
-            AccountPath::Link => self.render_link_entry(store, cx),
-        };
+        // Desktop L1 onboarding: secondary device linked from a primary mobile
+        // device. Account creation and backup restore live on mobile.
         v_flex()
             .gap(space(3.))
-            .child(self.segment(
-                "entry-path",
-                &paths,
-                self.path,
-                |this, path, window, cx| {
-                    this.path = path;
-                    if path == AccountPath::Link {
-                        this.open_pairing_join(window, cx);
-                    }
-                },
-                cx,
-            ))
-            .when(self.path != AccountPath::Restore, |col| {
-                col.child(self.render_node_choice(store, cx))
-            })
-            .child(form)
+            .children(self.render_session_ended_notice(cx))
+            .child(self.render_node_choice(store, cx))
+            .child(self.render_link_entry(store, cx))
     }
 
-    /// "Add another account" next to existing accounts: the way back, then
-    /// one choice: "Restore from backup" (secondary) and "Create account"
-    /// (primary, rightmost); the restore form replaces the choice, and the
-    /// way back then returns to the choice.
+    /// "Add another account" next to existing accounts: Desktop L1 secondary
+    /// linking flow only.
     fn render_add_choice(&self, store: &Store, cx: &mut Context<Self>) -> impl IntoElement {
-        let key =
-            if self.path == AccountPath::Restore || self.over_open || !self.picker_reachable(cx) {
-                "entry.lock.back_plain"
-            } else {
-                "entry.lock.back"
-            };
+        let key = if self.over_open || !self.picker_reachable(cx) {
+            "entry.lock.back_plain"
+        } else {
+            "entry.lock.back"
+        };
         // The way back lines up with the content's left edge: the button's
         // own inset is taken back.
         let back = h_flex()
             .margin_start(ramflux_desktop_navigation::scale::design_px(-12.0))
             .child(Button::new("account-add-back").design_text(cx).design_label(tr(key)).on_click(
                 cx.listener(|this, _, window, cx| {
-                    if this.path == AccountPath::Restore {
-                        this.path = AccountPath::Create;
-                        cx.notify();
-                    } else {
-                        this.back_to_accounts(window, cx);
-                    }
+                    this.back_to_accounts(window, cx);
                 }),
             ));
-        // With no usable node "Create account" waits for one.
         let no_node = self.target_node(store).is_none();
-        let body = match self.path {
-            AccountPath::Restore => self.render_restore(cx),
-            AccountPath::Create | AccountPath::Link => v_flex()
-                .id("account-add-choice")
-                .test_support()
-                .gap(space(3.))
-                .child(
-                    div()
-                        .text_size(text_secondary())
-                        .text_color(cx.theme().muted_foreground)
-                        .child(tr("ceremony.entry.help")),
-                )
-                .child(self.render_node_choice(store, cx))
-                .children(no_node.then(|| {
-                    div()
-                        .id("account-add-no-node")
-                        .test_support()
-                        .text_size(text_secondary())
-                        .text_color(cx.theme().muted_foreground)
-                        .child(tr("entry.node.add_first"))
-                }))
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(space(2.))
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("entry-add-restore")
-                                .design_secondary(cx)
-                                .design_label(tr("entry.path.restore"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.path = AccountPath::Restore;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("entry-add-link")
-                                .design_secondary(cx)
-                                .design_label(tr("entry.path.link"))
-                                .design_disabled(no_node, cx)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_pairing_join(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("account-create-phrase")
-                                .design_primary(cx)
-                                .design_label(tr("entry.path.create"))
-                                .design_disabled(no_node, cx)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_ceremony(window, cx);
-                                })),
-                        ),
-                )
-                .into_any_element(),
-        };
+        let body = v_flex()
+            .id("account-add-choice")
+            .test_support()
+            .gap(space(3.))
+            .child(
+                div()
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("pairing.joiner.entry_help")),
+            )
+            .child(self.render_node_choice(store, cx))
+            .children(no_node.then(|| {
+                div()
+                    .id("account-add-no-node")
+                    .test_support()
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("entry.node.add_first"))
+            }))
+            .child(
+                h_flex().flex_wrap().gap(space(2.)).child(div().flex_1()).child(
+                    Button::new("entry-add-link")
+                        .design_primary(cx)
+                        .design_label(tr("entry.path.link"))
+                        .design_disabled(no_node, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_pairing_join(window, cx);
+                        })),
+                ),
+            )
+            .into_any_element();
         v_flex().id("entry-add-account").test_support().gap(space(3.)).child(back).child(body)
-    }
-
-    /// Opens the creation ceremony on the target node.
-    fn open_ceremony(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let node = self.target_node(self.store.read(cx).store());
-        self.ceremony.update(cx, |panel, cx| {
-            panel.set_node(node, cx);
-            panel.open(window, cx);
-        });
-        self.ceremony_open = true;
-        cx.notify();
     }
 
     /// Opens the Phone -> Desktop device-pairing joiner flow on the target node.
@@ -1016,44 +947,6 @@ impl EntryPage {
             )
             .into_any_element()
     }
-
-    /// "Create account with recovery phrase": the only creation path.
-    fn render_phrase_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .id("account-create-phrase-entry")
-            .test_support()
-            .gap(space(3.))
-            .child(
-                div()
-                    .text_size(text_secondary())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr("ceremony.entry.help")),
-            )
-            .child(
-                h_flex().child(
-                    Button::new("account-create-phrase")
-                        .design_primary(cx)
-                        .design_label(tr("ceremony.entry.button"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_ceremony(window, cx)),
-                        ),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn render_restore(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .gap(space(3.))
-            .child(
-                div()
-                    .text_size(text_secondary())
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr("entry.restore.full_help")),
-            )
-            .child(div().id("entry-full-restore").test_support().child(self.full_restore.clone()))
-            .into_any_element()
-    }
 }
 
 impl EntryPage {
@@ -1097,6 +990,8 @@ impl EntryPage {
                     .text_color(cx.theme().success)
                     .child(tr_args("entry.remove.done", &[("name", name)]))
             });
+            let session_notice =
+                if notice.is_none() { self.render_session_ended_notice(cx) } else { None };
             return div()
                 .id("entry-lock-frame")
                 .size_full()
@@ -1110,6 +1005,7 @@ impl EntryPage {
                         .gap(space(3.))
                         .p(space(4.))
                         .children(notice)
+                        .children(session_notice)
                         .child(
                             v_flex()
                                 .w_full()
@@ -1288,9 +1184,8 @@ impl EntryPage {
                 );
             }
             if exhausted {
-                // No code field: the account is recovered with its recovery
-                // phrase and account code, or removed from this device.
-                let recover_target = target.clone();
+                // Desktop L1 secondary: remove local data from this device and
+                // re-link from the primary mobile device (no phrase recovery on desktop).
                 let remove_target = target.clone();
                 column = column
                     .child(
@@ -1311,24 +1206,6 @@ impl EntryPage {
                             .text_color(muted)
                             .child(tr("entry.app_lock.exhausted_body")),
                     )
-                    // The one further try after an accepted phrase failed:
-                    // one status line directly above Recover.
-                    .children((self.lock_notice == Some(LockNotice::WrongCode)).then(|| {
-                        super::parts::status_line(
-                            "lock-recovery-wrong-code",
-                            tr("recovery.ended.wrong_code"),
-                            false,
-                            cx,
-                        )
-                    }))
-                    .children(recover_target.map(|account| {
-                        Button::new("lock-restore")
-                            .design_primary(cx)
-                            .design_label(tr("entry.app_lock.recover"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_recovery(account.clone(), window, cx);
-                            }))
-                    }))
                     .children(remove_target.map(|account| {
                         Button::new("lock-remove")
                             .design_danger_quiet(cx)
@@ -1359,33 +1236,6 @@ impl EntryPage {
                             .design_disabled(blocked || nothing_to_unlock, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
                     );
-                // A person's account on a daemon that offers the phrase: the
-                // recovery is the user's own request, a secondary button with
-                // its whole label.
-                let recoverable = target.as_ref().filter(|id| {
-                    let handle = self.store.read(cx);
-                    (handle.store().offers_born_v3_creation()
-                        || handle.entry_store().offers_born_v3_creation())
-                        && handle
-                            .entry_store()
-                            .account(id)
-                            .is_some_and(|a| a.kind == AccountKind::HumanInteractive)
-                });
-                if let Some(account) = recoverable.cloned() {
-                    let name = self.account_name(&account, cx);
-                    column = column.child(
-                        Button::new(domain_id("account-recover", &account))
-                            .design_secondary(cx)
-                            .design_label(tr("recovery.entry.button"))
-                            .accessibility_label(tr_args(
-                                "recovery.entry.label",
-                                &[("name", &name)],
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_recovery(account.clone(), window, cx);
-                            })),
-                    );
-                }
             }
         }
         // The ways off an account's lock page (never the cover's, 10.17
@@ -1418,6 +1268,8 @@ impl EntryPage {
                 .text_color(cx.theme().success)
                 .child(tr_args("entry.remove.done", &[("name", name)]))
         });
+        let session_notice =
+            if !cover && notice.is_none() { self.render_session_ended_notice(cx) } else { None };
         div()
             .id("entry-lock-frame")
             .relative()
@@ -1431,6 +1283,7 @@ impl EntryPage {
                     .gap(space(3.))
                     .p(space(4.))
                     .children(notice)
+                    .children(session_notice)
                     .child(column),
             )
             .children(dialog)

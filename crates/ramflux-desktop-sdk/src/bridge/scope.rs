@@ -584,7 +584,11 @@ pub(crate) async fn run(
             Some(internal) = internal_rx.recv() => task.internal(internal),
             Some(status) = connection_rx.recv() => task.connection_changed(status),
             Some(event) = lock_events_rx.recv() => {
-                task.app_lock_changed(event.account.as_deref(), &event.body);
+                if event.method == crate::bus::client::SESSION_CHANGED {
+                    task.session_changed(event.account.as_deref(), &event.body);
+                } else {
+                    task.app_lock_changed(event.account.as_deref(), &event.body);
+                }
             }
             Some(request) = code_requests_rx.recv() => task.code_requested(request),
             Some(jobs) = jobs_rx.recv() => task.on_jobs(jobs),
@@ -1299,6 +1303,20 @@ impl Task {
         }
     }
 
+    /// Tears down active transport, media, reads, sends, and timers when the
+    /// account's session terminates (deleted, remote_deleted, unlinked, removed).
+    pub(super) fn end_session(&mut self) {
+        self.sends.clear();
+        self.close_media();
+        self.cancel_reads();
+        self.cancel_username_claim();
+        self.gate_retry_at = None;
+        self.app_lock_watch.clear();
+        self.link = Link::Locked;
+        self.sync.stop();
+        self.sync.terminated = true;
+    }
+
     /// Aborts the username claim and lookup jobs still running, if any.
     /// Their answers would otherwise land after the account was locked or its
     /// scope ended.
@@ -1371,6 +1389,11 @@ impl Task {
         // different: its committed change may not be in the running answer.
         let mut seen = BTreeSet::new();
         for fetch in fetches {
+            if let Fetch::IdentityStatus { contact, .. } = &fetch
+                && !crate::plan::fetch::is_valid_commitment(contact)
+            {
+                continue;
+            }
             if !seen.insert(fetch.clone()) {
                 continue;
             }

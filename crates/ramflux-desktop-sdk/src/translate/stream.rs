@@ -53,7 +53,8 @@ pub const READ_TOPICS: &[&str] = &[
 ];
 
 /// The daemon's state topics, read directly.
-pub const STATE_TOPICS: [&str; 2] = ["account.state", "sync.status"];
+pub const STATE_TOPICS: [&str; 3] =
+    ["account.state", "sync.status", crate::bus::client::SESSION_CHANGED];
 
 /// The voice call topic (CALL-01 §6), subscribed only to a daemon with the
 /// call API; its body is the call row, read directly.

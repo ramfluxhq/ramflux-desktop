@@ -170,7 +170,8 @@ cat >"$CONTENTS/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Ramflux Desktop uses the microphone for voice calls. Audio is end-to-end encrypted.</string>
+  <key>NSCameraUsageDescription</key><string>Ramflux Desktop uses the camera for 1:1 video calls. Video is end-to-end encrypted.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Ramflux Desktop uses the microphone for voice and video calls. Audio is end-to-end encrypted.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Ramflux Desktop connects to Ramflux nodes on your local network, and so does the local daemon it starts.</string>
   <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Sylvode LLC. AGPL-3.0-or-later.</string>
   <key>RamfluxBuildRevision</key><string>$REV</string>
@@ -189,10 +190,17 @@ if [ "$SIGN" -eq 1 ]; then
     # (ad hoc unless one is named), so the daemon the app starts is signed
     # like the app that is responsible for it.
     SIGNER="${IDENTITY:--}"
-    if [ -f "$CONTENTS/MacOS/rf" ]; then
-        codesign --force --sign "$SIGNER" "$CONTENTS/MacOS/rf"
+    if [ "$SIGNER" != "-" ]; then
+        if [ -f "$CONTENTS/MacOS/rf" ]; then
+            codesign --force --options runtime --sign "$SIGNER" "$CONTENTS/MacOS/rf"
+        fi
+        codesign --force --options runtime --sign "$SIGNER" "$APP"
+    else
+        if [ -f "$CONTENTS/MacOS/rf" ]; then
+            codesign --force --sign "$SIGNER" "$CONTENTS/MacOS/rf"
+        fi
+        codesign --force --sign "$SIGNER" "$APP"
     fi
-    codesign --force --sign "$SIGNER" "$APP"
     codesign --verify --strict "$APP" || die "signature does not verify"
     if [ -z "$IDENTITY" ]; then
         echo "package-macos: note: ad hoc signature; macOS may drop the first local network connection after each new build (see docs/local-network.md)" >&2

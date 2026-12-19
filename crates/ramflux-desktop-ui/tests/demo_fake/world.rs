@@ -412,6 +412,29 @@ impl World {
         }
     }
 
+    /// Provisions an unlocked account directly on daemon `side` (simulating a
+    /// linked Desktop L1 secondary device whose account originated on mobile).
+    pub fn provision_account(&mut self, side: usize, label: &str, passphrase: &str) {
+        let daemon = &mut self.daemons[side];
+        let n = daemon.accounts.len() + 1 + 10 * side;
+        let fill = u8::try_from((n % 250).max(1)).unwrap_or(1);
+        let commitment = ramflux_protocol::encode_base64url([fill; 32]);
+        let account = Account {
+            id: format!("acct-demo-{side}-{n}"),
+            label: label.to_owned(),
+            principal: format!("principal-demo-{side}-{n}"),
+            commitment,
+            device: format!("device-demo-{side}-{n}"),
+            target: format!("target-demo-{side}-{n}"),
+            secret: passphrase.to_owned(),
+            open: true,
+            links: Vec::new(),
+            conversations: BTreeMap::new(),
+            objects: Vec::new(),
+        };
+        daemon.accounts.push(account);
+    }
+
     fn unlock(&mut self, side: usize, id: &str, body: &Value) -> Reply {
         let passphrase = text(body, "passphrase");
         match self.account(side, id) {
@@ -546,7 +569,7 @@ impl World {
                 ));
                 json!({ "message_id": message })
             }
-            "message.submit" => return self.submit(side, id, body),
+            "message.submit" | "conversation.send" => return self.submit(side, id, body),
             "message.receive" => self.receive(side, id, &text(body, "conversation_id")),
             // The read model of a direct or group conversation.
             "message.read" => {
@@ -576,14 +599,35 @@ impl World {
     /// A direct message from account `id` on daemon `side`, held by the
     /// node for its recipient.
     pub fn submit(&mut self, side: usize, id: &str, body: &Value) -> Reply {
-        let Some(recipient) = self.by_target(&text(body, "target_delivery_id")).map(Account::peer)
-        else {
+        let conversation = text(body, "conversation_id");
+        let recipient = self
+            .by_target(&text(body, "target_delivery_id"))
+            .map(Account::peer)
+            .or_else(|| {
+                self.account(side, id)
+                    .and_then(|me| me.conversations.get(&conversation).map(|c| c.peer.clone()))
+            })
+            .or_else(|| {
+                let own_principal = self.account(side, id).map(|me| me.principal.clone())?;
+                self.daemons
+                    .iter()
+                    .flat_map(|d| d.accounts.iter())
+                    .find(|a| a.principal != own_principal)
+                    .map(Account::peer)
+            });
+        let Some(recipient) = recipient else {
             return Reply::Error("no_route", "unknown delivery target".to_owned());
         };
         self.clock += 1;
         let at = self.clock;
-        let (conversation, message) = (text(body, "conversation_id"), text(body, "message_id"));
-        let body_text = decoded(body["plaintext_body_base64"].as_str().unwrap_or_default());
+        let message = match text(body, "message_id") {
+            m if !m.is_empty() => m,
+            _ => format!("msg-{at}"),
+        };
+        let body_text = match body["text"].as_str() {
+            Some(t) => t.to_owned(),
+            None => decoded(body["plaintext_body_base64"].as_str().unwrap_or_default()),
+        };
         let me = self.account(side, id).expect("account");
         let from = me.peer();
         let stored = rows::message(&message, &from.device, &body_text, at, false);
@@ -609,17 +653,27 @@ impl World {
                 "relay_endpoint": attachment["relay_endpoint"], "transfer": null,
             }));
         }
+        let envelope = match text(body, "envelope_id") {
+            e if !e.is_empty() => e,
+            _ => message.clone(),
+        };
         self.held.push(Held {
             to_target: recipient.target,
             conversation,
             message: message.clone(),
-            envelope: text(body, "envelope_id"),
+            envelope,
             from,
             text: body_text,
             at,
         });
-        // The daemon's answer does not name the message.
-        Reply::Ok(json!({ "accepted": true }))
+        // The daemon's answer names the message for conversation.send.
+        Reply::Ok(json!({
+            "accepted": true,
+            "message_id": message,
+            "client_message_id": message,
+            "delivery_state": "submitted",
+            "deliveries": []
+        }))
     }
 
     /// Takes the node's held messages of `conversation` for account `id`;

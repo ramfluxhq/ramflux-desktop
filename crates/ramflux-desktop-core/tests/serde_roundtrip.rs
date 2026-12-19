@@ -87,6 +87,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CeremonyUpdated(_) => "CeremonyUpdated",
         DomainEvent::RecoveryUpdated(_) => "RecoveryUpdated",
         DomainEvent::AccountRemoved { .. } => "AccountRemoved",
+        DomainEvent::AccountSessionEnded { .. } => "AccountSessionEnded",
         DomainEvent::AgentsListed { .. } => "AgentsListed",
         DomainEvent::AgentRecordUpdated(_) => "AgentRecordUpdated",
         DomainEvent::AgentRosterStateChanged(_) => "AgentRosterStateChanged",
@@ -136,7 +137,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 112;
+const DOMAIN_EVENT_VARIANTS: usize = 113;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -269,6 +270,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AgentRuntime { .. } => "AgentRuntime",
         IntentKind::BeginRecovery { .. } => "BeginRecovery",
         IntentKind::RemoveLocalAccount { .. } => "RemoveLocalAccount",
+        IntentKind::UnlinkSelfDevice { .. } => "UnlinkSelfDevice",
         IntentKind::CancelRecovery => "CancelRecovery",
         IntentKind::Unlock { .. }
         | IntentKind::CreateBackup { .. }
@@ -326,7 +328,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 149;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 150;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -441,9 +443,11 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::StartOpenConversationSubmitted { .. } => "StartOpenConversationSubmitted",
         UiEventKind::ReplyContactRequestSubmitted { .. } => "ReplyContactRequestSubmitted",
         UiEventKind::CallAlwaysRelaySwitched { .. } => "CallAlwaysRelaySwitched",
+        UiEventKind::UnlinkSelfDevicePressed { .. } => "UnlinkSelfDevicePressed",
+        UiEventKind::RemoveLocalAccountPressed { .. } => "RemoveLocalAccountPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 111;
+const UI_EVENT_KIND_VARIANTS: usize = 113;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -825,6 +829,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             platform: None,
             linked_at: None,
             this_device: true,
+            is_primary: false,
             revoked: false,
             last_seen: Some(Timestamp(4)),
         }),
@@ -909,6 +914,10 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             expires_at: Timestamp(0),
         }),
         DomainEvent::AccountRemoved { account_id: AccountId::new("a-1") },
+        DomainEvent::AccountSessionEnded {
+            account_id: AccountId::new("a-1"),
+            reason: AccountRemovalReason::RemoteDeleted,
+        },
         DomainEvent::AgentsListed { records: vec![sample_agent()], journal_cursor: "c-1".into() },
         DomainEvent::AgentRecordUpdated(Box::new(sample_agent())),
         DomainEvent::AgentRosterStateChanged(AgentRosterState::Offline),
@@ -1418,6 +1427,10 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         },
         IntentKind::BeginRecovery { account_id: AccountId::new("a-1") },
         IntentKind::RemoveLocalAccount { account: AccountId::new("a-1") },
+        IntentKind::UnlinkSelfDevice {
+            account: AccountId::new("a-1"),
+            allow_offline_force_local: false,
+        },
         IntentKind::CancelRecovery,
     ]
 }
@@ -1451,6 +1464,11 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::UsernameStatusRefreshRequested { operation_id: Some("op-1".into()) },
         UiEventKind::AccountReachSwitched { open: true },
         UiEventKind::CallAlwaysRelaySwitched { always_relay: true },
+        UiEventKind::UnlinkSelfDevicePressed {
+            account_id: AccountId::new("a-1"),
+            allow_offline_force_local: false,
+        },
+        UiEventKind::RemoveLocalAccountPressed { account_id: AccountId::new("a-1") },
         UiEventKind::StartOpenConversationSubmitted { name: "ana".into(), text: "hi".into() },
         UiEventKind::ReplyContactRequestSubmitted {
             request_id: "rq-1".into(),

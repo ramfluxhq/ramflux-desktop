@@ -67,6 +67,7 @@ const NETWORK: &[&str] = &[
     "node.add",
     "node.probe",
     "device.revoke",
+    "device.unlink_self",
     "device.pair.begin",
     "device.pair.join_qr",
     "device.pair.join_qr.cancel",
@@ -85,6 +86,7 @@ const NETWORK: &[&str] = &[
     "call.answer",
     "call.reject",
     "call.hangup",
+    "conversation.send",
     "conversation.reply",
     "conversation.edit",
     "conversation.delete",
@@ -292,7 +294,7 @@ mod tests {
         let album = serde_json::json!({ "prepares": [{ "prepare_id": "p" }] });
         assert_eq!(deadlines.request_budget("conversation.send", &album), ATTACHMENT_SEND_BUDGET);
         let text = serde_json::json!({ "text": "hi", "prepares": [] });
-        assert_eq!(deadlines.request_budget("conversation.send", &text), deadlines.local);
+        assert_eq!(deadlines.request_budget("conversation.send", &text), deadlines.network);
         assert_eq!(deadlines.request_budget("message.read", &album), deadlines.read);
     }
 
@@ -303,6 +305,8 @@ mod tests {
         assert_eq!(deadlines.budget("call.settings.get"), deadlines.read);
         assert_eq!(deadlines.budget("call.settings.set"), deadlines.local);
         assert_eq!(deadlines.budget("contact.block"), deadlines.local);
+        assert_eq!(deadlines.budget("conversation.send"), deadlines.network);
+        assert_eq!(deadlines.budget("device.unlink_self"), deadlines.network);
         assert_eq!(deadlines.budget("group.send"), deadlines.network);
         assert_eq!(deadlines.budget("daemon.stop"), deadlines.stop);
         // Creating an agent stages it and publishes it, like a network call.

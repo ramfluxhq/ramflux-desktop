@@ -83,6 +83,11 @@ impl Store {
                 }
                 let was = self.accounts.insert(account.id.clone(), merged);
                 self.restored_account_seen(&account.id);
+                if account.lock_state == LockState::Unlocked
+                    && account.kind != crate::model::AccountKind::HeadlessAi
+                {
+                    self.last_session_ended = None;
+                }
                 let was_unlocked = was.is_some_and(|a| a.lock_state == LockState::Unlocked);
                 if was_unlocked && account.lock_state == LockState::Locked {
                     self.drop_bodies(changes);
@@ -103,6 +108,10 @@ impl Store {
                 changes.app_lock_codes.insert(account_id.clone());
                 self.drop_bodies(changes);
                 self.mls_clear(changes);
+            }
+            DomainEvent::AccountSessionEnded { account_id, reason } => {
+                self.last_session_ended = Some((account_id.clone(), *reason));
+                changes.accounts.insert(account_id.clone());
             }
             DomainEvent::AccountLockChanged { account_id, lock_state } => {
                 // An unlock that succeeded leaves no refusal of its code on screen.

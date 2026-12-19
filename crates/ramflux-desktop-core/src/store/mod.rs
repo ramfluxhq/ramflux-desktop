@@ -55,11 +55,12 @@ use crate::ids::{
     ParticipantId, StandingApprovalId, SurfaceId, TaskId, Timestamp,
 };
 use crate::model::{
-    Account, AgentApproval, AgentCreation, AgentHostStatus, AgentJob, AgentRecord,
-    AgentRosterState, AppLock, AppLockState, AuditEntry, BackupJob, Call, Capabilities, Ceremony,
-    ContactCard, ContactRequest, Context, DaemonInfo, Device, EffectFailure, Grant, Integrations,
-    Listing, Moment, Node, Object, Participant, RecoveryCeremony, RequestDirection, RequestFloors,
-    RequestPolicy, StandingApproval, SyncStatus, Task,
+    Account, AccountRemovalReason, AgentApproval, AgentCreation, AgentHostStatus, AgentJob,
+    AgentRecord, AgentRosterState, AppLock, AppLockState, AuditEntry, BackupJob, Call,
+    Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo, Device,
+    EffectFailure, Grant, Integrations, Listing, Moment, Node, Object, Participant,
+    RecoveryCeremony, RequestDirection, RequestFloors, RequestPolicy, StandingApproval, SyncStatus,
+    Task,
 };
 
 pub use bodies::{BodyCache, MAX_BODIES};
@@ -207,6 +208,10 @@ pub struct Store {
     bodies: BodyCache,
     /// MLS groups of the account (in memory only).
     mls: mls_group::MlsState,
+    /// The most recent account session termination reported by the daemon
+    /// (`deleted`, `remote_deleted`, `unlinked`, or `removed`), shown on the
+    /// account picker or onboarding screen until another account opens.
+    last_session_ended: Option<(AccountId, AccountRemovalReason)>,
     /// The journal position of the first read-model answer this store saw.
     journal_snapshot: Option<u64>,
 }
@@ -327,6 +332,17 @@ impl Store {
     /// Account by id.
     pub fn account(&self, id: &AccountId) -> Option<&Account> {
         self.accounts.get(id)
+    }
+
+    /// The most recent account session termination notice, if any.
+    pub fn last_session_ended(&self) -> Option<&(AccountId, AccountRemovalReason)> {
+        self.last_session_ended.as_ref()
+    }
+
+    /// Records a terminal session-ended notice mirrored from a closing account
+    /// scope into the daemon/entry store so the onboarding page can display it.
+    pub fn record_session_ended(&mut self, account_id: AccountId, reason: AccountRemovalReason) {
+        self.last_session_ended = Some((account_id, reason));
     }
 
     /// The app lock of an account, once the daemon has reported it (`None`

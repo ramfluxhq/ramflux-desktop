@@ -98,6 +98,13 @@ impl ConfirmRequest {
             IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
             IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
             IntentKind::RemoveTransferLocally { .. } => Some(tr("confirm.media.remove_accept")),
+            IntentKind::UnlinkSelfDevice { allow_offline_force_local: false, .. } => {
+                Some(tr("settings.account.unlink_device_confirm"))
+            }
+            IntentKind::UnlinkSelfDevice { allow_offline_force_local: true, .. }
+            | IntentKind::RemoveLocalAccount { .. } => {
+                Some(tr("settings.account.remove_local_confirm"))
+            }
             _ => None,
         };
         // Cancelling a send that is uploading is Delete for everyone: the
@@ -404,6 +411,20 @@ fn describe_other(
             let label = tr("settings.devices.other_device");
             (tr_args("confirm.revoke_device", &[("device", &label)]), None, Risk::High)
         }
+        IntentKind::UnlinkSelfDevice { allow_offline_force_local, .. } => (
+            tr("confirm.device.unlink_self"),
+            Some(tr(if *allow_offline_force_local {
+                "confirm.device.unlink_self_offline_detail"
+            } else {
+                "confirm.device.unlink_self_detail"
+            })),
+            Risk::High,
+        ),
+        IntentKind::RemoveLocalAccount { .. } => (
+            tr("confirm.account.remove_local"),
+            Some(tr("confirm.account.remove_local_detail")),
+            Risk::High,
+        ),
         IntentKind::ConfirmNode { node_id, pin_source, .. } => {
             let node = store.node(node_id);
             let fingerprint = node.and_then(|n| n.fingerprint.clone());

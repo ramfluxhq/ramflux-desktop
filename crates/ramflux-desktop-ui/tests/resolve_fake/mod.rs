@@ -316,7 +316,7 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
             }));
             frame
         }
-        "message.submit" => {
+        "message.submit" | "conversation.send" => {
             let conversation = text(body, "conversation_id");
             let peer = DIRECTORY
                 .iter()
@@ -325,12 +325,26 @@ fn handle(state: &mut State, all: &BTreeMap<String, Value>, method: &str, body: 
                         .iter()
                         .any(|d| format!("target-{d}") == text(body, "target_delivery_id"))
                 })
-                .map(|k| k.principal.to_owned());
+                .map(|k| k.principal.to_owned())
+                .or_else(|| state.contacts.last().map(|(principal, _, _)| principal.clone()));
             let Some(peer) = peer else {
                 return Reply::Error("ValidationFailed", "unknown delivery target".to_owned());
             };
-            state.direct.entry(conversation).or_insert((peer, body["title"].clone()));
-            json!({ "message_id": body["message_id"], "accepted": true })
+            let title = if body["title"].is_string() {
+                body["title"].clone()
+            } else {
+                json!(peer.trim_start_matches("principal-"))
+            };
+            state.direct.entry(conversation.clone()).or_insert((peer, title));
+            let msg_id = body["message_id"].as_str().unwrap_or("msg-1");
+            json!({
+                "message_id": msg_id,
+                "client_message_id": msg_id,
+                "conversation_id": conversation,
+                "delivery_state": "submitted",
+                "deliveries": [],
+                "accepted": true
+            })
         }
         "message.read" => {
             let conversation = text(body, "conversation_id");

@@ -211,8 +211,9 @@ fn every_shipped_locale_has_one_canonical_catalogue_with_the_source_keys() {
 }
 
 #[test]
-fn english_and_simplified_chinese_are_complete_with_no_empty_text() {
-    for (tag, entries) in catalogues().into_iter().filter(|(t, _)| t == "en" || t == "zh-CN") {
+fn beta_locales_are_complete_with_no_empty_text() {
+    const COMPLETE: [&str; 6] = ["en", "zh-CN", "zh-TW", "ja", "ko", "es"];
+    for (tag, entries) in catalogues().into_iter().filter(|(t, _)| COMPLETE.contains(&t.as_str())) {
         for (key, text) in entries {
             let text = text.unwrap_or_else(|| panic!("{key} is not translated in {tag}"));
             let separator = key.starts_with("format.");

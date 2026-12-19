@@ -477,6 +477,7 @@ const INVENTORY: &[(&str, bool)] = &[
     ("conversation.mute", true),
     ("conversation.reply", true),
     ("conversation.security", true),
+    ("conversation.send", true),
     ("conversation.send.pending", true),
     ("conversation.send.status", true),
     ("conversation.start", true),
@@ -494,6 +495,7 @@ const INVENTORY: &[(&str, bool)] = &[
     ("device.pair.status", false),
     ("device.rename", false),
     ("device.revoke", false),
+    ("device.unlink_self", false),
     ("grant.approve", false),
     ("grant.deny", false),
     ("grant.list", false),
@@ -1794,6 +1796,7 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
                             "cancel_reads",
                             "lost",
                             "locked",
+                            "end_session",
                             "drop"
                         ]
                     ),

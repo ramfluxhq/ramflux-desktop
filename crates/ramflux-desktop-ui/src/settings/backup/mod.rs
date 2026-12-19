@@ -71,7 +71,6 @@ pub enum BackupEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Backup,
-    Restore,
     Job,
 }
 
@@ -707,7 +706,6 @@ impl BackupPanel {
     ) -> AnyElement {
         match part {
             Part::Backup => self.render_backup(window, cx),
-            Part::Restore => self.render_restore(window, cx),
             Part::Job => self.render_job(window, cx),
         }
     }
@@ -757,17 +755,11 @@ pub fn page(panel: &Entity<BackupPanel>, cx: &App) -> SettingPage {
         Some(job) => {
             page.group(SettingGroup::new().title(text::heading(job)).item(item(panel, Part::Job)))
         }
-        None => page
-            .group(
-                SettingGroup::new()
-                    .title(tr("settings.backup.create_title"))
-                    .item(item(panel, Part::Backup)),
-            )
-            .group(
-                SettingGroup::new()
-                    .title(tr("settings.backup.restore_title"))
-                    .item(item(panel, Part::Restore)),
-            ),
+        None => page.group(
+            SettingGroup::new()
+                .title(tr("settings.backup.create_title"))
+                .item(item(panel, Part::Backup)),
+        ),
     }
 }
 

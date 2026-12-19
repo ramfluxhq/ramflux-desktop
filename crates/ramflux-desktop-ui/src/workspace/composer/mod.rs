@@ -105,6 +105,9 @@ pub struct Composer {
     staged: Option<Staged>,
     action: Option<MessageAction>,
     expression: ExpressionState,
+    /// Inline refusal notice when a non-admin non-owner types `@agent /new`
+    /// in an MLS group.
+    reset_notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -133,6 +136,7 @@ impl Composer {
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
                 // The send button turns primary once there is text.
                 if matches!(event, InputEvent::Change) {
+                    this.reset_notice = None;
                     cx.notify();
                 }
                 if matches!(event, InputEvent::PressEnter { secondary: false, shift: false }) {
@@ -191,6 +195,7 @@ impl Composer {
             staged: None,
             action: None,
             expression: ExpressionState::default(),
+            reset_notice: None,
             _subscriptions: subscriptions,
         }
     }
@@ -218,6 +223,7 @@ impl Composer {
         self.draft = None;
         self.staged = None;
         self.expression.open = false;
+        self.reset_notice = None;
         self.set_mode(ComposerMode::Message, window, cx);
         self.set_placeholder(window, cx);
         cx.notify();
@@ -244,6 +250,7 @@ impl Composer {
         self.draft = Some(draft);
         self.staged = None;
         self.expression.open = false;
+        self.reset_notice = None;
         self.set_mode(ComposerMode::Message, window, cx);
         self.set_placeholder(window, cx);
         cx.notify();
@@ -722,6 +729,35 @@ impl Composer {
         if text.is_empty() {
             return;
         }
+        if self.mode == ComposerMode::Message
+            && let Some(context) = self.context.as_ref()
+            && let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context)
+            && let Some(target) = self.intercept_mls_agent_reset(group_id, &text, cx)
+        {
+            match target {
+                Ok((anchor, display)) => {
+                    self.reset_notice = None;
+                    self.drafts.remove(context);
+                    self.input.update(cx, |input, cx| input.set_value("", window, cx));
+                    sink.emit(
+                        UiEventKind::MlsPanelRequested {
+                            panel: ramflux_desktop_core::mls_group::MlsPanel::ConfirmResetAgent {
+                                group_id: group_id.to_owned(),
+                                anchor: ramflux_desktop_core::mls_group::OpaqueId::new(anchor),
+                                display,
+                            },
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                Err(notice) => {
+                    self.reset_notice = Some(notice);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let kind = match self.mode {
             ComposerMode::Message => UiEventKind::SubmitMessage { text },
             ComposerMode::Task => {
@@ -1064,6 +1100,18 @@ impl Render for Composer {
             .pt(space(2.))
             .pb(gpui_kit::rems(16.0 / 15.0))
             .children(identity_prompt)
+            .when_some(self.reset_notice.clone(), |col, notice| {
+                col.child(
+                    div()
+                        .id("composer-reset-notice")
+                        .role(gpui_kit::Role::Alert)
+                        .aria_label(notice.clone())
+                        .test_support()
+                        .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                        .text_color(crate::tone::text(cx.theme().danger, cx))
+                        .child(notice),
+                )
+            })
             .children(receiver)
             .children(action_line)
             // Design `Composer / Default`: the generated shell (no empty slot
@@ -1097,5 +1145,98 @@ impl Composer {
     /// Focuses the text input.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Detects `@agent /new` (or `/new` with a selected AI mention) in an MLS
+    /// group and enforces the admin or hosted-agent-owner gate before opening
+    /// the single-tap confirmation dialog.
+    fn intercept_mls_agent_reset(
+        &self,
+        group_id: &str,
+        text: &str,
+        cx: &App,
+    ) -> Option<Result<(String, Option<String>), SharedString>> {
+        let store = self.store.read(cx).store();
+        let members: Vec<_> = store
+            .mls_members(group_id)
+            .map(|p| p.rows.values().filter(|m| m.ai_flag).cloned().collect())
+            .unwrap_or_default();
+        if members.is_empty() {
+            return None;
+        }
+        let matched = match_mls_reset_target(&members, &store.mls_mentions(group_id), text)?;
+        let admin = store.mls_is_admin(group_id);
+        let is_owner = store.agents().any(|a| a.agent_anchor == matched.anchor);
+        if admin || is_owner {
+            Some(Ok((matched.anchor.clone(), matched.display.clone())))
+        } else {
+            Some(Err(tr("group.agent.reset_denied")))
+        }
+    }
+}
+
+/// Parses `@<agent> /new` (or `/new` with a selected AI mention) against the
+/// group's AI members.
+fn match_mls_reset_target<'a>(
+    ai_members: &'a [ramflux_desktop_core::mls_group::MemberRow],
+    selected_mentions: &[(String, String)],
+    text: &str,
+) -> Option<&'a ramflux_desktop_core::mls_group::MemberRow> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("/new") {
+        return selected_mentions
+            .iter()
+            .find_map(|(anchor, _)| ai_members.iter().find(|member| member.anchor == *anchor));
+    }
+    let after_at = trimmed.strip_prefix('@')?;
+    let lower = after_at.to_ascii_lowercase();
+    let prefix = lower.strip_suffix("/new")?;
+    if !prefix.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let mention = after_at[..prefix.len()].trim();
+    if mention.is_empty() {
+        return None;
+    }
+    ai_members.iter().find(|member| {
+        member.display.as_deref().is_some_and(|d| d.trim().eq_ignore_ascii_case(mention))
+            || member.anchor.eq_ignore_ascii_case(mention)
+    })
+}
+
+#[cfg(test)]
+mod reset_gate_tests {
+    use super::*;
+    use ramflux_desktop_core::mls_group::{MemberRow, MlsRole};
+
+    fn ai(anchor: &str, display: &str) -> MemberRow {
+        MemberRow {
+            anchor: anchor.to_owned(),
+            display: Some(display.to_owned()),
+            role: MlsRole::Member,
+            ai_flag: true,
+            devices: 1,
+            is_me: false,
+        }
+    }
+
+    #[test]
+    fn matches_at_agent_slash_new_and_selected_mention() {
+        let members = vec![ai("anchor-orbit", "Orbit"), ai("anchor-nova", "Nova Helper")];
+        assert_eq!(
+            match_mls_reset_target(&members, &[], "@Orbit /new").map(|m| m.anchor.as_str()),
+            Some("anchor-orbit")
+        );
+        assert_eq!(
+            match_mls_reset_target(&members, &[], "@nova helper /NEW").map(|m| m.anchor.as_str()),
+            Some("anchor-nova")
+        );
+        assert!(match_mls_reset_target(&members, &[], "@Orbit hello /new").is_none());
+        assert!(match_mls_reset_target(&members, &[], "/new").is_none());
+        let mentions = vec![("anchor-orbit".to_owned(), "Orbit".to_owned())];
+        assert_eq!(
+            match_mls_reset_target(&members, &mentions, "/new").map(|m| m.anchor.as_str()),
+            Some("anchor-orbit")
+        );
     }
 }

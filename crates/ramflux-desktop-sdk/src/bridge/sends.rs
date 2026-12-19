@@ -40,8 +40,25 @@ fn pending(error: &BusError) -> Option<Option<u64>> {
 }
 
 impl Task {
+    #[cfg(test)]
     pub(super) fn start_send(&mut self, body: Value, request: BusRequest, refresh: Vec<Fetch>) {
-        let Some(id) = request.body["message_id"].as_str().map(str::to_owned) else { return };
+        let id = match request.body["message_id"].as_str().map(str::to_owned) {
+            Some(id) => id,
+            None => match crate::plan::message::fresh_id("desk-msg-") {
+                Ok(id) => id,
+                Err(_) => return,
+            },
+        };
+        self.start_send_with_id(id, body, request, refresh);
+    }
+
+    pub(super) fn start_send_with_id(
+        &mut self,
+        id: String,
+        body: Value,
+        request: BusRequest,
+        refresh: Vec<Fetch>,
+    ) {
         let at = super::now();
         let events = self.translator.outgoing_message(&body, &id, Receipt::Sending, at);
         self.emit(events);
@@ -137,11 +154,17 @@ impl Task {
             return;
         }
         if let Ok(answer) = &result
-            && let Some(daemon) = answer["message_id"].as_str()
+            && let Some(daemon) = answer["message_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| answer["client_message_id"].as_str().filter(|s| !s.is_empty()))
         {
             self.translator.sent_as(id, daemon);
         }
         let receipt = match &result {
+            Ok(answer) if answer["delivery_state"].as_str() == Some("failed") => {
+                Receipt::Failed { retryable: true }
+            }
             Ok(_) => Receipt::Sent,
             Err(BusError::Timeout | BusError::Transport(_)) => Receipt::Failed { retryable: false },
             Err(BusError::Daemon { message, .. })

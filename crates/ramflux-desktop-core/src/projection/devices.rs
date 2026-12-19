@@ -102,6 +102,7 @@ mod tests {
             platform: None,
             linked_at: None,
             this_device: false,
+            is_primary: false,
             revoked: true,
             last_seen: None,
         };

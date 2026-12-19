@@ -163,6 +163,7 @@ fn lock_changes_need_a_known_account_and_devices_upsert() {
         platform: None,
         linked_at: None,
         this_device: false,
+        is_primary: false,
         revoked: true,
         last_seen: None,
     };

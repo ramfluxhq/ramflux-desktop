@@ -21,17 +21,13 @@ use std::sync::Arc;
 
 use common::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle};
-use ramflux_desktop_core::{AccountId, CeremonyPhase, ContextId, FailureCode, RecoveryPhase};
-use ramflux_desktop_test::fake_custody::FakeCustody;
-use ramflux_desktop_ui::Shell;
-use ramflux_desktop_ui::route::{EntryStep, Page};
+use gpui_kit::{AppContext as _, TestAppContext, WindowHandle};
+use ramflux_desktop_core::{ContextId, FailureCode};
+use ramflux_desktop_ui::route::Page;
 use vault_rows::{ROWS, Row};
 
 type Handle = WindowHandle<gpui_kit::base::Root>;
 type Fake = ramflux_desktop_test::fake_bus::FakeBus;
-
-const LOCALES: [&str; 2] = ["en", "zh-CN"];
 
 /// A hang guard for the steps that are not condition waits (those panic at
 /// `WAIT_LIMIT`): if a step is not finished within the limit, the process
@@ -111,108 +107,6 @@ fn speak(cx: &mut TestAppContext, locale: &str) {
     cx.run_until_parked();
 }
 
-/// The daemon's own store (the rendered one is the opened account's once
-/// there is one).
-fn daemon<R>(
-    cx: &mut TestAppContext,
-    shell: &Entity<Shell>,
-    f: impl FnOnce(&ramflux_desktop_core::Store) -> R,
-) -> R {
-    cx.update(|cx| f(shell.read(cx).store().read(cx).entry_store()))
-}
-
-/// A fresh device whose daemon answers every begin with `row`'s frame; one
-/// locked account is there to recover.
-fn fresh_device(
-    cx: &mut TestAppContext,
-    name: &str,
-    row: &Row,
-    locked_account: bool,
-) -> (Fake, Handle, Entity<Shell>) {
-    let custody = Arc::new(FakeCustody::new());
-    if locked_account {
-        custody.add_locked_account("acct-r", "Alex", "river stone lantern");
-    }
-    custody.set_error_frame(Some(frame_of(row)));
-    let (fake, state, path) = sdk_fake::start_with_custody(name, custody);
-    {
-        let mut state = state.lock().expect("state");
-        state.born_v3 = true;
-        state.no_default = true;
-        state.accounts = Some(serde_json::json!({ "accounts": [], "account_details": [] }));
-    }
-    let (handle, shell) = open_sized(cx, sdk_fake::options(&path), 900.);
-    cx.update_window(handle.into(), |_, window, _| window.activate_window()).expect("window");
-    // A device that holds a locked account opens on its lock page.
-    wait(cx, "the entry page", |cx| matches!(page(cx, &shell), Page::Entry(_) | Page::Lock));
-    if page(cx, &shell) == Page::Entry(EntryStep::Node) {
-        click_in(cx, handle, "node-n-harbor", "node-confirm");
-    }
-    wait(cx, "the account step", |cx| {
-        matches!(page(cx, &shell), Page::Entry(EntryStep::Account) | Page::Lock)
-    });
-    wait(cx, "creation offered", |cx| daemon(cx, &shell, |s| s.offers_born_v3_creation()));
-    if locked_account {
-        wait(cx, "the account is listed", |cx| {
-            daemon(cx, &shell, |s| s.account(&AccountId::new("acct-r")).is_some())
-        });
-    }
-    (fake, handle, shell)
-}
-
-fn ceremony_row(cx: &mut TestAppContext, ix: usize) {
-    let _locale = locale_guard();
-    let row = &ROWS[ix];
-    let name = row.reason_code;
-    arm(format!("creation row: {name}"));
-    speak(cx, "en");
-    let (fake, handle, shell) = fresh_device(cx, &format!("ui-vault-c{ix}"), row, false);
-    click(cx, handle, "account-create-phrase");
-    type_into(cx, handle, "ceremony-name-input", "Alex");
-    click(cx, handle, "ceremony-continue");
-    wait(cx, name, |cx| {
-        daemon(cx, &shell, |s| s.ceremony().map(|c| c.phase.clone()))
-            == Some(CeremonyPhase::Failed(row.custody_failure))
-    });
-    for locale in LOCALES {
-        speak(cx, locale);
-        assert_eq!(
-            label_of(cx, handle, "ceremony-ended-text").as_deref(),
-            Some(row.ceremony.in_locale(locale)),
-            "{name} {locale}: the creation that ended"
-        );
-    }
-    assert!(fake.seen().iter().any(|s| s.method.starts_with("account.create")), "{name}");
-    speak(cx, "en");
-    finish(cx, handle, fake);
-}
-
-fn recovery_row(cx: &mut TestAppContext, ix: usize) {
-    let _locale = locale_guard();
-    let row = &ROWS[ix];
-    let name = row.reason_code;
-    arm(format!("recovery row: {name}"));
-    speak(cx, "en");
-    let (fake, handle, shell) = fresh_device(cx, &format!("ui-vault-r{ix}"), row, true);
-    click(cx, handle, "account-recover-acct-r");
-    click(cx, handle, "recovery-continue");
-    wait(cx, name, |cx| {
-        daemon(cx, &shell, |s| s.recovery().map(|r| r.phase.clone()))
-            == Some(RecoveryPhase::Failed(row.custody_failure))
-    });
-    for locale in LOCALES {
-        speak(cx, locale);
-        assert_eq!(
-            label_of(cx, handle, "recovery-ended-text").as_deref(),
-            Some(row.recovery.in_locale(locale)),
-            "{name} {locale}: the recovery that ended"
-        );
-    }
-    assert!(fake.seen().iter().any(|s| s.method.starts_with("account.recover")), "{name}");
-    speak(cx, "en");
-    finish(cx, handle, fake);
-}
-
 fn send_row(cx: &mut TestAppContext, ix: usize) {
     let _locale = locale_guard();
     let row = &ROWS[ix];
@@ -241,23 +135,16 @@ fn send_row(cx: &mut TestAppContext, ix: usize) {
             "{name} {locale}: the refused send in the strip"
         );
     }
-    let submits = fake.seen().iter().filter(|s| s.method == "message.submit").count();
+    let submits = fake.seen().iter().filter(|s| s.method == "conversation.send").count();
     assert_eq!(submits, 1, "{name}: the refusal was not retried by the desktop");
     speak(cx, "en");
     finish(cx, handle, fake);
 }
 
-/// One test per reason on each path.
+/// One test per reason on the refused-send path (Desktop L1 hides account
+/// creation and recovery ceremonies, which run on the primary mobile device).
 macro_rules! rows {
     ($($ix:literal $name:ident),* $(,)?) => {
-        mod creation {
-            use super::*;
-            $(#[gpui_kit::test] fn $name(cx: &mut TestAppContext) { ceremony_row(cx, $ix) })*
-        }
-        mod recovery {
-            use super::*;
-            $(#[gpui_kit::test] fn $name(cx: &mut TestAppContext) { recovery_row(cx, $ix) })*
-        }
         mod refused_send {
             use super::*;
             $(#[gpui_kit::test] fn $name(cx: &mut TestAppContext) { send_row(cx, $ix) })*

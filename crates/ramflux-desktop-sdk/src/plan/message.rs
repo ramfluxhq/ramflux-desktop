@@ -3,12 +3,10 @@
 
 //! Sends: direct and group text messages (attachments: see `media`).
 //!
-//! A direct message is `message.submit` over the conversation's route as
-//! `conversation.directory` lists it: the route's first (selected) device,
-//! its delivery target, the recipient's commitment and, for a peer on
-//! another node, the federation route. This account's principal and device
-//! are the source and sender. A conversation without an active route is
-//! refused with that reason; no route is ever looked up or guessed.
+//! A direct message is `conversation.send` `{conversation_id, text}`: the
+//! daemon resolves every verified peer device, sender sibling self-sync
+//! copies, and any federated route itself, so desktop sends stay in sync
+//! across all linked devices.
 //!
 //! A group message is `group.send` `{group_id, text}` to the MLS group the
 //! conversation stands for: the daemon encrypts it for the group's current
@@ -16,7 +14,6 @@
 //! group's history (`group.history`).
 
 use ramflux_desktop_core::{ContextId, ContextKind, methods};
-use ramflux_sdk::{LocalBusFederationRoute, LocalBusMessageSubmitRequest};
 use serde_json::Value;
 
 use super::fetch::{Fetch, Paged};
@@ -37,16 +34,6 @@ pub(crate) fn fresh_id(prefix: &str) -> Result<String, String> {
     Ok(format!("{prefix}{hex}"))
 }
 
-fn now_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-fn encoded(text: &str) -> String {
-    ramflux_protocol::encode_base64url(text.as_bytes())
-}
-
 /// Plans `message.send`.
 pub(super) fn send(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan {
     let context = ContextId::new(text(body, "context_id"));
@@ -61,114 +48,35 @@ pub(super) fn send(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan
     }
 }
 
-/// The route to the other participant of a direct conversation whose
-/// route the daemon has not captured (one this account did not start: the
-/// daemon captures routes from its own submissions). As the read model
-/// says, the client selects an active device: the peer's first verified
-/// device with a signing key and a delivery target, on this home node.
-fn route_from_identity(
-    directory: &crate::directory::Directory,
-    participants: &[String],
-) -> Option<crate::directory::DirectRoute> {
-    let me = directory.self_principal.as_deref();
-    let mut peers = participants.iter().filter(|p| Some(p.as_str()) != me);
-    let (peer, None) = (peers.next()?, peers.next()) else { return None };
-    let identity = directory.identities.get(peer)?;
-    let device = identity.devices.iter().find(|d| d.routable())?;
-    Some(crate::directory::DirectRoute {
-        commitment: Some(identity.commitment.clone()?),
-        device_ids: vec![device.device_id.clone()],
-        target: device.target.clone(),
-        federation: None,
-    })
-}
-
 fn direct(acct: Option<&str>, context: &ContextId, message: &str, known: &impl Known) -> Plan {
     let Some(directory) = known.directory() else { return refuse(key::NO_ROUTE) };
     let Some(conversation) = directory.conversations.get(context) else {
         return refuse(key::NO_ROUTE);
     };
-    let Some(route) = conversation
+    let has_participants = !conversation.participants.is_empty();
+    let has_route = conversation
         .direct_route
-        .clone()
-        .or_else(|| route_from_identity(directory, &conversation.participants))
-    else {
+        .as_ref()
+        .is_some_and(|route| !route.device_ids.is_empty() && route.target.is_some());
+    if !has_route && !has_participants {
         return refuse(key::NO_ROUTE);
-    };
-    let (Some(device), Some(target)) = (route.device_ids.first(), route.target.as_ref()) else {
-        return refuse(key::NO_ROUTE);
-    };
-    let (Some(source), Some(sender)) = (directory.self_principal.as_ref(), known.self_device())
-    else {
-        return refuse(key::NO_SELF);
-    };
-    let federation = match route.federation.clone().map(serde_json::from_value) {
-        None => None,
-        Some(Ok(route)) => Some(route),
-        Some(Err(_)) => return refuse(key::NO_ROUTE),
-    };
-    // One id for the message and its envelope: the daemon binds the
-    // envelope id into the AEAD associated data, and the recipient's daemon
-    // (and the receipt) name the message by it.
-    let (message_id, envelope_id) = match fresh_id("desk-msg-") {
-        Ok(id) => (id.clone(), id),
-        Err(error) => return refuse_invalid(&error),
-    };
-    let request = submit_request(SubmitParts {
-        conversation: context,
-        message_id,
-        envelope_id,
-        source,
-        sender,
-        device,
-        commitment: route.commitment.clone(),
-        target,
-        text: message,
-        federation,
-    });
-    let refresh = vec![Fetch::Messages(context.clone()), Fetch::first(Paged::Conversations)];
-    match request {
-        Ok(body) => Plan::Call {
-            request: BusRequest::new(acct, "message", "message.submit", body),
-            refresh,
-        },
-        Err(error) => refuse_invalid(&error.to_string()),
     }
-}
-
-pub(super) struct SubmitParts<'a> {
-    pub(super) conversation: &'a ContextId,
-    pub(super) message_id: String,
-    pub(super) envelope_id: String,
-    pub(super) source: &'a str,
-    pub(super) sender: &'a str,
-    pub(super) device: &'a str,
-    pub(super) commitment: Option<String>,
-    pub(super) target: &'a str,
-    pub(super) text: &'a str,
-    pub(super) federation: Option<LocalBusFederationRoute>,
-}
-
-/// The `message.submit` body, built from the SDK's request type.
-pub(super) fn submit_request(parts: SubmitParts<'_>) -> Result<Value, serde_json::Error> {
-    let submit = LocalBusMessageSubmitRequest {
-        content: None,
-        conversation_id: parts.conversation.to_string(),
-        message_id: parts.message_id,
-        envelope_id: parts.envelope_id,
-        source_principal_id: parts.source.to_owned(),
-        sender_id: parts.sender.to_owned(),
-        recipient_device_id: Some(parts.device.to_owned()),
-        recipient_principal_commitment: parts.commitment,
-        target_delivery_id: parts.target.to_owned(),
-        encrypted_body_base64: String::new(),
-        plaintext_body_base64: Some(encoded(parts.text)),
-        created_at: now_seconds(),
-        ttl: MESSAGE_TTL,
-        attachments: Vec::new(),
-        federation: parts.federation,
-    };
-    serde_json::to_value(submit)
+    if directory.self_principal.is_none() || known.self_device().is_none() {
+        return refuse(key::NO_SELF);
+    }
+    let refresh = vec![Fetch::Messages(context.clone()), Fetch::first(Paged::Conversations)];
+    Plan::Call {
+        request: BusRequest::new(
+            acct,
+            "conversation",
+            "conversation.send",
+            serde_json::json!({
+                "conversation_id": context.as_str(),
+                "text": message,
+            }),
+        ),
+        refresh,
+    }
 }
 
 fn group_send(acct: Option<&str>, context: &ContextId, message: &str, known: &impl Known) -> Plan {

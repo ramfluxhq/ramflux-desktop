@@ -271,6 +271,54 @@ impl Task {
         }
     }
 
+    /// Handles connection-wide `account.session.changed` events pushed by the
+    /// daemon (`deleted`, `remote_deleted`, `unlinked`, `removed`, `locked`,
+    /// `unlocked`).
+    pub(super) fn session_changed(&mut self, account: Option<&str>, body: &Value) {
+        let own = self.account();
+        let named = body["local_account_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .or_else(|| account.filter(|id| !id.is_empty()).map(str::to_owned))
+            .or_else(|| own.clone());
+        let Some(named) = named else { return };
+        if own.as_ref().is_some_and(|own| *own != named) {
+            return;
+        }
+        let state = body["state"].as_str().unwrap_or_default();
+        let removal = match state {
+            "deleted" => Some(ramflux_desktop_core::AccountRemovalReason::Deleted),
+            "remote_deleted" => Some(ramflux_desktop_core::AccountRemovalReason::RemoteDeleted),
+            "unlinked" => Some(ramflux_desktop_core::AccountRemovalReason::Unlinked),
+            "removed" => Some(ramflux_desktop_core::AccountRemovalReason::Removed),
+            _ => None,
+        };
+        if let Some(reason) = removal {
+            if own.is_some() {
+                self.end_session();
+            }
+            self.account_removed(&named);
+            let account_id = ramflux_desktop_core::AccountId::new(&named);
+            let events = self.translator.account_session_ended(&account_id, reason);
+            self.emit(events);
+            self.refresh_daemon();
+            return;
+        }
+        match state {
+            "locked" => {
+                if own.is_some() {
+                    self.locked();
+                }
+                self.refresh_daemon();
+            }
+            "unlocked" => {
+                self.refresh_daemon();
+            }
+            _ => {}
+        }
+    }
+
     fn stream_event(&mut self, seq: Option<u64>, at: Option<i64>, topic: &str, body: &Value) {
         // A delivered entry shows the reopened stream keeps up again.
         self.sync.dropped_streak = 0;
@@ -286,6 +334,7 @@ impl Task {
             crate::translate::objects::TRANSFER_TOPIC => self.transfer_changed(body),
             crate::translate::stream::SEND_CHANGED_TOPIC => self.send_changed(body),
             crate::bus::client::APP_LOCK_CHANGED => self.app_lock_changed(None, body),
+            crate::bus::client::SESSION_CHANGED => self.session_changed(None, body),
             "sync.status" => {
                 self.sync.daemon = Some(DaemonSync::from_body(body));
                 self.show_sync(false);
@@ -680,6 +729,53 @@ mod tests {
                 "a real reconnect still yields exactly one Connected: {recovered:?}"
             );
             assert!(!task.transport_disconnected);
+        });
+    }
+
+    #[test]
+    fn session_changed_tears_down_session_and_emits_reason() {
+        use ramflux_desktop_core::AccountRemovalReason;
+        runtime().block_on(async {
+            for (state, expected) in [
+                ("deleted", AccountRemovalReason::Deleted),
+                ("remote_deleted", AccountRemovalReason::RemoteDeleted),
+                ("unlinked", AccountRemovalReason::Unlinked),
+                ("removed", AccountRemovalReason::Removed),
+            ] {
+                let (outbox, deliveries) = std_mpsc::channel();
+                let mut config = SdkConfig::new("/nonexistent/rfd.sock");
+                config.settings_path = None;
+                let (mut task, _inbox) = build(
+                    config,
+                    Scope::Account(AccountId::new("acct-main")),
+                    outbox,
+                    ceremonies(),
+                );
+                task.link = Link::Live;
+                task.session_changed(
+                    Some("acct-main"),
+                    &json!({ "local_account_id": "acct-main", "state": state }),
+                );
+                let events: Vec<_> = deliveries.try_iter().map(|d| d.event).collect();
+                assert!(
+                    events.iter().any(|e| matches!(
+                        e,
+                        DomainEvent::AccountSessionEnded { account_id, reason }
+                            if account_id.as_str() == "acct-main" && *reason == expected
+                    )),
+                    "state={state}: missing AccountSessionEnded in {events:?}"
+                );
+                assert!(
+                    events.iter().any(|e| matches!(
+                        e,
+                        DomainEvent::AccountRemoved { account_id }
+                            if account_id.as_str() == "acct-main"
+                    )),
+                    "state={state}: missing AccountRemoved in {events:?}"
+                );
+                assert!(task.sync.terminated, "state={state}: sync should terminate");
+                assert_eq!(task.link, Link::Locked);
+            }
         });
     }
 }

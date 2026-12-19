@@ -751,6 +751,15 @@ impl AccountSession {
         self.store.bind_account(id);
     }
 
+    /// Records a terminal session-ended notice from a closing account scope.
+    pub fn record_session_ended(
+        &mut self,
+        account_id: ramflux_desktop_core::AccountId,
+        reason: ramflux_desktop_core::AccountRemovalReason,
+    ) {
+        self.store.record_session_ended(account_id, reason);
+    }
+
     /// Hands the process-wide restore marks to this session's store.
     pub fn share_install_marks(&mut self, marks: ramflux_desktop_core::InstallMarks) {
         self.store.share_install_marks(marks);
