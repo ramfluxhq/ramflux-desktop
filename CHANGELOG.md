@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Update `scripts/check-bus-align-tests.py` to require the active Desktop L1 backup and onboarding contract tests in `backup_ui` and `ceremony_ui` instead of the removed primary-only restore and account-creation ceremony tests.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `d8cdd3926de4422d2043133c15a8f5457c8ee9b7` (gateway delete close-frame delivery, deleted-anchor directory/tombstone convergence, idempotent recovery delete, and `account.session.changed` ordering ahead of terminal `stream.lagged`).
 
 - Add non-blocking Privacy Policy and Terms of Use links to the Desktop onboarding device-linking view and add a persistent Settings › About section with version info and clickable Privacy Policy, Terms of Use, and Support links across all 6 shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`).

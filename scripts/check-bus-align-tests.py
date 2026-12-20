@@ -105,13 +105,14 @@ def main():
         "bus::trace::tests::trace_accounts_for_ordinary_stream_and_job_sends")
     required(["cargo", "test", "--locked", "-p", "ramflux-desktop-sdk", "--test", "requests"], GUARD)
     for name in (
-        "the_restore_result_stays_in_view_when_the_daemon_reopens_the_account",
-        "a_daemon_that_goes_away_during_the_hold_releases_it",
+        "a_full_backup_asks_where_and_a_passphrase_twice_then_shows_progress_and_counts",
+        "without_the_job_api_backup_is_disabled_and_restore_is_hidden",
+        "secure_sessions_being_reestablished_show_a_banner_until_the_daemon_says_ready",
     ):
         required(["cargo", "test", "--locked", "-p", "ramflux-desktop-ui", "--test", "backup_ui"], name)
     required(
         ["cargo", "test", "--locked", "-p", "ramflux-desktop-ui", "--test", "ceremony_ui"],
-        "the_asked_words_complete_from_a_prefix_and_confirming_creates_the_account",
+        "desktop_entry_defaults_to_link_and_hides_creation_ceremony",
     )
     target = ["cargo", "test", "--locked", "-p", "ramflux-desktop-ui", "--test", "s5_bus_align"]
     # Compile the normal libtest target even before its first owned case lands.
