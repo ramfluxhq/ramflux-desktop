@@ -770,9 +770,7 @@ async fn perform(
             let result =
                 crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref())
                     .await;
-            let refresh = if action == ramflux_desktop_core::AgentRuntimeAction::Status
-                && !result.as_ref().is_ok_and(|v| v["state"].as_str() == Some("running"))
-            {
+            let refresh = if action == ramflux_desktop_core::AgentRuntimeAction::Status {
                 vec![Fetch::AgentCatalog]
             } else {
                 Vec::new()
@@ -920,18 +918,12 @@ impl Task {
                     ));
                 }
             });
-            // Stop the local PRX runtime when a custodian account is removed,
-            // unlinked, or remotely deleted so hosted agents do not keep
-            // running for a wiped account.
+            // Stop only the Ramflux-managed PRX runtime when a custodian
+            // account is removed, unlinked, or remotely deleted so hosted
+            // agents do not keep running for a wiped account without touching
+            // an external standalone `~/.openprx` daemon.
             tokio::spawn(async {
-                let _ = crate::prx_host::run(
-                    ramflux_desktop_core::AgentRuntimeAction::Stop,
-                    "",
-                    "",
-                    None,
-                    None,
-                )
-                .await;
+                let _ = crate::prx_host::stop_managed().await;
             });
         }
         if let Some(path) = self.config.settings_path.clone() {

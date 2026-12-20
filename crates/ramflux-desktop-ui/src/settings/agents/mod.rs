@@ -105,6 +105,13 @@ pub struct AgentsPanel {
     /// Safety timer that settles `catalog_probe` if `agent.catalog` is dropped
     /// silently (for example after backpressure retries).
     catalog_probe_timeout: Option<Task<()>>,
+    /// State directory already auto-adopted from a `Status` detection in this
+    /// live session so a failing adoption cannot trigger a restart loop.
+    auto_adopted_dir: Option<PathBuf>,
+    /// Whether the store was connected on the previous observation, used to
+    /// refresh `agent.catalog` once the owned daemon finishes restarting with
+    /// an adopted PRX state directory.
+    was_connected: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -180,6 +187,8 @@ impl AgentsPanel {
             }));
         }
         let account = store.read(cx).active_account().cloned();
+        let was_connected =
+            store.read(cx).store().source_status() == ramflux_desktop_core::SourceStatus::Connected;
         Self {
             store,
             root,
@@ -201,6 +210,8 @@ impl AgentsPanel {
             settings_sent: false,
             catalog_probe: None,
             catalog_probe_timeout: None,
+            auto_adopted_dir: None,
+            was_connected,
             _subscriptions: subscriptions,
         }
     }
@@ -264,21 +275,36 @@ impl AgentsPanel {
     /// Ends the wait of the wizard's creation once the store holds its
     /// answer, and follows the runtime actions the panel submitted.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx).store();
-        if let Some(since) = self.catalog_probe {
-            let failed = store
-                .failures_since(since)
-                .iter()
-                .any(|f| f.method == ramflux_desktop_core::methods::AGENT_CATALOG);
-            let disconnected =
-                store.source_status() != ramflux_desktop_core::SourceStatus::Connected;
-            if store.agent_catalog().is_some() || failed || disconnected {
-                self.catalog_probe = None;
-                self.catalog_probe_timeout = None;
+        let (connected, is_live, catalog_missing) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            if let Some(since) = self.catalog_probe {
+                let failed = store
+                    .failures_since(since)
+                    .iter()
+                    .any(|f| f.method == ramflux_desktop_core::methods::AGENT_CATALOG);
+                let disconnected =
+                    store.source_status() != ramflux_desktop_core::SourceStatus::Connected;
+                if store.agent_catalog().is_some() || failed || disconnected {
+                    self.catalog_probe = None;
+                    self.catalog_probe_timeout = None;
+                }
             }
-        }
-        if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
-            sent.observe(store);
+            if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
+                sent.observe(store);
+            }
+            (
+                store.source_status() == ramflux_desktop_core::SourceStatus::Connected,
+                handle.is_live(),
+                store.agent_catalog().is_none(),
+            )
+        };
+        let reconnected = connected && !self.was_connected;
+        self.was_connected = connected;
+        if reconnected && is_live && catalog_missing {
+            self.store.update(cx, |store, cx| {
+                store.dispatch(Intent::human(IntentKind::AgentCatalogRefresh), cx);
+            });
         }
         self.follow_runtime(cx);
         self.follow_settings(cx);
@@ -290,23 +316,54 @@ impl AgentsPanel {
     /// When that answer adopts, the owned daemon restarts with the runtime's
     /// state directory.
     fn follow_runtime(&mut self, cx: &mut Context<Self>) {
-        let handle = self.store.read(cx);
-        let account = handle.active_account().cloned();
-        self.runtime.account_changed(account.clone());
-        let active = handle.store();
-        let origin = match self.runtime.owed_origin() {
-            // A closed session has no store, and a locked one counts as
-            // closed: the answer it holds no longer adopts.
-            Some(Some(origin)) => handle
-                .account_store(origin)
-                .filter(|_| !handle.entry_store().app_lock_holds(origin)),
-            Some(None) => account.is_none().then_some(active),
-            None => None,
+        let (is_live, catalog_missing, detected_running_dir, adopt) = {
+            let handle = self.store.read(cx);
+            let account = handle.active_account().cloned();
+            self.runtime.account_changed(account.clone());
+            let active = handle.store();
+            let origin = match self.runtime.owed_origin() {
+                // A closed session has no store, and a locked one counts as
+                // closed: the answer it holds no longer adopts.
+                Some(Some(origin)) => handle
+                    .account_store(origin)
+                    .filter(|_| !handle.entry_store().app_lock_holds(origin)),
+                Some(None) => account.is_none().then_some(active),
+                None => None,
+            };
+            let adopt = self.runtime.observe(active, origin);
+            let detected_running_dir = active
+                .agent_host()
+                .filter(|host| host.state == ramflux_desktop_core::AgentHostState::Running)
+                .and_then(|host| host.state_dir.clone());
+            (handle.is_live(), active.agent_catalog().is_none(), detected_running_dir, adopt)
         };
-        let adopt = self.runtime.observe(active, origin);
+        if !catalog_missing {
+            self.auto_adopted_dir = None;
+        }
         if let Some(state_dir) = adopt {
+            self.auto_adopted_dir = Some(state_dir.clone());
             self.adopt_with(state_dir, cx);
             cx.notify();
+            return;
+        }
+        // In live mode, if the owned daemon was started before PRX came up (so
+        // it has no PRX catalog yet) and `Status` detects a running PRX
+        // runtime, adopt it automatically once so agent creation works without
+        // manual reconfiguration.
+        if is_live
+            && catalog_missing
+            && self.runtime.owed_origin().is_none()
+            && let Some(dir) = detected_running_dir
+        {
+            let launcher = self.launcher.read(cx);
+            let should_adopt = launcher.owns_daemon()
+                && launcher.runtime_state_dir() != Some(dir.as_path())
+                && self.auto_adopted_dir.as_ref() != Some(&dir);
+            if should_adopt {
+                self.auto_adopted_dir = Some(dir.clone());
+                self.adopt_with(dir, cx);
+                cx.notify();
+            }
         }
     }
 

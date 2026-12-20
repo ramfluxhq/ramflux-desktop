@@ -11,14 +11,131 @@
 //! (paths, command output) is kept.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ramflux_desktop_core::{AgentRuntimeAction, SecretInput};
 use ramflux_sdk::SdkError;
-use ramflux_sdk::prx_host::{self, Action, Request};
+use ramflux_sdk::prx_host::{self, Action, Request, Status};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::bus::BusError;
+
+/// Maximum time the launch-time background probe spends checking loopback
+/// capabilities of an existing local PRX runtime before falling back to
+/// starting the daemon without PRX.
+const FRESH_DETECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The Ramflux-managed PRX state directory (`~/.local/share/ramflux/prx`).
+pub fn managed_state_dir() -> Option<PathBuf> {
+    home_dir().map(|home| managed_state_dir_in(&home))
+}
+
+/// The standard standalone OpenPRX state directory (`~/.openprx`).
+pub fn external_openprx_state_dir() -> Option<PathBuf> {
+    home_dir().map(|home| external_openprx_state_dir_in(&home))
+}
+
+/// Candidate PRX state directories checked in priority order: Ramflux-managed
+/// first, then standalone `~/.openprx`.
+pub fn candidate_state_dirs() -> Vec<PathBuf> {
+    home_dir().map(|home| candidate_state_dirs_in(&home)).unwrap_or_default()
+}
+
+/// Whether `dir` is the user's standalone `~/.openprx` state directory rather
+/// than the Ramflux-managed runtime directory.
+pub fn is_external_state_dir(dir: &Path) -> bool {
+    external_openprx_state_dir().is_some_and(|external| external == dir)
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+fn managed_state_dir_in(home: &Path) -> PathBuf {
+    home.join(".local").join("share").join("ramflux").join("prx")
+}
+
+fn external_openprx_state_dir_in(home: &Path) -> PathBuf {
+    home.join(".openprx")
+}
+
+fn candidate_state_dirs_in(home: &Path) -> Vec<PathBuf> {
+    vec![managed_state_dir_in(home), external_openprx_state_dir_in(home)]
+}
+
+fn has_runtime_files(dir: &Path) -> bool {
+    dir.is_dir() && dir.join("runtime.json").is_file() && dir.join("owner.token").is_file()
+}
+
+/// Detects an already-running, fresh, trusted PRX state directory
+/// (`~/.local/share/ramflux/prx` first, then `~/.openprx`) using the same
+/// ownership, permission, PID, and `host_bootstrap_v1` verification that
+/// `rf daemon start --prx-state-dir` enforces.
+pub async fn detect_fresh_state_dir() -> Option<PathBuf> {
+    let candidates = candidate_state_dirs();
+    detect_fresh_state_dir_in(&candidates).await
+}
+
+async fn detect_fresh_state_dir_in(candidates: &[PathBuf]) -> Option<PathBuf> {
+    for dir in candidates {
+        if !has_runtime_files(dir) {
+            continue;
+        }
+        if prx_host::adopt(dir).await.is_ok() {
+            return Some(dir.clone());
+        }
+    }
+    None
+}
+
+/// Blocking variant of [`detect_fresh_state_dir`] for background launch threads
+/// outside a Tokio runtime (such as GPUI's background executor).
+///
+/// Returns `None` immediately without creating a Tokio runtime when no
+/// candidate directory contains both `runtime.json` and `owner.token`.
+pub fn detect_fresh_state_dir_blocking() -> Option<PathBuf> {
+    let candidates = candidate_state_dirs();
+    if !candidates.iter().any(|dir| has_runtime_files(dir)) {
+        return None;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    runtime.block_on(async move {
+        tokio::time::timeout(FRESH_DETECT_TIMEOUT, detect_fresh_state_dir_in(&candidates))
+            .await
+            .ok()
+            .flatten()
+    })
+}
+
+/// Stops only the Ramflux-managed PRX runtime (`~/.local/share/ramflux/prx`)
+/// if present, leaving an external standalone `~/.openprx` daemon untouched.
+///
+/// # Errors
+///
+/// [`BusError::Daemon`] when stopping the managed runtime fails.
+pub async fn stop_managed() -> Result<Value, BusError> {
+    let Some(dir) = managed_state_dir() else {
+        return Ok(Value::Null);
+    };
+    if !dir.join("runtime.json").is_file() {
+        return Ok(Value::Null);
+    }
+    let binary = resolve_prx(default_search_path().as_deref()).map_err(resolve_error)?;
+    let request = Request {
+        action: Action::Stop,
+        provider: None,
+        model: None,
+        native_tools: false,
+        no_native_tools: false,
+        target_version: None,
+        binary,
+        state_dir: Some(dir),
+        confirmed: true,
+    };
+    let status = prx_host::manage(request, no_key_callback()).await.map_err(bus_error)?;
+    encode_status(&status)
+}
 
 /// Runs one runtime action and answers the host status as JSON (no secret).
 ///
@@ -40,6 +157,10 @@ pub async fn run(
     if action == AgentRuntimeAction::Install && confirmed_path.is_none() {
         return Err(path_changed());
     }
+    let candidates = candidate_state_dirs();
+    if action == AgentRuntimeAction::Status {
+        return run_status(&candidates).await;
+    }
     let secret = key.map(SecretInput::into_zeroizing);
     // Resolved once: the host runs this exact file, not whatever `prx` the
     // search path names by the time it spawns.
@@ -47,6 +168,16 @@ pub async fn run(
     if confirmed_path.is_some_and(|confirmed| Path::new(confirmed) != binary) {
         return Err(path_changed());
     }
+    if action == AgentRuntimeAction::Restart {
+        return run_restart(binary, &candidates).await;
+    }
+    let state_dir = match action {
+        AgentRuntimeAction::Stop => select_existing_state_dir_in(&candidates),
+        AgentRuntimeAction::Install
+        | AgentRuntimeAction::Uninstall
+        | AgentRuntimeAction::Status
+        | AgentRuntimeAction::Restart => None,
+    };
     let request = Request {
         action: host_action(action),
         provider: (!provider.is_empty()).then(|| provider.to_owned()),
@@ -55,16 +186,162 @@ pub async fn run(
         no_native_tools: false,
         target_version: None,
         binary,
-        state_dir: None,
+        state_dir,
         // The owner's confirmation was taken by the core for install, stop
         // and uninstall; the desktop's own Restart button is the confirmation
         // for a restart. Status needs none.
-        confirmed: action != AgentRuntimeAction::Status,
+        confirmed: true,
     };
     let status = prx_host::manage(request, key_callback(secret, provider.to_owned()))
         .await
         .map_err(bus_error)?;
-    serde_json::to_value(&status).map_err(|_| BusError::Daemon {
+    encode_status(&status)
+}
+
+async fn run_status(candidates: &[PathBuf]) -> Result<Value, BusError> {
+    if let Some(status) = inspect_status_in(candidates).await {
+        if status.fresh {
+            return encode_status(&status);
+        }
+        // A stopped or stale runtime needs a trusted `prx` binary to restart.
+        let _ = resolve_prx(default_search_path().as_deref()).map_err(resolve_error)?;
+        return encode_status(&status);
+    }
+    let binary = resolve_prx(default_search_path().as_deref()).map_err(resolve_error)?;
+    let request = Request {
+        action: Action::Status,
+        provider: None,
+        model: None,
+        native_tools: false,
+        no_native_tools: false,
+        target_version: None,
+        binary,
+        state_dir: None,
+        confirmed: false,
+    };
+    let status = prx_host::manage(request, no_key_callback()).await.map_err(bus_error)?;
+    encode_status(&status)
+}
+
+async fn run_restart(binary: PathBuf, candidates: &[PathBuf]) -> Result<Value, BusError> {
+    let state_dir = select_existing_state_dir_in(candidates);
+    let needs_bootstrap = state_dir.as_ref().is_some_and(|dir| {
+        dir.join("config.toml").is_file()
+            && (!dir.join("runtime.json").is_file() || !dir.join("owner.token").is_file())
+    });
+    if needs_bootstrap {
+        let status = bootstrap_existing_config(binary, state_dir).await.map_err(bus_error)?;
+        return encode_status(&status);
+    }
+    let request = Request {
+        action: Action::Restart,
+        provider: None,
+        model: None,
+        native_tools: false,
+        no_native_tools: false,
+        target_version: None,
+        binary: binary.clone(),
+        state_dir: state_dir.clone(),
+        confirmed: true,
+    };
+    match prx_host::manage(request, no_key_callback()).await {
+        Ok(status) => encode_status(&status),
+        Err(SdkError::LocalBusRefused { ref code, .. })
+            if code == "prx_command"
+                && state_dir.as_ref().is_some_and(|dir| dir.join("config.toml").is_file()) =>
+        {
+            // An existing `prx init` config may not yet have an OS service
+            // definition installed; `Action::Install` skips `prx init` when
+            // `config.toml` already exists and registers/starts the service.
+            let status = bootstrap_existing_config(binary, state_dir).await.map_err(bus_error)?;
+            encode_status(&status)
+        }
+        Err(error) => Err(bus_error(error)),
+    }
+}
+
+async fn bootstrap_existing_config(
+    binary: PathBuf,
+    state_dir: Option<PathBuf>,
+) -> Result<Status, SdkError> {
+    let request = Request {
+        action: Action::Install,
+        provider: None,
+        model: None,
+        native_tools: false,
+        no_native_tools: false,
+        target_version: None,
+        binary,
+        state_dir,
+        confirmed: true,
+    };
+    prx_host::manage(request, no_key_callback()).await
+}
+
+/// Inspects candidate PRX state directories (`managed` first, then standalone
+/// `~/.openprx`). Returns the first fresh (`running`) runtime immediately,
+/// otherwise the first valid stopped/stale/configured runtime, or `None` when
+/// no candidate is configured. Directories failing ancestor ownership or
+/// permission checks are skipped (fail closed).
+async fn inspect_status_in(candidates: &[PathBuf]) -> Option<Status> {
+    let mut fallback: Option<Status> = None;
+    for dir in candidates {
+        if !dir.is_dir() || prx_host::validate_directory_ancestors(dir).is_err() {
+            continue;
+        }
+        let runtime_file = dir.join("runtime.json");
+        if runtime_file.is_file() {
+            let request = Request {
+                action: Action::Status,
+                provider: None,
+                model: None,
+                native_tools: false,
+                no_native_tools: false,
+                target_version: None,
+                binary: PathBuf::from("prx"),
+                state_dir: Some(dir.clone()),
+                confirmed: false,
+            };
+            if let Ok(status) = prx_host::manage(request, no_key_callback()).await {
+                if status.fresh {
+                    return Some(status);
+                }
+                if status.state != "absent" && fallback.is_none() {
+                    fallback = Some(status);
+                }
+            }
+            continue;
+        }
+        if dir.join("config.toml").is_file() && fallback.is_none() {
+            fallback = Some(Status {
+                state: "stopped".to_owned(),
+                prx_version: String::new(),
+                capabilities: Vec::new(),
+                api_base: String::new(),
+                pid: 0,
+                owner_id: String::new(),
+                started_at: String::new(),
+                fresh: false,
+                runtime_path: runtime_file.display().to_string(),
+            });
+        }
+    }
+    fallback
+}
+
+/// Picks the first candidate directory that passes ancestor ownership and
+/// permission checks and already holds `runtime.json` or `config.toml`.
+fn select_existing_state_dir_in(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find_map(|dir| {
+        (dir.is_dir()
+            && prx_host::validate_directory_ancestors(dir).is_ok()
+            && (dir.join("runtime.json").is_file() || dir.join("config.toml").is_file()))
+        .then(|| dir.clone())
+    })
+}
+
+fn encode_status(status: &Status) -> Result<Value, BusError> {
+    serde_json::to_value(status).map_err(|_| BusError::Daemon {
         retry_after_ms: None,
         code: "prx_status".to_owned(),
         message: "the PRX status could not be read".to_owned(),
@@ -73,6 +350,10 @@ pub async fn run(
         cause: None,
         code_attempts: None,
     })
+}
+
+fn no_key_callback() -> impl FnMut(&str) -> Result<Zeroizing<String>, SdkError> {
+    |_| Err(prx_host::refused("credential_unavailable", "the provider key is not held"))
 }
 
 /// Why `prx` could not be resolved to a file this computer trusts.
@@ -443,6 +724,148 @@ mod tests {
             assert!(!trusted_group(20)); // staff
             assert!(!trusted_group(65534)); // nobody
         }
+
+        fn write_private(path: &Path, content: &str) {
+            std::fs::write(path, content).expect("write");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+
+        async fn spawn_capabilities_server(
+            expected_token: String,
+        ) -> (String, tokio::task::JoinHandle<()>) {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else { break };
+                    let expected = expected_token.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let auth_header = format!("authorization: bearer {expected}");
+                        let authorized =
+                            req.lines().any(|line| line.trim().eq_ignore_ascii_case(&auth_header));
+                        let response = if authorized {
+                            let body = r#"{"prx_version":"0.9.27","commit":"unknown","api":1,"capabilities":["host_bootstrap_v1"],"available":[]}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        } else {
+                            let body = r#"{"error":{"code":"auth_failed"}}"#;
+                            format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        };
+                        let _ = stream.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+            (format!("http://127.0.0.1:{}", addr.port()), handle)
+        }
+
+        #[tokio::test]
+        async fn detects_fresh_openprx_and_rejects_bad_token_untrusted_dir_and_config_only() {
+            let root = scratch("detect");
+            let candidates = candidate_state_dirs_in(&root);
+            let managed = candidates[0].clone();
+            let openprx = candidates[1].clone();
+            assert_eq!(managed, root.join(".local/share/ramflux/prx"));
+            assert_eq!(openprx, root.join(".openprx"));
+
+            // Negative control: empty home detects nothing.
+            assert_eq!(detect_fresh_state_dir_in(&candidates).await, None);
+            assert!(inspect_status_in(&candidates).await.is_none());
+            assert_eq!(select_existing_state_dir_in(&candidates), None);
+
+            // Positive control: fresh standalone ~/.openprx with valid bearer token.
+            let token = "test-owner-token-valid";
+            let (api_base, server) = spawn_capabilities_server(token.to_owned()).await;
+            std::fs::create_dir_all(&openprx).expect("openprx dir");
+            dir_mode(&openprx, 0o700);
+            let started_at = chrono::Utc::now().to_rfc3339();
+            let runtime_json = json!({
+                "prx_version": "0.9.27",
+                "api_base": api_base,
+                "pid": std::process::id(),
+                "owner_id": "api:install:test",
+                "started_at": started_at,
+                "capabilities_url": format!("{api_base}/api/capabilities"),
+            })
+            .to_string();
+            write_private(&openprx.join("runtime.json"), &runtime_json);
+            write_private(&openprx.join("owner.token"), token);
+
+            assert_eq!(detect_fresh_state_dir_in(&candidates).await, Some(openprx.clone()));
+            let status = inspect_status_in(&candidates).await.expect("running status");
+            assert_eq!(status.state, "running");
+            assert!(status.fresh);
+            assert_eq!(status.prx_version, "0.9.27");
+            let encoded = encode_status(&status).expect("json");
+            assert_eq!(state_dir_of(&encoded), Some(openprx.clone()));
+            assert_eq!(select_existing_state_dir_in(&candidates), Some(openprx.clone()));
+
+            // Fresh external runtime beats a stopped config-only managed dir.
+            std::fs::create_dir_all(&managed).expect("managed dir");
+            dir_mode(&managed, 0o700);
+            write_private(&managed.join("config.toml"), "default_provider = \"openai\"\n");
+            let preferred = inspect_status_in(&candidates).await.expect("fresh beats stopped");
+            assert_eq!(preferred.state, "running");
+            assert!(preferred.fresh);
+            assert_eq!(
+                state_dir_of(&encode_status(&preferred).expect("json")),
+                Some(openprx.clone())
+            );
+            let _ = std::fs::remove_dir_all(&managed);
+
+            // Negative control: wrong owner token must fail freshness check.
+            write_private(&openprx.join("owner.token"), "wrong-token");
+            assert_eq!(detect_fresh_state_dir_in(&candidates).await, None);
+            let stale = inspect_status_in(&candidates).await.expect("stale status");
+            assert!(!stale.fresh);
+            assert_ne!(stale.state, "running");
+
+            // Negative control: group/world-writable state dir is rejected outright.
+            write_private(&openprx.join("owner.token"), token);
+            dir_mode(&openprx, 0o777);
+            assert_eq!(detect_fresh_state_dir_in(&candidates).await, None);
+            assert!(inspect_status_in(&candidates).await.is_none());
+            assert_eq!(select_existing_state_dir_in(&candidates), None);
+            dir_mode(&openprx, 0o700);
+
+            // Config-only dir reports stopped (not absent), never fresh for daemon adoption.
+            let _ = std::fs::remove_file(openprx.join("runtime.json"));
+            let _ = std::fs::remove_file(openprx.join("owner.token"));
+            write_private(&openprx.join("config.toml"), "default_provider = \"openai\"\n");
+            assert_eq!(detect_fresh_state_dir_in(&candidates).await, None);
+            let stopped = inspect_status_in(&candidates).await.expect("stopped from config");
+            assert_eq!(stopped.state, "stopped");
+            assert!(!stopped.fresh);
+            assert_eq!(
+                state_dir_of(&encode_status(&stopped).expect("json")),
+                Some(openprx.clone())
+            );
+            assert_eq!(select_existing_state_dir_in(&candidates), Some(openprx.clone()));
+
+            server.abort();
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn candidate_dirs_and_external_classification_match_standard_paths() {
+        let home = PathBuf::from("/example/home");
+        let managed = managed_state_dir_in(&home);
+        let external = external_openprx_state_dir_in(&home);
+        assert_eq!(candidate_state_dirs_in(&home), vec![managed.clone(), external.clone()]);
+        assert_eq!(managed, PathBuf::from("/example/home/.local/share/ramflux/prx"));
+        assert_eq!(external, PathBuf::from("/example/home/.openprx"));
+        assert_ne!(external, PathBuf::from("/mock/prx"));
     }
 
     #[test]

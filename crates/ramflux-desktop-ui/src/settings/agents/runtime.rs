@@ -323,7 +323,11 @@ impl AgentsPanel {
         state: Option<AgentHostState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let managed = is_installed(self.store.read(cx).store().agent_host().map(|h| h.state));
+        let host = self.store.read(cx).store().agent_host();
+        let managed = is_installed(host.map(|h| h.state));
+        let external = host
+            .and_then(|h| h.state_dir.as_deref())
+            .is_some_and(ramflux_desktop_sdk::prx_host::is_external_state_dir);
         let installed = is_installed(state) && managed;
         // Stop needs a runtime that answers; an unreachable one is restarted.
         let running = state == Some(AgentHostState::Running) && managed;
@@ -360,7 +364,7 @@ impl AgentsPanel {
                     cx,
                 )
             }))
-            .children((installed && others).then(|| {
+            .children((installed && others && !external).then(|| {
                 self.runtime_button(
                     ("agent-runtime-uninstall", "agents.runtime.uninstall"),
                     AgentRuntimeAction::Uninstall,

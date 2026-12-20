@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Auto-detect and adopt an already-running local PRX runtime (`~/.local/share/ramflux/prx`, falling back to standalone `~/.openprx`) on daemon auto-start and runtime status checks, detect existing `config.toml`-configured runtimes as stopped so they can be restarted without re-entering provider keys, hide Uninstall for standalone `~/.openprx` runtimes, and limit automatic account-removal PRX shutdown to the Ramflux-managed runtime.
+
 - Add Hardened Runtime camera and microphone entitlements (`packaging/macos/entitlements.plist`) and pass `--entitlements` when signing `Ramflux Desktop.app` with `--options runtime` in `scripts/package-macos.sh`, so 1:1 voice and video calls keep microphone and camera access under Developer ID / Apple Development signatures.
 
 - Update `scripts/check-bus-align-tests.py` to require the active Desktop L1 backup and onboarding contract tests in `backup_ui` and `ceremony_ui` instead of the removed primary-only restore and account-creation ceremony tests.

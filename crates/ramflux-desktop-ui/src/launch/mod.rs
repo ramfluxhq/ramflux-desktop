@@ -352,12 +352,21 @@ impl DaemonLauncher {
         let Some(socket) = handle.live_socket().map(PathBuf::from) else {
             return;
         };
+        let scenario_process = self.scenario_process;
         self.auto_start_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTO_START_DELAY).await;
             let probe_socket = socket.clone();
-            let listening = cx
+            let (listening, detected_prx) = cx
                 .background_executor()
-                .spawn(async move { socket_is_listening(&probe_socket) })
+                .spawn(async move {
+                    let listening = socket_is_listening(&probe_socket);
+                    let prx = if listening || scenario_process {
+                        None
+                    } else {
+                        ramflux_desktop_sdk::prx_host::detect_fresh_state_dir_blocking()
+                    };
+                    (listening, prx)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.auto_start_task = None;
@@ -374,6 +383,15 @@ impl DaemonLauncher {
                     app_log::info("local daemon already listening; skipping auto-start");
                     cx.notify();
                     return;
+                }
+                if this.runtime_state_dir.is_none()
+                    && let Some(dir) = detected_prx
+                {
+                    app_log::info(&format!(
+                        "detected running PRX runtime; launching daemon with {}",
+                        dir.display()
+                    ));
+                    this.runtime_state_dir = Some(dir);
                 }
                 app_log::info("no local daemon answering on launch; starting automatically");
                 this.start(cx);
