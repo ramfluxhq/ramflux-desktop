@@ -191,10 +191,13 @@ if [ "$SIGN" -eq 1 ]; then
     # like the app that is responsible for it.
     SIGNER="${IDENTITY:--}"
     if [ "$SIGNER" != "-" ]; then
+        ENTITLEMENTS="$ROOT/packaging/macos/entitlements.plist"
+        [ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
+        plutil -lint "$ENTITLEMENTS" >/dev/null || die "$ENTITLEMENTS does not lint"
         if [ -f "$CONTENTS/MacOS/rf" ]; then
             codesign --force --options runtime --sign "$SIGNER" "$CONTENTS/MacOS/rf"
         fi
-        codesign --force --options runtime --sign "$SIGNER" "$APP"
+        codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGNER" "$APP"
     else
         if [ -f "$CONTENTS/MacOS/rf" ]; then
             codesign --force --sign "$SIGNER" "$CONTENTS/MacOS/rf"
