@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `e0abb0c35b7585bbd8410624840d0b7c8f5d0936` (same-account cross-device reach-grant short-circuit, reserved agent name validation, pairing actor recovery after default-node setup, pairing-in-progress account-list status, Born-PQ username cap alignment, and DM/reconnect latency improvements).
+
 - Fix background macOS launch redraw freeze, ownerless startup agent requests, MLS `visible` post state translation, external PRX symlink checks, cross-drawer agent feedback isolation, and parallel pairing test stability:
   - Flush a coalesced native `CALayer` display commit (`platform_repaint::request_occluded_window_repaint`) when store, launcher, or page state updates while a macOS window is occluded (e.g. background launches where `CVDisplayLink` is paused), without activating the app, stealing focus, or spinning while idle; also show the connecting state on the daemon step when `RAMFLUX_DESKTOP_AUTO_START=0` and an external daemon socket is already present, with a bounded probe fallback to the offline offer if the socket is stale or unresponsive.
   - Guard `AgentsPanel::follow`, `AgentsPanel::on_open`, `AgentsPanel::read`, `StoreHandle::agent_tick`, `Workspace::navigate(WorkspaceRoute::Agents)`, `bridge::effects::perform`, and `bridge::scope::spawn_reads` so owner-scoped agent requests (`agent.catalog`, `agent.list`, `agent.watch`, `agent.operation.get`, etc.) are never dispatched on `Scope::Daemon` while no human account is unlocked, while preserving `plan::agents::agent_effect` defense-in-depth validation.
