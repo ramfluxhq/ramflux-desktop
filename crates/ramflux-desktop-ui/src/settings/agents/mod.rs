@@ -123,10 +123,12 @@ pub struct AgentsPanel {
     /// State directory already auto-adopted from a `Status` detection in this
     /// live session so a failing adoption cannot trigger a restart loop.
     auto_adopted_dir: Option<PathBuf>,
-    /// Whether the store was connected on the previous observation, used to
-    /// refresh `agent.catalog` once the owned daemon finishes restarting with
-    /// an adopted PRX state directory.
-    was_connected: bool,
+    /// Active owner account that was connected on the previous observation,
+    /// used to refresh `agent.catalog` once an unlocked owner connects (or
+    /// reconnects after restarting the owned daemon with an adopted PRX state
+    /// directory) without ever dispatching owner-scoped agent requests while
+    /// no account is unlocked.
+    was_connected_owner: Option<ramflux_desktop_core::AccountId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,8 +204,10 @@ impl AgentsPanel {
             }));
         }
         let account = store.read(cx).active_account().cloned();
-        let was_connected =
-            store.read(cx).store().source_status() == ramflux_desktop_core::SourceStatus::Connected;
+        let was_connected_owner = (store.read(cx).store().source_status()
+            == ramflux_desktop_core::SourceStatus::Connected)
+            .then(|| account.clone())
+            .flatten();
         Self {
             store,
             root,
@@ -228,7 +232,7 @@ impl AgentsPanel {
             catalog_probe: None,
             catalog_probe_timeout: None,
             auto_adopted_dir: None,
-            was_connected,
+            was_connected_owner,
             _subscriptions: subscriptions,
         }
     }
@@ -241,9 +245,11 @@ impl AgentsPanel {
         if !handle.is_live() {
             return;
         }
+        let has_owner = handle.active_account().is_some();
         let store = handle.store();
-        let need_catalog = store.agent_catalog().is_none()
-            || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading;
+        let need_catalog = has_owner
+            && (store.agent_catalog().is_none()
+                || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading);
         let need_host = store.agent_host().is_none() && store.agent_catalog().is_none();
         if need_catalog {
             if store.agent_catalog().is_none() {
@@ -292,7 +298,7 @@ impl AgentsPanel {
     /// Ends the wait of the wizard's creation once the store holds its
     /// answer, and follows the runtime actions the panel submitted.
     fn follow(&mut self, changes: &Changes, cx: &mut Context<Self>) {
-        let (connected, is_live, catalog_missing) = {
+        let (connected_owner, is_live, catalog_missing) = {
             let handle = self.store.read(cx);
             let store = handle.store();
             if let Some(since) = self.catalog_probe {
@@ -310,14 +316,14 @@ impl AgentsPanel {
             if let Some(sent) = self.wizard.as_mut().and_then(|wizard| wizard.sent.as_mut()) {
                 sent.observe(store);
             }
-            (
-                store.source_status() == ramflux_desktop_core::SourceStatus::Connected,
-                handle.is_live(),
-                store.agent_catalog().is_none(),
-            )
+            let connected_owner = (store.source_status()
+                == ramflux_desktop_core::SourceStatus::Connected)
+                .then(|| handle.active_account().cloned())
+                .flatten();
+            (connected_owner, handle.is_live(), store.agent_catalog().is_none())
         };
-        let reconnected = connected && !self.was_connected;
-        self.was_connected = connected;
+        let reconnected = connected_owner.is_some() && connected_owner != self.was_connected_owner;
+        self.was_connected_owner = connected_owner;
         if reconnected && is_live && catalog_missing {
             self.store.update(cx, |store, cx| {
                 store.dispatch(Intent::human(IntentKind::AgentCatalogRefresh), cx);

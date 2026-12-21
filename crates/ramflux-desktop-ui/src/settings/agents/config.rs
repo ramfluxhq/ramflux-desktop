@@ -48,6 +48,10 @@ const CONFLICT_KEY: &str = "backend.agent.revision_conflict";
 impl AgentsPanel {
     /// Reads without a window: the catalog and one agent's record.
     fn read(&self, kind: IntentKind, cx: &mut Context<Self>) {
+        let handle = self.store.read(cx);
+        if handle.is_live() && handle.active_account().is_none() {
+            return;
+        }
         self.store.update(cx, |store, cx| store.dispatch(Intent::human(kind), cx));
     }
 

@@ -88,10 +88,12 @@ impl EntryPage {
         };
         let state = launcher.state().clone();
         let auto_starting = launcher.is_auto_starting();
+        let connecting_external = launcher.is_connecting_external();
         let binary = launcher.binary();
         let data_dir = launcher.data_dir();
         let log = launcher.daemon_log();
         let starting_or_connecting = auto_starting
+            || connecting_external
             || matches!(
                 state,
                 LaunchState::Starting { .. }

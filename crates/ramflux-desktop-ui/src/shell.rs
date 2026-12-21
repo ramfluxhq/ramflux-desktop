@@ -104,6 +104,10 @@ impl ShellOptions {
 /// daemon has the call API (CALL-01): it answers `call.list`.
 pub const CALLS_ENV: &str = "RAMFLUX_DESKTOP_CALLS";
 
+/// Brief coalescing window before flushing a native repaint on an occluded
+/// window, so a burst of startup store updates commits in one frame.
+const OCCLUDED_REPAINT_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
+
 /// The window root view.
 pub struct Shell {
     store: Entity<StoreHandle>,
@@ -132,6 +136,21 @@ pub struct Shell {
     /// The accounts held by their app lock at the last routing: one more
     /// takes back the notifications on screen.
     held_seen: std::collections::BTreeSet<ramflux_desktop_core::AccountId>,
+    /// Monotonic counter incremented when store state, launcher state, or page
+    /// routing changes; compared against `rendered_generation` to detect
+    /// unrendered updates on occluded windows.
+    paint_generation: u64,
+    /// Latest `paint_generation` already rendered or flushed.
+    rendered_generation: u64,
+    /// Coalesced one-shot task that flushes one native repaint when the window
+    /// is occluded and has unrendered changes.
+    occluded_repaint_task: Option<gpui_kit::Task<()>>,
+    /// Count of occluded-window repaint flushes scheduled (when state changed
+    /// while `!window.is_visible()`).
+    occluded_repaint_schedules: u64,
+    /// Count of occluded-window repaint flushes executed (when the coalesced
+    /// timer fired before any platform draw rendered the update).
+    occluded_repaint_flushes: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -264,21 +283,36 @@ impl Shell {
             .then(|| cx.new(|cx| DevPanel::new(store.clone(), workspace.downgrade(), cx)));
         let subscriptions = vec![
             cx.observe_window_visibility(window, |this: &mut Self, visibility, _, cx| {
-                this.store
-                    .update(cx, |store, cx| store.set_render_visible(visibility.is_visible(), cx));
+                let visible = visibility.is_visible();
+                this.store.update(cx, |store, cx| store.set_render_visible(visible, cx));
+                if visible {
+                    this.occluded_repaint_task = None;
+                } else if this.paint_generation > this.rendered_generation {
+                    this.schedule_occluded_repaint(cx);
+                }
             }),
             // The entry page holds a full restore's result in view: the
             // page it asks for changes when that result is closed.
             cx.observe_in(&entry, window, |this, _, window, cx| this.sync_page(window, cx)),
+            // Launcher state transitions while on the daemon step (e.g.
+            // external connect probe settling) also repaint occluded windows.
+            cx.observe_in(&launcher, window, |this, _, window, cx| {
+                if this.page == Page::Entry(EntryStep::Daemon) {
+                    this.note_occluded_change(window, cx);
+                }
+            }),
             // A theme that follows the system follows its light/dark switch.
             cx.observe_window_appearance(window, |_, window, cx| {
                 crate::preferences::appearance_changed(window.appearance(), cx);
             }),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
-                if let StoreEvent::Changed(changes) = event
-                    && changes.touches_status()
-                {
-                    this.sync_page(window, cx);
+                if let StoreEvent::Changed(changes) = event {
+                    if changes.touches_status() {
+                        this.sync_page(window, cx);
+                    }
+                    if !changes.is_domain_empty() || changes.is_reset() {
+                        this.note_occluded_change(window, cx);
+                    }
                 }
             }),
             cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
@@ -317,6 +351,11 @@ impl Shell {
             return_focus: None,
             pending_conversation: None,
             held_seen: std::collections::BTreeSet::new(),
+            paint_generation: 0,
+            rendered_generation: 0,
+            occluded_repaint_task: None,
+            occluded_repaint_schedules: 0,
+            occluded_repaint_flushes: 0,
             _subscriptions: subscriptions,
         };
         shell.sync_page(window, cx);
@@ -407,6 +446,51 @@ impl Shell {
     /// Whether the command palette is showing.
     pub fn is_palette_open(&self) -> bool {
         self.palette_open
+    }
+
+    /// Number of occluded-window repaint flushes scheduled by this shell.
+    pub fn occluded_repaint_schedules(&self) -> u64 {
+        self.occluded_repaint_schedules
+    }
+
+    /// Number of occluded-window repaint flushes executed by this shell.
+    pub fn occluded_repaint_flushes(&self) -> u64 {
+        self.occluded_repaint_flushes
+    }
+
+    fn note_occluded_change(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.paint_generation = self.paint_generation.saturating_add(1);
+        if !window.is_visible() {
+            self.schedule_occluded_repaint(cx);
+        }
+    }
+
+    fn schedule_occluded_repaint(&mut self, cx: &mut Context<Self>) {
+        if self.occluded_repaint_task.is_some() {
+            return;
+        }
+        self.occluded_repaint_schedules = self.occluded_repaint_schedules.saturating_add(1);
+        self.occluded_repaint_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OCCLUDED_REPAINT_DELAY).await;
+            let should_repaint = this
+                .update(cx, |this, _| {
+                    if let Some(task) = this.occluded_repaint_task.take() {
+                        task.detach();
+                    }
+                    if this.paint_generation > this.rendered_generation {
+                        this.rendered_generation = this.paint_generation;
+                        this.occluded_repaint_flushes =
+                            this.occluded_repaint_flushes.saturating_add(1);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if should_repaint {
+                crate::platform_repaint::request_occluded_window_repaint();
+            }
+        }));
     }
 
     fn sync_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -530,6 +614,7 @@ impl Shell {
                 self.settings.update(cx, |page, cx| page.closed(cx));
                 self.palette_open = false;
             }
+            self.note_occluded_change(window, cx);
             cx.notify();
         }
         self.sync_host(cx);
@@ -764,6 +849,8 @@ pub const WINDOW_DRAG_HEIGHT: f32 = 52.0;
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rendered_generation = self.paint_generation;
+        self.occluded_repaint_task = None;
         if self.page == Page::Workspace
             && let Some((account, id)) = self.pending_conversation.take()
             && self.store.read(cx).active_account() == Some(&account)

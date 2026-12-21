@@ -65,6 +65,7 @@ pub mod moments;
 pub mod notify;
 pub mod page_header;
 pub mod palette;
+mod platform_repaint;
 pub mod preferences;
 pub mod qr;
 pub mod root;

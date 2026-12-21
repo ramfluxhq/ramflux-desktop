@@ -736,6 +736,7 @@ async fn perform(
     client: &BusClient,
     plan: Plan,
     local_network_retries: &[Duration],
+    has_account: bool,
 ) -> (Result<Value, BusError>, Vec<Fetch>) {
     match plan {
         Plan::Call { request, refresh } if is_node_lookup(&request.method) => {
@@ -770,11 +771,12 @@ async fn perform(
             let result =
                 crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref())
                     .await;
-            let refresh = if action == ramflux_desktop_core::AgentRuntimeAction::Status {
-                vec![Fetch::AgentCatalog]
-            } else {
-                Vec::new()
-            };
+            let refresh =
+                if action == ramflux_desktop_core::AgentRuntimeAction::Status && has_account {
+                    vec![Fetch::AgentCatalog]
+                } else {
+                    Vec::new()
+                };
             (result, refresh)
         }
         Plan::Diagnostics { path } => (write_diagnostics(client, &path).await, Vec::new()),
@@ -1017,6 +1019,7 @@ impl Task {
             .take_while(|ms| **ms > 0)
             .map(|ms| Duration::from_millis(u64::from(*ms)))
             .collect();
+        let has_account = self.scope.account().is_some();
         let task = tokio::spawn(async move {
             // Disarmed when the configure ends, however it ends: with its
             // answer, once the bridge has handled it (so a configure that
@@ -1030,7 +1033,7 @@ impl Task {
                 {
                     (job_link.call(&request).await, refresh)
                 }
-                other => perform(&client, other, &retries).await,
+                other => perform(&client, other, &retries, has_account).await,
             };
             if result.is_ok()
                 && let Some((account_id, secret)) = credential_save

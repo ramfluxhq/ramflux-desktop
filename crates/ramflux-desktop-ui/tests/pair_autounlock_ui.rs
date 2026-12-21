@@ -42,6 +42,42 @@ use serde_json::{Value, json};
 
 const BETA_LOCALES: [&str; 6] = ["en", "zh-CN", "zh-TW", "ja", "ko", "es"];
 
+static LOCALE_RW: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Shared lock held by tests that render or click UI controls in English so
+/// concurrent locale-sweep assertions never mutate the process-wide locale
+/// mid-click and shift button bounds.
+fn locale_read() -> std::sync::RwLockReadGuard<'static, ()> {
+    LOCALE_RW.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Exclusive lock held only while sweeping `i18n::set_locale(...)` across the
+/// shipped beta locales; unconditionally restores English on drop.
+struct LocaleWriteGuard(Option<std::sync::RwLockWriteGuard<'static, ()>>);
+
+impl Drop for LocaleWriteGuard {
+    fn drop(&mut self) {
+        i18n::set_locale("en");
+        let _ = self.0.take();
+    }
+}
+
+fn locale_write() -> LocaleWriteGuard {
+    let guard = LOCALE_RW.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    i18n::set_locale("en");
+    LocaleWriteGuard(Some(guard))
+}
+
+/// Removes the per-test isolated desktop state directory on drop so concurrent
+/// tests using the same `account_id` never contend on the host OS media folder.
+struct IsolatedStateDir(std::path::PathBuf);
+
+impl Drop for IsolatedStateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn base_frames() -> BTreeMap<String, Value> {
     serde_json::from_str(include_str!("../../ramflux-desktop-sdk/tests/fixtures/rfd_frames.json"))
         .expect("rfd_frames fixture")
@@ -69,10 +105,14 @@ fn open_live(
     cx: &mut TestAppContext,
     path: &std::path::Path,
     credentials: CredentialStore,
-) -> Opened {
+) -> (Opened, IsolatedStateDir) {
+    let state_dir = path.with_extension("state");
+    let _ = std::fs::remove_dir_all(&state_dir);
+    std::fs::create_dir_all(&state_dir).expect("isolated test state dir");
     let mut config = SdkConfig::new(path);
     config.call_api = false;
     config.backup_api = false;
+    config.settings_path = Some(state_dir.join("desktop-settings.json"));
     config.credentials = credentials;
     let options = ShellOptions {
         source: SourceChoice::Rfd(config),
@@ -82,7 +122,7 @@ fn open_live(
         prefs: PrefsStore::in_memory(),
         launch: ramflux_desktop_ui::launch::LaunchOptions::in_memory(),
     };
-    open_sized(cx, options, 1600.)
+    (open_sized(cx, options, 1600.), IsolatedStateDir(state_dir))
 }
 
 fn wait_daemon_connected(
@@ -118,7 +158,7 @@ fn open_settings(
 
 #[gpui_kit::test]
 fn zombie_setup_failed_and_incomplete_accounts_never_trap_in_lock_page(cx: &mut TestAppContext) {
-    let _guard = locale_guard();
+    let locale_guard = locale_read();
     let path = socket_path("pair-zombie-filter");
     let frames = base_frames();
     let fake = FakeBus::start(&path, move |method, _account, _body| match method {
@@ -156,7 +196,7 @@ fn zombie_setup_failed_and_incomplete_accounts_never_trap_in_lock_page(cx: &mut 
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+    let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
     wait(cx, "entry account step with zombies filtered out", |cx| {
         cx.update(|cx| {
@@ -176,8 +216,15 @@ fn zombie_setup_failed_and_incomplete_accounts_never_trap_in_lock_page(cx: &mut 
         0,
         "all zombie setup_failed/setup_incomplete rows must be filtered"
     );
+    assert_eq!(
+        cx.update(|cx| shell.read(cx).store().read(cx).entry_store().failures_total()),
+        0,
+        "connecting with zero unlocked accounts must not record ownerless agent failures"
+    );
 
+    drop(locale_guard);
     // CustodySetupFailed maps cleanly in all 6 shipped beta locales.
+    let _locale_mut = locale_write();
     for locale in BETA_LOCALES {
         i18n::set_locale(locale);
         let expected = i18n::tr("backend.failure.custody_setup_failed");
@@ -186,13 +233,13 @@ fn zombie_setup_failed_and_incomplete_accounts_never_trap_in_lock_page(cx: &mut 
         assert_eq!(i18n::backend_text("account did not finish setup"), expected);
         assert_eq!(i18n::backend_text("reservation is latched"), expected);
     }
-    i18n::set_locale("en");
 
     fake.shutdown();
 }
 
 #[gpui_kit::test]
 fn pairing_join_panel_survives_refresh_daemon_without_cancelling_qr(cx: &mut TestAppContext) {
+    let _locale = locale_read();
     let path = socket_path("pair-survives-refresh");
     let frames = base_frames();
     let inject_locked_account = Arc::new(AtomicBool::new(false));
@@ -259,7 +306,7 @@ fn pairing_join_panel_survives_refresh_daemon_without_cancelling_qr(cx: &mut Tes
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+    let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
     wait(cx, "entry account step ready", |cx| {
         page(cx, &shell) == Page::Entry(EntryStep::Account)
@@ -313,6 +360,7 @@ fn pairing_join_panel_survives_refresh_daemon_without_cancelling_qr(cx: &mut Tes
 fn instant_qr_delivered_auto_accepts_straight_to_verify_symbols_and_stores_keychain_code(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     let path = socket_path("pair-qr-auto-accept");
     let scope = scope_for_socket(&path);
     let credentials = CredentialStore::in_memory();
@@ -431,7 +479,7 @@ fn instant_qr_delivered_auto_accepts_straight_to_verify_symbols_and_stores_keych
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, credentials.clone());
+    let ((handle, shell), _state) = open_live(cx, &path, credentials.clone());
     wait_daemon_connected(cx, &shell);
     wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
@@ -492,6 +540,7 @@ fn instant_qr_delivered_auto_accepts_straight_to_verify_symbols_and_stores_keych
 fn startup_auto_unlock_opens_workspace_when_credential_exists_and_app_lock_off(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     let path = socket_path("pair-autounlock-happy");
     let scope = scope_for_socket(&path);
     let credentials = CredentialStore::in_memory();
@@ -537,7 +586,7 @@ fn startup_auto_unlock_opens_workspace_when_credential_exists_and_app_lock_off(
     });
     fake.enable_stream();
 
-    let (_handle, shell) = open_live(cx, &path, credentials);
+    let ((_handle, shell), _state) = open_live(cx, &path, credentials);
     let mut ever_saw_lock_page = false;
     wait(cx, "auto-unlock into workspace", |cx| {
         if page(cx, &shell) == Page::Lock {
@@ -560,6 +609,7 @@ fn startup_auto_unlock_opens_workspace_when_credential_exists_and_app_lock_off(
 fn app_lock_enabled_and_manual_lock_now_show_lock_page_without_auto_unlock(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     // Part A: App Lock enabled on startup must show Page::Lock and never auto-unlock.
     {
         let path = socket_path("pair-applock-enabled");
@@ -593,7 +643,7 @@ fn app_lock_enabled_and_manual_lock_now_show_lock_page_without_auto_unlock(
         });
         fake.enable_stream();
 
-        let (_handle, shell) = open_live(cx, &path, credentials);
+        let ((_handle, shell), _state) = open_live(cx, &path, credentials);
         wait(cx, "Page::Lock when App Lock is enabled", |cx| page(cx, &shell) == Page::Lock);
         settle(cx);
 
@@ -690,7 +740,7 @@ fn app_lock_enabled_and_manual_lock_now_show_lock_page_without_auto_unlock(
         });
         fake.enable_stream();
 
-        let (handle, shell) = open_live(cx, &path, credentials.clone());
+        let ((handle, shell), _state) = open_live(cx, &path, credentials.clone());
         wait_for_workspace(cx, &shell);
         wait_daemon_connected(cx, &shell);
         settle(cx);
@@ -745,6 +795,7 @@ fn app_lock_enabled_and_manual_lock_now_show_lock_page_without_auto_unlock(
 fn auto_unlock_wrong_code_falls_back_to_lock_page_once_and_clears_stale_credential(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     let path = socket_path("pair-autounlock-wrong");
     let scope = scope_for_socket(&path);
     let credentials = CredentialStore::in_memory();
@@ -788,7 +839,7 @@ fn auto_unlock_wrong_code_falls_back_to_lock_page_once_and_clears_stale_credenti
     });
     fake.enable_stream();
 
-    let (_handle, shell) = open_live(cx, &path, credentials.clone());
+    let ((_handle, shell), _state) = open_live(cx, &path, credentials.clone());
     wait(cx, "fallback to Page::Lock after wrong code", |cx| page(cx, &shell) == Page::Lock);
 
     // Advance generously to guarantee zero retry loop.
@@ -809,6 +860,7 @@ fn auto_unlock_wrong_code_falls_back_to_lock_page_once_and_clears_stale_credenti
 
 #[gpui_kit::test]
 fn removing_local_account_deletes_stored_keychain_credential(cx: &mut TestAppContext) {
+    let _locale = locale_read();
     let path = socket_path("pair-remove-deletes-cred");
     let scope = scope_for_socket(&path);
     let credentials = CredentialStore::in_memory();
@@ -856,7 +908,7 @@ fn removing_local_account_deletes_stored_keychain_credential(cx: &mut TestAppCon
     });
     fake.enable_stream();
 
-    let (_handle, shell) = open_live(cx, &path, credentials.clone());
+    let ((_handle, shell), _state) = open_live(cx, &path, credentials.clone());
     wait_daemon_connected(cx, &shell);
     wait(cx, "app-locked exhausted account ready on Page::Lock", |cx| {
         cx.update(|cx| {
@@ -896,6 +948,7 @@ fn removing_local_account_deletes_stored_keychain_credential(cx: &mut TestAppCon
 fn manual_unlock_with_app_lock_off_saves_credential_for_future_auto_unlock(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     let path = socket_path("pair-legacy-unlock-saves");
     let scope = scope_for_socket(&path);
     let credentials = CredentialStore::in_memory();
@@ -934,7 +987,7 @@ fn manual_unlock_with_app_lock_off_saves_credential_for_future_auto_unlock(
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, credentials.clone());
+    let ((handle, shell), _state) = open_live(cx, &path, credentials.clone());
     wait(cx, "legacy locked account shows Page::Lock with app lock state loaded", |cx| {
         cx.update(|cx| {
             let shell = shell.read(cx);
@@ -966,6 +1019,7 @@ fn manual_unlock_with_app_lock_off_saves_credential_for_future_auto_unlock(
 
 #[gpui_kit::test]
 fn manual_lock_with_wrong_code_attempt_never_triggers_auto_unlock(cx: &mut TestAppContext) {
+    let _locale = locale_read();
     let path = socket_path("pair-manual-lock-wrong-code");
     let scope = scope_for_socket(&path);
     let credentials = CredentialStore::in_memory();
@@ -1016,7 +1070,7 @@ fn manual_lock_with_wrong_code_attempt_never_triggers_auto_unlock(cx: &mut TestA
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, credentials);
+    let ((handle, shell), _state) = open_live(cx, &path, credentials);
     wait_for_workspace(cx, &shell);
     wait_daemon_connected(cx, &shell);
 
@@ -1093,6 +1147,7 @@ fn rendezvous_waiting_status_reply(rid: &str) -> Reply {
 fn join_qr_resume_required_auto_retries_once_and_shows_qr_without_error_flash(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     let path = socket_path("pair-qr-retry-once-ok");
     let frames = base_frames();
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -1113,7 +1168,7 @@ fn join_qr_resume_required_auto_retries_once_and_shows_qr_without_error_flash(
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+    let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
     wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
@@ -1153,8 +1208,7 @@ fn join_qr_resume_required_auto_retries_once_and_shows_qr_without_error_flash(
 fn join_qr_two_consecutive_resume_required_failures_show_friendly_network_error_without_loop(
     cx: &mut TestAppContext,
 ) {
-    let _guard = locale_guard();
-    i18n::set_locale("en");
+    let locale_guard = locale_read();
 
     let path = socket_path("pair-qr-retry-twice-fails");
     let frames = base_frames();
@@ -1167,7 +1221,7 @@ fn join_qr_two_consecutive_resume_required_failures_show_friendly_network_error_
     });
     fake.enable_stream();
 
-    let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+    let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
     wait_daemon_connected(cx, &shell);
     wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
@@ -1195,21 +1249,21 @@ fn join_qr_two_consecutive_resume_required_failures_show_friendly_network_error_
     );
     assert!(!has_label(cx, handle, "ResumeRequired"));
 
+    drop(locale_guard);
+    let _locale_mut = locale_write();
     for locale in BETA_LOCALES {
         i18n::set_locale(locale);
         let localized = i18n::tr("backend.failure.network");
         assert!(!localized.is_empty(), "backend.failure.network missing for {locale}");
         assert_ne!(localized.as_ref(), "backend.failure.network");
     }
-    i18n::set_locale("en");
 
     fake.shutdown();
 }
 
 #[gpui_kit::test]
 fn join_qr_non_retryable_errors_fail_immediately_without_retrying(cx: &mut TestAppContext) {
-    let _guard = locale_guard();
-    i18n::set_locale("en");
+    let _locale = locale_read();
 
     for (tag, reply, expected_key) in [
         (
@@ -1233,7 +1287,7 @@ fn join_qr_non_retryable_errors_fail_immediately_without_retrying(cx: &mut TestA
         });
         fake.enable_stream();
 
-        let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+        let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
         wait_daemon_connected(cx, &shell);
         wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
@@ -1264,6 +1318,7 @@ fn join_qr_non_retryable_errors_fail_immediately_without_retrying(cx: &mut TestA
 fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_open(
     cx: &mut TestAppContext,
 ) {
+    let _locale = locale_read();
     // Part A: Clicking Back during the 500 ms retry backoff cancels cleanly without
     // sending a second `device.pair.join_qr` or overwriting UI state.
     {
@@ -1286,7 +1341,7 @@ fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_ope
         });
         fake.enable_stream();
 
-        let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+        let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
         wait_daemon_connected(cx, &shell);
         wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 
@@ -1351,7 +1406,7 @@ fn join_qr_cancel_and_mode_switch_during_retry_backoff_never_triggers_second_ope
         });
         fake.enable_stream();
 
-        let (handle, shell) = open_live(cx, &path, CredentialStore::in_memory());
+        let ((handle, shell), _state) = open_live(cx, &path, CredentialStore::in_memory());
         wait_daemon_connected(cx, &shell);
         wait(cx, "entry link button", |cx| exists(cx, handle, "account-link-device"));
 

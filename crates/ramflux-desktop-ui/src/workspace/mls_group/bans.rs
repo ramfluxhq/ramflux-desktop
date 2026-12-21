@@ -49,6 +49,10 @@ pub struct MlsAdminAuxPanel {
     /// Set to `Some(seq)` when an `agent.group.{join,leave}` action is in
     /// flight; clears once `Store::mls_agent_group_seq() > seq`.
     agent_pending_since: Option<u64>,
+    /// Group whose Group Agents drawer initiated the in-flight or most recent
+    /// `agent.group.{join,leave}` action, so outcomes with `group_id: None`
+    /// (such as a failed `agent.group.join`) only render in that group's drawer.
+    agent_pending_group: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,6 +87,7 @@ impl MlsAdminAuxPanel {
             can_go_back: false,
             agent_feedback_since: 0,
             agent_pending_since: None,
+            agent_pending_group: None,
             _subscriptions: subscriptions,
         }
     }
@@ -123,6 +128,7 @@ impl MlsAdminAuxPanel {
         };
         self.agent_feedback_since = seq;
         self.agent_pending_since = None;
+        self.agent_pending_group = None;
         self.sink.emit(
             UiEventKind::MlsInviteListRequested { group_id: group_id.clone() },
             window,
@@ -140,6 +146,7 @@ impl MlsAdminAuxPanel {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.group.take().is_some() {
             self.agent_pending_since = None;
+            self.agent_pending_group = None;
             cx.notify();
         }
     }
@@ -259,12 +266,17 @@ impl MlsAdminAuxPanel {
         let latest_invite =
             store.mls_invites(group_id).iter().find(|i| !i.revoked && i.expires_at > now).cloned();
         let outcome_seq = store.mls_agent_group_seq();
-        let pending = self.agent_pending_since.is_some_and(|since| outcome_seq <= since);
+        let initiated_here = self.agent_pending_group.as_deref() == Some(group_id);
+        let pending =
+            initiated_here && self.agent_pending_since.is_some_and(|since| outcome_seq <= since);
         let feedback = store
             .mls_agent_group_outcome()
             .filter(|record| {
                 record.seq > self.agent_feedback_since
-                    && (record.group_id.is_none() || record.group_id.as_deref() == Some(group_id))
+                    && match record.group_id.as_deref() {
+                        Some(target) => target == group_id,
+                        None => initiated_here,
+                    }
             })
             .cloned();
 
@@ -432,6 +444,7 @@ impl MlsAdminAuxPanel {
                                                     this.store.read(cx).store().mls_agent_group_seq();
                                                 this.agent_feedback_since = seq;
                                                 this.agent_pending_since = Some(seq);
+                                                this.agent_pending_group = Some(gid_remove.clone());
                                                 this.sink.emit(
                                                     UiEventKind::AgentGroupLeavePressed {
                                                         agent_id: agent_id.clone(),
@@ -474,6 +487,7 @@ impl MlsAdminAuxPanel {
             }
             for (ix, record) in hosted_available.into_iter().enumerate() {
                 let invite = latest_invite.clone();
+                let gid_join = group_id.to_owned();
                 let local_agent_id = owner
                     .and_then(|o| resolve_local_agent_id(handle, o, &record.agent_anchor))
                     .map(|id| id.as_str().to_owned());
@@ -535,6 +549,7 @@ impl MlsAdminAuxPanel {
                                             this.store.read(cx).store().mls_agent_group_seq();
                                         this.agent_feedback_since = seq;
                                         this.agent_pending_since = Some(seq);
+                                        this.agent_pending_group = Some(gid_join.clone());
                                         this.sink.emit(
                                             UiEventKind::AgentGroupJoinPressed {
                                                 agent_id: agent_id.clone(),

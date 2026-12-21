@@ -479,3 +479,262 @@ fn group_agents_drawer_renders_error_banner_when_agent_group_join_fails(cx: &mut
 
     fake.shutdown();
 }
+
+#[gpui_kit::test]
+fn in_flight_failed_join_with_no_group_id_does_not_bleed_into_another_groups_drawer(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const OTHER_GROUP_ID: &str = "g-other";
+    const OTHER_ACTIVE_LINK: &str = "ramflux://group-invite/v1/other-active-link-67890";
+
+    let _locale = locale_guard();
+    let path = socket_path("mls-agents-cross-drawer");
+    let frames: BTreeMap<String, Value> = serde_json::from_str(include_str!(
+        "../../ramflux-desktop-sdk/tests/fixtures/rfd_frames.json"
+    ))
+    .expect("rfd_frames fixture");
+    let join_started = Arc::new(AtomicBool::new(false));
+    let join_release = Arc::new(AtomicBool::new(false));
+    let join_started_h = join_started.clone();
+    let join_release_h = join_release.clone();
+
+    let fake = FakeBus::start(&path, move |method, _account, body| match method {
+        "account.list" => Reply::Ok(json!({
+            "active_account_id": OWNER_ID,
+            "accounts": [
+                { "id": OWNER_ID, "display_name": "Owner", "locked": false },
+                { "id": HOSTED_AGENT_LOCAL_ID, "display_name": "HelperOne", "locked": false }
+            ],
+            "account_details": [
+                {
+                    "id": OWNER_ID,
+                    "local_account_id": OWNER_ID,
+                    "account_anchor": OWNER_ANCHOR,
+                    "kind": "human",
+                    "display_name": "Owner",
+                    "state": "unlocked",
+                    "networking": "live",
+                    "locked": false
+                },
+                {
+                    "id": HOSTED_AGENT_LOCAL_ID,
+                    "local_account_id": HOSTED_AGENT_LOCAL_ID,
+                    "account_anchor": HOSTED_AGENT_ANCHOR,
+                    "custodian_account_id": OWNER_ID,
+                    "kind": "headless_ai",
+                    "display_name": "HelperOne",
+                    "state": "unlocked",
+                    "networking": "live",
+                    "locked": false
+                }
+            ]
+        })),
+        "account.status" => {
+            let mut s = frames.get(method).cloned().unwrap_or(json!({}));
+            s["networking"] = json!("live");
+            s["authority_blocked"] = json!(false);
+            Reply::Ok(s)
+        }
+        "account.app_lock.state" => Reply::Ok(json!({
+            "enabled": false,
+            "timeout_ms": 0,
+            "state": "unlocked",
+            "generation": 1
+        })),
+        "agent.list" => Reply::Ok(json!({
+            "page": {
+                "records": [{
+                    "agent_anchor": HOSTED_AGENT_ANCHOR,
+                    "custodian_anchor": OWNER_ANCHOR,
+                    "persona": {
+                        "name": "HelperOne",
+                        "avatar": "preset:spark:teal",
+                        "responsibility": "Helps"
+                    },
+                    "lifecycle": "active",
+                    "access": { "dm": "owner", "group_inviters": "owner", "allowed_humans": [] },
+                    "role": "named",
+                    "base": { "id": "base-1" }
+                }],
+                "journal_cursor": "c-1"
+            }
+        })),
+        "group.list" => Reply::Ok(json!({
+            "groups": [
+                {
+                    "group_id": GROUP_ID,
+                    "name": "Group Alpha",
+                    "my_role": "admin",
+                    "members": 1,
+                    "agents": 0,
+                    "approval": false,
+                    "last_log_seq": 1,
+                    "read_log_seq": 1,
+                    "ready": true
+                },
+                {
+                    "group_id": OTHER_GROUP_ID,
+                    "name": "Group Beta",
+                    "my_role": "admin",
+                    "members": 1,
+                    "agents": 0,
+                    "approval": false,
+                    "last_log_seq": 1,
+                    "read_log_seq": 1,
+                    "ready": true
+                }
+            ],
+            "cursor": null
+        })),
+        "group.info" => {
+            let gid = body["group_id"].as_str().unwrap_or(GROUP_ID);
+            Reply::Ok(json!({
+                "group_id": gid,
+                "name": if gid == OTHER_GROUP_ID { "Group Beta" } else { "Group Alpha" },
+                "my_role": "admin",
+                "members": 1,
+                "agents": 0,
+                "approval": false,
+                "last_log_seq": 1,
+                "read_log_seq": 1,
+                "ready": true
+            }))
+        }
+        "group.members" => Reply::Ok(json!({
+            "rows": [{
+                "anchor": OWNER_ANCHOR,
+                "display": "Owner",
+                "role": "admin",
+                "ai_flag": false,
+                "devices": 1,
+                "is_me": true
+            }],
+            "cursor": null
+        })),
+        "group.history" => Reply::Ok(json!({
+            "posts": [],
+            "floor_log_seq": 1,
+            "last_log_seq": 1,
+            "more": false
+        })),
+        "group.invite.list" => {
+            let link = if body["group_id"].as_str() == Some(OTHER_GROUP_ID) {
+                OTHER_ACTIVE_LINK
+            } else {
+                ACTIVE_LINK
+            };
+            Reply::Ok(json!({
+                "invites": [{
+                    "invite_id": "inv-active",
+                    "link": link,
+                    "expires_at": 9_999_999_999_000_i64,
+                    "max_uses": 10,
+                    "uses": 0,
+                    "revoked": false
+                }]
+            }))
+        }
+        "agent.group.join" => {
+            join_started_h.store(true, Ordering::SeqCst);
+            let limit = std::time::Instant::now() + WAIT_LIMIT;
+            while !join_release_h.load(Ordering::SeqCst) && std::time::Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Reply::Refused {
+                code: "ValidationFailed",
+                message: "group_invite_forbidden".to_owned(),
+                reason_code: "group_invite_forbidden",
+                details: None,
+            }
+        }
+        _ => Reply::Ok(frames.get(method).cloned().unwrap_or(json!({}))),
+    });
+    fake.enable_stream();
+
+    let mut cfg = SdkConfig::new(&path);
+    cfg.call_api = false;
+    cfg.backup_api = false;
+    let options = ShellOptions {
+        source: SourceChoice::Rfd(cfg),
+        scenario: String::new(),
+        start_clock: true,
+        wall_clock: false,
+        prefs: PrefsStore::in_memory(),
+        launch: ramflux_desktop_ui::launch::LaunchOptions::in_memory(),
+    };
+    let (handle, shell) = open_at(cx, options, 1280., 960.);
+
+    wait_for(cx, "both groups and hosted agent loaded", |cx| {
+        with_store(cx, &shell, |s| {
+            s.mls_group(GROUP_ID).is_some()
+                && s.mls_group(OTHER_GROUP_ID).is_some()
+                && s.agents().count() == 1
+        })
+    });
+
+    // Open Group A's Agents drawer and start a join that stays in flight.
+    let ws = workspace(cx, &shell);
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |w, cx| {
+            w.navigate(WorkspaceRoute::Groups, window, cx);
+            w.show_mls_group(context_id(GROUP_ID), window, cx);
+        });
+    });
+    click(cx, handle, "mls-header-info");
+    wait_for(cx, "Group A info-agents button", |cx| exists(cx, handle, "mls-info-agents"));
+    click(cx, handle, "mls-info-agents");
+    wait_for(cx, "Group A add button enabled", |cx| {
+        offered(cx, handle, "mls-agent-add-0") == Some(true)
+    });
+
+    click(cx, handle, "mls-agent-add-0");
+    wait_for(cx, "Group A join request in flight", |cx| {
+        join_started.load(Ordering::SeqCst) && exists(cx, handle, "mls-agents-pending")
+    });
+
+    // Switch to Group B and open Group B's Agents drawer while Group A's join
+    // is still in flight.
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |w, cx| {
+            w.show_mls_group(context_id(OTHER_GROUP_ID), window, cx);
+        });
+    });
+    click(cx, handle, "mls-header-info");
+    wait_for(cx, "Group B info-agents button", |cx| exists(cx, handle, "mls-info-agents"));
+    click(cx, handle, "mls-info-agents");
+    wait_for(cx, "Group B add button enabled", |cx| {
+        offered(cx, handle, "mls-agent-add-0") == Some(true)
+    });
+    assert!(
+        !exists(cx, handle, "mls-agents-pending"),
+        "Group A's in-flight pending indicator must not appear in Group B's drawer"
+    );
+
+    // Release Group A's failing join (produces AgentGroupOutcome with group_id: None).
+    join_release.store(true, Ordering::SeqCst);
+    wait_for(cx, "store records failed join with group_id: None", |cx| {
+        with_store(cx, &shell, |s| {
+            matches!(
+                s.mls_agent_group_outcome(),
+                Some(record)
+                    if record.group_id.is_none()
+                        && matches!(
+                            &record.result,
+                            mls::AgentGroupResult::Failed { code } if code == "group_invite_forbidden"
+                        )
+            )
+        })
+    });
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(15));
+        advance(cx, 50);
+    }
+    assert!(
+        !exists(cx, handle, "mls-agents-feedback"),
+        "in-flight failure with group_id: None from Group A must not bleed into Group B's drawer"
+    );
+
+    fake.shutdown();
+}

@@ -1389,6 +1389,22 @@ impl Task {
         // different: its committed change may not be in the running answer.
         let mut seen = BTreeSet::new();
         for fetch in fetches {
+            // Agent reads are strictly owner-account scoped; never issue them
+            // on the daemon scope while no human account is unlocked.
+            if self.scope.account().is_none()
+                && matches!(
+                    fetch,
+                    Fetch::AgentList
+                        | Fetch::AgentListPage(_)
+                        | Fetch::AgentApprovals
+                        | Fetch::AgentJobs(_)
+                        | Fetch::AgentOperation(_)
+                        | Fetch::AgentCatalog
+                        | Fetch::AgentGet(_)
+                )
+            {
+                continue;
+            }
             if let Fetch::IdentityStatus { contact, .. } = &fetch
                 && !crate::plan::fetch::is_valid_commitment(contact)
             {

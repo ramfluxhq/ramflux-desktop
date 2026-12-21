@@ -60,7 +60,12 @@ impl StoreHandle {
     /// One tick: reads the creations still waiting, and the roster's changes
     /// when `watch` is due or the daemon connection has just come back.
     fn agent_tick(&mut self, watch: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.session() else { return };
+        // Agent reads are owner-scoped; never dispatch them on Scope::Daemon
+        // while no human account is unlocked.
+        let Some(session) = self.active.as_ref().and_then(|id| self.sessions.get(id)) else {
+            self.agent_sync.connected = false;
+            return;
+        };
         let store = session.store();
         let connected = store.source_status() == SourceStatus::Connected;
         let reconnected = connected && !self.agent_sync.connected;

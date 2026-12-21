@@ -42,10 +42,23 @@ pub fn candidate_state_dirs() -> Vec<PathBuf> {
     home_dir().map(|home| candidate_state_dirs_in(&home)).unwrap_or_default()
 }
 
+/// Compares two directory paths by canonical target when both resolve on disk,
+/// falling back to lexical equality when either path does not yet exist.
+///
+/// Recognizing canonical targets ensures a symlink pointing at `~/.openprx`
+/// (or a path reached through a symlinked ancestor) is still classified as
+/// external and blocked from mutating runtime actions.
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(real_a), Ok(real_b)) => real_a == real_b,
+        _ => a == b,
+    }
+}
+
 /// Whether `dir` is the user's standalone `~/.openprx` state directory rather
 /// than the Ramflux-managed runtime directory.
 pub fn is_external_state_dir(dir: &Path) -> bool {
-    external_openprx_state_dir().is_some_and(|external| external == dir)
+    external_openprx_state_dir().is_some_and(|external| same_dir_path(&external, dir))
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -118,6 +131,9 @@ pub async fn stop_managed() -> Result<Value, BusError> {
     let Some(dir) = managed_state_dir() else {
         return Ok(Value::Null);
     };
+    if is_external_state_dir(&dir) {
+        return Ok(Value::Null);
+    }
     if !dir.join("runtime.json").is_file() {
         return Ok(Value::Null);
     }
@@ -165,6 +181,9 @@ pub async fn run(
     // an external standalone `~/.openprx` runtime; only read-only Status may
     // detect and adopt it.
     let external = external_openprx_state_dir();
+    if managed_state_dir().as_deref().is_some_and(is_external_state_dir) {
+        return Err(external_runtime_refusal());
+    }
     let managed_state_dir = select_managed_mutating_dir_in(&candidates, external.as_deref())?;
     let secret = key.map(SecretInput::into_zeroizing);
     // Resolved once: the host runs this exact file, not whatever `prx` the
@@ -363,7 +382,7 @@ fn select_managed_mutating_dir_in(
         if !dir.join("runtime.json").is_file() && !dir.join("config.toml").is_file() {
             continue;
         }
-        if external.is_some_and(|ext| ext == dir.as_path()) {
+        if external.is_some_and(|ext| same_dir_path(ext, dir)) {
             external_present = true;
             continue;
         }
@@ -923,6 +942,52 @@ mod tests {
             ));
 
             server.abort();
+            let _ = std::fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn symlink_to_external_openprx_is_recognized_as_external_and_refused_for_mutations() {
+            let root = scratch("symlink-external");
+            let managed = managed_state_dir_in(&root);
+            let openprx = external_openprx_state_dir_in(&root);
+
+            std::fs::create_dir_all(&openprx).expect("openprx dir");
+            dir_mode(&openprx, 0o700);
+            write_private(&openprx.join("config.toml"), "default_provider = \"openai\"\n");
+
+            // Point the Ramflux-managed path at standalone ~/.openprx via symlink.
+            let managed_parent = managed.parent().expect("managed parent");
+            std::fs::create_dir_all(managed_parent).expect("managed parent dir");
+            dir_mode(managed_parent, 0o700);
+            std::os::unix::fs::symlink(&openprx, &managed).expect("symlink managed -> openprx");
+
+            // Negative control: symlinked path resolves to external ~/.openprx and
+            // must be blocked from mutating Stop/Restart/Install/Uninstall.
+            assert!(
+                same_dir_path(&openprx, &managed),
+                "symlink pointing to ~/.openprx must match external path canonically"
+            );
+            let candidates = candidate_state_dirs_in(&root);
+            let err = select_managed_mutating_dir_in(&candidates, Some(&openprx))
+                .expect_err("symlinked managed dir targeting ~/.openprx must be refused");
+            assert!(matches!(
+                err,
+                BusError::Daemon { ref code, reason_code: Some(ref reason), .. }
+                    if code == "external_runtime" && reason == "external_runtime"
+            ));
+
+            // Positive control: replacing the symlink with an independent managed
+            // directory allows mutating selection to target only the managed dir.
+            std::fs::remove_file(&managed).expect("remove symlink");
+            std::fs::create_dir_all(&managed).expect("real managed dir");
+            dir_mode(&managed, 0o700);
+            write_private(&managed.join("config.toml"), "default_provider = \"openai\"\n");
+            assert!(!same_dir_path(&openprx, &managed));
+            assert_eq!(
+                select_managed_mutating_dir_in(&candidates, Some(&openprx)).expect("managed dir"),
+                Some(managed)
+            );
+
             let _ = std::fs::remove_dir_all(root);
         }
     }

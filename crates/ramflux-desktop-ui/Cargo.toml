@@ -57,11 +57,15 @@ futures-lite = "2"
 # On macOS: UNUserNotificationCenter through the backend of notify-rust's
 # `preview-macos-un` feature, used directly for its asynchronous handles
 # (MIT or Apache-2.0; the Objective-C bridge lives inside the dependency,
-# this crate keeps `unsafe_code` denied), and the main bundle's identifier
-# (objc2-foundation, MIT, already in the graph).
+# this crate keeps `unsafe_code` denied), the main bundle's identifier
+# (objc2-foundation, MIT, already in the graph), and AppKit/CoreAnimation
+# bindings (already in the graph) to flush a backing-store repaint for
+# occluded background windows without stealing focus.
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSString"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer"] }
 
 [build-dependencies]
 # Reads the string catalogues (locales/*.json) into static tables.

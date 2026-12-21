@@ -370,7 +370,7 @@ fn post_kind(token: &str) -> PostKind {
 
 fn post_state(token: &str) -> PostState {
     match token {
-        "sent" => PostState::Sent,
+        "sent" | "visible" => PostState::Sent,
         "pending" => PostState::Pending,
         "queued" => PostState::Queued,
         "delayed_privacy" => PostState::DelayedPrivacy,
@@ -1604,5 +1604,39 @@ mod tests {
                 "typed refusal {code} must not collapse to generic: {events:?}"
             );
         }
+    }
+
+    #[test]
+    fn post_state_maps_visible_to_sent_and_preserves_unknown_tokens() {
+        let visible_post = post(&json!({
+            "log_seq": 7,
+            "post_id": "p-visible",
+            "kind": "text",
+            "state": "visible",
+            "body": "hello group",
+        }))
+        .expect("visible post");
+        assert_eq!(visible_post.state, PostState::Sent);
+
+        let sent_post = post(&json!({
+            "log_seq": 8,
+            "post_id": "p-sent",
+            "kind": "text",
+            "state": "sent",
+            "body": "hello sent",
+        }))
+        .expect("sent post");
+        assert_eq!(sent_post.state, PostState::Sent);
+
+        // Negative control: unrecognized tokens still translate to Unknown.
+        let unknown_post = post(&json!({
+            "log_seq": 9,
+            "post_id": "p-unknown",
+            "kind": "text",
+            "state": "future_state_token",
+            "body": "hello unknown",
+        }))
+        .expect("unknown post");
+        assert_eq!(unknown_post.state, PostState::Unknown("future_state_token".to_owned()));
     }
 }

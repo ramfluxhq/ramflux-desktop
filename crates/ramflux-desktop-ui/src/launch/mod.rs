@@ -57,6 +57,11 @@ pub const AUTO_START_ENV: &str = "RAMFLUX_DESKTOP_AUTO_START";
 /// daemon without spawning a duplicate process.
 pub const AUTO_START_DELAY: Duration = Duration::from_millis(250);
 
+/// Maximum time the daemon step shows "Connecting…" when `auto_start` is
+/// disabled and an external daemon socket already exists on disk before
+/// falling back to the offline offer if the bridge still has not attached.
+pub const EXTERNAL_CONNECT_GRACE: Duration = Duration::from_secs(2);
+
 /// Maximum automatic restarts of a previously running desktop-owned daemon
 /// within [`AUTO_RESTART_WINDOW`] before transitioning to `LaunchState::Failed`.
 pub const AUTO_RESTART_MAX: usize = 3;
@@ -179,6 +184,11 @@ pub struct DaemonLauncher {
     user_stopped: bool,
     /// Pending one-shot initial probe/auto-start task.
     auto_start_task: Option<Task<()>>,
+    /// True during initial attach when `auto_start` is disabled and an
+    /// external daemon socket already exists on disk.
+    connecting_external: bool,
+    /// Bounded probe/grace task for `connecting_external`.
+    external_probe_task: Option<Task<()>>,
     /// The PRX state directory the daemon adopts (set after an install or
     /// a restart of the runtime).
     runtime_state_dir: Option<PathBuf>,
@@ -283,12 +293,15 @@ impl DaemonLauncher {
                 }
                 if attached {
                     let was_auto_starting = this.auto_start_task.take().is_some();
+                    let was_connecting_external = this.connecting_external;
+                    this.connecting_external = false;
+                    this.external_probe_task = None;
                     this.auto_started = true;
                     if let LaunchState::Starting { pid } = this.state {
                         app_log::info(&format!("local daemon answering pid={pid}"));
                         this.state = LaunchState::Running { pid };
                         cx.notify();
-                    } else if was_auto_starting {
+                    } else if was_auto_starting || was_connecting_external {
                         cx.notify();
                     }
                 }
@@ -318,11 +331,14 @@ impl DaemonLauncher {
             auto_started: false,
             user_stopped: false,
             auto_start_task: None,
+            connecting_external: false,
+            external_probe_task: None,
             runtime_state_dir: None,
             restart_pending: false,
             runtime_adoptions: 0,
         };
         launcher.schedule_auto_start(cx);
+        launcher.schedule_external_connect_probe(cx);
         launcher
     }
 
@@ -335,6 +351,54 @@ impl DaemonLauncher {
     /// before automatically starting the local daemon.
     pub fn is_auto_starting(&self) -> bool {
         self.auto_start_task.is_some()
+    }
+
+    /// Whether the launcher is waiting for the live SDK bridge to attach to
+    /// an external daemon whose socket already exists when `auto_start` is off.
+    pub fn is_connecting_external(&self) -> bool {
+        self.connecting_external
+    }
+
+    fn schedule_external_connect_probe(&mut self, cx: &mut Context<Self>) {
+        if self.auto_start || self.user_stopped {
+            return;
+        }
+        let handle = self.store.read(cx);
+        if !handle.is_live() || handle.store().source_status() != SourceStatus::Disconnected {
+            return;
+        }
+        let Some(socket) = handle.live_socket().map(PathBuf::from) else {
+            return;
+        };
+        if !socket.exists() {
+            return;
+        }
+        self.connecting_external = true;
+        self.external_probe_task = Some(cx.spawn(async move |this, cx| {
+            let probe_socket = socket.clone();
+            let listening = cx
+                .background_executor()
+                .spawn(async move { socket_is_listening(&probe_socket) })
+                .await;
+            if !listening {
+                let _ = this.update(cx, |this, cx| {
+                    if this.connecting_external {
+                        this.connecting_external = false;
+                        this.external_probe_task = None;
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+            cx.background_executor().timer(EXTERNAL_CONNECT_GRACE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connecting_external {
+                    this.connecting_external = false;
+                    this.external_probe_task = None;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn schedule_auto_start(&mut self, cx: &mut Context<Self>) {
@@ -505,6 +569,8 @@ impl DaemonLauncher {
         self.user_stopped = false;
         self.auto_started = true;
         self.auto_start_task = None;
+        self.connecting_external = false;
+        self.external_probe_task = None;
         self.auto_restart = None;
         self.spawn_owned(cx);
     }
@@ -583,9 +649,11 @@ impl DaemonLauncher {
         self.user_stopped = true;
         self.auto_started = true;
         let cancelled_auto_start = self.auto_start_task.take().is_some();
+        let cancelled_external = std::mem::take(&mut self.connecting_external);
+        self.external_probe_task = None;
         self.auto_restart = None;
         if !self.can_stop(cx) {
-            if cancelled_auto_start {
+            if cancelled_auto_start || cancelled_external {
                 cx.notify();
             }
             return;
@@ -613,6 +681,8 @@ impl DaemonLauncher {
         self.user_stopped = true;
         self.auto_started = true;
         self.auto_start_task = None;
+        self.connecting_external = false;
+        self.external_probe_task = None;
         self.auto_restart = None;
         self.exit_watcher = None;
         self.poll = None;
@@ -654,6 +724,8 @@ impl DaemonLauncher {
         self.user_stopped = true;
         self.auto_started = true;
         self.auto_start_task = None;
+        self.connecting_external = false;
+        self.external_probe_task = None;
         self.auto_restart = None;
         self.exit_watcher = None;
         self.poll = None;
