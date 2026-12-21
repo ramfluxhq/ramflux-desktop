@@ -160,6 +160,8 @@ fn message_bodies_live_in_the_bounded_cache_and_a_lock_drops_them() {
             id: AccountId::new("a-1"),
             label: "Me".to_owned(),
             kind: AccountKind::HumanInteractive,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: None,
             lock_state: LockState::Unlocked,

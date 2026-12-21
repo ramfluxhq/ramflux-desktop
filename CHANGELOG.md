@@ -7,6 +7,17 @@ Versioning.
 
 ## [Unreleased]
 
+- Harden Desktop MLS Group Agents, PRX runtime safety, agent creation bounds, and Settings › Agents edit flows:
+  - Parse `account_anchor` and `custodian_account_id` from `account.list` `account_details` into `Account`, resolve hosted agents to their local `account_id` via `Store::hosted_agent_account_id` (refreshing daemon state on drawer open if needed, never sending `agent_anchor`), and disable Add when no local hosted agent account exists.
+  - Record all `AgentGroupResult` outcomes (including `Failed` and typed Core refusal codes `agent_retired`, `agent_unknown`, `account_unavailable`, `access_policy_invalid`) in `Store` and render in-flight spinner plus info/error banners in the Group Agents drawer.
+  - Auto-fetch `group.invite.list` and `group.members` when opening the Group Agents drawer and select only non-revoked, non-expired invites (`!revoked && expires_at > now`), showing a notice when no active invite exists.
+  - Route non-owner group admin removal of AI agents through `group.member.remove` (`ConfirmRemove`) while keeping `agent.group.leave` (with local `account_id`) strictly for hosted-agent owners.
+  - Block all mutating PRX runtime actions (`Stop`, `Restart`, `Install`, `Uninstall`) against standalone external `~/.openprx` runtimes both in `prx_host` (`external_runtime` refusal) and in Settings › Agents UI/handlers, preserving read-only `Status` adoption.
+  - Enforce Core `limits_ok` bounds (`max_concurrent_turns` `1..=1024`, `max_cost_per_day_cents` `1..=1_000_000_000`) across the agent wizard, `AgentDraft::validate`, and `policy::agents`.
+  - Recognize AI group members via `m.ai_flag || store.mls_is_ai(group_id, &m.anchor)` consistently in both the Group Agents drawer and Composer `@agent /new` reset gating.
+  - Scope the Settings › Agents `revision_conflict` banner strictly to fresh `agent.update` failures for the currently edited agent, and preserve persona/access edit form inputs across confirmation cancellation or daemon failure until save succeeds.
+  - Sync all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), 15 locale catalogues, and `docs/i18n-coverage.md`, and add unit and GPUI + FakeBus integration tests.
+
 - Auto-detect and adopt an already-running local PRX runtime (`~/.local/share/ramflux/prx`, falling back to standalone `~/.openprx`) on daemon auto-start and runtime status checks, detect existing `config.toml`-configured runtimes as stopped so they can be restarted without re-entering provider keys, hide Uninstall for standalone `~/.openprx` runtimes, and limit automatic account-removal PRX shutdown to the Ramflux-managed runtime.
 
 - Add Hardened Runtime camera and microphone entitlements (`packaging/macos/entitlements.plist`) and pass `--entitlements` when signing `Ramflux Desktop.app` with `--options runtime` in `scripts/package-macos.sh`, so 1:1 voice and video calls keep microphone and camera access under Developer ID / Apple Development signatures.

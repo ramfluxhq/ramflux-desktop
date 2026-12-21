@@ -314,6 +314,9 @@ pub enum AgentRefusal {
     PrxCommand,
     /// PRX could not be started.
     PrxSpawn,
+    /// Mutating runtime actions (install, restart, stop, uninstall) are refused
+    /// for an external standalone `~/.openprx` runtime.
+    ExternalRuntime,
     /// PRX refused the request and asked for a confirmation the desktop
     /// cannot send yet (PRX answers 428).
     PrxRejected,

@@ -1010,7 +1010,7 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
 /// The code a refusal shows: a code with its own text stays; any other is
 /// logged by its token (nothing else) and read as generic.
 fn typed_code(code: String) -> String {
-    const OTHERS: [&str; 20] = [
+    const OTHERS: [&str; 24] = [
         "void_not_head",
         "unavailable",
         "generic",
@@ -1022,6 +1022,10 @@ fn typed_code(code: String) -> String {
         "request_decided",
         "group_dissolved",
         "group_invite_forbidden",
+        "agent_retired",
+        "agent_unknown",
+        "account_unavailable",
+        "access_policy_invalid",
         "edit_conflict",
         "reaction_capacity",
         "avatar_too_large",
@@ -1562,5 +1566,43 @@ mod tests {
             react_queued.as_slice(),
             [DomainEvent::MlsReactOutcome { result: ReactResult::Queued, .. }]
         ));
+    }
+
+    #[test]
+    fn agent_group_refusals_preserve_core_typed_codes() {
+        for code in [
+            "owner_required",
+            "group_invite_forbidden",
+            "agent_retired",
+            "agent_unknown",
+            "account_unavailable",
+            "access_policy_invalid",
+        ] {
+            let err = BusError::Daemon {
+                retry_after_ms: None,
+                code: code.to_owned(),
+                message: code.to_owned(),
+                reason_code: Some(code.to_owned()),
+                details: None,
+                cause: None,
+                code_attempts: None,
+            };
+            let events = outcome(
+                methods::AGENT_GROUP_JOIN,
+                &json!({ "agent_id": "acct-agent-1" }),
+                &Err(err),
+            );
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DomainEvent::AgentGroupOutcome {
+                        agent_id,
+                        group_id: None,
+                        result: AgentGroupResult::Failed { code: got },
+                    }] if agent_id == "acct-agent-1" && got == code
+                ),
+                "typed refusal {code} must not collapse to generic: {events:?}"
+            );
+        }
     }
 }

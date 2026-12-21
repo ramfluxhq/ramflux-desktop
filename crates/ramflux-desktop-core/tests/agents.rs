@@ -18,6 +18,8 @@ fn account(id: &str, kind: AccountKind, lock: LockState, networking: Networking)
         id: AccountId::new(id),
         label: id.to_owned(),
         kind,
+        account_anchor: None,
+        custodian_account_id: None,
         node_id: None,
         device_id: None,
         lock_state: lock,
@@ -1203,4 +1205,183 @@ fn a_declined_confirmation_clears_the_installing_state() {
     assert!(actions.installing());
     actions.confirmation_closed(true);
     assert!(actions.installing());
+}
+
+#[test]
+fn hosted_agent_account_id_resolves_only_matching_local_headless_custodian_and_survives_partial_updates()
+ {
+    let mut feed = world();
+    let owner_id = AccountId::new("owner");
+    let other_owner = AccountId::new("other-owner");
+
+    // Local hosted agent account owned by `owner`.
+    let mut hosted = account(
+        "acct-agent-local-7",
+        AccountKind::HeadlessAi,
+        LockState::Unlocked,
+        Networking::Live,
+    );
+    hosted.account_anchor = Some("anchor-agent-7".to_owned());
+    hosted.custodian_account_id = Some(owner_id.clone());
+    feed.ok(20, DomainEvent::AccountUpdated(hosted));
+
+    // A human account with a colliding anchor must never resolve as a hosted agent.
+    let mut human = account(
+        "acct-human-same-anchor",
+        AccountKind::HumanInteractive,
+        LockState::Unlocked,
+        Networking::Live,
+    );
+    human.account_anchor = Some("anchor-human-only".to_owned());
+    human.custodian_account_id = Some(owner_id.clone());
+    feed.ok(21, DomainEvent::AccountUpdated(human));
+
+    // A hosted agent owned by a different custodian must never resolve for `owner`.
+    let mut foreign_custodian = account(
+        "acct-agent-foreign",
+        AccountKind::HeadlessAi,
+        LockState::Unlocked,
+        Networking::Live,
+    );
+    foreign_custodian.account_anchor = Some("anchor-agent-foreign".to_owned());
+    foreign_custodian.custodian_account_id = Some(other_owner.clone());
+    feed.ok(22, DomainEvent::AccountUpdated(foreign_custodian));
+
+    assert_eq!(
+        feed.store.hosted_agent_account_id(&owner_id, "anchor-agent-7"),
+        Some(&AccountId::new("acct-agent-local-7")),
+        "resolves local account_id distinct from agent_anchor"
+    );
+    assert_eq!(
+        feed.store.hosted_agent_account_id(&owner_id, "anchor-human-only"),
+        None,
+        "human account must not resolve as hosted agent"
+    );
+    assert_eq!(
+        feed.store.hosted_agent_account_id(&owner_id, "anchor-agent-foreign"),
+        None,
+        "agent owned by another custodian must not resolve"
+    );
+    assert_eq!(
+        feed.store.hosted_agent_account_id(&owner_id, "anchor-unhosted"),
+        None,
+        "unhosted anchor must return None and never fall back to anchor"
+    );
+
+    // Partial subsequent AccountUpdated without anchor/custodian preserves the mapping.
+    feed.ok(
+        23,
+        DomainEvent::AccountUpdated(account(
+            "acct-agent-local-7",
+            AccountKind::HeadlessAi,
+            LockState::Unlocked,
+            Networking::Live,
+        )),
+    );
+    assert_eq!(
+        feed.store.hosted_agent_account_id(&owner_id, "anchor-agent-7"),
+        Some(&AccountId::new("acct-agent-local-7")),
+        "partial AccountUpdated must preserve account_anchor and custodian_account_id"
+    );
+}
+
+#[test]
+fn agent_create_and_update_policies_reject_out_of_range_limits() {
+    let feed = with_agent(world(), record("agent-1", AgentLifecycle::Active, "owner"));
+    let owner_id = AccountId::new("owner");
+    let base_req = |turns: u32, cost: u64| AgentCreateRequest {
+        persona: AgentPersona {
+            name: "Helper".into(),
+            avatar: "preset:spark:teal".into(),
+            responsibility: "Helps".into(),
+        },
+        config: AgentConfig {
+            provider: "anthropic".into(),
+            model: "claude".into(),
+            autonomy: "full".into(),
+            tools: AgentTools::None,
+            prompt: None,
+            max_concurrent_turns: turns,
+            max_cost_per_day_cents: cost,
+        },
+        access: AgentAccess::owner_only(),
+    };
+
+    assert!(
+        decide(
+            &feed.store,
+            IntentKind::AgentCreate {
+                owner_id: owner_id.clone(),
+                request: base_req(1024, 1_000_000_000),
+            },
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        decide(
+            &feed.store,
+            IntentKind::AgentCreate { owner_id: owner_id.clone(), request: base_req(1025, 500) },
+        )
+        .unwrap_err(),
+        IntentError::AgentFieldMissing("max_concurrent_turns")
+    );
+    assert_eq!(
+        decide(
+            &feed.store,
+            IntentKind::AgentCreate { owner_id: owner_id.clone(), request: base_req(1, 0) },
+        )
+        .unwrap_err(),
+        IntentError::AgentFieldMissing("max_cost_per_day_cents")
+    );
+    assert_eq!(
+        decide(
+            &feed.store,
+            IntentKind::AgentCreate {
+                owner_id: owner_id.clone(),
+                request: base_req(1, 1_000_000_001),
+            },
+        )
+        .unwrap_err(),
+        IntentError::AgentFieldMissing("max_cost_per_day_cents")
+    );
+    assert_eq!(
+        decide(
+            &feed.store,
+            IntentKind::AgentUpdate {
+                owner_id: owner_id.clone(),
+                agent: "agent-1".into(),
+                revision: None,
+                change: AgentChange {
+                    limits: LimitsChange::Set {
+                        max_concurrent_turns: Some(1025),
+                        max_cost_per_day_cents: Some(10),
+                    },
+                    ..AgentChange::default()
+                },
+                confirm_high_risk: false,
+            },
+        )
+        .unwrap_err(),
+        IntentError::AgentFieldMissing("max_concurrent_turns")
+    );
+    assert_eq!(
+        decide(
+            &feed.store,
+            IntentKind::AgentUpdate {
+                owner_id,
+                agent: "agent-1".into(),
+                revision: None,
+                change: AgentChange {
+                    limits: LimitsChange::Set {
+                        max_concurrent_turns: Some(4),
+                        max_cost_per_day_cents: Some(0),
+                    },
+                    ..AgentChange::default()
+                },
+                confirm_high_risk: false,
+            },
+        )
+        .unwrap_err(),
+        IntentError::AgentFieldMissing("max_cost_per_day_cents")
+    );
 }

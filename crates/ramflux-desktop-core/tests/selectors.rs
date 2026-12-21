@@ -237,6 +237,8 @@ fn self_participant_comes_only_from_the_account() {
             id: AccountId::new("a-1"),
             label: "Me".into(),
             kind: AccountKind::HumanInteractive,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: None,
             lock_state: LockState::Unlocked,

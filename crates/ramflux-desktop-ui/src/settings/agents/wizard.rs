@@ -158,8 +158,14 @@ impl Wizard {
         draft.persona.avatar = preset(self.glyph, self.tone).unwrap_or_default();
         draft.provider = read(&inputs.provider, cx);
         draft.model = read(&inputs.model, cx);
-        draft.max_concurrent_turns = read(&inputs.turns, cx).trim().parse().ok().filter(|n| *n > 0);
-        draft.max_cost_per_day_cents = read(&inputs.cost, cx).trim().parse().ok();
+        draft.max_concurrent_turns =
+            read(&inputs.turns, cx).trim().parse().ok().filter(|n| {
+                ramflux_desktop_core::projection::wizard::valid_max_concurrent_turns(*n)
+            });
+        draft.max_cost_per_day_cents =
+            read(&inputs.cost, cx).trim().parse().ok().filter(|n| {
+                ramflux_desktop_core::projection::wizard::valid_max_cost_per_day_cents(*n)
+            });
         draft
     }
 }
@@ -198,8 +204,22 @@ fn step_error(draft: &AgentDraft, step: WizardStep) -> Option<DraftError> {
         WizardStep::Runtime => missing(valid_text(&draft.provider), "provider")
             .or_else(|| missing(valid_text(&draft.model), "model")),
         WizardStep::Capabilities => missing(draft.tools.is_some(), "tools")
-            .or_else(|| missing(draft.max_concurrent_turns.is_some(), "max_concurrent_turns"))
-            .or_else(|| missing(draft.max_cost_per_day_cents.is_some(), "max_cost_per_day_cents")),
+            .or_else(|| {
+                missing(
+                    draft.max_concurrent_turns.is_some_and(
+                        ramflux_desktop_core::projection::wizard::valid_max_concurrent_turns,
+                    ),
+                    "max_concurrent_turns",
+                )
+            })
+            .or_else(|| {
+                missing(
+                    draft.max_cost_per_day_cents.is_some_and(
+                        ramflux_desktop_core::projection::wizard::valid_max_cost_per_day_cents,
+                    ),
+                    "max_cost_per_day_cents",
+                )
+            }),
         WizardStep::Conversations => (!draft.access.is_valid()).then_some(DraftError::Access),
         WizardStep::Review => None,
     }

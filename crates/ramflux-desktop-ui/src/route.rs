@@ -285,6 +285,8 @@ mod tests {
             id: id.clone(),
             label: "a-1".to_owned(),
             kind: AccountKind::HumanInteractive,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: None,
             lock_state: LockState::Unlocked,
@@ -381,6 +383,8 @@ mod tests {
                     } else {
                         AccountKind::HumanInteractive
                     },
+                    account_anchor: None,
+                    custodian_account_id: None,
                     node_id: None,
                     device_id: None,
                     lock_state,

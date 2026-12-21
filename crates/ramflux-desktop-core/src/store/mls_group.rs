@@ -104,6 +104,10 @@ pub(crate) struct MlsState {
     mutation_notices: MutationNotices,
     /// Last retry hint recorded for a failure of `(method, group_id)`.
     retry_hints: BTreeMap<(String, Option<String>), mls::RetryHint>,
+    /// Monotonic sequence number of settled `agent.group.{join,leave}` outcomes.
+    agent_group_seq: u64,
+    /// Most recent settled `agent.group.{join,leave}` outcome (including failures).
+    agent_group_outcome: Option<mls::AgentGroupOutcomeRecord>,
 }
 
 /// Dismissible non-fatal mutation refusal notices (view-dismissible through `&Store`).
@@ -282,6 +286,16 @@ impl Store {
     /// Monotonic sequence number of settled group avatar mutations for `group_id`.
     pub fn mls_avatar_mutation_seq(&self, group_id: &str) -> u64 {
         self.mls.avatar_mutation_seq.get(group_id).copied().unwrap_or(0)
+    }
+
+    /// Monotonic sequence number of settled `agent.group.{join,leave}` outcomes.
+    pub fn mls_agent_group_seq(&self) -> u64 {
+        self.mls.agent_group_seq
+    }
+
+    /// Most recent settled `agent.group.{join,leave}` outcome, if any.
+    pub fn mls_agent_group_outcome(&self) -> Option<&mls::AgentGroupOutcomeRecord> {
+        self.mls.agent_group_outcome.as_ref()
     }
 
     /// The verified display name of the owner who dissolved `group_id`.
@@ -848,12 +862,33 @@ impl Store {
                 }
                 changes.mls.insert(group_id.clone());
             }
-            DomainEvent::AgentGroupOutcome { group_id, result, .. } => {
-                if matches!(result, mls::AgentGroupResult::Joined { .. }) {
+            DomainEvent::AgentGroupOutcome { agent_id, group_id, result } => {
+                let resolved_group = match result {
+                    mls::AgentGroupResult::Joined { group_id: joined_gid, .. } => {
+                        joined_gid.clone().or_else(|| group_id.clone())
+                    }
+                    mls::AgentGroupResult::Left | mls::AgentGroupResult::Failed { .. } => {
+                        group_id.clone()
+                    }
+                };
+                self.mls.agent_group_seq = self.mls.agent_group_seq.wrapping_add(1);
+                self.mls.agent_group_outcome = Some(mls::AgentGroupOutcomeRecord {
+                    seq: self.mls.agent_group_seq,
+                    group_id: resolved_group.clone(),
+                    agent_id: agent_id.clone(),
+                    result: result.clone(),
+                });
+                if matches!(
+                    result,
+                    mls::AgentGroupResult::Joined { .. } | mls::AgentGroupResult::Left
+                ) {
                     self.mls.list_wanted = true;
+                    if let Some(gid) = &resolved_group {
+                        self.mls.info_wanted.insert(gid.clone());
+                    }
                 }
-                if let Some(group_id) = group_id {
-                    changes.mls.insert(group_id.clone());
+                if let Some(gid) = &resolved_group {
+                    changes.mls.insert(gid.clone());
                 }
                 changes.mls.insert(String::new());
             }

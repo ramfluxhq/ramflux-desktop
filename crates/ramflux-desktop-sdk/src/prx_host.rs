@@ -161,6 +161,11 @@ pub async fn run(
     if action == AgentRuntimeAction::Status {
         return run_status(&candidates).await;
     }
+    // Mutating actions (Install, Restart, Stop, Uninstall) must never touch
+    // an external standalone `~/.openprx` runtime; only read-only Status may
+    // detect and adopt it.
+    let external = external_openprx_state_dir();
+    let managed_state_dir = select_managed_mutating_dir_in(&candidates, external.as_deref())?;
     let secret = key.map(SecretInput::into_zeroizing);
     // Resolved once: the host runs this exact file, not whatever `prx` the
     // search path names by the time it spawns.
@@ -169,10 +174,10 @@ pub async fn run(
         return Err(path_changed());
     }
     if action == AgentRuntimeAction::Restart {
-        return run_restart(binary, &candidates).await;
+        return run_restart(binary, managed_state_dir).await;
     }
     let state_dir = match action {
-        AgentRuntimeAction::Stop => select_existing_state_dir_in(&candidates),
+        AgentRuntimeAction::Stop => managed_state_dir,
         AgentRuntimeAction::Install
         | AgentRuntimeAction::Uninstall
         | AgentRuntimeAction::Status
@@ -223,8 +228,10 @@ async fn run_status(candidates: &[PathBuf]) -> Result<Value, BusError> {
     encode_status(&status)
 }
 
-async fn run_restart(binary: PathBuf, candidates: &[PathBuf]) -> Result<Value, BusError> {
-    let state_dir = select_existing_state_dir_in(candidates);
+async fn run_restart(binary: PathBuf, state_dir: Option<PathBuf>) -> Result<Value, BusError> {
+    if state_dir.as_deref().is_some_and(is_external_state_dir) {
+        return Err(external_runtime_refusal());
+    }
     let needs_bootstrap = state_dir.as_ref().is_some_and(|dir| {
         dir.join("config.toml").is_file()
             && (!dir.join("runtime.json").is_file() || !dir.join("owner.token").is_file())
@@ -264,6 +271,12 @@ async fn bootstrap_existing_config(
     binary: PathBuf,
     state_dir: Option<PathBuf>,
 ) -> Result<Status, SdkError> {
+    if state_dir.as_deref().is_some_and(is_external_state_dir) {
+        return Err(prx_host::refused(
+            "external_runtime",
+            "standalone ~/.openprx runtime is managed externally",
+        ));
+    }
     let request = Request {
         action: Action::Install,
         provider: None,
@@ -329,15 +342,49 @@ async fn inspect_status_in(candidates: &[PathBuf]) -> Option<Status> {
     fallback
 }
 
-/// Picks the first candidate directory that passes ancestor ownership and
-/// permission checks and already holds `runtime.json` or `config.toml`.
-fn select_existing_state_dir_in(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find_map(|dir| {
-        (dir.is_dir()
-            && prx_host::validate_directory_ancestors(dir).is_ok()
-            && (dir.join("runtime.json").is_file() || dir.join("config.toml").is_file()))
-        .then(|| dir.clone())
-    })
+/// Picks the managed candidate directory for mutating actions (`Stop`,
+/// `Restart`, `Install`, `Uninstall`).
+///
+/// - If a non-external managed directory passes ancestor checks and holds
+///   `runtime.json` or `config.toml`, returns `Ok(Some(managed_dir))`.
+/// - Otherwise, if an external standalone `~/.openprx` directory holds
+///   `runtime.json` or `config.toml`, refuses with `external_runtime` so
+///   mutating actions never stop, restart, or install onto `~/.openprx`.
+/// - Otherwise returns `Ok(None)` (no runtime configured anywhere yet).
+fn select_managed_mutating_dir_in(
+    candidates: &[PathBuf],
+    external: Option<&Path>,
+) -> Result<Option<PathBuf>, BusError> {
+    let mut external_present = false;
+    for dir in candidates {
+        if !dir.is_dir() || prx_host::validate_directory_ancestors(dir).is_err() {
+            continue;
+        }
+        if !dir.join("runtime.json").is_file() && !dir.join("config.toml").is_file() {
+            continue;
+        }
+        if external.is_some_and(|ext| ext == dir.as_path()) {
+            external_present = true;
+            continue;
+        }
+        return Ok(Some(dir.clone()));
+    }
+    if external_present {
+        return Err(external_runtime_refusal());
+    }
+    Ok(None)
+}
+
+fn external_runtime_refusal() -> BusError {
+    BusError::Daemon {
+        retry_after_ms: None,
+        code: "external_runtime".to_owned(),
+        message: "external ~/.openprx runtime is managed outside Ramflux".to_owned(),
+        reason_code: Some("external_runtime".to_owned()),
+        details: None,
+        cause: None,
+        code_attempts: None,
+    }
 }
 
 fn encode_status(status: &Status) -> Result<Value, BusError> {
@@ -781,7 +828,10 @@ mod tests {
             // Negative control: empty home detects nothing.
             assert_eq!(detect_fresh_state_dir_in(&candidates).await, None);
             assert!(inspect_status_in(&candidates).await.is_none());
-            assert_eq!(select_existing_state_dir_in(&candidates), None);
+            assert_eq!(
+                select_managed_mutating_dir_in(&candidates, Some(&openprx)).expect("empty"),
+                None
+            );
 
             // Positive control: fresh standalone ~/.openprx with valid bearer token.
             let token = "test-owner-token-valid";
@@ -808,9 +858,17 @@ mod tests {
             assert_eq!(status.prx_version, "0.9.27");
             let encoded = encode_status(&status).expect("json");
             assert_eq!(state_dir_of(&encoded), Some(openprx.clone()));
-            assert_eq!(select_existing_state_dir_in(&candidates), Some(openprx.clone()));
+            // Mutating selection refuses standalone ~/.openprx (read-only adoption only).
+            let err = select_managed_mutating_dir_in(&candidates, Some(&openprx))
+                .expect_err("external ~/.openprx must be refused for mutating actions");
+            assert!(matches!(
+                err,
+                BusError::Daemon { ref code, reason_code: Some(ref reason), .. }
+                    if code == "external_runtime" && reason == "external_runtime"
+            ));
 
-            // Fresh external runtime beats a stopped config-only managed dir.
+            // Fresh external runtime beats a stopped config-only managed dir for Status,
+            // while mutating selection only ever targets the managed directory.
             std::fs::create_dir_all(&managed).expect("managed dir");
             dir_mode(&managed, 0o700);
             write_private(&managed.join("config.toml"), "default_provider = \"openai\"\n");
@@ -820,6 +878,11 @@ mod tests {
             assert_eq!(
                 state_dir_of(&encode_status(&preferred).expect("json")),
                 Some(openprx.clone())
+            );
+            assert_eq!(
+                select_managed_mutating_dir_in(&candidates, Some(&openprx)).expect("managed dir"),
+                Some(managed.clone()),
+                "mutating actions must target only the managed dir, never ~/.openprx"
             );
             let _ = std::fs::remove_dir_all(&managed);
 
@@ -835,10 +898,14 @@ mod tests {
             dir_mode(&openprx, 0o777);
             assert_eq!(detect_fresh_state_dir_in(&candidates).await, None);
             assert!(inspect_status_in(&candidates).await.is_none());
-            assert_eq!(select_existing_state_dir_in(&candidates), None);
+            assert_eq!(
+                select_managed_mutating_dir_in(&candidates, Some(&openprx)).expect("untrusted"),
+                None
+            );
             dir_mode(&openprx, 0o700);
 
-            // Config-only dir reports stopped (not absent), never fresh for daemon adoption.
+            // Config-only external dir reports stopped (not absent), never fresh for daemon
+            // adoption, and is strictly refused for mutating actions (never bootstrapped via Install).
             let _ = std::fs::remove_file(openprx.join("runtime.json"));
             let _ = std::fs::remove_file(openprx.join("owner.token"));
             write_private(&openprx.join("config.toml"), "default_provider = \"openai\"\n");
@@ -850,7 +917,10 @@ mod tests {
                 state_dir_of(&encode_status(&stopped).expect("json")),
                 Some(openprx.clone())
             );
-            assert_eq!(select_existing_state_dir_in(&candidates), Some(openprx.clone()));
+            assert!(matches!(
+                select_managed_mutating_dir_in(&candidates, Some(&openprx)),
+                Err(BusError::Daemon { ref code, .. }) if code == "external_runtime"
+            ));
 
             server.abort();
             let _ = std::fs::remove_dir_all(root);

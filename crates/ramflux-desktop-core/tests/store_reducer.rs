@@ -281,6 +281,8 @@ fn only_an_app_lock_answer_names_the_account_in_app_locks() {
             id: account.clone(),
             label: "a-1".to_owned(),
             kind: AccountKind::HumanInteractive,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: None,
             lock_state: LockState::Unlocked,

@@ -27,7 +27,7 @@ use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use ramflux_desktop_sdk::translate::agents::refusal_key;
 
 use super::wizard::{self, GLYPHS, TONES};
-use super::{AgentsPanel, Form, muted};
+use super::{AgentsPanel, Form, PendingFormSave, muted};
 use crate::i18n::{tr, tr_args};
 use crate::style::{ButtonKind, DesignButton as _, RETIRED_OPACITY};
 
@@ -461,28 +461,56 @@ impl AgentsPanel {
         cx.notify();
     }
 
-    /// Saves the persona form (D08): the name, the avatar and the responsibility.
+    /// Saves the persona form (D08): keeps the form open until the daemon
+    /// confirms success so a failed or declined save never drops the owner's input.
     pub(super) fn save_persona(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Form::Edit { agent, glyph, tone }) = self.form.take() else { return };
+        let Some(Form::Edit { agent, glyph, tone }) = self.form.as_ref() else { return };
+        let agent = agent.clone();
+        let (glyph, tone) = (*glyph, *tone);
         let persona = AgentPersona {
             name: self.persona_inputs.name.read(cx).value().to_string(),
             avatar: wizard::preset(glyph, tone).unwrap_or_default(),
             responsibility: self.persona_inputs.responsibility.read(cx).value().to_string(),
         };
-        self.submit(IntentKind::AgentPersonaEdit { agent, persona }, window, cx);
+        let failures_mark = self.state(cx).failures_total();
+        let result = self.submit(
+            IntentKind::AgentPersonaEdit { agent: agent.clone(), persona: persona.clone() },
+            window,
+            cx,
+        );
+        if result == crate::root::CONFIRMATION_REQUIRED
+            || result.starts_with(crate::root::SUBMITTED)
+        {
+            self.form_save =
+                Some(PendingFormSave::Persona { agent, expected: persona, failures_mark });
+        }
         cx.notify();
     }
 
-    /// Saves the access form: its modes, with the record's allowed humans.
+    /// Saves the access form: keeps the form open until the daemon confirms
+    /// success so a failed or declined save never drops the owner's choices.
     pub(super) fn save_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Form::Access { agent, dm, group_inviters }) = self.form.take() else { return };
+        let Some(Form::Access { agent, dm, group_inviters }) = self.form.as_ref() else { return };
+        let agent = agent.clone();
+        let (dm, group_inviters) = (*dm, *group_inviters);
         let allowed_humans = self
             .state(cx)
             .agent(&agent)
             .map(|record| record.access.allowed_humans.clone())
             .unwrap_or_default();
         let access = AgentAccess { dm, group_inviters, allowed_humans };
-        self.submit(IntentKind::AgentAccessSet { agent, access }, window, cx);
+        let failures_mark = self.state(cx).failures_total();
+        let result = self.submit(
+            IntentKind::AgentAccessSet { agent: agent.clone(), access: access.clone() },
+            window,
+            cx,
+        );
+        if result == crate::root::CONFIRMATION_REQUIRED
+            || result.starts_with(crate::root::SUBMITTED)
+        {
+            self.form_save =
+                Some(PendingFormSave::Access { agent, expected: access, failures_mark });
+        }
         cx.notify();
     }
 

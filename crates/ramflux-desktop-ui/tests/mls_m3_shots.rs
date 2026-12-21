@@ -205,6 +205,8 @@ mod shots {
                 id: AccountId::new("local"),
                 label: "Local".to_owned(),
                 kind: AccountKind::HumanInteractive,
+                account_anchor: None,
+                custodian_account_id: None,
                 node_id: None,
                 device_id: None,
                 lock_state,

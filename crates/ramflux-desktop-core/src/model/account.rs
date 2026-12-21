@@ -173,6 +173,14 @@ pub struct Account {
     /// What the account is for.
     #[serde(default)]
     pub kind: AccountKind,
+    /// Public account anchor reported by `account.list` (`account_details`),
+    /// used to resolve hosted agent anchors to their local `account_id`.
+    #[serde(default)]
+    pub account_anchor: Option<String>,
+    /// Local account id of the owning human custodian for a hosted agent
+    /// (`account_details.custodian_account_id`).
+    #[serde(default)]
+    pub custodian_account_id: Option<AccountId>,
     /// Home node, once joined.
     #[serde(default)]
     pub node_id: Option<NodeId>,

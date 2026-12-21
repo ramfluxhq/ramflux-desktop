@@ -32,6 +32,8 @@ fn listed(kind: AccountKind) -> DomainEvent {
         id: AccountId::new("a-1"),
         label: "Alex".to_owned(),
         kind,
+        account_anchor: None,
+        custodian_account_id: None,
         node_id: None,
         device_id: None,
         lock_state: LockState::Locked,

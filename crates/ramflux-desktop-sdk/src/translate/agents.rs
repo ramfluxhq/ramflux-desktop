@@ -78,6 +78,7 @@ pub fn refusal_of_code(code: &str) -> AgentRefusal {
         "unsupported_platform" => AgentRefusal::UnsupportedPlatform,
         "prx_command" => AgentRefusal::PrxCommand,
         "prx_spawn" => AgentRefusal::PrxSpawn,
+        "external_runtime" => AgentRefusal::ExternalRuntime,
         other => AgentRefusal::Other(other.to_owned()),
     }
 }
@@ -187,6 +188,7 @@ pub fn refusal_key(refusal: &AgentRefusal) -> &'static str {
         AgentRefusal::UnsupportedPlatform => "backend.agent.prx.unsupported_platform",
         AgentRefusal::PrxCommand => "backend.agent.prx.command",
         AgentRefusal::PrxSpawn => "backend.agent.prx.spawn",
+        AgentRefusal::ExternalRuntime => "backend.agent.prx.external_runtime",
         AgentRefusal::PrxRejected => "backend.agent.prx.rejected",
         AgentRefusal::PrxUnavailable => "backend.agent.prx.unavailable",
         AgentRefusal::AuthFailed => "backend.agent.prx.auth_failed",
@@ -973,5 +975,22 @@ mod tests {
             read_events(&Fetch::AgentApprovals, &approvals).as_slice(),
             [DomainEvent::AgentApprovalsUpdated(list)] if list.len() == 1
         ));
+    }
+
+    #[test]
+    fn external_runtime_refusal_maps_to_distinct_locale_key() {
+        let refusal = refusal_of_code("external_runtime");
+        assert_eq!(refusal, AgentRefusal::ExternalRuntime);
+        assert_eq!(refusal_key(&refusal), "backend.agent.prx.external_runtime");
+        let err = BusError::Daemon {
+            retry_after_ms: None,
+            code: "external_runtime".into(),
+            message: "standalone runtime is external".into(),
+            reason_code: Some("external_runtime".into()),
+            details: None,
+            cause: None,
+            code_attempts: None,
+        };
+        assert_eq!(failure_key(RUNTIME_METHOD, &err), Some("backend.agent.prx.external_runtime"),);
     }
 }

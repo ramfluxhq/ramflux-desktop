@@ -1379,6 +1379,8 @@ mod tests {
                 id: AccountId::new(id),
                 label: id.to_owned(),
                 kind,
+                account_anchor: None,
+                custodian_account_id: None,
                 node_id: None,
                 device_id: None,
                 lock_state,

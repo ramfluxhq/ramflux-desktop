@@ -547,6 +547,8 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             id: AccountId::new("a-1"),
             label: "Personal".to_owned(),
             kind: AccountKind::HeadlessAi,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: Some(NodeId::new("n-1")),
             device_id: Some("dev-1".to_owned()),
             lock_state: LockState::Unlocked,

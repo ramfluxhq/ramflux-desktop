@@ -29,7 +29,10 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Task, Window, div};
-use ramflux_desktop_core::{AgentAccessMode, Intent, IntentKind, RuntimeActions, Store};
+use ramflux_desktop_core::{
+    AgentAccess, AgentAccessMode, AgentPersona, Changes, Intent, IntentKind, RuntimeActions, Store,
+    methods,
+};
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::i18n::tr;
@@ -67,6 +70,13 @@ pub(super) enum Form {
     },
 }
 
+/// Tracks an in-flight persona or access edit so the form closes only after
+/// the daemon confirms success (preserving the user's input on failure or cancel).
+pub(super) enum PendingFormSave {
+    Persona { agent: String, expected: AgentPersona, failures_mark: u64 },
+    Access { agent: String, expected: AgentAccess, failures_mark: u64 },
+}
+
 /// The agents section's view state.
 pub struct AgentsPanel {
     store: Entity<StoreHandle>,
@@ -93,11 +103,16 @@ pub struct AgentsPanel {
     persona_inputs: PersonaInputs,
     /// The form open under one agent's row.
     form: Option<Form>,
+    /// In-flight persona/access edit waiting for confirmation or completion.
+    form_save: Option<PendingFormSave>,
     /// The settings form's prompt field.
     prompt_input: Entity<InputState>,
-    /// A change of the settings form was sent (its refusal is then the
-    /// form's to show).
-    settings_sent: bool,
+    /// In-flight settings submit `(agent_anchor, failures_total_before_send)`:
+    /// only new `agent.update` refusals for this agent apply to the form.
+    settings_sent: Option<(String, u64)>,
+    /// Agent anchor whose settings submit received `revision_conflict` and is
+    /// still open for review.
+    settings_conflict_agent: Option<String>,
     /// `failures_total()` when an initial `agent.catalog` probe was kicked off
     /// while `agent_catalog()` was `None`. While `Some`, suppress flashing
     /// "PRX is not installed" until the catalog probe settles.
@@ -138,8 +153,8 @@ impl AgentsPanel {
         };
         let mut subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| match event {
-                StoreEvent::Changed(_) => {
-                    this.follow(cx);
+                StoreEvent::Changed(changes) => {
+                    this.follow(changes.domain(), cx);
                     cx.notify();
                 }
                 // The session a restart was sent on answers in the background
@@ -201,13 +216,15 @@ impl AgentsPanel {
             runtime_inputs,
             persona_inputs,
             form: None,
+            form_save: None,
             prompt_input: crate::i18n::localized_input(
                 "agents.settings.prompt_placeholder",
                 window,
                 cx,
                 |input| input,
             ),
-            settings_sent: false,
+            settings_sent: None,
+            settings_conflict_agent: None,
             catalog_probe: None,
             catalog_probe_timeout: None,
             auto_adopted_dir: None,
@@ -267,14 +284,14 @@ impl AgentsPanel {
 
     /// Submits an intent through the root (its confirmation strip answers
     /// the owner's yes or no, and resubmits when it is confirmed).
-    fn submit(&self, kind: IntentKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&self, kind: IntentKind, window: &mut Window, cx: &mut Context<Self>) -> String {
         let intent = Intent::human(kind);
-        self.root.update(cx, |root, cx| root.submit(intent, window, cx));
+        self.root.update(cx, |root, cx| root.submit(intent, window, cx))
     }
 
     /// Ends the wait of the wizard's creation once the store holds its
     /// answer, and follows the runtime actions the panel submitted.
-    fn follow(&mut self, cx: &mut Context<Self>) {
+    fn follow(&mut self, changes: &Changes, cx: &mut Context<Self>) {
         let (connected, is_live, catalog_missing) = {
             let handle = self.store.read(cx);
             let store = handle.store();
@@ -307,7 +324,44 @@ impl AgentsPanel {
             });
         }
         self.follow_runtime(cx);
-        self.follow_settings(cx);
+        self.follow_settings(changes, cx);
+        self.follow_form_save(changes, cx);
+    }
+
+    /// Closes an open persona/access edit form only after the daemon confirms
+    /// success, keeping the user's input intact if the call fails.
+    fn follow_form_save(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        let Some(pending) = self.form_save.as_ref() else { return };
+        let store = self.state(cx);
+        let (method, agent, mark, matched) = match pending {
+            PendingFormSave::Persona { agent, expected, failures_mark } => (
+                methods::AGENT_PERSONA_EDIT,
+                agent.as_str(),
+                *failures_mark,
+                changes.agents && store.agent(agent).is_some_and(|r| &r.persona == expected),
+            ),
+            PendingFormSave::Access { agent, expected, failures_mark } => (
+                methods::AGENT_ACCESS_SET,
+                agent.as_str(),
+                *failures_mark,
+                changes.agents && store.agent(agent).is_some_and(|r| &r.access == expected),
+            ),
+        };
+        if changes.succeeded_methods.contains(method) || matched {
+            let matches_open = match &self.form {
+                Some(Form::Edit { agent: open, .. }) => open == agent,
+                Some(Form::Access { agent: open, .. }) => open == agent,
+                _ => false,
+            };
+            self.form_save = None;
+            if matches_open {
+                self.form = None;
+            }
+            return;
+        }
+        if store.failures_since(mark).iter().any(|f| f.method == method) {
+            self.form_save = None;
+        }
     }
 
     /// Follows the runtime actions (the rules are [`RuntimeActions`]): the
@@ -416,6 +470,11 @@ impl AgentsPanel {
                 }
             }
         }
+        if decline.is_some() {
+            // Declining or dropping a confirmation keeps the open edit form
+            // intact so the owner does not lose typed inputs.
+            self.form_save = None;
+        }
         cx.notify();
     }
 
@@ -451,6 +510,9 @@ impl AgentsPanel {
             _ => None,
         };
         self.form = form;
+        self.form_save = None;
+        self.settings_sent = None;
+        self.settings_conflict_agent = None;
         if let Some(agent) = jobs_of {
             let kind = IntentKind::AgentJobsRefresh { agent };
             self.store.update(cx, |store, cx| store.dispatch(Intent::human(kind), cx));

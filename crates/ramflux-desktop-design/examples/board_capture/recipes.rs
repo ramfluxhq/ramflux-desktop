@@ -92,6 +92,8 @@ fn account(id: &str, label: &str, lock_state: LockState) -> Account {
         id: AccountId::new(id),
         label: label.to_owned(),
         kind: AccountKind::HumanInteractive,
+        account_anchor: None,
+        custodian_account_id: None,
         node_id: None,
         device_id: None,
         lock_state,

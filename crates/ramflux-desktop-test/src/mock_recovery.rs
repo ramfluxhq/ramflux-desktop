@@ -168,6 +168,8 @@ impl MockRecovery {
                 id: AccountId::new(&running.account_id),
                 label: label.clone(),
                 kind: AccountKind::HumanInteractive,
+                account_anchor: None,
+                custodian_account_id: None,
                 node_id: None,
                 device_id: Some("dev-mock".to_owned()),
                 lock_state: LockState::Unlocked,

@@ -2039,3 +2039,301 @@ fn settings_about_exposes_version_and_legal_support_links(cx: &mut TestAppContex
         );
     }
 }
+
+#[gpui_kit::test]
+fn external_openprx_hides_mutating_actions_and_blocks_handlers(cx: &mut TestAppContext) {
+    use ramflux_desktop_core::AgentRuntimeAction;
+    let _locale = locale_guard();
+    let Some(external_dir) = ramflux_desktop_sdk::prx_host::external_openprx_state_dir() else {
+        return;
+    };
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+
+    let mut status = AgentHostStatus::unknown();
+    status.state = AgentHostState::Running;
+    status.prx_version = Some("0.9.27".to_owned());
+    status.state_dir = Some(external_dir);
+    status.nonce = 1;
+    feed_host(cx, &shell, DomainEvent::AgentHostUpdated(status));
+
+    assert!(exists(cx, handle, "agent-runtime-external-note"));
+    assert_eq!(offered(cx, handle, "agent-runtime-status-check"), Some(true));
+    assert_eq!(
+        offered(cx, handle, "agent-runtime-restart"),
+        None,
+        "Restart must be hidden for external ~/.openprx"
+    );
+    assert_eq!(
+        offered(cx, handle, "agent-runtime-stop"),
+        None,
+        "Stop must be hidden for external ~/.openprx"
+    );
+    assert_eq!(
+        offered(cx, handle, "agent-runtime-uninstall"),
+        None,
+        "Uninstall must be hidden for external ~/.openprx"
+    );
+    assert!(!exists(cx, handle, "agent-runtime-install"));
+
+    // Defense in depth: invoking handlers directly past hidden buttons must dispatch nothing.
+    let agents_panel = cx.update(|cx| shell.read(cx).settings().read(cx).agents_panel().clone());
+    for action in
+        [AgentRuntimeAction::Restart, AgentRuntimeAction::Stop, AgentRuntimeAction::Uninstall]
+    {
+        let sent = in_window(cx, handle, |window, cx| {
+            agents_panel.update(cx, |panel, cx| panel.press_runtime_for_test(action, window, cx))
+        });
+        assert_eq!(sent, None, "mutating {action:?} must be refused for external ~/.openprx");
+    }
+    in_window(cx, handle, |window, cx| {
+        agents_panel.update(cx, |panel, cx| panel.install_runtime_for_test(window, cx));
+    });
+    assert!(!strip_open(cx, &shell), "no mutating confirmation may open for external ~/.openprx");
+    assert_eq!(pending_runtime(cx, &shell), None);
+}
+
+#[gpui_kit::test]
+fn agent_wizard_enforces_core_limit_bounds_in_capabilities_step(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::AgentCatalogLoaded(ramflux_desktop_core::AgentCatalog {
+            prx_version: "0.9.27".to_owned(),
+            revision: "rev-limits".to_owned(),
+            models: vec![ramflux_desktop_core::CatalogModel {
+                provider: "anthropic".to_owned(),
+                model: "claude-sonnet-4".to_owned(),
+                credentials_ready: true,
+            }],
+            tools: Vec::new(),
+            default_autonomy: "full".to_owned(),
+            reserved_names: Vec::new(),
+        }),
+    );
+
+    // Negative controls: turns > 1024, cost == 0, cost > 1_000_000_000 must stay on Capabilities.
+    for (turns, cost) in [("1025", "500"), ("4", "0"), ("4", "1000000001")] {
+        click(cx, handle, "agent-create");
+        type_into(cx, handle, "agent-wizard-name", "BoundsBot");
+        type_into(cx, handle, "agent-wizard-responsibility", "Checks bounds");
+        click(cx, handle, "agent-wizard-glyph-spark");
+        click(cx, handle, "agent-wizard-tone-teal");
+        click(cx, handle, "agent-wizard-next");
+        click(cx, handle, "agent-wizard-model-0");
+        click(cx, handle, "agent-wizard-next");
+        click(cx, handle, "agent-wizard-tools-all");
+        type_into(cx, handle, "agent-wizard-turns", turns);
+        type_into(cx, handle, "agent-wizard-cost", cost);
+        click(cx, handle, "agent-wizard-next");
+        assert!(
+            exists(cx, handle, "agent-wizard-turns"),
+            "invalid limits ({turns}, {cost}) must stay on Capabilities step"
+        );
+        click(cx, handle, "agent-wizard-cancel");
+    }
+
+    // Positive boundary control: exact core upper bounds (1024, 1000000000) advance to Conversations.
+    click(cx, handle, "agent-create");
+    type_into(cx, handle, "agent-wizard-name", "BoundsBot");
+    type_into(cx, handle, "agent-wizard-responsibility", "Checks bounds");
+    click(cx, handle, "agent-wizard-glyph-spark");
+    click(cx, handle, "agent-wizard-tone-teal");
+    click(cx, handle, "agent-wizard-next");
+    click(cx, handle, "agent-wizard-model-0");
+    click(cx, handle, "agent-wizard-next");
+    click(cx, handle, "agent-wizard-tools-all");
+    type_into(cx, handle, "agent-wizard-turns", "1024");
+    type_into(cx, handle, "agent-wizard-cost", "1000000000");
+    click(cx, handle, "agent-wizard-next");
+    assert!(
+        !exists(cx, handle, "agent-wizard-turns"),
+        "exact core upper bounds (1024, 1000000000) must advance past Capabilities"
+    );
+}
+
+#[gpui_kit::test]
+fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_core::{EffectFailure, FailureCode, methods};
+    let _locale = locale_guard();
+    let (handle, shell) = open_at(
+        cx,
+        ramflux_desktop_ui::shell::ShellOptions::for_scenario("s09_multi_account_day", true),
+        1024.,
+        1800.,
+    );
+    advance(cx, 1000);
+    show(cx, &shell, SettingsSection::Agents);
+
+    let owner = with_store(cx, &shell, |s| {
+        s.bound_account()
+            .cloned()
+            .or_else(|| s.accounts().next().map(|a| a.id.clone()))
+            .expect("owner")
+    });
+    let make_agent = |anchor: &str, name: &str| ramflux_desktop_core::AgentRecord {
+        agent_anchor: anchor.to_owned(),
+        custodian_anchor: owner.as_str().to_owned(),
+        persona: ramflux_desktop_core::AgentPersona {
+            name: name.to_owned(),
+            avatar: "preset:spark:teal".to_owned(),
+            responsibility: "Helps".to_owned(),
+        },
+        lifecycle: ramflux_desktop_core::AgentLifecycle::Active,
+        access: ramflux_desktop_core::AgentAccess::owner_only(),
+        role: "named".to_owned(),
+        base: serde_json::json!({"id": format!("base-{anchor}")}),
+        runtime_name: format!("a_{anchor}"),
+        settings: Some(ramflux_desktop_core::AgentSettings {
+            provider: "anthropic".to_owned(),
+            model: "claude-sonnet-4".to_owned(),
+            autonomy: "full".to_owned(),
+            prompt: None,
+            tools: Vec::new(),
+            enabled: true,
+            max_concurrent_turns: Some(2),
+            max_cost_per_day_cents: Some(500),
+            revision: Some("rev-1".to_owned()),
+        }),
+    };
+    let agent_a = make_agent("agent-a", "Alpha");
+    let agent_b = make_agent("agent-b", "Beta");
+    feed_host(cx, &shell, DomainEvent::AgentRecordUpdated(Box::new(agent_a.clone())));
+    feed_host(cx, &shell, DomainEvent::AgentRecordUpdated(Box::new(agent_b.clone())));
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::AgentCatalogLoaded(ramflux_desktop_core::AgentCatalog {
+            prx_version: "0.9.27".to_owned(),
+            revision: "rev-cat".to_owned(),
+            models: vec![ramflux_desktop_core::CatalogModel {
+                provider: "anthropic".to_owned(),
+                model: "claude-sonnet-4".to_owned(),
+                credentials_ready: true,
+            }],
+            tools: Vec::new(),
+            default_autonomy: "full".to_owned(),
+            reserved_names: Vec::new(),
+        }),
+    );
+
+    // 1) A pre-existing revision_conflict failure must NOT show before submitting settings,
+    //    and a conflict on agent-a must NOT bleed onto agent-b.
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: methods::AGENT_UPDATE.to_owned(),
+            code: FailureCode::Daemon("AgentRefused".to_owned()),
+            message: "backend.agent.revision_conflict".to_owned(),
+        }),
+    );
+    click(cx, handle, "agent-settings-agent-a");
+    assert!(
+        !exists(cx, handle, "agent-settings-conflict"),
+        "stale revision_conflict before settings submit must not render"
+    );
+
+    // Submit a change on agent-a and inject a fresh revision_conflict failure.
+    click(cx, handle, "agent-settings-autonomy-supervised");
+    click(cx, handle, "agent-settings-save");
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: methods::AGENT_UPDATE.to_owned(),
+            code: FailureCode::Daemon("AgentRefused".to_owned()),
+            message: "backend.agent.revision_conflict".to_owned(),
+        }),
+    );
+    assert!(
+        exists(cx, handle, "agent-settings-conflict"),
+        "fresh revision_conflict for agent-a must render on agent-a settings form"
+    );
+
+    // Switching to agent-b's settings form must NOT show agent-a's conflict banner.
+    click(cx, handle, "agent-settings-agent-b");
+    assert!(
+        !exists(cx, handle, "agent-settings-conflict"),
+        "agent-a revision_conflict must not bleed onto agent-b"
+    );
+
+    // 2) Persona edit form must stay open (preserving typed inputs) on cancel and on failure,
+    //    and close only after success.
+    click(cx, handle, "agent-edit-agent-a");
+    assert!(exists(cx, handle, "agent-edit-name"));
+    type_into(cx, handle, "agent-edit-name", "Edited");
+    click(cx, handle, "agent-edit-save");
+    assert!(strip_open(cx, &shell), "persona edit asks for confirmation");
+    assert!(
+        exists(cx, handle, "agent-edit-name"),
+        "persona form must stay open while awaiting confirmation"
+    );
+    click(cx, handle, "confirm-cancel");
+    assert!(
+        exists(cx, handle, "agent-edit-name"),
+        "cancelling persona confirmation must not wipe the edit form"
+    );
+    // Confirm, then fail: form must remain open with user input intact.
+    click(cx, handle, "agent-edit-save");
+    tap_confirm(cx, handle);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: methods::AGENT_PERSONA_EDIT.to_owned(),
+            code: FailureCode::Daemon("AgentRefused".to_owned()),
+            message: "backend.agent.persona_invalid".to_owned(),
+        }),
+    );
+    assert!(
+        exists(cx, handle, "agent-edit-name"),
+        "failed persona save must keep form open without losing user input"
+    );
+    // Save again and report success -> form closes cleanly.
+    click(cx, handle, "agent-edit-save");
+    tap_confirm(cx, handle);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectSucceeded { method: methods::AGENT_PERSONA_EDIT.to_owned() },
+    );
+    assert!(
+        !exists(cx, handle, "agent-edit-name"),
+        "confirmed persona save success closes the form"
+    );
+
+    // 3) Access edit form also stays open on failure and closes only on success.
+    click(cx, handle, "agent-access-agent-a");
+    assert!(exists(cx, handle, "agent-access-save"));
+    click(cx, handle, "agent-access-save");
+    tap_confirm(cx, handle);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectFailed(EffectFailure {
+            method: methods::AGENT_ACCESS_SET.to_owned(),
+            code: FailureCode::Daemon("AgentRefused".to_owned()),
+            message: "backend.agent.stale_base".to_owned(),
+        }),
+    );
+    assert!(exists(cx, handle, "agent-access-save"), "failed access save must keep form open");
+    click(cx, handle, "agent-access-save");
+    tap_confirm(cx, handle);
+    feed_host(
+        cx,
+        &shell,
+        DomainEvent::EffectSucceeded { method: methods::AGENT_ACCESS_SET.to_owned() },
+    );
+    assert!(
+        !exists(cx, handle, "agent-access-save"),
+        "confirmed access save success closes the form"
+    );
+}

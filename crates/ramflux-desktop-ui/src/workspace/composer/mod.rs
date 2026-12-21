@@ -1159,7 +1159,13 @@ impl Composer {
         let store = self.store.read(cx).store();
         let members: Vec<_> = store
             .mls_members(group_id)
-            .map(|p| p.rows.values().filter(|m| m.ai_flag).cloned().collect())
+            .map(|p| {
+                p.rows
+                    .values()
+                    .filter(|m| m.ai_flag || store.mls_is_ai(group_id, &m.anchor))
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         if members.is_empty() {
             return None;

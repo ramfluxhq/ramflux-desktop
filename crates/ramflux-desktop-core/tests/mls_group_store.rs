@@ -606,3 +606,57 @@ fn mutation_refused_clears_pending_edit_and_reaction_and_sets_dismissible_notice
     feed.store.mls_dismiss_mutation_notice(G);
     assert!(feed.store.mls_mutation_notice(G).is_none());
 }
+
+#[test]
+fn agent_group_outcomes_record_joined_pending_left_and_failures_without_swallowing() {
+    let mut feed = feed();
+    assert_eq!(feed.store.mls_agent_group_seq(), 0);
+    assert!(feed.store.mls_agent_group_outcome().is_none());
+
+    // Failed join (often carries group_id = None because the secret invite link is not decoded).
+    feed.ok(
+        30,
+        DomainEvent::AgentGroupOutcome {
+            agent_id: "acct-agent-1".to_owned(),
+            group_id: None,
+            result: AgentGroupResult::Failed { code: "group_invite_forbidden".to_owned() },
+        },
+    );
+    assert_eq!(feed.store.mls_agent_group_seq(), 1);
+    let rec = feed.store.mls_agent_group_outcome().expect("failed join recorded");
+    assert_eq!(rec.seq, 1);
+    assert_eq!(rec.group_id, None);
+    assert_eq!(rec.agent_id, "acct-agent-1");
+    assert_eq!(rec.result, AgentGroupResult::Failed { code: "group_invite_forbidden".to_owned() });
+
+    // Pending approval join.
+    feed.ok(
+        31,
+        DomainEvent::AgentGroupOutcome {
+            agent_id: "acct-agent-1".to_owned(),
+            group_id: Some(G.to_owned()),
+            result: AgentGroupResult::Joined {
+                group_id: Some(G.to_owned()),
+                pending: true,
+                request_id: Some("req-9".to_owned()),
+            },
+        },
+    );
+    assert_eq!(feed.store.mls_agent_group_seq(), 2);
+    let rec = feed.store.mls_agent_group_outcome().expect("pending join recorded");
+    assert_eq!(rec.group_id.as_deref(), Some(G));
+    assert!(matches!(rec.result, AgentGroupResult::Joined { pending: true, .. }));
+
+    // Leave outcome.
+    feed.ok(
+        32,
+        DomainEvent::AgentGroupOutcome {
+            agent_id: "acct-agent-1".to_owned(),
+            group_id: Some(G.to_owned()),
+            result: AgentGroupResult::Left,
+        },
+    );
+    assert_eq!(feed.store.mls_agent_group_seq(), 3);
+    let rec = feed.store.mls_agent_group_outcome().expect("leave recorded");
+    assert_eq!(rec.result, AgentGroupResult::Left);
+}

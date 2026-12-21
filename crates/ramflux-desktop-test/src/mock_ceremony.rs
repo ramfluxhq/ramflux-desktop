@@ -279,6 +279,8 @@ impl MockCeremony {
             id: AccountId::new(id),
             label: self.label.clone(),
             kind: AccountKind::HumanInteractive,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: Some("dev-mock".to_owned()),
             lock_state: LockState::Unlocked,

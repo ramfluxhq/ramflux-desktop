@@ -34,6 +34,8 @@ fn locked_account_never_exposes_recovery_phrase_ceremony_on_desktop(cx: &mut Tes
                 id: AccountId::new("acct-r"),
                 label: "Alex".to_owned(),
                 kind: AccountKind::HumanInteractive,
+                account_anchor: None,
+                custodian_account_id: None,
                 node_id: None,
                 device_id: None,
                 lock_state: LockState::Locked,

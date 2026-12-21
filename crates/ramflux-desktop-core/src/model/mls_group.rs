@@ -1215,7 +1215,7 @@ pub const ERROR_CODES: [&str; 15] = [
 pub fn error_key(code: &str) -> &'static str {
     match code {
         "not_member" => "group.error.not_member",
-        "not_admin" | "group_invite_forbidden" => "group.error.not_admin",
+        "not_admin" | "group_invite_forbidden" | "access_policy_invalid" => "group.error.not_admin",
         "not_owner" | "owner_required" => "group.error.not_owner",
         "owner_protected" | "owner_must_transfer" => "group.error.owner_protected",
         "tier_unavailable" => "group.error.tier_unavailable",
@@ -1230,7 +1230,9 @@ pub fn error_key(code: &str) -> &'static str {
         "message_not_found" => "group.error.message_not_found",
         "not_author" => "group.error.not_author",
         "void_not_head" => "group.error.void_not_head",
-        "unavailable" => "group.error.unavailable",
+        "unavailable" | "agent_retired" | "agent_unknown" | "account_unavailable" => {
+            "group.error.unavailable"
+        }
         "not_ready" | "policy_not_ready" | "catch_up_running" => "group.readiness.syncing",
         "mutation_refused" => "group.mutation.refused",
         _ => "group.error.generic",
@@ -1745,6 +1747,21 @@ pub enum AgentGroupResult {
         /// The code.
         code: String,
     },
+}
+
+/// Settled hosted-agent group membership outcome remembered in the store so
+/// views can render join, pending approval, leave, and error feedback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentGroupOutcomeRecord {
+    /// Monotonic counter incremented on every settled `AgentGroupOutcome`.
+    pub seq: u64,
+    /// Group id, when known (`None` for failed `agent.group.join` whose
+    /// secret invite link does not expose a group id on the error path).
+    pub group_id: Option<String>,
+    /// Local hosted-agent account id targeted by the call.
+    pub agent_id: String,
+    /// Settled outcome.
+    pub result: AgentGroupResult,
 }
 
 /// How a decline ended.

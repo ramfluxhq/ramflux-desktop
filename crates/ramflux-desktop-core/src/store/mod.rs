@@ -417,6 +417,30 @@ impl Store {
         self.accounts.values()
     }
 
+    /// Resolves the local `account_id` of a hosted agent owned by `owner`
+    /// matching `agent_anchor` from `account.list` `account_details`.
+    ///
+    /// Returns `None` when no local `HeadlessAi` account matches both the
+    /// custodian `owner` and `agent_anchor` (never falls back to returning
+    /// `agent_anchor`).
+    pub fn hosted_agent_account_id(
+        &self,
+        owner: &AccountId,
+        agent_anchor: &str,
+    ) -> Option<&AccountId> {
+        if agent_anchor.trim().is_empty() {
+            return None;
+        }
+        self.accounts
+            .values()
+            .find(|account| {
+                account.kind == crate::model::AccountKind::HeadlessAi
+                    && account.account_anchor.as_deref() == Some(agent_anchor)
+                    && account.custodian_account_id.as_ref() == Some(owner)
+            })
+            .map(|account| &account.id)
+    }
+
     /// Node by id.
     pub fn node(&self, id: &NodeId) -> Option<&Node> {
         self.nodes.get(id)

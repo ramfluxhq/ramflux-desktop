@@ -23,7 +23,9 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, ElementId, Role, SharedString, Window, div};
-use ramflux_desktop_core::{AgentChange, AgentRecord, Intent, IntentKind, PromptChange};
+use ramflux_desktop_core::{
+    AgentChange, AgentRecord, Changes, Intent, IntentKind, PromptChange, methods,
+};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
@@ -60,7 +62,6 @@ impl AgentsPanel {
         let settings = agent.settings.clone().unwrap_or_default();
         let prompt = settings.prompt.clone().unwrap_or_default();
         self.prompt_input.update(cx, |input, cx| input.set_value(prompt, window, cx));
-        self.settings_sent = false;
         self.read(IntentKind::AgentCatalogRefresh, cx);
         self.read(IntentKind::AgentRead { agent: agent.agent_anchor.clone() }, cx);
         self.open_form(
@@ -121,6 +122,7 @@ impl AgentsPanel {
         } else {
             PromptChange::Keep
         };
+        let agent_anchor = record.agent_anchor.clone();
         let kind = IntentKind::AgentUpdate {
             owner_id,
             agent: record.agent_anchor,
@@ -128,8 +130,14 @@ impl AgentsPanel {
             change,
             confirm_high_risk,
         };
-        self.settings_sent = true;
-        self.submit(kind, window, cx);
+        let failures_mark = self.state(cx).failures_total();
+        let result = self.submit(kind, window, cx);
+        if result == crate::root::CONFIRMATION_REQUIRED
+            || result.starts_with(crate::root::SUBMITTED)
+        {
+            self.settings_sent = Some((agent_anchor, failures_mark));
+            self.settings_conflict_agent = None;
+        }
         cx.notify();
     }
 
@@ -154,23 +162,41 @@ impl AgentsPanel {
 
     /// After a change made on an older revision, the agent is read again so
     /// the screen shows what the daemon holds now.
-    pub(super) fn follow_settings(&mut self, cx: &mut Context<Self>) {
-        let conflict = self.settings_sent && self.last_failure(cx).as_deref() == Some(CONFLICT_KEY);
+    pub(super) fn follow_settings(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        let Some((sent_agent, failures_mark)) = self.settings_sent.clone() else {
+            return;
+        };
+        if changes.succeeded_methods.contains(methods::AGENT_UPDATE) {
+            self.settings_sent = None;
+            self.settings_conflict_agent = None;
+            return;
+        }
+        let open_matches = matches!(
+            self.form.as_ref(),
+            Some(Form::Settings { agent, .. }) if *agent == sent_agent
+        );
+        if !open_matches {
+            self.settings_sent = None;
+            return;
+        }
+        let conflict = self.state(cx).failures_since(failures_mark).iter().any(|failure| {
+            failure.method == methods::AGENT_UPDATE && failure.message == CONFLICT_KEY
+        });
         if !conflict {
             return;
         }
-        self.settings_sent = false;
-        if let Some(Form::Settings { agent, .. }) = self.form.as_ref() {
-            let agent = agent.clone();
-            self.read(IntentKind::AgentRead { agent }, cx);
-        }
+        self.settings_sent = None;
+        self.settings_conflict_agent = Some(sent_agent.clone());
+        self.read(IntentKind::AgentRead { agent: sent_agent }, cx);
     }
 
     /// The settings form under an agent's row.
     pub(super) fn settings_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Form::Settings { model, autonomy, reset_prompt, .. }) = self.form.as_ref() else {
+        let Some(Form::Settings { agent, model, autonomy, reset_prompt }) = self.form.as_ref()
+        else {
             return div().into_any_element();
         };
+        let open_agent = agent.clone();
         let (chosen, level, reset) = (
             model.clone().unwrap_or_default(),
             autonomy.clone().unwrap_or_default(),
@@ -259,9 +285,14 @@ impl AgentsPanel {
                         }))
                 }),
             );
-        let needs_confirm =
-            self.settings_sent && self.last_failure(cx).as_deref() == Some(CONFIRMATION_KEY);
-        let changed_elsewhere = self.last_failure(cx).as_deref() == Some(CONFLICT_KEY);
+        let needs_confirm = self.settings_sent.as_ref().is_some_and(|(sent_agent, mark)| {
+            *sent_agent == open_agent
+                && self.state(cx).failures_since(*mark).iter().any(|failure| {
+                    failure.method == methods::AGENT_UPDATE && failure.message == CONFIRMATION_KEY
+                })
+        });
+        let changed_elsewhere =
+            self.settings_conflict_agent.as_deref() == Some(open_agent.as_str());
         v_flex()
             .gap(space(2.))
             .child(muted(tr("agents.settings.model"), cx))

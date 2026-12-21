@@ -310,6 +310,16 @@ fn update_body(
         LimitsChange::Keep => {}
         LimitsChange::Clear => body["limits"] = Value::Null,
         LimitsChange::Set { max_concurrent_turns, max_cost_per_day_cents } => {
+            if !max_concurrent_turns
+                .is_none_or(crate::projection::wizard::valid_max_concurrent_turns)
+            {
+                return Err(IntentError::AgentFieldMissing("max_concurrent_turns"));
+            }
+            if !max_cost_per_day_cents
+                .is_none_or(crate::projection::wizard::valid_max_cost_per_day_cents)
+            {
+                return Err(IntentError::AgentFieldMissing("max_cost_per_day_cents"));
+            }
             body["limits"] = json!({
                 "max_concurrent_turns": max_concurrent_turns,
                 "max_cost_per_day_cents": max_cost_per_day_cents,
@@ -384,6 +394,14 @@ fn check_create(request: &AgentCreateRequest) -> Result<(), IntentError> {
     }
     if request.config.autonomy.trim().is_empty() {
         return Err(IntentError::AgentFieldMissing("autonomy"));
+    }
+    if !crate::projection::wizard::valid_max_concurrent_turns(request.config.max_concurrent_turns) {
+        return Err(IntentError::AgentFieldMissing("max_concurrent_turns"));
+    }
+    if !crate::projection::wizard::valid_max_cost_per_day_cents(
+        request.config.max_cost_per_day_cents,
+    ) {
+        return Err(IntentError::AgentFieldMissing("max_cost_per_day_cents"));
     }
     if !request.access.is_valid() {
         return Err(IntentError::AgentAccessInvalid);

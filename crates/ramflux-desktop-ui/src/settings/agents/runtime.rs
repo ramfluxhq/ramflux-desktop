@@ -229,10 +229,22 @@ impl AgentsPanel {
         }));
     }
 
+    /// Whether the detected PRX runtime is an external standalone `~/.openprx`
+    /// installation that Ramflux adopts read-only and must never mutate.
+    fn is_external_runtime(&self, cx: &App) -> bool {
+        self.store
+            .read(cx)
+            .store()
+            .agent_host()
+            .and_then(|h| h.state_dir.as_deref())
+            .is_some_and(ramflux_desktop_sdk::prx_host::is_external_state_dir)
+    }
+
     /// The runtime panel: its state, the install form when it is absent,
     /// and the actions the state allows.
     pub(super) fn render_runtime(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (host_state, refusal) = self.host_view(cx);
+        let external = self.is_external_runtime(cx);
         let line = match host_state {
             Some(AgentHostState::Unknown) => tr("agents.runtime.checking"),
             Some(AgentHostState::Installing) => tr("agents.runtime.installing"),
@@ -241,11 +253,14 @@ impl AgentsPanel {
             _ => status_line(self.store.read(cx).store()),
         };
         // The hint carries its own Restart button only where the action row
-        // has none: an installed runtime already offers it there.
+        // has none: an installed runtime already offers it there, and an
+        // external `~/.openprx` runtime is read-only.
         let installed = is_installed(host_state);
         let restart_hint = !installed
+            && !external
             && self.last_failure(cx).is_some_and(|key| RESTART_HINT_KEYS.contains(&key.as_str()));
-        let can_install = !self.runtime_inputs.provider.read(cx).value().trim().is_empty()
+        let can_install = !external
+            && !self.runtime_inputs.provider.read(cx).value().trim().is_empty()
             && !self.runtime_inputs.model.read(cx).value().trim().is_empty()
             && !self.runtime_inputs.key.read(cx).value().trim().is_empty();
         let confirming = self.runtime_confirmation_pending(cx);
@@ -256,6 +271,16 @@ impl AgentsPanel {
             .aria_label(tr("agents.runtime.title"))
             .gap(space(2.))
             .child(runtime_status(host_state, line, refusal))
+            .children(external.then(|| {
+                div()
+                    .id("agent-runtime-external-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .text_size(text_caption())
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(tr("agents.runtime.external_managed"))
+            }))
             .children(restart_hint.then(|| {
                 v_flex()
                     .gap(space(1.))
@@ -275,7 +300,7 @@ impl AgentsPanel {
                         cx,
                     ))
             }))
-            .children((host_state == Some(AgentHostState::Absent)).then(|| {
+            .children((host_state == Some(AgentHostState::Absent) && !external).then(|| {
                 v_flex()
                     .gap(space(2.))
                     .child(
@@ -325,9 +350,7 @@ impl AgentsPanel {
     ) -> AnyElement {
         let host = self.store.read(cx).store().agent_host();
         let managed = is_installed(host.map(|h| h.state));
-        let external = host
-            .and_then(|h| h.state_dir.as_deref())
-            .is_some_and(ramflux_desktop_sdk::prx_host::is_external_state_dir);
+        let external = self.is_external_runtime(cx);
         let installed = is_installed(state) && managed;
         // Stop needs a runtime that answers; an unreachable one is restarted.
         let running = state == Some(AgentHostState::Running) && managed;
@@ -346,7 +369,7 @@ impl AgentsPanel {
                 ButtonKind::Secondary,
                 cx,
             ))
-            .children((installed && others).then(|| {
+            .children((installed && others && !external).then(|| {
                 self.runtime_button(
                     ("agent-runtime-restart", "agents.runtime.restart"),
                     AgentRuntimeAction::Restart,
@@ -355,7 +378,7 @@ impl AgentsPanel {
                     cx,
                 )
             }))
-            .children((running && others).then(|| {
+            .children((running && others && !external).then(|| {
                 self.runtime_button(
                     ("agent-runtime-stop", "agents.runtime.stop"),
                     AgentRuntimeAction::Stop,
@@ -400,7 +423,7 @@ impl AgentsPanel {
     /// Install: the key is taken from its field once and cleared there.
     /// Nothing happens while a runtime action waits for its confirmation.
     fn install_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.runtime_confirmation_pending(cx) {
+        if self.runtime_confirmation_pending(cx) || self.is_external_runtime(cx) {
             return;
         }
         let provider = self.runtime_inputs.provider.read(cx).value().trim().to_owned();
@@ -428,7 +451,9 @@ impl AgentsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        if self.runtime_confirmation_pending(cx) {
+        if self.runtime_confirmation_pending(cx)
+            || (action != AgentRuntimeAction::Status && self.is_external_runtime(cx))
+        {
             return None;
         }
         let nonce = self.next_host_nonce();

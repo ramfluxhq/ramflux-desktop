@@ -253,6 +253,12 @@ impl Translator {
             if let Some(kind) = account_kind(detail) {
                 account.kind = kind;
             }
+            if let Some(anchor) = field(detail, "account_anchor") {
+                account.account_anchor = Some(anchor);
+            }
+            if let Some(custodian) = field(detail, "custodian_account_id") {
+                account.custodian_account_id = Some(AccountId::new(custodian));
+            }
             apply_networking(&mut account, detail);
             // A row the app lock holds is listed without its name; a request
             // that names the account reads it, once per account (a name is kept).
@@ -340,6 +346,8 @@ impl Translator {
             id: id.clone(),
             label: id.to_string(),
             kind: ramflux_desktop_core::AccountKind::default(),
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: None,
             lock_state: LockState::Locked,
@@ -504,5 +512,50 @@ mod tests {
         let app_locks: Vec<&Fetch> =
             out.follow.iter().filter(|f| matches!(f, Fetch::AppLock(_))).collect();
         assert_eq!(app_locks, vec![&Fetch::AppLock(AccountId::new("acct-real-locked"))]);
+    }
+
+    #[test]
+    fn account_list_populates_hosted_agent_anchor_and_custodian_account_id() {
+        let mut t = Translator::new(Scope::Daemon, "test.sock");
+        let payload = json!({
+            "active_account_id": "acct-owner",
+            "accounts": [
+                {"id": "acct-owner", "display_name": "Owner", "locked": false},
+                {"id": "acct-agent-local", "display_name": "Bot", "locked": false},
+            ],
+            "account_details": [
+                {
+                    "id": "acct-owner",
+                    "local_account_id": "acct-owner",
+                    "account_anchor": "anchor-owner",
+                    "kind": "human",
+                    "display_name": "Owner",
+                    "state": "unlocked",
+                    "locked": false
+                },
+                {
+                    "id": "acct-agent-local",
+                    "local_account_id": "acct-agent-local",
+                    "account_anchor": "anchor-agent-1",
+                    "custodian_account_id": "acct-owner",
+                    "kind": "headless_ai",
+                    "display_name": "Bot",
+                    "state": "unlocked",
+                    "locked": false
+                }
+            ],
+        });
+        let out = t.fetched(&Fetch::AccountList, &payload, Timestamp(1));
+        let agent = out
+            .events
+            .iter()
+            .find_map(|event| match event {
+                DomainEvent::AccountUpdated(a) if a.id.as_str() == "acct-agent-local" => Some(a),
+                _ => None,
+            })
+            .expect("hosted agent AccountUpdated event");
+        assert_eq!(agent.kind, ramflux_desktop_core::AccountKind::HeadlessAi);
+        assert_eq!(agent.account_anchor.as_deref(), Some("anchor-agent-1"));
+        assert_eq!(agent.custodian_account_id.as_ref().map(AccountId::as_str), Some("acct-owner"));
     }
 }

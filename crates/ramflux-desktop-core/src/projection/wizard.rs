@@ -13,6 +13,26 @@ use crate::{AccountId, AgentCustodyProblem, Store, check_agent_custodian};
 pub const FIELD_LIMIT: usize = 256;
 /// Maximum bytes in the system prompt.
 pub const PROMPT_LIMIT: usize = 8192;
+/// Lower bound on concurrent turns enforced by core (`limits_ok`: `1..=1024`).
+pub const MAX_CONCURRENT_TURNS_MIN: u32 = 1;
+/// Upper bound on concurrent turns enforced by core (`limits_ok`: `1..=1024`).
+pub const MAX_CONCURRENT_TURNS_MAX: u32 = 1024;
+/// Lower bound on daily cost in cents enforced by core (`limits_ok`: `1..=1_000_000_000`).
+pub const MAX_COST_PER_DAY_CENTS_MIN: u64 = 1;
+/// Upper bound on daily cost in cents enforced by core (`limits_ok`: `1..=1_000_000_000`).
+pub const MAX_COST_PER_DAY_CENTS_MAX: u64 = 1_000_000_000;
+
+/// Whether `value` is within core's `limits_ok` concurrent-turns bound (`1..=1024`).
+#[must_use]
+pub const fn valid_max_concurrent_turns(value: u32) -> bool {
+    value >= MAX_CONCURRENT_TURNS_MIN && value <= MAX_CONCURRENT_TURNS_MAX
+}
+
+/// Whether `value` is within core's `limits_ok` daily-cost bound (`1..=1_000_000_000`).
+#[must_use]
+pub const fn valid_max_cost_per_day_cents(value: u64) -> bool {
+    value >= MAX_COST_PER_DAY_CENTS_MIN && value <= MAX_COST_PER_DAY_CENTS_MAX
+}
 
 /// The wizard's steps, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,10 +125,10 @@ impl AgentDraft {
         if self.tools.is_none() {
             return Err(DraftError::Field("tools"));
         }
-        if self.max_concurrent_turns.is_none() {
+        if !self.max_concurrent_turns.is_some_and(valid_max_concurrent_turns) {
             return Err(DraftError::Field("max_concurrent_turns"));
         }
-        if self.max_cost_per_day_cents.is_none() {
+        if !self.max_cost_per_day_cents.is_some_and(valid_max_cost_per_day_cents) {
             return Err(DraftError::Field("max_cost_per_day_cents"));
         }
         if self.prompt.as_deref().is_some_and(|p| p.len() > PROMPT_LIMIT) {
@@ -240,5 +260,37 @@ mod tests {
             .expect("test: owner locks");
         assert_eq!(draft.validate(&store), Err(DraftError::Custody(AgentCustodyProblem::Locked)));
         assert_eq!(draft.provider, "anthropic", "a refused draft keeps what the owner chose");
+    }
+
+    #[test]
+    fn limits_enforce_core_bounds_with_positive_and_negative_boundary_controls() {
+        let store = owner_store();
+        for (turns, cost) in [
+            (MAX_CONCURRENT_TURNS_MIN, MAX_COST_PER_DAY_CENTS_MIN),
+            (MAX_CONCURRENT_TURNS_MAX, MAX_COST_PER_DAY_CENTS_MAX),
+        ] {
+            let mut draft = complete("owner");
+            draft.max_concurrent_turns = Some(turns);
+            draft.max_cost_per_day_cents = Some(cost);
+            assert_eq!(draft.validate(&store), Ok(()), "bounds ({turns}, {cost}) must be accepted");
+        }
+        for bad_turns in [0_u32, MAX_CONCURRENT_TURNS_MAX + 1, u32::MAX] {
+            let mut draft = complete("owner");
+            draft.max_concurrent_turns = Some(bad_turns);
+            assert_eq!(
+                draft.validate(&store),
+                Err(DraftError::Field("max_concurrent_turns")),
+                "out-of-range turns {bad_turns} must be rejected"
+            );
+        }
+        for bad_cost in [0_u64, MAX_COST_PER_DAY_CENTS_MAX + 1, u64::MAX] {
+            let mut draft = complete("owner");
+            draft.max_cost_per_day_cents = Some(bad_cost);
+            assert_eq!(
+                draft.validate(&store),
+                Err(DraftError::Field("max_cost_per_day_cents")),
+                "out-of-range cost {bad_cost} must be rejected"
+            );
+        }
     }
 }

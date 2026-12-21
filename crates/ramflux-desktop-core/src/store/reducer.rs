@@ -63,6 +63,12 @@ impl Store {
                 changes.accounts.insert(account.id.clone());
                 let mut merged = account.clone();
                 if let Some(previous) = self.accounts.get(&account.id) {
+                    if merged.account_anchor.is_none() {
+                        merged.account_anchor.clone_from(&previous.account_anchor);
+                    }
+                    if merged.custodian_account_id.is_none() {
+                        merged.custodian_account_id.clone_from(&previous.custodian_account_id);
+                    }
                     if merged.networking_session.is_none() {
                         merged.networking_session = previous.networking_session;
                         if !merged

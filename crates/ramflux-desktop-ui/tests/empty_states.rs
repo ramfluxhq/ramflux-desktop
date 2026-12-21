@@ -26,6 +26,8 @@ fn empty_account() -> Scenario {
         id: AccountId::new("a-empty"),
         label: "Empty".to_owned(),
         kind: AccountKind::HumanInteractive,
+        account_anchor: None,
+        custodian_account_id: None,
         node_id: None,
         device_id: None,
         lock_state: LockState::Unlocked,

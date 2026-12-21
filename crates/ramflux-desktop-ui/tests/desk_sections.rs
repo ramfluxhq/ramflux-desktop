@@ -193,6 +193,8 @@ fn mls_panels_and_confirmations_close_on_lock_account_removal_and_switch(cx: &mu
             id: AccountId::new("local"),
             label: "Local".to_owned(),
             kind: AccountKind::HumanInteractive,
+            account_anchor: None,
+            custodian_account_id: None,
             node_id: None,
             device_id: None,
             lock_state,
