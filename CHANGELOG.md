@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `c90730c1e0c5a4785391bde438051b7233c30eb0` (orphaned self-group recovery, terminal agent plan settlement, approved group join commit handling, reserved agent name validation in the custody plan state machine, and plan `issued_at` preservation with bounded clock-skew deadline checks).
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `e0abb0c35b7585bbd8410624840d0b7c8f5d0936` (same-account cross-device reach-grant short-circuit, reserved agent name validation, pairing actor recovery after default-node setup, pairing-in-progress account-list status, Born-PQ username cap alignment, and DM/reconnect latency improvements).
 
 - Fix background macOS launch redraw freeze, ownerless startup agent requests, MLS `visible` post state translation, external PRX symlink checks, cross-drawer agent feedback isolation, and parallel pairing test stability:
