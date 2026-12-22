@@ -6,8 +6,8 @@
 #
 #   dist/Ramflux Desktop.app
 #
-# Usage: scripts/package-macos.sh [--rf PATH] [--no-build] [--no-sign]
-#                                 [--identity NAME] [--out DIR]
+# Usage: scripts/package-macos.sh [--rf PATH] [--agent-host PATH] [--no-build]
+#                                 [--no-sign] [--identity NAME] [--out DIR]
 #
 #   --rf PATH    also ship this `rf` binary inside the bundle (next to the
 #                desktop executable), so "Start local daemon" works without
@@ -15,6 +15,11 @@
 #                Cards need the daemon's card runtime: build it with
 #                `cargo build -p ramflux-rf --profile ffi-release` in the core
 #                checkout.
+#   --agent-host PATH
+#                also ship this `ramflux-agent-host` helper binary inside the
+#                bundle (next to `rf`). AGENT_HOST_BIN=PATH does the same.
+#                When omitted and `--rf PATH` is set, an executable sibling
+#                `ramflux-agent-host` next to `--rf` is bundled automatically.
 #   --no-build   package the existing target/release binary (build it with
 #                `--no-default-features`, as this script does).
 #   --no-sign    leave the bundle unsigned (default: ad hoc signature, which
@@ -35,10 +40,10 @@
 # The result is a development build: it is not signed with a Developer ID
 # and not notarized, so it is not ready for distribution. See docs/demo.md.
 #
-# The bundle holds only the executable, an optional `rf`, Info.plist, the
-# icon and license notices; no settings, keys or account data. User data
-# lives outside the bundle (see docs/demo.md), so replacing or deleting the
-# bundle never touches it.
+# The bundle holds only the executable, an optional `rf` and
+# `ramflux-agent-host`, Info.plist, the icon and license notices; no settings,
+# keys or account data. User data lives outside the bundle (see docs/demo.md),
+# so replacing or deleting the bundle never touches it.
 
 set -eu
 
@@ -58,6 +63,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 RF="${RF_BIN:-}"
+AGENT_HOST="${AGENT_HOST_BIN:-}"
 BUILD=1
 SIGN=1
 IDENTITY="${RF_SIGN_IDENTITY:-}"
@@ -67,6 +73,11 @@ while [ $# -gt 0 ]; do
         --rf)
             [ $# -ge 2 ] || die "--rf needs a path"
             RF="$2"
+            shift 2
+            ;;
+        --agent-host)
+            [ $# -ge 2 ] || die "--agent-host needs a path"
+            AGENT_HOST="$2"
             shift 2
             ;;
         --no-build)
@@ -130,9 +141,23 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources/licenses"
 cp "$BIN" "$CONTENTS/MacOS/$EXECUTABLE"
 
 if [ -n "$RF" ]; then
-    [ -x "$RF" ] || die "--rf: $RF is not an executable file"
+    [ -f "$RF" ] && [ -x "$RF" ] || die "--rf: $RF is not an executable file"
     cp "$RF" "$CONTENTS/MacOS/rf"
     echo "bundled rf from $RF"
+fi
+
+if [ -n "$AGENT_HOST" ]; then
+    [ -f "$AGENT_HOST" ] && [ -x "$AGENT_HOST" ] || die "--agent-host: $AGENT_HOST is not an executable file"
+elif [ -n "$RF" ]; then
+    SIBLING_AGENT_HOST="$(dirname "$RF")/ramflux-agent-host"
+    if [ -f "$SIBLING_AGENT_HOST" ] && [ -x "$SIBLING_AGENT_HOST" ]; then
+        AGENT_HOST="$SIBLING_AGENT_HOST"
+    fi
+fi
+
+if [ -n "$AGENT_HOST" ]; then
+    cp "$AGENT_HOST" "$CONTENTS/MacOS/ramflux-agent-host"
+    echo "bundled ramflux-agent-host from $AGENT_HOST"
 fi
 
 if [ -f crates/ramflux-desktop-sdk/data/username-center.json ]; then
@@ -182,29 +207,35 @@ plutil -lint "$CONTENTS/Info.plist" >/dev/null || die "Info.plist does not lint"
 
 # Nothing but the expected files may be in the bundle.
 unexpected=$(cd "$APP" && find . -type f | sed 's|^\./||' | grep -v -E \
-    '^Contents/(Info\.plist|MacOS/(ramflux-desktop|rf)|Resources/(AppIcon\.icns|username-center\.json)|Resources/licenses/[A-Za-z.-]+|_CodeSignature/CodeResources)$' || true)
+    '^Contents/(Info\.plist|MacOS/(ramflux-desktop|rf|ramflux-agent-host)|Resources/(AppIcon\.icns|username-center\.json)|Resources/licenses/[A-Za-z.-]+|_CodeSignature/CodeResources)$' || true)
 [ -z "$unexpected" ] || die "unexpected files in the bundle: $unexpected"
 
 if [ "$SIGN" -eq 1 ]; then
-    # Inside out: the nested rf first, then the bundle, with one identity
-    # (ad hoc unless one is named), so the daemon the app starts is signed
-    # like the app that is responsible for it.
+    # Inside out: nested helper binaries first, then the bundle, with one
+    # identity (ad hoc unless one is named), so the daemon and agent host
+    # the app starts are signed like the app that is responsible for them.
     SIGNER="${IDENTITY:--}"
     if [ "$SIGNER" != "-" ]; then
         ENTITLEMENTS="$ROOT/packaging/macos/entitlements.plist"
         [ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
         plutil -lint "$ENTITLEMENTS" >/dev/null || die "$ENTITLEMENTS does not lint"
+        if [ -f "$CONTENTS/MacOS/ramflux-agent-host" ]; then
+            codesign --force --options runtime --sign "$SIGNER" "$CONTENTS/MacOS/ramflux-agent-host"
+        fi
         if [ -f "$CONTENTS/MacOS/rf" ]; then
             codesign --force --options runtime --sign "$SIGNER" "$CONTENTS/MacOS/rf"
         fi
         codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGNER" "$APP"
     else
+        if [ -f "$CONTENTS/MacOS/ramflux-agent-host" ]; then
+            codesign --force --sign "$SIGNER" "$CONTENTS/MacOS/ramflux-agent-host"
+        fi
         if [ -f "$CONTENTS/MacOS/rf" ]; then
             codesign --force --sign "$SIGNER" "$CONTENTS/MacOS/rf"
         fi
         codesign --force --sign "$SIGNER" "$APP"
     fi
-    codesign --verify --strict "$APP" || die "signature does not verify"
+    codesign --verify --deep --strict "$APP" || die "signature does not verify"
     if [ -z "$IDENTITY" ]; then
         echo "package-macos: note: ad hoc signature; macOS may drop the first local network connection after each new build (see docs/local-network.md)" >&2
     fi

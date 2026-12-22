@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Bundle and codesign `ramflux-agent-host` alongside `rf` in `scripts/package-macos.sh` (`--agent-host PATH` / `AGENT_HOST_BIN`, with automatic sibling detection next to `--rf`, inside-out signing, and `codesign --verify --deep --strict`), and prepend the spawned daemon binary's parent directory to the child process `PATH` in `DaemonProcess` (`local/daemon_process.rs`) so bundled `rf` finds sibling `ramflux-agent-host` under minimal macOS LaunchServices environments.
+
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `85704d3f318eb1bc1ff3c1a61286833bc588e29a` (audience-aware own-device sync filtering, stale sibling key-package filtering with self-group recovery rate-limit cooldown, immediate replay before inline group approval commits, and faster actor shutdown drain).
 
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `c90730c1e0c5a4785391bde438051b7233c30eb0` (orphaned self-group recovery, terminal agent plan settlement, approved group join commit handling, reserved agent name validation in the custody plan state machine, and plan `issued_at` preservation with bounded clock-skew deadline checks).

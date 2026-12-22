@@ -120,8 +120,31 @@ fn child_command(command: &DaemonCommand) -> Command {
     let mut child = Command::new(&command.binary);
     child.args(command.args()).stdin(Stdio::null());
     set_child_log(&mut child, std::env::var_os("RUST_LOG"));
+    set_child_path(&mut child, &command.binary, std::env::var_os("PATH"));
     set_child_username_center(&mut child);
     child
+}
+
+/// Prepends the daemon binary's parent directory to the child's `PATH` so a
+/// bundled `rf` finds sibling helper executables (such as `ramflux-agent-host`)
+/// even when launched with a minimal OS environment (e.g. macOS LaunchServices).
+fn set_child_path(child: &mut Command, binary: &Path, inherited: Option<std::ffi::OsString>) {
+    let Some(dir) = binary.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return;
+    };
+    let mut entries = vec![dir.to_path_buf()];
+    if let Some(existing) = inherited.filter(|value| !value.is_empty()) {
+        let mut iter = std::env::split_paths(&existing);
+        if let Some(first) = iter.next() {
+            if first != dir {
+                entries.push(first);
+            }
+            entries.extend(iter);
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(entries) {
+        child.env("PATH", joined);
+    }
 }
 
 /// Hands the daemon the username centre this computer uses (the bundled
@@ -437,5 +460,147 @@ mod prx_state_dir_tests {
                 "--in-process-media",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod child_path_tests {
+    use std::ffi::OsString;
+
+    use super::*;
+
+    fn env_path(child: &Command) -> Option<OsString> {
+        child.get_envs().find(|(key, _)| *key == "PATH").and_then(|(_, val)| val.map(Into::into))
+    }
+
+    #[test]
+    fn set_child_path_prepends_binary_parent_to_minimal_path() {
+        let binary = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS/rf");
+        let dir = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS");
+        let inherited = std::env::join_paths(["/usr/bin", "/bin"]).expect("join");
+
+        let mut child = Command::new(binary);
+        set_child_path(&mut child, binary, Some(inherited.clone()));
+        let actual = env_path(&child).expect("PATH set");
+        let entries: Vec<PathBuf> = std::env::split_paths(&actual).collect();
+        assert_eq!(
+            entries,
+            vec![dir.to_path_buf(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+        );
+
+        #[cfg(unix)]
+        {
+            let mut sh = Command::new("/bin/sh");
+            sh.args(["-c", "printf '%s' \"$PATH\""]);
+            set_child_path(&mut sh, binary, Some(inherited));
+            let output = sh.output().expect("sh");
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "/Applications/Ramflux Desktop.app/Contents/MacOS:/usr/bin:/bin"
+            );
+        }
+    }
+
+    #[test]
+    fn set_child_path_uses_binary_parent_when_inherited_path_is_none_or_empty() {
+        let binary = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS/rf");
+        let dir = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS");
+
+        for inherited in [None, Some(OsString::new())] {
+            let mut child = Command::new(binary);
+            set_child_path(&mut child, binary, inherited.clone());
+            let actual = env_path(&child).expect("PATH set");
+            let entries: Vec<PathBuf> = std::env::split_paths(&actual).collect();
+            assert_eq!(entries, vec![dir.to_path_buf()]);
+
+            #[cfg(unix)]
+            {
+                let mut sh = Command::new("/bin/sh");
+                sh.args(["-c", "printf '%s' \"$PATH\""]);
+                set_child_path(&mut sh, binary, inherited);
+                let output = sh.output().expect("sh");
+                assert!(output.status.success());
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    "/Applications/Ramflux Desktop.app/Contents/MacOS"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn set_child_path_does_not_duplicate_leading_binary_parent() {
+        let binary = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS/rf");
+        let dir = Path::new("/Applications/Ramflux Desktop.app/Contents/MacOS");
+
+        let with_rest =
+            std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")]).expect("join");
+        let mut child = Command::new(binary);
+        set_child_path(&mut child, binary, Some(with_rest));
+        let entries: Vec<PathBuf> =
+            std::env::split_paths(&env_path(&child).expect("PATH set")).collect();
+        assert_eq!(
+            entries,
+            vec![dir.to_path_buf(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+        );
+
+        let only_dir = std::env::join_paths([dir]).expect("join");
+        let mut solo = Command::new(binary);
+        set_child_path(&mut solo, binary, Some(only_dir));
+        let solo_entries: Vec<PathBuf> =
+            std::env::split_paths(&env_path(&solo).expect("PATH set")).collect();
+        assert_eq!(solo_entries, vec![dir.to_path_buf()]);
+    }
+
+    #[test]
+    fn set_child_path_preserves_inherited_path_for_bare_relative_binary() {
+        let binary = Path::new("rf");
+        let inherited = std::env::join_paths(["/usr/bin", "/bin"]).expect("join");
+
+        let mut child = Command::new(binary);
+        set_child_path(&mut child, binary, Some(inherited.clone()));
+        assert_eq!(
+            env_path(&child),
+            None,
+            "bare binary with empty parent must not override PATH or inject an empty entry"
+        );
+
+        #[cfg(unix)]
+        {
+            let mut sh = Command::new("/bin/sh");
+            sh.args(["-c", "printf '%s' \"$PATH\""]).env("PATH", &inherited);
+            set_child_path(&mut sh, binary, Some(inherited));
+            let output = sh.output().expect("sh");
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "/usr/bin:/bin");
+        }
+    }
+
+    #[test]
+    fn child_command_prepends_bundled_binary_parent_to_path() {
+        let bundled = DaemonCommand {
+            binary: "/Applications/Ramflux Desktop.app/Contents/MacOS/rf".into(),
+            socket: "s".into(),
+            data_dir: "d".into(),
+            log_file: None,
+            prx_state_dir: None,
+        };
+        let child = child_command(&bundled);
+        let path = env_path(&child).expect("PATH set on child_command");
+        let mut entries = std::env::split_paths(&path);
+        assert_eq!(
+            entries.next(),
+            Some(PathBuf::from("/Applications/Ramflux Desktop.app/Contents/MacOS"))
+        );
+
+        let bare = DaemonCommand {
+            binary: "rf".into(),
+            socket: "s".into(),
+            data_dir: "d".into(),
+            log_file: None,
+            prx_state_dir: None,
+        };
+        assert_eq!(env_path(&child_command(&bare)), None);
     }
 }
