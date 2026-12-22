@@ -652,6 +652,12 @@ impl Store {
                 changes.moments.insert(moment.clone());
             }
         }
+        for (moment, record) in &mut self.surfaces {
+            if record.open_failed {
+                record.open_failed = false;
+                changes.moments.insert(moment.clone());
+            }
+        }
         self.card_records.clear();
         self.cards.forget_all();
         self.card_due.clear();
@@ -709,6 +715,22 @@ impl Store {
         }
     }
 
+    fn note_surface_fallback(
+        &mut self,
+        surface: &SurfaceId,
+        fallback_text: Option<&str>,
+        open_failed: Option<bool>,
+    ) {
+        let Some(moment) = self.surface_ids.get(surface).cloned() else { return };
+        let Some(record) = self.surfaces.get_mut(&moment) else { return };
+        if let Some(text) = fallback_text.filter(|t| !t.trim().is_empty()) {
+            record.fallback_text = Some(text.to_owned());
+        }
+        if let Some(failed) = open_failed {
+            record.open_failed = failed;
+        }
+    }
+
     /// Applies one card runtime fact. A fact about a card the store no
     /// longer holds (it was disposed, or its surface removed) is dropped.
     pub(super) fn card_event(&mut self, event: &CardEvent, changes: &mut Changes) {
@@ -718,7 +740,8 @@ impl Store {
             changes.moments.insert(moment);
         }
         match event {
-            CardEvent::Opened { session, batch, .. } => {
+            CardEvent::Opened { session, batch, fallback_text, .. } => {
+                self.note_surface_fallback(&surface, fallback_text.as_deref(), Some(false));
                 let plan = self.cards.opened(surface.as_str(), *session);
                 self.queue_pool_plan(&plan);
                 let mut record = CardRecord::new(*session, CardStatus::Live);
@@ -783,7 +806,8 @@ impl Store {
                     self.card_due.push(CardDue::Refresh(surface));
                 }
             }
-            CardEvent::Fallback { .. } => {
+            CardEvent::Fallback { fallback_text, .. } => {
+                self.note_surface_fallback(&surface, fallback_text.as_deref(), Some(true));
                 if let Some(record) = self.card_records.get_mut(&surface) {
                     record.status = CardStatus::Fallback;
                 }
@@ -900,7 +924,9 @@ impl Store {
                     last,
                 });
             }
-            CardEvent::Refused { reason, .. } => {
+            CardEvent::Refused { reason, fallback_text, .. } => {
+                let open_failed = (!self.card_records.contains_key(&surface)).then_some(true);
+                self.note_surface_fallback(&surface, fallback_text.as_deref(), open_failed);
                 if let Some(record) = self.card_records.get_mut(&surface) {
                     record.refusal = Some(reason.clone());
                     if record.status == CardStatus::PendingSubmit {

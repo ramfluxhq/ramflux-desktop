@@ -88,6 +88,8 @@ impl Store {
             surface_id: surface_id.clone(),
             fallback_text: snapshot.fallback_text.clone(),
             actions: snapshot.actions.clone(),
+            reply_to: None,
+            reactions: Vec::new(),
         };
         let state = if snapshot.closed {
             SurfaceState::Closed
@@ -146,6 +148,8 @@ impl Store {
                     state,
                     update: None,
                     updated_at: None,
+                    fallback_text: None,
+                    open_failed: false,
                 };
                 self.surfaces.insert(snapshot.moment_id.clone(), record);
             }

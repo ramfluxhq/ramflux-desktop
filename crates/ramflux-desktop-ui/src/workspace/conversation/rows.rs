@@ -136,7 +136,12 @@ impl Rows {
         // Quoted text is live content: editing/deleting its target must rebuild
         // the dependent row before an old excerpt can be painted again.
         for (ix, row) in self.rows.iter().enumerate() {
-            if matches!(&row.moment.kind, MomentKind::Message(p) if p.reply_to.as_ref().is_some_and(|reply| changes.moments().any(|id| id == &reply.message_id)))
+            let reply_target = match &row.moment.kind {
+                MomentKind::Message(p) => p.reply_to.as_ref(),
+                MomentKind::AgentSurface(p) => p.reply_to.as_ref(),
+                _ => None,
+            };
+            if reply_target.is_some_and(|reply| changes.moments().any(|id| id == &reply.message_id))
                 && !changed.iter().any(|(at, _)| *at == ix)
                 && let Some(moment) = store.moment(&row.moment.id)
             {

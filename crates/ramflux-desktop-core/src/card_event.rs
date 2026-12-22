@@ -208,6 +208,9 @@ pub enum CardEvent {
         session: u64,
         /// The open batch (the whole tree).
         batch: Box<CardBatch>,
+        /// Fallback text reported by the runtime, when non-empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_text: Option<String>,
     },
     /// A suspended card resumed under a fresh session: its full tree.
     Resumed {
@@ -245,6 +248,9 @@ pub enum CardEvent {
     Fallback {
         /// Surface.
         surface_id: SurfaceId,
+        /// Fallback text reported by the runtime, when non-empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_text: Option<String>,
     },
     /// A host event call (`card.session.event`) on the card has completed,
     /// whatever its reply or failure. Always the last fact of that call.
@@ -353,6 +359,9 @@ pub enum CardEvent {
         surface_id: SurfaceId,
         /// The reason key (`card_session_*`, or `stale_dropped`).
         reason: String,
+        /// Fallback text reported by the runtime, when non-empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_text: Option<String>,
     },
 }
 
@@ -364,7 +373,7 @@ impl CardEvent {
             | Self::Resumed { surface_id, .. }
             | Self::Batch { surface_id, .. }
             | Self::Stale { surface_id }
-            | Self::Fallback { surface_id }
+            | Self::Fallback { surface_id, .. }
             | Self::EventSettled { surface_id }
             | Self::SubmitFailed { surface_id }
             | Self::PendingSubmit { surface_id }

@@ -660,3 +660,220 @@ fn agent_group_outcomes_record_joined_pending_left_and_failures_without_swallowi
     let rec = feed.store.mls_agent_group_outcome().expect("leave recorded");
     assert_eq!(rec.result, AgentGroupResult::Left);
 }
+
+#[test]
+fn mls_group_card_posts_project_surfaces_with_fallback_and_lifecycle() {
+    let mut feed = feed();
+    let ai_author = Author {
+        anchor: "anc-agent".to_owned(),
+        display: Some("Agent".to_owned()),
+        ai_flag: true,
+        is_me: false,
+    };
+    let text_post = post(1, "p-text", "Initial prompt");
+    let valid_card = Post {
+        log_seq: Some(2),
+        post_id: "p-card-valid".to_owned(),
+        author: Some(ai_author.clone()),
+        appended_at: Some(Timestamp(200)),
+        kind: PostKind::Card,
+        body: PostBody::Opaque,
+        reply_to: Some("p-text".to_owned()),
+        mentions: Vec::new(),
+        state: PostState::Sent,
+        send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: vec![MlsReaction {
+            token: "👍".to_owned(),
+            count: 2,
+            mine: true,
+            by: vec![OpaqueId::new("anc-me")],
+        }],
+        surface_ref: Some("ref-form-1".to_owned()),
+        surface_id: Some("qa_form_1".to_owned()),
+    };
+    let no_ref_card = Post {
+        log_seq: Some(3),
+        post_id: "p-card-missing".to_owned(),
+        author: Some(ai_author.clone()),
+        appended_at: Some(Timestamp(300)),
+        kind: PostKind::Card,
+        body: PostBody::Opaque,
+        reply_to: None,
+        mentions: Vec::new(),
+        state: PostState::Sent,
+        send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: Vec::new(),
+        surface_ref: None,
+        surface_id: None,
+    };
+
+    history(
+        &mut feed,
+        HistoryDirection::Newest,
+        vec![text_post, valid_card, no_ref_card],
+        3,
+        false,
+    );
+
+    let card_moment_id = MomentId::new(format!("mls:{G}:2"));
+    let fallback_moment_id = MomentId::new(format!("mls:{G}:3"));
+    let surface_id = SurfaceId::new("ref-form-1");
+
+    // Positive control: card with surface_ref projects as AgentSurface with author/AI, reply_to, reactions.
+    let card_moment = feed.store.moment(&card_moment_id).expect("projected card moment");
+    assert_eq!(card_moment.at, Timestamp(200));
+    let author_participant =
+        feed.store.participant(&card_moment.origin).expect("projected author participant");
+    assert!(author_participant.ai_flag, "AI marker must be preserved on MLS card author");
+    match &card_moment.kind {
+        MomentKind::AgentSurface(payload) => {
+            assert_eq!(payload.surface_id, surface_id);
+            assert_eq!(
+                payload.reply_to,
+                Some(ReplyRef { message_id: MomentId::new(format!("mls:{G}:1")) })
+            );
+            assert_eq!(
+                payload.reactions,
+                vec![ReactionCount { token: "👍".to_owned(), count: 2, mine: true }]
+            );
+        }
+        other => panic!("expected AgentSurface, got {other:?}"),
+    }
+    assert_eq!(feed.store.surface_moment(&surface_id), Some(&card_moment_id));
+    assert!(feed.store.surface(&card_moment_id).is_some());
+
+    // Policy allows CardOpen for the projected MLS group surface.
+    let open_intent = Intent::human(IntentKind::CardOpen {
+        moment_id: card_moment_id.clone(),
+        surface_id: surface_id.clone(),
+        locale: "en".to_owned(),
+        dark: false,
+    });
+    assert!(
+        matches!(
+            handle_intent(&feed.store, open_intent, Timestamp(400)),
+            Ok(effects) if effects.len() == 1
+        ),
+        "CardOpen must be permitted for MLS group card surface"
+    );
+
+    // Negative control: card without surface_ref projects to safe opaque fallback and rejects CardOpen.
+    let fallback_moment = feed.store.moment(&fallback_moment_id).expect("fallback moment");
+    assert!(
+        matches!(&fallback_moment.kind, MomentKind::Fallback(p) if p.reason == "mls.opaque"),
+        "missing surface_ref must fail closed to mls.opaque fallback"
+    );
+    assert!(feed.store.surface(&fallback_moment_id).is_none());
+    let bad_open = Intent::human(IntentKind::CardOpen {
+        moment_id: fallback_moment_id.clone(),
+        surface_id: SurfaceId::new("nonexistent"),
+        locale: "en".to_owned(),
+        dark: false,
+    });
+    assert!(matches!(
+        handle_intent(&feed.store, bad_open, Timestamp(401)),
+        Err(IntentError::WrongMomentKind { .. })
+    ));
+
+    // Open refusal before any tree records fallback_text + open_failed without inserting CardRecord.
+    feed.ok(
+        11,
+        DomainEvent::Card(CardEvent::Refused {
+            surface_id: surface_id.clone(),
+            reason: "card_session_refused".to_owned(),
+            fallback_text: Some("Incident Report".to_owned()),
+        }),
+    );
+    assert!(feed.store.card(&surface_id).is_none(), "open refusal keeps card record absent");
+    let surf_rec = feed.store.surface(&card_moment_id).expect("surface record");
+    assert!(surf_rec.open_failed);
+    assert_eq!(surf_rec.fallback_text.as_deref(), Some("Incident Report"));
+
+    // Reaction event updates reactions in place and does not drop the surface record.
+    event(
+        &mut feed,
+        50,
+        Some(4),
+        GroupEventKind::Reaction {
+            post_id: "p-card-valid".to_owned(),
+            token: "🔥".to_owned(),
+            remove: false,
+            is_me: false,
+            by: Some(OpaqueId::new("anc-peer")),
+            log_seq: Some(4),
+        },
+    );
+    let updated = feed.store.moment(&card_moment_id).expect("updated card moment");
+    let MomentKind::AgentSurface(updated_payload) = &updated.kind else {
+        panic!("expected AgentSurface after reaction");
+    };
+    assert_eq!(updated_payload.reactions.len(), 2);
+    assert_eq!(
+        feed.store.surface(&card_moment_id).and_then(|s| s.fallback_text.as_deref()),
+        Some("Incident Report")
+    );
+
+    // Newer card post with the SAME surface_ref moves ownership cleanly without DuplicateSurface.
+    let updated_card = Post {
+        log_seq: Some(5),
+        post_id: "p-card-v2".to_owned(),
+        author: Some(ai_author),
+        appended_at: Some(Timestamp(500)),
+        kind: PostKind::Card,
+        body: PostBody::Opaque,
+        reply_to: None,
+        mentions: Vec::new(),
+        state: PostState::Sent,
+        send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: Vec::new(),
+        surface_ref: Some("ref-form-1".to_owned()),
+        surface_id: Some("qa_form_1".to_owned()),
+    };
+    event(&mut feed, 51, Some(5), GroupEventKind::Post(Box::new(updated_card)));
+    let v2_moment_id = MomentId::new(format!("mls:{G}:5"));
+    assert_eq!(feed.store.surface_moment(&surface_id), Some(&v2_moment_id));
+    assert!(matches!(
+        feed.store.moment(&v2_moment_id).map(|m| &m.kind),
+        Some(MomentKind::AgentSurface(_))
+    ));
+    assert!(matches!(
+        feed.store.moment(&card_moment_id).map(|m| &m.kind),
+        Some(MomentKind::Fallback(_))
+    ));
+
+    // Deleting the active card post turns it into Deleted and forgets the surface.
+    event(
+        &mut feed,
+        52,
+        Some(6),
+        GroupEventKind::PostDeleted {
+            post_id: "p-card-v2".to_owned(),
+            post_log_seq: Some(5),
+            log_seq: Some(6),
+        },
+    );
+    assert!(matches!(
+        feed.store.moment(&v2_moment_id).map(|m| &m.kind),
+        Some(MomentKind::MlsService(MlsServiceLine::Deleted))
+    ));
+    // Ownership reverts cleanly to the remaining earlier card post if still live, or disappears if deleted too.
+    assert_eq!(feed.store.surface_moment(&surface_id), Some(&card_moment_id));
+    event(
+        &mut feed,
+        53,
+        Some(7),
+        GroupEventKind::PostDeleted {
+            post_id: "p-card-valid".to_owned(),
+            post_log_seq: Some(2),
+            log_seq: Some(7),
+        },
+    );
+    assert!(feed.store.surface_moment(&surface_id).is_none());
+    assert!(feed.store.surface(&card_moment_id).is_none());
+}

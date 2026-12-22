@@ -39,6 +39,7 @@ pub fn respond(method: &str, body: &Value) -> Vec<DomainEvent> {
                     surface_id,
                     session,
                     batch: Box::new(batch),
+                    fallback_text: None,
                 })]
             }
             Some((session, batch)) => vec![DomainEvent::Card(CardEvent::Resumed {
@@ -49,6 +50,7 @@ pub fn respond(method: &str, body: &Value) -> Vec<DomainEvent> {
             None => vec![DomainEvent::Card(CardEvent::Refused {
                 surface_id,
                 reason: "card_session_refused".to_owned(),
+                fallback_text: None,
             })],
         },
         "card.session.present" => Vec::new(),
@@ -58,12 +60,14 @@ pub fn respond(method: &str, body: &Value) -> Vec<DomainEvent> {
             DomainEvent::Card(CardEvent::Refused {
                 surface_id: surface_id.clone(),
                 reason: "card_session_refused".to_owned(),
+                fallback_text: None,
             }),
             DomainEvent::Card(CardEvent::EventSettled { surface_id }),
         ],
         _ => vec![DomainEvent::Card(CardEvent::Refused {
             surface_id,
             reason: "card_session_refused".to_owned(),
+            fallback_text: None,
         })],
     }
 }

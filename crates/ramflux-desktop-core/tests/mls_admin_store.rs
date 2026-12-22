@@ -127,6 +127,8 @@ fn commit_post(log_seq: u64, kind: PostKind, body: PostBody) -> Post {
         revision: 0,
         edited_at: None,
         reactions: Vec::new(),
+        surface_ref: None,
+        surface_id: None,
     }
 }
 

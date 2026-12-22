@@ -100,6 +100,7 @@ impl World {
             surface_id: SurfaceId::new(SURFACE),
             session: 7,
             batch: Box::new(open_batch(7)),
+            fallback_text: None,
         }));
         world
     }

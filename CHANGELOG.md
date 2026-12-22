@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Render MLS group `rf-card:1.0` cards natively through the SDK `card.session.open` pipeline when `group.history` or `group.event` `post` rows carry a projected `surface_ref` (`surface_ref` / `surface_id` parsed on `Post`, projected as `MomentKind::AgentSurface` in MLS timelines with author/AI badge, timestamp, reply-to, reactions, delete/tombstone cleanup, runtime `fallback_text` capture, clean refusal handling when group action submission is rejected by Core, and fail-closed opaque fallback when `surface_ref` is `null` or absent without parsing raw `card_json`), with SDK translate, core store, and GPUI + FakeBus integration tests.
+
 - Remove MLS group daily posting, commit, and first-day quota bars from the group conversation composer (`chrome.rs`) and Group Info panel (`info.rs`), prune the unused `group.quota.*` and `group.send.rate_limited.first_day.*` localization keys across all locale catalogues, update transient `group.error.rate_limited` / `group.send.rate_limited*` wording to neutral temporary-busy text across all shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), keep `group.list` / `group.info` decoding resilient when `quota` is omitted, `null`, empty, or legacy-populated, and add SDK and GPUI regression tests.
 
 - Bundle and codesign `ramflux-agent-host` alongside `rf` in `scripts/package-macos.sh` (`--agent-host PATH` / `AGENT_HOST_BIN`, with automatic sibling detection next to `--rf`, inside-out signing, and `codesign --verify --deep --strict`), and prepend the spawned daemon binary's parent directory to the child process `PATH` in `DaemonProcess` (`local/daemon_process.rs`) so bundled `rf` finds sibling `ramflux-agent-host` under minimal macOS LaunchServices environments.

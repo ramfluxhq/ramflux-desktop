@@ -179,6 +179,12 @@ pub struct AgentSurfacePayload {
     /// Offered actions.
     #[serde(default)]
     pub actions: Vec<SurfaceAction>,
+    /// Message or post this surface replies to, when posted as a reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyRef>,
+    /// Aggregated reaction chips on this surface post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<ReactionCount>,
 }
 
 /// Payload of a [`MomentKind::ObjectTransfer`]. Transfer state lives on the object.

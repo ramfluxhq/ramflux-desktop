@@ -675,7 +675,23 @@ impl Conversation {
                         {
                             return;
                         }
-                        let text = store.body(&moment_id).unwrap_or_default().to_owned();
+                        let text = store.body(&moment_id).map(str::to_owned).unwrap_or_else(|| {
+                            match &moment.kind {
+                                ramflux_desktop_core::MomentKind::AgentSurface(surface) => {
+                                    if !surface.fallback_text.trim().is_empty() {
+                                        surface.fallback_text.clone()
+                                    } else {
+                                        store
+                                            .surface(&moment_id)
+                                            .and_then(|s| s.fallback_text.clone())
+                                            .unwrap_or_else(|| {
+                                                tr("moment.kind.agent_surface").to_string()
+                                            })
+                                    }
+                                }
+                                _ => String::new(),
+                            }
+                        });
                         let author: gpui_kit::SharedString = store
                             .participant(&moment.origin)
                             .map_or_else(|| moment.origin.short(), |p| p.display.clone())

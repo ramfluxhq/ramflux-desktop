@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Store;
 use super::changes::{ApplyError, Changes};
 use crate::event::{DomainEvent, MlsStart};
-use crate::ids::{ContextId, MomentId, ParticipantId, Timestamp};
+use crate::ids::{ContextId, MomentId, ParticipantId, SurfaceId, Timestamp};
 use crate::intent::IntentKind;
 use crate::model::mls_group::{
     self as mls, Author, CreateState, DeleteResult, GroupEventKind, HistoryDirection, JoinOutcome,
@@ -35,8 +35,9 @@ use crate::model::mls_group::{
     ReadOnly, SendState, UndoOffer, WarningCode,
 };
 use crate::model::{
-    Context, ContextKind, FallbackPayload, IdentityState, KindClaim, Lifecycle, MessagePayload,
-    Moment, MomentKind, NameWarnings, OrderKey, Participant, ParticipantKind, Receipt, ReplyRef,
+    AgentSurfacePayload, Context, ContextKind, FallbackPayload, IdentityState, KindClaim,
+    Lifecycle, MessagePayload, Moment, MomentKind, NameWarnings, OrderKey, Participant,
+    ParticipantKind, ReactionCount, Receipt, ReplyRef,
 };
 
 /// Event frames remembered for deduplication by `seq`.
@@ -565,6 +566,7 @@ impl Store {
             let since = self.needs_me_since.remove(id);
             self.index.remove_moment(&moment, since);
             self.bodies.remove(id);
+            self.forget_surface(id);
             changes.moments.insert(id.clone());
         }
     }
@@ -1620,6 +1622,8 @@ impl Store {
         {
             post.state = PostState::Deleted;
             post.body = PostBody::Opaque;
+            post.surface_ref = None;
+            post.surface_id = None;
         }
         tl.own.retain(|i| i.post_id.as_deref() != Some(post_id));
         self.mls_reproject(group, changes);
@@ -1904,23 +1908,37 @@ impl Store {
             }
         }
         let had = self.mls.projected.remove(group).unwrap_or_default();
-        let mut now: BTreeMap<MomentId, Moment> = BTreeMap::new();
-        for id in had.keys() {
-            if !wanted.iter().any(|m| &m.id == id) {
-                self.remove_projected(id, changes);
+        let wanted_by_id: BTreeMap<&MomentId, &Moment> =
+            wanted.iter().map(|m| (&m.id, m)).collect();
+        let can_update_in_place = |old: &Moment, next: &Moment, exists: bool| -> bool {
+            let same_surface = match (&old.kind, &next.kind) {
+                (MomentKind::AgentSurface(a), MomentKind::AgentSurface(b)) => {
+                    a.surface_id == b.surface_id
+                }
+                _ => true,
+            };
+            std::mem::discriminant(&old.kind) == std::mem::discriminant(&next.kind)
+                && same_surface
+                && old.lifecycle == next.lifecycle
+                && old.order == next.order
+                && exists
+        };
+        // Remove dropped or replaced moments first so surface references moving
+        // between log positions are forgotten before the new owner is added.
+        for (id, old) in &had {
+            let exists = self.moments.contains_key(id);
+            match wanted_by_id.get(id) {
+                Some(next) if old == *next || can_update_in_place(old, next, exists) => {}
+                _ => self.remove_projected(id, changes),
             }
         }
+        let mut now: BTreeMap<MomentId, Moment> = BTreeMap::new();
         let at = self.mls.clock;
         for moment in wanted {
+            let exists = self.moments.contains_key(&moment.id);
             match had.get(&moment.id) {
                 Some(old) if old == &moment => {}
-                Some(old)
-                    if std::mem::discriminant(&old.kind)
-                        == std::mem::discriminant(&moment.kind)
-                        && old.lifecycle == moment.lifecycle
-                        && old.order == moment.order
-                        && self.moments.contains_key(&moment.id) =>
-                {
+                Some(old) if can_update_in_place(old, &moment, exists) => {
                     let id = moment.id.clone();
                     let kind = moment.kind.clone();
                     let _ = self.update_moment(at, &id, None, Some(&kind), changes);
@@ -1928,11 +1946,7 @@ impl Store {
                         stored.at = moment.at;
                     }
                 }
-                Some(_) => {
-                    self.remove_projected(&moment.id, changes);
-                    let _ = self.add_moment(at, &moment, changes);
-                }
-                None => {
+                Some(_) | None => {
                     // A moment that exists under this id (a stale one) is replaced.
                     self.remove_projected(&moment.id, changes);
                     let _ = self.add_moment(at, &moment, changes);
@@ -1992,6 +2006,18 @@ impl Store {
         let mut lines: Vec<Line> = Vec::new();
         let head = self.mls_head_commit(group);
         let voided = self.mls_voided(group);
+        // A deterministic surface_ref belongs to the newest live card post that
+        // references it so `Store::surface_ids` stays unique when a card updates.
+        let mut latest_card_by_surface: BTreeMap<&str, u64> = BTreeMap::new();
+        for (ls, post) in &tl.posted {
+            if post.state != PostState::Deleted
+                && post.kind == PostKind::Card
+                && let Some(surface_ref) =
+                    post.surface_ref.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                latest_card_by_surface.insert(surface_ref, *ls);
+            }
+        }
         for (ls, post) in &tl.posted {
             let at = post.appended_at.unwrap_or(last_at);
             last_at = at;
@@ -2022,7 +2048,55 @@ impl Store {
                         Some(key_posted(*ls)),
                     ));
                 }
-                (PostKind::Attachment | PostKind::Card, _) => {
+                (PostKind::Card, _) => {
+                    let origin = match &post.author {
+                        Some(a) if a.is_me || my == Some(a.anchor.as_str()) => me.clone(),
+                        Some(a) => participant_of(group, &a.anchor),
+                        None => service_participant(),
+                    };
+                    if let Some(surface_ref) =
+                        post.surface_ref.as_deref().filter(|s| !s.trim().is_empty())
+                        && latest_card_by_surface.get(surface_ref) == Some(ls)
+                    {
+                        let reactions = post
+                            .reactions
+                            .iter()
+                            .map(|r| ReactionCount {
+                                token: r.token.clone(),
+                                count: r.count,
+                                mine: r.mine,
+                            })
+                            .collect();
+                        out.push(make(
+                            id,
+                            origin,
+                            at,
+                            MomentKind::AgentSurface(AgentSurfacePayload {
+                                surface_id: SurfaceId::new(surface_ref),
+                                fallback_text: String::new(),
+                                actions: Vec::new(),
+                                reply_to: reply(&post.reply_to),
+                                reactions,
+                            }),
+                            Lifecycle::Done,
+                            Some(key_posted(*ls)),
+                        ));
+                    } else {
+                        out.push(make(
+                            id,
+                            origin,
+                            at,
+                            MomentKind::Fallback(FallbackPayload {
+                                reason: "mls.opaque".to_owned(),
+                                text: String::new(),
+                                unsupported: None,
+                            }),
+                            Lifecycle::Done,
+                            Some(key_posted(*ls)),
+                        ));
+                    }
+                }
+                (PostKind::Attachment, _) => {
                     let origin = match &post.author {
                         Some(a) if a.is_me || my == Some(a.anchor.as_str()) => me.clone(),
                         Some(a) => participant_of(group, &a.anchor),
@@ -2326,6 +2400,8 @@ fn own_as_post(item: &OwnItem, log_seq: Option<u64>, my: Option<&str>) -> Post {
         revision: 0,
         edited_at: None,
         reactions: Vec::new(),
+        surface_ref: None,
+        surface_id: None,
     }
 }
 
@@ -2362,12 +2438,16 @@ fn merge_post(tl: &mut MlsTimeline, post: Post, my: Option<&str>) {
                 *existing = post;
                 if keep_deleted {
                     existing.body = PostBody::Opaque;
+                    existing.surface_ref = None;
+                    existing.surface_id = None;
                 }
             }
             None => {
                 let mut post = post;
                 if post.state == PostState::Deleted {
                     post.body = PostBody::Opaque;
+                    post.surface_ref = None;
+                    post.surface_id = None;
                 }
                 tl.posted.insert(ls, post);
             }

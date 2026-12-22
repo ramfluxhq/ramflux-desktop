@@ -731,6 +731,13 @@ pub struct Post {
     /// Aggregated reactions on this post.
     #[serde(default)]
     pub reactions: Vec<MlsReaction>,
+    /// Projected card surface reference (`surface_ref`), when `kind == PostKind::Card`
+    /// and Core validated and projected the `rf-card:1.0` snapshot.
+    #[serde(default)]
+    pub surface_ref: Option<String>,
+    /// Projected card surface identifier (`surface_id`), when `kind == PostKind::Card`.
+    #[serde(default)]
+    pub surface_id: Option<String>,
 }
 
 /// Why a post waits in the SDK queue.

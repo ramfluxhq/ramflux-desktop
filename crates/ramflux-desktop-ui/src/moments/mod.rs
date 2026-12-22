@@ -40,13 +40,18 @@ use std::collections::BTreeMap;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::ThemeStyled as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffState;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, FocusHandle, IntoElement, Role, SharedString, Window, div};
+use ramflux_desktop_core::projection::messages::Mutation;
 use ramflux_desktop_core::{
     Actor, AuditEntry, Call, Grant, GrantId, Lifecycle, Moment, MomentId, MomentKind, Object,
-    ObjectId, Participant, ParticipantId, Scope, Store, Task, selectors,
+    ObjectId, Participant, ParticipantId, Scope, Store, Task, UiEventKind, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 
@@ -100,6 +105,8 @@ pub struct RowRefs {
     /// For a call record: the peer whose identity change is not accepted,
     /// so a call back opens the identity change sheet first.
     pub call_changed: Option<ParticipantId>,
+    /// For a posted MLS group moment: its wire `post_id` (used by reactions and deletes).
+    pub mls_post_id: Option<String>,
     /// For an own post of an MLS group that is being deleted for everyone.
     pub mls_deleting: bool,
     /// For an own post of an MLS group whose delete was refused: the code.
@@ -362,32 +369,11 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
     };
     let people: Vec<&ParticipantId> = match &moment.kind {
         MomentKind::Message(p) => {
-            if let Some(post) = crate::root::intent_map::mls_post_of(store, &moment.id)
-                && let Some(group) = moment
-                    .context_id
-                    .as_str()
-                    .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
-            {
-                refs.mls_deleting =
-                    store.mls_timeline(group).is_some_and(|tl| tl.deleting.contains(&post));
-                refs.mls_delete_error = store.mls_delete_failure(&post).map(str::to_owned);
-            }
+            populate_mls_post_refs(store, moment, &mut refs);
             refs.download_pause = store
                 .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
                 .is_none();
-            let gated = |method: &str| {
-                store.unsupported_reason(method).is_some()
-                    || store.context(&moment.context_id).is_some_and(|c| {
-                        store
-                            .unsupported_reason(&ramflux_desktop_core::methods::in_context(
-                                method, c.kind,
-                            ))
-                            .is_some()
-                    })
-            };
-            refs.reply_gated = gated(ramflux_desktop_core::methods::MESSAGE_REPLY);
-            refs.edit_gated = gated(ramflux_desktop_core::methods::MESSAGE_EDIT);
-            refs.delete_gated = gated(ramflux_desktop_core::methods::MESSAGE_DELETE);
+            populate_mutation_gates(store, moment, &mut refs);
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
             }
@@ -403,30 +389,17 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
             {
                 refs.sticker_bytes_rejected = true;
             }
-            refs.reply_excerpt = p.reply_to.as_ref().and_then(|reply| {
-                let target = store
-                    .moment(&reply.message_id)
-                    .filter(|m| m.context_id == moment.context_id)?;
-                refs.reply_available = true;
-                refs.reply_author = Some(store.participant(&target.origin).map_or_else(
-                    || ramflux_desktop_navigation::row::list_text(target.origin.short().as_str()),
-                    |p| {
-                        if p.display.is_empty() && is_mls(moment) {
-                            crate::i18n::tr("group.member.unnamed")
-                        } else {
-                            ramflux_desktop_navigation::row::list_text(&p.display)
-                        }
-                    },
-                ));
-                refs.reply_deleted = matches!(&target.kind, MomentKind::Message(p) if p.tombstone);
-                if refs.reply_deleted {
-                    return None;
-                }
-                store.bodies().get(&reply.message_id).map(|text| message_text::excerpt(text))
-            });
+            resolve_reply_refs(store, moment, p.reply_to.as_ref(), &mut refs);
             Vec::new()
         }
-        MomentKind::AgentSurface(_) => Vec::new(),
+        MomentKind::AgentSurface(p) => {
+            if is_mls(moment) {
+                populate_mls_post_refs(store, moment, &mut refs);
+                populate_mutation_gates(store, moment, &mut refs);
+            }
+            resolve_reply_refs(store, moment, p.reply_to.as_ref(), &mut refs);
+            Vec::new()
+        }
         MomentKind::ObjectTransfer(p) => {
             object(&p.object_id, &mut refs);
             Vec::new()
@@ -690,11 +663,20 @@ impl RenderOnce for MomentView {
                 )
                 .into_any_element();
         }
-        if matches!(moment.kind, MomentKind::AgentSurface(_)) {
+        if let MomentKind::AgentSurface(surface_payload) = &moment.kind {
             let palette = ramflux_desktop_navigation::palette(cx);
             let submitting = row.card.as_ref().and_then(|c| c.record.as_ref()).is_some_and(|r| {
                 r.status == ramflux_desktop_core::CardStatus::PendingSubmit && !r.submit_failed
             });
+            let mls_menu =
+                is_mls(moment).then(|| mls_card_menu(&row, surface_payload, &sink, cx)).flatten();
+            let reply_quote = surface_payload
+                .reply_to
+                .as_ref()
+                .map(|target| surface_reply_quote(target, &row.refs, &sink, cx));
+            let reactions = (!surface_payload.reactions.is_empty())
+                .then(|| surface_reactions(&row, surface_payload, &sink, cx));
+            let mls_status = mls_card_status_line(&row, cx);
             return v_flex()
                 .id(domain_id("moment", &moment.id))
                 .role(Role::ListItem)
@@ -709,6 +691,7 @@ impl RenderOnce for MomentView {
                 .child(
                     v_flex()
                         .id("agent-card-surface")
+                        .test_support()
                         .w_full()
                         .min_w_0()
                         .max_w(design_px(640.0))
@@ -724,8 +707,21 @@ impl RenderOnce for MomentView {
                         })
                         .when(submitting, |r| r.opacity(0.6))
                         .when(focused, |r| r.focus_ring_style(window, cx))
-                        .child(header(&row, cx))
-                        .child(body),
+                        .child(match mls_menu {
+                            Some(menu) => h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(space(2.))
+                                .child(header(&row, cx))
+                                .child(menu)
+                                .into_any_element(),
+                            None => header(&row, cx).into_any_element(),
+                        })
+                        .children(reply_quote)
+                        .child(body)
+                        .children(reactions)
+                        .children(mls_status),
                 )
                 .into_any_element();
         }
@@ -864,6 +860,8 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
         .people
         .get(&moment.origin)
         .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
+    let ai_member =
+        !agent && is_mls(moment) && row.refs.people.get(&moment.origin).is_some_and(|p| p.ai_flag);
     let author = if agent {
         i18n::join(&row.author, &i18n::tr("message_ui.agent"))
     } else {
@@ -871,14 +869,17 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
     };
     h_flex()
         .gap(space(2.))
+        .items_center()
         .text_size(text_caption())
         .child(
             div()
                 .id("moment-sender")
+                .test_support()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
                 .child(author),
         )
+        .children(ai_member.then(|| crate::identity::ai_mark("moment-sender-ai", cx)))
         // A name that could pass for another's: a visible word, the full
         // id and an explanation, next to the name (never a mark on the
         // name itself).
@@ -895,6 +896,286 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
         .when_some(marker, |header, (label, color)| {
             header.child(div().id("row-state").text_color(color).child(label).test_support())
         })
+}
+
+fn populate_mls_post_refs(store: &Store, moment: &Moment, refs: &mut RowRefs) {
+    if let Some(post) = crate::root::intent_map::mls_post_of(store, &moment.id) {
+        refs.mls_post_id = Some(post.clone());
+        if let Some(group) =
+            moment.context_id.as_str().strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+        {
+            refs.mls_deleting =
+                store.mls_timeline(group).is_some_and(|tl| tl.deleting.contains(&post));
+            refs.mls_delete_error = store.mls_delete_failure(&post).map(str::to_owned);
+        }
+    }
+}
+
+fn populate_mutation_gates(store: &Store, moment: &Moment, refs: &mut RowRefs) {
+    let gated = |method: &str| {
+        store.unsupported_reason(method).is_some()
+            || store.context(&moment.context_id).is_some_and(|c| {
+                store
+                    .unsupported_reason(&ramflux_desktop_core::methods::in_context(method, c.kind))
+                    .is_some()
+            })
+    };
+    refs.reply_gated = gated(ramflux_desktop_core::methods::MESSAGE_REPLY);
+    refs.edit_gated = gated(ramflux_desktop_core::methods::MESSAGE_EDIT);
+    refs.delete_gated = gated(ramflux_desktop_core::methods::MESSAGE_DELETE);
+}
+
+fn resolve_reply_refs(
+    store: &Store,
+    moment: &Moment,
+    reply_to: Option<&ramflux_desktop_core::ReplyRef>,
+    refs: &mut RowRefs,
+) {
+    refs.reply_excerpt = reply_to.and_then(|reply| {
+        let target =
+            store.moment(&reply.message_id).filter(|m| m.context_id == moment.context_id)?;
+        refs.reply_available = true;
+        refs.reply_author = Some(store.participant(&target.origin).map_or_else(
+            || ramflux_desktop_navigation::row::list_text(target.origin.short().as_str()),
+            |p| {
+                if p.display.is_empty() && is_mls(moment) {
+                    crate::i18n::tr("group.member.unnamed")
+                } else {
+                    ramflux_desktop_navigation::row::list_text(&p.display)
+                }
+            },
+        ));
+        refs.reply_deleted = matches!(
+            &target.kind,
+            MomentKind::Message(p) if p.tombstone
+        ) || matches!(
+            &target.kind,
+            MomentKind::MlsService(ramflux_desktop_core::mls_group::MlsServiceLine::Deleted)
+        );
+        if refs.reply_deleted {
+            return None;
+        }
+        match &target.kind {
+            MomentKind::AgentSurface(surface) => {
+                let text = if !surface.fallback_text.trim().is_empty() {
+                    surface.fallback_text.clone()
+                } else {
+                    store
+                        .surface(&target.id)
+                        .and_then(|s| s.fallback_text.clone())
+                        .unwrap_or_else(|| i18n::tr("moment.kind.agent_surface").to_string())
+                };
+                Some(message_text::excerpt(&text))
+            }
+            _ => store.bodies().get(&reply.message_id).map(|text| message_text::excerpt(text)),
+        }
+    });
+}
+
+fn surface_reply_quote(
+    target: &ramflux_desktop_core::ReplyRef,
+    refs: &RowRefs,
+    sink: &EventSink,
+    cx: &App,
+) -> impl IntoElement {
+    let label = if refs.reply_deleted {
+        i18n::tr("message_ui.reply_deleted")
+    } else {
+        refs.reply_excerpt.as_deref().map_or_else(
+            || {
+                i18n::tr(if refs.reply_available {
+                    "message_ui.reply_not_loaded"
+                } else {
+                    "moment.message.reply_missing"
+                })
+            },
+            ramflux_desktop_navigation::row::list_text,
+        )
+    };
+    let spoken = if refs.reply_excerpt.is_some() && !refs.reply_deleted {
+        let text = label.trim_start_matches('\u{2068}').trim_end_matches('\u{2069}');
+        i18n::tr_args("moment.message.reply", &[("text", text)])
+    } else {
+        label.clone()
+    };
+    let jump = sink.clone();
+    let target_id = target.message_id.clone();
+    Button::new("surface-reply")
+        .ghost()
+        .h_auto()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .p_0()
+        .accessibility_label(spoken)
+        .disabled(!refs.reply_available)
+        .on_click(move |_, window, cx| {
+            jump.emit(
+                UiEventKind::FocusMomentRequested { moment_id: target_id.clone() },
+                window,
+                cx,
+            )
+        })
+        .child(ramflux_desktop_navigation::generated::catalog::quote_excerpt(
+            refs.reply_author.clone().unwrap_or_else(|| i18n::tr("message_ui.quoted")),
+            label,
+            ramflux_desktop_navigation::palette(cx),
+        ))
+}
+
+fn surface_reactions(
+    row: &MomentRow,
+    payload: &ramflux_desktop_core::AgentSurfacePayload,
+    sink: &EventSink,
+    cx: &App,
+) -> impl IntoElement {
+    let mls_react_target = is_mls(&row.moment)
+        .then(|| {
+            if !crate::root::intent_map::mls_posted(&row.moment.id) || row.refs.mls_deleting {
+                return None;
+            }
+            let group_id =
+                ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
+            let post_id = row.refs.mls_post_id.clone()?;
+            Some((group_id, post_id))
+        })
+        .flatten();
+    h_flex().id("surface-reactions").test_support().flex_wrap().gap(space(1.)).children(
+        payload.reactions.iter().map(|chip| {
+            let count = chip.count.to_string();
+            let key =
+                if chip.mine { "moment.message.reaction_mine" } else { "moment.message.reaction" };
+            let label = i18n::tr_args(key, &[("token", &chip.token), ("count", &count)]);
+            let react_toggle = mls_react_target.clone().map(|(group_id, post_id)| {
+                let sink = sink.clone();
+                let token = chip.token.clone();
+                let remove = chip.mine;
+                move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                    sink.emit(
+                        UiEventKind::MlsMessageReactPressed {
+                            group_id: group_id.clone(),
+                            post_id: post_id.clone(),
+                            token: token.clone(),
+                            remove,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            });
+            div()
+                .id(SharedString::from(format!("surface-reaction-{}", chip.token)))
+                .test_support()
+                .aria_label(label.clone())
+                .px(space(2.))
+                .border_1()
+                .border_color(if chip.mine { cx.theme().primary } else { cx.theme().border })
+                .bg(if chip.mine { cx.theme().muted } else { cx.theme().background })
+                .rounded(cx.theme().radius)
+                .text_size(text_caption())
+                .when_some(react_toggle, |el, handler| el.cursor_pointer().on_click(handler))
+                .child(format!("{} {}", chip.token, chip.count))
+        }),
+    )
+}
+
+fn mls_card_menu(
+    row: &MomentRow,
+    payload: &ramflux_desktop_core::AgentSurfacePayload,
+    sink: &EventSink,
+    cx: &App,
+) -> Option<gpui_kit::AnyElement> {
+    let group_id = ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
+    let post_id = row.refs.mls_post_id.clone()?;
+    let posted_any = crate::root::intent_map::mls_posted(&row.moment.id);
+    let can_act = posted_any && !row.refs.mls_deleting;
+    let reply_enabled = !row.refs.reply_gated && Mutation::Reply.check().is_ok();
+    let mine_reactions: Vec<String> =
+        payload.reactions.iter().filter(|r| r.mine).map(|r| r.token.clone()).collect();
+    let menu_sink = sink.clone();
+    Some(
+        Button::new(domain_id("mls-card-menu", &row.moment.id))
+            .ghost()
+            .xsmall()
+            .size(design_px(28.0))
+            .accessibility_label(i18n::tr("message_ui.actions"))
+            .child(Icon::new(IconName::Ellipsis).small().text_color(cx.theme().muted_foreground))
+            .dropdown_menu(move |menu: PopupMenu, window, cx| {
+                let reply_sink = menu_sink.clone();
+                let mut menu = menu.item(
+                    PopupMenuItem::new(i18n::tr("message_ui.reply"))
+                        .disabled(!reply_enabled)
+                        .on_click(move |_, window, cx| {
+                            reply_sink.emit(UiEventKind::ReplyPressed, window, cx);
+                        }),
+                );
+                if can_act {
+                    let group_id = group_id.clone();
+                    let post_id = post_id.clone();
+                    let react_sink = menu_sink.clone();
+                    let mine = mine_reactions.clone();
+                    menu = menu.submenu(
+                        i18n::tr("group.message.react"),
+                        window,
+                        cx,
+                        move |mut sub, _, _| {
+                            for emoji in crate::emoji::QUICK_REACTIONS {
+                                let already = mine.iter().any(|t| t == emoji);
+                                let react_sink = react_sink.clone();
+                                let kind = UiEventKind::MlsMessageReactPressed {
+                                    group_id: group_id.clone(),
+                                    post_id: post_id.clone(),
+                                    token: (*emoji).to_owned(),
+                                    remove: already,
+                                };
+                                sub = sub.item(
+                                    PopupMenuItem::new(SharedString::from(*emoji))
+                                        .checked(already)
+                                        .on_click(move |_, window, cx| {
+                                            react_sink.emit(kind.clone(), window, cx);
+                                        }),
+                                );
+                            }
+                            sub
+                        },
+                    );
+                } else {
+                    menu = menu
+                        .item(PopupMenuItem::new(i18n::tr("group.message.react")).disabled(true));
+                }
+                let delete_sink = menu_sink.clone();
+                menu.item(
+                    PopupMenuItem::new(i18n::tr("group.delete.action"))
+                        .disabled(!can_act)
+                        .on_click(move |_, window, cx| {
+                            delete_sink.emit(UiEventKind::DeleteForEveryonePressed, window, cx);
+                        }),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+fn mls_card_status_line(row: &MomentRow, cx: &App) -> Option<gpui_kit::AnyElement> {
+    let (text, danger) = if row.refs.mls_deleting {
+        (i18n::tr("group.delete.deleting"), false)
+    } else if let Some(code) = &row.refs.mls_delete_error {
+        (i18n::tr(ramflux_desktop_core::mls_group::error_key(code)), true)
+    } else {
+        return None;
+    };
+    let color =
+        if danger { crate::tone::text(cx.theme().danger, cx) } else { cx.theme().muted_foreground };
+    Some(
+        div()
+            .id("mls-card-status")
+            .test_support()
+            .role(Role::Status)
+            .text_size(text_caption())
+            .text_color(color)
+            .child(text)
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

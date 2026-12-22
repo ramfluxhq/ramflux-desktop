@@ -133,5 +133,7 @@ pub fn surface(id: &str) -> MomentKind {
                 disabled_reason: Some("export is disabled on this device".to_owned()),
             },
         ],
+        reply_to: None,
+        reactions: Vec::new(),
     })
 }

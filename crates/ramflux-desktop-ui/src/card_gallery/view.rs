@@ -398,6 +398,7 @@ impl Render for CardGallery {
                 state: Some(SurfaceState::Open),
                 record,
                 author: SharedString::from("gallery"),
+                open_failed: false,
             };
             let note = entry.note.clone().unwrap_or_default();
             list = list.child(

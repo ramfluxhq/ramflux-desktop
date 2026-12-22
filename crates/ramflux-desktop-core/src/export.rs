@@ -40,7 +40,15 @@ fn body(store: &Store, moment: &Moment) -> String {
                 Some(SurfaceState::OutOfSync) => " [out of sync]",
                 Some(SurfaceState::Open) | None => "",
             };
-            format!("{}{note}", p.fallback_text)
+            let fallback = if p.fallback_text.is_empty() {
+                store
+                    .surface(&moment.id)
+                    .and_then(|r| r.fallback_text.as_deref())
+                    .unwrap_or_default()
+            } else {
+                p.fallback_text.as_str()
+            };
+            format!("{fallback}{note}")
         }
         MomentKind::TaskProgress(p) => store
             .task(&p.task_id)

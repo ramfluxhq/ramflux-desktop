@@ -417,6 +417,7 @@ fn refused_event(body: &Value, reason: &str) -> DomainEvent {
     DomainEvent::Card(CardEvent::Refused {
         surface_id: SurfaceId::new(body["surface_id"].as_str().unwrap_or_default()),
         reason: reason.to_owned(),
+        fallback_text: None,
     })
 }
 
@@ -428,11 +429,13 @@ fn refused_event(body: &Value, reason: &str) -> DomainEvent {
 /// draw (`render_allowed` false) makes the card fall back to its text.
 pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> {
     let surface_id = SurfaceId::new(body["surface_id"].as_str().unwrap_or_default());
+    let fallback_text = (!reply.fallback_text.trim().is_empty()).then_some(reply.fallback_text);
     let event = |event: CardEvent| DomainEvent::Card(event);
-    let refused = |reason: &str| {
+    let refused = |reason: &str, fallback_text: Option<String>| {
         vec![event(CardEvent::Refused {
             surface_id: surface_id.clone(),
             reason: reason.to_owned(),
+            fallback_text,
         })]
     };
     if reply.result == CardResult::Refused {
@@ -441,13 +444,13 @@ pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> 
         if EXPIRED.contains(&reason) {
             return vec![event(CardEvent::Expired { surface_id })];
         }
-        return refused(reason);
+        return refused(reason, fallback_text);
     }
     let host_call = method == CARD_EVENT || method == CARD_SLOT;
     // Every event and slot reply that may be drawn carries its batch (an empty
     // one says nothing changed); one without is a reply that breaks the contract.
     if host_call && reply.render_allowed && reply.batch.is_none() {
-        return refused("card_session_reply");
+        return refused("card_session_reply", fallback_text);
     }
     let batch = |b: CardBatch| Box::new(b);
     // The batch of an event or slot reply is applied first: it is the card's
@@ -467,7 +470,7 @@ pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> 
         if host_call {
             out.extend(own_batch(reply.batch, false));
         }
-        out.extend(refused(CARD_STALE_REASON));
+        out.extend(refused(CARD_STALE_REASON, fallback_text));
         return out;
     }
     if reply.result == CardResult::Superseded {
@@ -480,8 +483,10 @@ pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> 
                 surface_id: surface_id.clone(),
                 session,
                 batch: batch(b),
+                fallback_text,
             })),
-            _ => out.push(event(CardEvent::Fallback { surface_id: surface_id.clone() })),
+            _ => out
+                .push(event(CardEvent::Fallback { surface_id: surface_id.clone(), fallback_text })),
         },
         (CARD_RESUME, CardResult::Resumed) => match (reply.session, reply.batch) {
             (Some(session), Some(b)) => out.push(event(CardEvent::Resumed {
@@ -492,7 +497,7 @@ pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> 
             _ => out.push(event(CardEvent::Stale { surface_id: surface_id.clone() })),
         },
         (CARD_UPDATE | CARD_PRESENT | CARD_EVENT | CARD_SLOT, _) if !reply.render_allowed => {
-            out.push(event(CardEvent::Fallback { surface_id: surface_id.clone() }));
+            out.push(event(CardEvent::Fallback { surface_id: surface_id.clone(), fallback_text }));
         }
         (CARD_UPDATE, CardResult::Updated) | (CARD_PRESENT, CardResult::Presented) => {
             if let Some(b) = reply.batch {
@@ -543,13 +548,13 @@ pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> 
             let Some(HostRequest::ApprovalDecision { outcome, request_ref, task_resolve, .. }) =
                 reply.host_request
             else {
-                return refused("card_session_reply");
+                return refused("card_session_reply", fallback_text);
             };
             // A confirm or a deny carries the task decision core built; a
             // verdict without it breaks the contract.
             let decides = matches!(outcome, SlotOutcome::Confirm | SlotOutcome::Deny);
             if decides && task_resolve.is_none() {
-                return refused("card_session_reply");
+                return refused("card_session_reply", fallback_text);
             }
             out.extend(own_batch(reply.batch, false));
             out.push(event(CardEvent::ApprovalVerdict {
@@ -575,7 +580,7 @@ pub fn events(method: &str, body: &Value, reply: CardReply) -> Vec<DomainEvent> 
         (CARD_DISPOSE, CardResult::Disposed) => {
             out.push(event(CardEvent::Disposed { surface_id: surface_id.clone() }));
         }
-        _ => return refused("card_session_reply"),
+        _ => return refused("card_session_reply", fallback_text),
     }
     out
 }

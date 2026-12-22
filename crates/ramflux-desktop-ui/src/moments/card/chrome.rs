@@ -6,6 +6,7 @@
 //! resync control, the fallback text, and the surface's own actions (the
 //! task-step decision buttons, which the runtime does not draw).
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -133,6 +134,7 @@ pub fn refusal(record: &CardRecord, cx: &App) -> Option<AnyElement> {
     Some(
         div()
             .id("card-refusal")
+            .test_support()
             .role(gpui_kit::Role::Status)
             .text_size(text_caption())
             .text_color(cx.theme().danger)
@@ -143,11 +145,22 @@ pub fn refusal(record: &CardRecord, cx: &App) -> Option<AnyElement> {
 
 /// The fallback text: what a card shows when the runtime does not draw it.
 pub fn fallback(snap: &CardSnapshot, cx: &App) -> AnyElement {
+    let text: SharedString = if snap.fallback.trim().is_empty() {
+        if snap.open_failed || snap.record.is_some() {
+            tr("group.timeline.opaque")
+        } else {
+            tr("moment.card.updating")
+        }
+    } else {
+        shown(snap.fallback.as_ref()).into()
+    };
     div()
+        .id("card-fallback")
+        .test_support()
         .w_full()
         .text_size(ramflux_desktop_navigation::scale::text_secondary())
         .text_color(cx.theme().muted_foreground)
-        .child(shown(snap.fallback.as_ref()))
+        .child(text)
         .into_any_element()
 }
 

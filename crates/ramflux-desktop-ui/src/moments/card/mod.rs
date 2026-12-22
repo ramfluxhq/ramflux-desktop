@@ -67,6 +67,8 @@ pub struct CardSnapshot {
     pub record: Option<CardRecord>,
     /// The author's display name (shown in the link confirmation).
     pub author: SharedString,
+    /// Whether opening the card runtime session failed or fell back without a tree.
+    pub open_failed: bool,
 }
 
 impl CardSnapshot {
@@ -74,15 +76,21 @@ impl CardSnapshot {
     pub fn of(store: &Store, moment: &Moment, author: SharedString) -> Option<Self> {
         let MomentKind::AgentSurface(payload) = &moment.kind else { return None };
         let surface = store.surface(&moment.id);
+        let fallback = if !payload.fallback_text.trim().is_empty() {
+            payload.fallback_text.clone()
+        } else {
+            surface.and_then(|s| s.fallback_text.clone()).unwrap_or_default()
+        };
         Some(Self {
             surface_id: payload.surface_id.clone(),
             hash: surface.map(|s| s.hash.clone()),
             version: surface.map_or(0, |s| s.version),
-            fallback: payload.fallback_text.clone().into(),
+            fallback: fallback.into(),
             actions: payload.actions.clone(),
             state: surface.map(|s| s.state),
             record: store.card(&payload.surface_id).cloned(),
             author,
+            open_failed: surface.is_some_and(|s| s.open_failed),
         })
     }
 

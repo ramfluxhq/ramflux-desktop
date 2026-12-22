@@ -71,6 +71,8 @@ pub fn post() -> Post {
         revision: 0,
         edited_at: None,
         reactions: vec![],
+        surface_ref: None,
+        surface_id: None,
     }
 }
 

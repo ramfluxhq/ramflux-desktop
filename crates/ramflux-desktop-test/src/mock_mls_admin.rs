@@ -245,6 +245,8 @@ impl MockMls {
             revision: 0,
             edited_at: None,
             reactions: Vec::new(),
+            surface_ref: None,
+            surface_id: None,
         };
         (log_seq, post)
     }
@@ -689,6 +691,8 @@ impl MockMls {
                     revision: 0,
                     edited_at: None,
                     reactions: Vec::new(),
+                    surface_ref: None,
+                    surface_id: None,
                 };
                 (log, post)
             };

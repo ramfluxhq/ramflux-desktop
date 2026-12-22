@@ -54,6 +54,10 @@ pub struct SurfaceRecord {
     /// When the author last changed it, as the authority reports (the
     /// author's clock; display only).
     pub updated_at: Option<Timestamp>,
+    /// Fallback text reported by the card runtime when the moment payload had none.
+    pub fallback_text: Option<String>,
+    /// Whether opening the card runtime session failed or fell back without a tree.
+    pub open_failed: bool,
 }
 
 impl SurfaceRecord {
@@ -71,6 +75,7 @@ impl Store {
                 self.surface_ids.remove(&record.surface_id);
             }
             self.card_records.remove(&record.surface_id);
+            self.cards.remove(record.surface_id.as_str());
         }
     }
 
@@ -113,19 +118,26 @@ impl Store {
     pub(super) fn track_surface(&mut self, id: &MomentId, kind: &MomentKind) {
         let MomentKind::AgentSurface(surface) = kind else { return };
         let previous = self.surfaces.get(id);
+        let same_surface = previous.is_some_and(|r| r.surface_id == surface.surface_id);
         let record = SurfaceRecord {
             surface_id: surface.surface_id.clone(),
-            version: previous.map_or(1, |r| r.version),
-            hash: previous.map_or_else(|| SurfaceHash::of_version(1), |r| r.hash.clone()),
-            state: previous.map_or(SurfaceState::Open, |r| r.state),
-            update: previous.and_then(|r| r.update.clone()),
-            updated_at: previous.and_then(|r| r.updated_at),
+            version: previous.filter(|_| same_surface).map_or(1, |r| r.version),
+            hash: previous
+                .filter(|_| same_surface)
+                .map_or_else(|| SurfaceHash::of_version(1), |r| r.hash.clone()),
+            state: previous.filter(|_| same_surface).map_or(SurfaceState::Open, |r| r.state),
+            update: previous.filter(|_| same_surface).and_then(|r| r.update.clone()),
+            updated_at: previous.filter(|_| same_surface).and_then(|r| r.updated_at),
+            fallback_text: previous.filter(|_| same_surface).and_then(|r| r.fallback_text.clone()),
+            open_failed: previous.filter(|_| same_surface).is_some_and(|r| r.open_failed),
         };
         if let Some(previous) = previous
             && previous.surface_id != record.surface_id
         {
             let old = previous.surface_id.clone();
             self.surface_ids.remove(&old);
+            self.card_records.remove(&old);
+            self.cards.remove(old.as_str());
         }
         self.surface_ids.entry(record.surface_id.clone()).or_insert_with(|| id.clone());
         self.surfaces.insert(id.clone(), record);

@@ -444,6 +444,14 @@ pub fn post(value: &Value) -> Option<Post> {
         },
         _ => PostBody::Opaque,
     };
+    let (surface_ref, surface_id) = if kind == PostKind::Card {
+        (
+            opt_string(value, "surface_ref").filter(|s| !s.trim().is_empty()),
+            opt_string(value, "surface_id").filter(|s| !s.trim().is_empty()),
+        )
+    } else {
+        (None, None)
+    };
     let state = post_state(str_of(value, "state").unwrap_or("sent"));
     let send = value.get("send").filter(|s| s.is_object()).map(|s| {
         send_state(
@@ -469,6 +477,8 @@ pub fn post(value: &Value) -> Option<Post> {
         revision: small(value, "revision"),
         edited_at: time(value, "edited_at"),
         reactions: array(value, "reactions").iter().filter_map(reaction).collect(),
+        surface_ref,
+        surface_id,
     })
 }
 
@@ -663,6 +673,8 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
                     revision: 0,
                     edited_at: None,
                     reactions: Vec::new(),
+                    surface_ref: None,
+                    surface_id: None,
                 })
             })?;
             row.kind = PostKind::Void;

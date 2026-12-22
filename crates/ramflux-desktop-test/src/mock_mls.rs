@@ -203,6 +203,8 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
         revision: 0,
         edited_at: None,
         reactions: Vec::new(),
+        surface_ref: None,
+        surface_id: None,
     };
     if group == "g-design" {
         match log_seq {
@@ -940,6 +942,8 @@ impl MockMls {
             revision: 0,
             edited_at: None,
             reactions: Vec::new(),
+            surface_ref: None,
+            surface_id: None,
         }
     }
 
@@ -997,6 +1001,8 @@ impl MockMls {
                 revision: 0,
                 edited_at: None,
                 reactions: Vec::new(),
+                surface_ref: None,
+                surface_id: None,
             };
             this.group_event(group, Some(log_seq), GroupEventKind::Membership(Box::new(post)))
         };
@@ -1047,6 +1053,8 @@ impl MockMls {
                     revision: 0,
                     edited_at: None,
                     reactions: Vec::new(),
+                    surface_ref: None,
+                    surface_id: None,
                 };
                 let settings = self.group_event(
                     group,
@@ -1262,6 +1270,8 @@ impl MockMls {
             revision: 0,
             edited_at: None,
             reactions: Vec::new(),
+            surface_ref: None,
+            surface_id: None,
         };
         let left =
             self.group_event(group, Some(log_seq), GroupEventKind::Membership(Box::new(post)));

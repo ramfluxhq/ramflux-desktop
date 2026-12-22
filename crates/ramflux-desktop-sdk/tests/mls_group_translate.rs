@@ -475,3 +475,156 @@ fn group_info_and_list_decode_cleanly_when_quota_is_absent_null_empty_or_legacy(
     assert_eq!(roundtrip.quota_post, None);
     assert_eq!(roundtrip.quota_commit, None);
 }
+
+#[test]
+fn mls_group_card_posts_parse_surface_ref_and_id_on_history_and_events() {
+    let history_reply = json!({
+        "posts": [
+            {
+                "log_seq": 10,
+                "post_id": "p-card-present",
+                "author": author(),
+                "appended_at": 1_735_000_000_000_i64,
+                "kind": "card",
+                "body": "{\"surfaceId\":\"raw_ignored\",\"fallbackText\":\"never parse raw\"}",
+                "surface_ref": "ref-form-10",
+                "surface_id": "qa_form_10",
+                "mentions": [],
+                "state": "sent"
+            },
+            {
+                "log_seq": 11,
+                "post_id": "p-card-null",
+                "author": author(),
+                "kind": "card",
+                "body": "{\"broken\": true",
+                "surface_ref": null,
+                "surface_id": null,
+                "mentions": [],
+                "state": "sent"
+            },
+            {
+                "log_seq": 12,
+                "post_id": "p-card-empty",
+                "author": author(),
+                "kind": "card",
+                "body": "{}",
+                "surface_ref": "",
+                "surface_id": "   ",
+                "mentions": [],
+                "state": "sent"
+            },
+            {
+                "log_seq": 13,
+                "post_id": "p-card-omitted",
+                "author": author(),
+                "kind": "card",
+                "body": "{}",
+                "mentions": [],
+                "state": "sent"
+            },
+            {
+                "log_seq": 14,
+                "post_id": "p-text-stray",
+                "author": author(),
+                "kind": "text",
+                "body": "plain text",
+                "surface_ref": "should-not-attach-to-text",
+                "surface_id": "ignored",
+                "mentions": [],
+                "state": "sent"
+            }
+        ],
+        "floor_log_seq": 1,
+        "last_log_seq": 14,
+        "more": false
+    });
+    let history_events =
+        outcome(methods::MLS_GROUP_HISTORY, &json!({ "group_id": "g-cards" }), &Ok(history_reply));
+    let [DomainEvent::MlsHistoryPage { posts, .. }] = history_events.as_slice() else {
+        panic!("expected MlsHistoryPage: {history_events:?}");
+    };
+    assert_eq!(posts.len(), 5);
+
+    assert_eq!(posts[0].kind, PostKind::Card);
+    assert_eq!(posts[0].body, PostBody::Opaque, "raw card_json must never be parsed");
+    assert_eq!(posts[0].surface_ref.as_deref(), Some("ref-form-10"));
+    assert_eq!(posts[0].surface_id.as_deref(), Some("qa_form_10"));
+
+    assert_eq!(posts[1].kind, PostKind::Card);
+    assert_eq!(posts[1].surface_ref, None);
+    assert_eq!(posts[1].surface_id, None);
+
+    assert_eq!(posts[2].kind, PostKind::Card);
+    assert_eq!(posts[2].surface_ref, None);
+    assert_eq!(posts[2].surface_id, None);
+
+    assert_eq!(posts[3].kind, PostKind::Card);
+    assert_eq!(posts[3].surface_ref, None);
+    assert_eq!(posts[3].surface_id, None);
+
+    assert_eq!(posts[4].kind, PostKind::Text);
+    assert_eq!(posts[4].surface_ref, None);
+    assert_eq!(posts[4].surface_id, None);
+
+    // Replayed `group.event` `post` frames cover present, null, empty, and omitted too.
+    let present_evt = group_event(&json!({
+        "seq": 50,
+        "group_id": "g-cards",
+        "kind": "post",
+        "log_seq": 15,
+        "post": {
+            "log_seq": 15,
+            "post_id": "p-evt-card",
+            "author": author(),
+            "kind": "card",
+            "body": "{\"raw\":\"ignored\"}",
+            "surface_ref": "ref-chart-15",
+            "surface_id": "qa_chart_15",
+            "state": "sent"
+        }
+    }))
+    .expect("present card event");
+    let DomainEvent::MlsGroupEvent { kind: GroupEventKind::Post(row), .. } = present_evt else {
+        panic!("expected post event");
+    };
+    assert_eq!(row.kind, PostKind::Card);
+    assert_eq!(row.body, PostBody::Opaque);
+    assert_eq!(row.surface_ref.as_deref(), Some("ref-chart-15"));
+    assert_eq!(row.surface_id.as_deref(), Some("qa_chart_15"));
+
+    for (idx, extra) in [
+        json!({ "surface_ref": null, "surface_id": null }),
+        json!({ "surface_ref": "", "surface_id": "" }),
+        json!({}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut post_obj = json!({
+            "log_seq": 16 + idx as u64,
+            "post_id": format!("p-evt-none-{idx}"),
+            "author": author(),
+            "kind": "card",
+            "body": "{\"raw\":\"ignored\"}",
+            "state": "sent"
+        });
+        if let (Value::Object(dst), Value::Object(src)) = (&mut post_obj, extra) {
+            dst.extend(src);
+        }
+        let evt = group_event(&json!({
+            "seq": 51 + idx as u64,
+            "group_id": "g-cards",
+            "kind": "post",
+            "log_seq": 16 + idx as u64,
+            "post": post_obj
+        }))
+        .expect("fallback card event");
+        let DomainEvent::MlsGroupEvent { kind: GroupEventKind::Post(row), .. } = evt else {
+            panic!("expected post event");
+        };
+        assert_eq!(row.kind, PostKind::Card);
+        assert_eq!(row.surface_ref, None, "case {idx}");
+        assert_eq!(row.surface_id, None, "case {idx}");
+    }
+}

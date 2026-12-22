@@ -628,6 +628,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
         DomainEvent::Card(CardEvent::Refused {
             surface_id: SurfaceId::new("s-1"),
             reason: "card_session_refused".into(),
+            fallback_text: None,
         }),
         DomainEvent::ObjectUpserted(Object {
             mime: None,
