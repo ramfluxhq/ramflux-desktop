@@ -387,8 +387,8 @@ pub enum IntentError {
     /// Only an own post that is in the log can be deleted.
     #[error("only an own post in the log can be deleted")]
     MlsNotOwnPost,
-    /// The daily limit of the group is used up: no send until it resets.
-    #[error("the daily limit is used up")]
+    /// Group sending is temporarily busy: no send until the cooldown ends.
+    #[error("group sending is temporarily busy")]
     MlsRateLocked,
     /// The invite settings are not offered.
     #[error("the invite settings are not valid")]

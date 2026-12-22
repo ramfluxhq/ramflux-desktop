@@ -560,7 +560,7 @@ impl Store {
         match result {
             AdminResult::Committed { log_seq } => {
                 self.mls.admin.failure.remove(group);
-                // The next group read shows the quota this commit used.
+                // Refresh group metadata after this commit.
                 self.mls.info_wanted.insert(group.to_owned());
                 let early = *log_seq == 0
                     || self

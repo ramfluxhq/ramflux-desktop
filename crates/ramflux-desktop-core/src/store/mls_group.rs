@@ -76,7 +76,7 @@ pub(crate) struct MlsState {
     /// Own posts of evicted timelines that are still submitting or were not
     /// sent: the send owner keeps them for the session (S4).
     parked: BTreeMap<String, Vec<OwnItem>>,
-    /// Until when the daily limit of a group is used up.
+    /// Until when transient group send rate limiting is active.
     rate_locks: BTreeMap<String, Timestamp>,
     /// The members picked for the next post of each group (anchor and the
     /// name on the chip). Account-scoped: cleared with the rest on lock and
@@ -415,7 +415,7 @@ impl Store {
             .is_none_or(|at| now.0.saturating_sub(at.0) >= mls::REFRESH_COALESCE_MS)
     }
 
-    /// Until when the daily limit of the group is used up, while it is at
+    /// Until when transient send rate limiting holds for `group_id` at
     /// `now`: the composer is off (and Retry with it) until then. Reading it
     /// sends nothing; a timer that lifts the lock only redraws.
     pub fn mls_rate_locked_until(&self, group_id: &str, now: Timestamp) -> Option<Timestamp> {
@@ -1807,8 +1807,7 @@ impl Store {
         changes: &mut Changes,
     ) {
         let my = self.mls.my_anchor.clone();
-        // The next group read shows the quota this send used (the M2
-        // coalescing applies).
+        // Refresh group metadata after a settled send (coalescing applies).
         if !matches!(state, SendState::Submitting)
             && self.mls.groups.contains_key(group)
             && !self.mls.read_only.contains_key(group)
@@ -1819,7 +1818,7 @@ impl Store {
         let state = post_id
             .and_then(|id| self.mls.early_states.remove(&(group.to_owned(), id.to_owned())))
             .unwrap_or(state);
-        // A daily limit used up locks the composer until it resets.
+        // A transient server rate limit pauses sends until the indicated time.
         if let SendState::NotSent(NotSentReason::RateLimited {
             resets_at: Some(at),
             remaining: 0,

@@ -658,16 +658,16 @@ mod shots {
         r.shot("w3_19a_timeline_agent_and_unnamed_sender");
     }
 
-    /// W3-9: quota and privacy (F3-9).
+    /// W3-9: privacy delay without quota bars (F3-9).
     fn w3_09(out: &Path, locale: &str) {
         let mut r = Run::open(out, locale);
         r.open_group("g-design");
-        r.shot("w3_09a_design_post_quota_line");
+        r.shot("w3_09a_design_no_quota_bar");
         r.info();
-        r.shot("w3_09b_design_commit_quota_info");
+        r.shot("w3_09b_design_info_no_commit_quota");
         let mut r = Run::open(out, locale);
         r.open_group("g-neighbours");
-        r.shot("w3_09c_neighbours_first_day_line");
+        r.shot("w3_09c_neighbours_no_first_day_bar");
         r.info();
         r.shot("w3_09d_neighbours_privacy_row");
         let mut r = Run::open(out, locale);

@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Remove MLS group daily posting, commit, and first-day quota bars from the group conversation composer (`chrome.rs`) and Group Info panel (`info.rs`), prune the unused `group.quota.*` and `group.send.rate_limited.first_day.*` localization keys across all locale catalogues, update transient `group.error.rate_limited` / `group.send.rate_limited*` wording to neutral temporary-busy text across all shipped beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`), keep `group.list` / `group.info` decoding resilient when `quota` is omitted, `null`, empty, or legacy-populated, and add SDK and GPUI regression tests.
+
 - Bundle and codesign `ramflux-agent-host` alongside `rf` in `scripts/package-macos.sh` (`--agent-host PATH` / `AGENT_HOST_BIN`, with automatic sibling detection next to `--rf`, inside-out signing, and `codesign --verify --deep --strict`), and prepend the spawned daemon binary's parent directory to the child process `PATH` in `DaemonProcess` (`local/daemon_process.rs`) so bundled `rf` finds sibling `ramflux-agent-host` under minimal macOS LaunchServices environments.
 
 - Repin Core SDK (`Cargo.toml`, `Cargo.lock`, `card-fixtures/MANIFEST.json`, `product_pin.rs`, `card_gallery/fixtures.rs`) to `85704d3f318eb1bc1ff3c1a61286833bc588e29a` (audience-aware own-device sync filtering, stale sibling key-package filtering with self-group recovery rate-limit cooldown, immediate replay before inline group approval commits, and faster actor shutdown drain).

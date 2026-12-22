@@ -31,7 +31,7 @@ use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::banners::warning_text;
-use super::{InspectorNav, commit_quota_text, group_initial, group_name, privacy_armed, quota_due};
+use super::{InspectorNav, group_initial, group_name, privacy_armed};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -283,7 +283,6 @@ impl Render for MlsInfo {
         let requests = store
             .mls_requests(&group)
             .map(|p| (p.rows.len(), p.cursor.is_some(), p.error.is_some() && !p.loaded));
-        let commit_quota = summary.quota_commit.clone().filter(quota_due);
         let push_current = match summary.push {
             PushSetting::MentionsReplies | PushSetting::Unknown(_) => PushSetting::MentionsReplies,
             ref other => other.clone(),
@@ -604,13 +603,6 @@ impl Render for MlsInfo {
                     .test_support()
                     .text_size(text_secondary())
                     .child(tr("group.privacy_delay.info"))
-            }))
-            .children(commit_quota.map(|quota| {
-                div()
-                    .id("mls-info-commit-quota")
-                    .test_support()
-                    .text_size(text_secondary())
-                    .child(commit_quota_text(&quota))
             }))
             // Every warning repeats its banner text here; an unknown code
             // reads generic. The admission row carries the hint actions.

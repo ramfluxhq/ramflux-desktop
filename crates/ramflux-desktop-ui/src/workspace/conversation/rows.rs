@@ -258,8 +258,8 @@ fn day_row(
     row
 }
 
-/// Marks the rows of an MLS group whose daily limit is used up, so Retry is
-/// off until the reset (the policy refuses it as well).
+/// Marks the rows of an MLS group under a transient send rate limit, so Retry
+/// is off until the cooldown ends (the policy refuses it as well).
 fn mls_lock(store: &Store, row: &mut MomentRow, now: Timestamp) {
     if let Some(group) = ramflux_desktop_core::mls_group::group_of(&row.moment.context_id) {
         row.refs.mls_locked = store.mls_rate_locked_until(group, now).is_some();

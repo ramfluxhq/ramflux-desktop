@@ -63,7 +63,7 @@ pub struct Conversation {
     /// The oldest row shown when older history was last asked for: asked
     /// again only once older rows arrived (and were scrolled to).
     older_asked: Option<MomentId>,
-    /// The wait until a used-up daily limit of an MLS group resets: it only
+    /// The wait until a transient MLS group send cooldown ends: it only
     /// redraws, never sends. Dropping it cancels it.
     rate_timer: Option<(ramflux_desktop_core::Timestamp, gpui_kit::Task<()>)>,
     /// The wake for the end of group commit pacing (an MLS group shown): it
@@ -264,8 +264,8 @@ impl Conversation {
         );
     }
 
-    /// The wait for a used-up daily limit ended: the composer and Retry come
-    /// back (nothing is sent).
+    /// The wait for a transient send cooldown ended: the composer and Retry
+    /// come back (nothing is sent).
     fn rate_lock_elapsed(&mut self, cx: &mut Context<Self>) {
         self.rate_timer = None;
         if let Some(id) = self.context_id.clone() {
@@ -993,7 +993,7 @@ impl Render for Conversation {
         let root = self.root.read(cx);
         let strip = (root.host() == ConfirmHost::Workspace).then(|| root.confirm_strip().clone());
         let draft = self.draft.clone().filter(|_| self.context_id.is_none());
-        // A used-up daily limit takes the composer away until it resets.
+        // A transient server rate limit pauses the composer until it clears.
         let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
         let rate_until = mls_group
             .as_deref()
@@ -1017,9 +1017,15 @@ impl Render for Conversation {
                 ))
         });
         let mls_strip = mls_strip.filter(|_| rate_tip.is_none());
-        let mls_quota = mls_group.as_deref().filter(|_| mls_banner.is_none()).and_then(|g| {
-            super::mls_group::chrome::quota_strip(self.store.read(cx).store(), g, now, cx)
-        });
+        let mls_privacy_delay =
+            mls_group.as_deref().filter(|_| mls_banner.is_none()).and_then(|g| {
+                super::mls_group::chrome::privacy_delay_strip(
+                    self.store.read(cx).store(),
+                    g,
+                    now,
+                    cx,
+                )
+            });
         let composer = (!no_selection && mls_banner.is_none() && rate_tip.is_none())
             .then(|| self.composer.clone());
         let status = self.status.clone();
@@ -1038,7 +1044,7 @@ impl Render for Conversation {
             .children(mls_banner)
             .children(mls_strip)
             .children(rate_tip)
-            .children(mls_quota)
+            .children(mls_privacy_delay)
             // Board H01: the composer keeps 24 px gutters when the pane is
             // narrower than its reading column (a tool panel open).
             .children(

@@ -40,9 +40,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Role, SharedString, div};
-use ramflux_desktop_core::mls_group::{
-    self as mls, AdminFailure, Author, MemberRow, PrivacyDelay, Quota,
-};
+use ramflux_desktop_core::mls_group::{self as mls, AdminFailure, Author, MemberRow, PrivacyDelay};
 use ramflux_desktop_core::{Store, Timestamp};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption};
@@ -129,29 +127,6 @@ pub fn group_name(name: &str) -> SharedString {
 /// A time in the locale's date and time pattern.
 pub fn when(at: Timestamp) -> String {
     i18n::format::date_time(at)
-}
-
-/// Whether a quota is shown: on the first day, or when what is left is a
-/// fifth of the limit or less (at least one). Showing it changes nothing.
-pub fn quota_due(quota: &Quota) -> bool {
-    quota.first_day || quota.remaining <= (quota.limit / 5).max(1)
-}
-
-/// The line of the post quota (the composer area).
-pub fn post_quota_text(quota: &Quota) -> SharedString {
-    let args = [("left", quota.remaining.to_string()), ("limit", quota.limit.to_string())];
-    let args = [(args[0].0, args[0].1.as_str()), (args[1].0, args[1].1.as_str())];
-    i18n::tr_args(
-        if quota.first_day { "group.quota.post_first_day" } else { "group.quota.post" },
-        &args,
-    )
-}
-
-/// The line of the commit quota (the group info).
-pub fn commit_quota_text(quota: &Quota) -> SharedString {
-    let left = quota.remaining.to_string();
-    let limit = quota.limit.to_string();
-    i18n::tr_args("group.quota.commit", &[("left", &left), ("limit", &limit)])
 }
 
 /// When a post sent now goes out, while that is after `now` (the privacy

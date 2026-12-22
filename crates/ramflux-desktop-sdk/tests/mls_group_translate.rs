@@ -379,3 +379,99 @@ fn a_requests_page_keeps_its_generation_and_a_failed_page_its_code() {
 fn the_not_owner_code_has_its_key() {
     assert_eq!(error_key("not_owner"), "group.error.not_owner");
 }
+
+#[test]
+fn group_info_and_list_decode_cleanly_when_quota_is_absent_null_empty_or_legacy() {
+    let base = || {
+        json!({
+            "group_id": "g-resilient",
+            "name": "Resilient",
+            "tier": 1000,
+            "members": 5,
+            "leaves": 0,
+            "agents": 0,
+            "approval": false,
+            "my_role": "member",
+            "host_node": "node.example",
+            "push": "mentions_replies",
+            "privacy_delay": null,
+            "last_log_seq": 10,
+            "warnings": [],
+            "unread": 0,
+            "unread_mentions": 0,
+            "read_log_seq": 10
+        })
+    };
+
+    // (a) `quota` omitted completely.
+    let absent = base();
+    let parsed_absent = summary(&absent).expect("summary without quota field");
+    assert_eq!(parsed_absent.quota_post, None);
+    assert_eq!(parsed_absent.quota_commit, None);
+    let info_absent =
+        outcome(methods::MLS_GROUP_INFO, &json!({ "issued": 1 }), &Ok(absent.clone()));
+    assert!(matches!(
+        info_absent.as_slice(),
+        [DomainEvent::MlsGroupInfoRead { summary, issued: 1 }]
+            if summary.group_id == "g-resilient"
+                && summary.quota_post.is_none()
+                && summary.quota_commit.is_none()
+    ));
+
+    // (b) `quota: null`.
+    let mut null_quota = base();
+    null_quota["quota"] = Value::Null;
+    let parsed_null = summary(&null_quota).expect("summary with null quota");
+    assert_eq!(parsed_null.quota_post, None);
+    assert_eq!(parsed_null.quota_commit, None);
+
+    // (c) `quota: {}` and `quota: { "post": null, "commit": null }`.
+    let mut empty_quota = base();
+    empty_quota["quota"] = json!({});
+    let parsed_empty = summary(&empty_quota).expect("summary with empty quota object");
+    assert_eq!(parsed_empty.quota_post, None);
+    assert_eq!(parsed_empty.quota_commit, None);
+
+    let mut null_children = base();
+    null_children["quota"] = json!({ "post": null, "commit": null });
+    let parsed_null_children = summary(&null_children).expect("summary with null quota children");
+    assert_eq!(parsed_null_children.quota_post, None);
+    assert_eq!(parsed_null_children.quota_commit, None);
+
+    // (d) Legacy `quota` object present with first_day & resets_at.
+    let mut legacy = base();
+    legacy["quota"] = json!({
+        "post": { "limit": 20, "remaining": 1, "first_day": true, "resets_at": 9000 },
+        "commit": { "limit": 20, "remaining": 2, "first_day": false, "resets_at": null }
+    });
+    let parsed_legacy = summary(&legacy).expect("summary with legacy quota");
+    assert_eq!(
+        parsed_legacy.quota_post,
+        Some(Quota { limit: 20, remaining: 1, first_day: true, resets_at: Some(Timestamp(9000)) })
+    );
+    assert_eq!(
+        parsed_legacy.quota_commit,
+        Some(Quota { limit: 20, remaining: 2, first_day: false, resets_at: None })
+    );
+
+    // `group.list` mixes all four shapes cleanly in a single response.
+    let list_events = outcome(
+        methods::MLS_GROUP_LIST,
+        &json!({ "cursor": null }),
+        &Ok(json!({ "groups": [absent, null_quota, empty_quota, legacy], "cursor": null })),
+    );
+    assert!(matches!(
+        list_events.as_slice(),
+        [DomainEvent::MlsGroupsListed { rows, .. }] if rows.len() == 4
+    ));
+
+    // Direct serde deserialization of `MlsGroupSummary` without quota fields also succeeds.
+    let mut serialized = serde_json::to_value(&parsed_absent).expect("serialize summary");
+    let obj = serialized.as_object_mut().expect("summary json object");
+    obj.remove("quota_post");
+    obj.remove("quota_commit");
+    let roundtrip: MlsGroupSummary =
+        serde_json::from_value(serialized).expect("deserialize summary without quota fields");
+    assert_eq!(roundtrip.quota_post, None);
+    assert_eq!(roundtrip.quota_commit, None);
+}

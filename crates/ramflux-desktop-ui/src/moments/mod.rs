@@ -104,7 +104,7 @@ pub struct RowRefs {
     pub mls_deleting: bool,
     /// For an own post of an MLS group whose delete was refused: the code.
     pub mls_delete_error: Option<String>,
-    /// The group's daily limit is used up: Retry is off until it resets.
+    /// The group is temporarily rate-limited: Retry is off until the cooldown ends.
     pub mls_locked: bool,
     /// A download may be paused (the local service has the download form of
     /// the pause).

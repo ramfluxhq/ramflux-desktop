@@ -151,16 +151,21 @@ impl fmt::Debug for Author {
     }
 }
 
-/// A sending or commit allowance.
+/// Optional legacy sending or commit quota metadata from the wire.
+/// Kept only for resilient deserialization; never rendered in the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quota {
     /// The limit of the bucket.
+    #[serde(default)]
     pub limit: u64,
     /// What is left.
+    #[serde(default)]
     pub remaining: u64,
-    /// Whether the first-day limit applies.
+    /// Whether the legacy first-day flag was set.
+    #[serde(default)]
     pub first_day: bool,
     /// When the bucket refills.
+    #[serde(default)]
     pub resets_at: Option<Timestamp>,
 }
 
@@ -329,9 +334,11 @@ pub struct MlsGroupSummary {
     pub catch_up: Option<CatchUp>,
     /// The privacy delay.
     pub privacy_delay: PrivacyDelay,
-    /// The post quota.
+    /// Optional legacy post quota metadata (never rendered in the UI).
+    #[serde(default)]
     pub quota_post: Option<Quota>,
-    /// The commit quota.
+    /// Optional legacy commit quota metadata (never rendered in the UI).
+    #[serde(default)]
     pub quota_commit: Option<Quota>,
     /// The newest position this device knows.
     pub last_log_seq: u64,
