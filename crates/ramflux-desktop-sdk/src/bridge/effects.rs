@@ -297,7 +297,13 @@ impl Task {
         refresh: Vec<Fetch>,
     ) {
         if methods::is_mls_group(method) {
-            let events = crate::translate::mls_group::outcome(method, body, &result);
+            let mut events = crate::translate::mls_group::outcome(method, body, &result);
+            let media_events = self.translator.register_mls_events(&events);
+            if !media_events.is_empty() {
+                let mut combined = media_events;
+                combined.append(&mut events);
+                events = combined;
+            }
             let lost = matches!(&result, Err(error) if error.is_connection_lost());
             self.emit(events);
             if lost {

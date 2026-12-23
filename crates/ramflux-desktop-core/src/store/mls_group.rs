@@ -448,6 +448,44 @@ impl Store {
         }
     }
 
+    /// Records a mention for the next post of `group_id` without toggling it
+    /// off if `anchor` is already recorded.
+    pub fn mls_add_mention(&self, group_id: &str, anchor: &str, name: &str) {
+        if self.mls_locked() || self.mls.read_only.contains_key(group_id) {
+            return;
+        }
+        let mut all = self.mls.mentions.0.lock();
+        let picks = all.entry(group_id.to_owned()).or_default();
+        if let Some((_, existing)) = picks.iter_mut().find(|(a, _)| a == anchor) {
+            *existing = name.to_owned();
+        } else if picks.len() < mls::MAX_MENTIONS {
+            picks.push((anchor.to_owned(), name.to_owned()));
+        }
+    }
+
+    /// Replaces the recorded mentions for `group_id` (deduplicated, capped at
+    /// [`mls::MAX_MENTIONS`]).
+    pub fn mls_set_mentions(&self, group_id: &str, next: Vec<(String, String)>) {
+        if self.mls_locked() || self.mls.read_only.contains_key(group_id) {
+            return;
+        }
+        let mut deduped: Vec<(String, String)> = Vec::new();
+        for (anchor, name) in next {
+            if deduped.len() >= mls::MAX_MENTIONS {
+                break;
+            }
+            if !deduped.iter().any(|(a, _)| a == &anchor) {
+                deduped.push((anchor, name));
+            }
+        }
+        let mut all = self.mls.mentions.0.lock();
+        if deduped.is_empty() {
+            all.remove(group_id);
+        } else {
+            all.insert(group_id.to_owned(), deduped);
+        }
+    }
+
     /// Drops the picks of `group_id`: the send that carried them was accepted.
     pub fn mls_mentions_spent(&self, group_id: &str) {
         self.mls.mentions.0.lock().remove(group_id);
@@ -2095,6 +2133,57 @@ impl Store {
                             Some(key_posted(*ls)),
                         ));
                     }
+                }
+                (PostKind::Attachment, PostBody::Attachment { text, attachments })
+                    if !attachments.is_empty() =>
+                {
+                    let origin = match &post.author {
+                        Some(a) if a.is_me || my == Some(a.anchor.as_str()) => me.clone(),
+                        Some(a) => participant_of(group, &a.anchor),
+                        None => service_participant(),
+                    };
+                    let media = attachments
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| crate::model::MediaView {
+                            object_id: mls::attachment_object_id(group, &post.post_id, index),
+                            name: item.name.clone(),
+                            mime: item.mime.to_ascii_lowercase(),
+                            size: item.size,
+                            state: if item.state == "expired" {
+                                crate::model::MediaState::Unavailable
+                            } else {
+                                crate::model::MediaState::Available
+                            },
+                            thumbnail: item.thumbnail.clone(),
+                            facts: crate::model::MediaFacts::default(),
+                        })
+                        .collect();
+                    let reactions = post
+                        .reactions
+                        .iter()
+                        .map(|r| ReactionCount {
+                            token: r.token.clone(),
+                            count: r.count,
+                            mine: r.mine,
+                        })
+                        .collect();
+                    out.push(make(
+                        id,
+                        origin,
+                        at,
+                        MomentKind::Message(MessagePayload {
+                            text: text.clone(),
+                            receipt: Receipt::Sent,
+                            reply_to: reply(&post.reply_to),
+                            media,
+                            revision: u64::from(post.revision),
+                            reactions,
+                            ..Default::default()
+                        }),
+                        Lifecycle::Done,
+                        Some(key_posted(*ls)),
+                    ));
                 }
                 (PostKind::Attachment, _) => {
                     let origin = match &post.author {

@@ -74,12 +74,23 @@ pub const SEND_LIMIT: u64 = FILE_LIMIT;
 pub enum MediaRef {
     /// A file this device is sending (or failed to send).
     Outgoing(Box<SendJob>),
-    /// A file a listed message carries: the daemon's message id and the
-    /// file's index in it.
+    /// A file a listed DM/legacy message carries: the daemon's message id and
+    /// the file's index in it.
     Listed {
         /// The read model's message id.
         message_id: String,
         /// Index in the message's media.
+        index: u64,
+        /// When the attachment's own availability ends (Unix seconds).
+        expires_at: Option<u64>,
+    },
+    /// A file an MLS group post carries (`group.history` / `group.event`).
+    MlsGroup {
+        /// The MLS group id.
+        group_id: String,
+        /// The MLS post id.
+        post_id: String,
+        /// Index in the post's attachments.
         index: u64,
         /// When the attachment's own availability ends (Unix seconds).
         expires_at: Option<u64>,
@@ -118,6 +129,8 @@ pub struct SendJob {
     pub items: Vec<SendItem>,
     /// The caption (an album's message text; empty for a file).
     pub caption: String,
+    /// Mentioned anchors (MLS group media captions).
+    pub mentions: Vec<String>,
     /// Whether the items go as media (re-encoded, with facts) or as files.
     pub as_media: bool,
     /// The operation id of the send; item `i`'s prepare is
@@ -137,13 +150,30 @@ impl SendJob {
     }
 }
 
+/// Which conversation / post an import downloads from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportTarget {
+    /// A DM or legacy conversation read-model message.
+    Direct {
+        /// The read model's message id.
+        message_id: String,
+    },
+    /// An MLS group attachment post (`group_id` + `post_id`).
+    MlsGroup {
+        /// The MLS group id.
+        group_id: String,
+        /// The MLS post id.
+        post_id: String,
+    },
+}
+
 /// A download of one received file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportJob {
     /// The object.
     pub object: ObjectId,
-    /// The read model's message id.
-    pub message_id: String,
+    /// The message or MLS group post carrying the attachment.
+    pub target: ImportTarget,
     /// Index in the message's media.
     pub index: u64,
     /// When the attachment's own availability ends (Unix seconds).
@@ -262,12 +292,18 @@ pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
         }
     }
     let caption = if as_media { text(body, "text").to_owned() } else { String::new() };
+    let mentions: Vec<String> = body
+        .get("mentions")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
     Plan::Media(Job::Send(Box::new(SendJob {
         message,
         context,
         group,
         items,
         caption,
+        mentions,
         as_media,
         operation,
     })))
@@ -388,6 +424,7 @@ fn plan_sticker(
         context,
         group,
         caption: String::new(),
+        mentions: Vec::new(),
         as_media: true,
         operation,
     })))
@@ -404,16 +441,21 @@ fn cleanable(path: &Path, album: bool) -> Result<(), &'static str> {
     }
 }
 
-/// Plans `object.open`: only a received file whose private copy checks out
-/// as a video is handed over, as its hashed link.
+/// Plans `object.open`: any complete local file (inbound or outbound, DM or
+/// MLS group) whose content checks out as a playable video is handed over as
+/// its hashed link with a verified video extension.
 fn open(object: ObjectId, known: &impl Known) -> Plan {
-    if !matches!(known.media(&object), Some(MediaRef::Listed { .. }))
+    if known.media(&object).is_none()
         || !matches!(known.transfer_state(&object), Some(TransferState::Complete))
     {
         return refuse(key::NO_DIRECTION);
     }
-    let Some(private) = known.media_file(&object) else { return refuse(key::NO_DIRECTION) };
-    match importer::received::hand_over(private, object.as_str()) {
+    let Some(local) = known.media_file(&object) else { return refuse(key::NO_DIRECTION) };
+    let handed = match known.media_folder() {
+        Some(folder) => importer::received::hand_over_in(local, folder, object.as_str()),
+        None => importer::received::hand_over(local, object.as_str()),
+    };
+    match handed {
         Ok(path) => Plan::Media(Job::Open { object, path }),
         Err(_) => refuse(OPEN_REFUSED),
     }
@@ -460,7 +502,19 @@ pub(super) fn object_call(method: &str, body: &Value, known: &impl Known) -> Pla
         Some(MediaRef::Listed { message_id, index, expires_at }) => {
             Plan::Media(Job::Import(ImportJob {
                 object,
-                message_id: message_id.clone(),
+                target: ImportTarget::Direct { message_id: message_id.clone() },
+                index: *index,
+                expires_at: *expires_at,
+                save_to,
+            }))
+        }
+        Some(MediaRef::MlsGroup { group_id, post_id, index, expires_at }) => {
+            Plan::Media(Job::Import(ImportJob {
+                object,
+                target: ImportTarget::MlsGroup {
+                    group_id: group_id.clone(),
+                    post_id: post_id.clone(),
+                },
                 index: *index,
                 expires_at: *expires_at,
                 save_to,
@@ -524,6 +578,7 @@ mod tests {
                 group: None,
                 items: Vec::new(),
                 caption: String::new(),
+                mentions: Vec::new(),
                 as_media: false,
                 operation: "op".to_owned(),
             }))
@@ -539,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn open_hands_over_only_a_received_downloaded_video_by_its_content() {
+    fn open_hands_over_inbound_and_outbound_complete_videos_by_content_only() {
         let dir = folder("open");
         let object = object_id("m-1", 0);
         let copy = dir.join("m-1_0");
@@ -553,15 +608,65 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // Whatever the sender called it, content that is not a video stays.
+        // Outbound complete playable video opens too (handed over with verified extension).
+        let own = known(&object, &copy, TransferState::Complete, false);
+        match open_plan(&own, &object) {
+            Plan::Media(Job::Open { path, .. }) => {
+                assert_ne!(path, copy);
+                assert!(path.extension().is_some_and(|e| e == "mp4"));
+            }
+            other => panic!("expected outbound video open plan: {other:?}"),
+        }
+        // Whatever the sender called it, content that is not a video stays refused.
         std::fs::write(&copy, b"#!/bin/sh\necho hi\n").expect("write");
         assert!(matches!(open_plan(&fake, &object), Plan::Refuse { .. }));
-        // Not downloaded yet, or this device's own file.
+        assert!(matches!(open_plan(&own, &object), Plan::Refuse { .. }));
+        // Not downloaded / incomplete transfer stays refused.
         std::fs::write(&copy, importer::sample_video()).expect("write");
         let partial = known(&object, &copy, TransferState::Transferring { transferred: 1 }, true);
         assert!(matches!(open_plan(&partial, &object), Plan::Refuse { .. }));
-        let own = known(&object, &copy, TransferState::Complete, false);
-        assert!(matches!(open_plan(&own, &object), Plan::Refuse { .. }));
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn mls_group_attachment_plans_group_import_and_open() {
+        let dir = folder("mls-open");
+        let object = ramflux_desktop_core::mls_group::attachment_object_id("grp-1", "post-9", 0);
+        let mut fake = Fake::default();
+        fake.media.insert(
+            object.clone(),
+            MediaRef::MlsGroup {
+                group_id: "grp-1".to_owned(),
+                post_id: "post-9".to_owned(),
+                index: 0,
+                expires_at: None,
+            },
+        );
+        fake.states.insert(object.clone(), TransferState::Queued);
+        match object_call(methods::OBJECT_PULL, &serde_json::json!({ "object_id": object }), &fake)
+        {
+            Plan::Media(Job::Import(job)) => {
+                assert_eq!(
+                    job.target,
+                    ImportTarget::MlsGroup {
+                        group_id: "grp-1".to_owned(),
+                        post_id: "post-9".to_owned(),
+                    }
+                );
+                assert_eq!(job.index, 0);
+            }
+            other => panic!("expected MLS group import job: {other:?}"),
+        }
+        let copy = dir.join("mls_grp_1_post_9_0");
+        std::fs::write(&copy, importer::sample_video()).expect("write");
+        fake.files.insert(object.clone(), copy.clone());
+        fake.states.insert(object.clone(), TransferState::Complete);
+        match open_plan(&fake, &object) {
+            Plan::Media(Job::Open { path, .. }) => {
+                assert!(path.extension().is_some_and(|e| e == "mp4"));
+            }
+            other => panic!("expected MLS group video open plan: {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 

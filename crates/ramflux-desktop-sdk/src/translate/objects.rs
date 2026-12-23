@@ -206,12 +206,9 @@ fn facts_of(item: &Value) -> MediaFacts {
     }
 }
 
-/// The inline thumbnail of one file, when it may be drawn: a JPEG or WebP
-/// still whose header (read under fixed limits) gives the declared sides,
-/// at most 320 px and 16,384 bytes (`importer::received`); `None`
-/// otherwise, and the box keeps its fixed shape.
-fn thumbnail_of(item: &Value) -> Option<Thumbnail> {
-    let wire = either(item, "inlineThumbnail", "inline_thumbnail");
+/// Validates and decodes an inline thumbnail wire object (`inlineThumbnail` /
+/// `thumb`) under strict codec, dimension, and byte-size limits.
+pub(super) fn thumbnail_from_wire(wire: &Value) -> Option<Thumbnail> {
     if !wire.is_object() {
         return None;
     }
@@ -230,6 +227,14 @@ fn thumbnail_of(item: &Value) -> Option<Thumbnail> {
         height,
         bytes,
     })
+}
+
+/// The inline thumbnail of one file, when it may be drawn: a JPEG or WebP
+/// still whose header (read under fixed limits) gives the declared sides,
+/// at most 320 px and 16,384 bytes (`importer::received`); `None`
+/// otherwise, and the box keeps its fixed shape.
+fn thumbnail_of(item: &Value) -> Option<Thumbnail> {
+    thumbnail_from_wire(either(item, "inlineThumbnail", "inline_thumbnail"))
 }
 
 /// Standard or URL-safe base64, padded or not.
@@ -297,14 +302,21 @@ impl Translator {
                     .map(|dir| dir.join(crate::bridge::file_safe(id.as_str())))
                     .filter(|path| path.is_file())
             {
-                found = Some(!own && received::is_playable(&kept));
+                found = Some(received::is_playable(&kept));
                 self.media_files.insert(id.clone(), kept);
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
-            let playable = !own
-                && local.is_some()
-                && found.unwrap_or_else(|| known.is_some_and(|o| o.playable));
+            let playable = match (&local, found) {
+                (None, _) => false,
+                (Some(_), Some(ok)) => ok,
+                (Some(path), None) => match known {
+                    Some(prev) if prev.local_path.as_deref() == Some(path.as_str()) => {
+                        prev.playable
+                    }
+                    _ => self.media_files.get(&id).is_some_and(|p| received::is_playable(p)),
+                },
+            };
             let held = known.filter(|o| {
                 o.transfer.is_under_way()
                     || o.transfer.is_final()
@@ -385,6 +397,8 @@ impl Translator {
                 self.media_files.insert(item.object.clone(), item.source.clone());
                 item.source.display().to_string()
             });
+            let playable =
+                !item.source.as_os_str().is_empty() && received::is_playable(&item.source);
             self.upload_marks.remove(&item.object);
             let object = Object {
                 id: item.object.clone(),
@@ -396,7 +410,7 @@ impl Translator {
                 preview: None,
                 mime: Some(item.mime.clone()),
                 local_path,
-                playable: false,
+                playable,
             };
             events.extend(self.put_object(object));
         }
@@ -594,13 +608,32 @@ impl Translator {
             job.context.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
                 && matches!(
                     answer["state"].as_str(),
-                    Some("posted" | "queued" | "delayed_privacy" | "committed")
+                    Some("sent" | "posted" | "queued" | "delayed_privacy" | "committed")
                 );
         if answer["delivery_state"].as_str() == Some("submitted") || mls_submitted {
             let mut events = Vec::new();
-            for object in job.objects() {
-                self.upload_marks.remove(object);
-                events.extend(self.set_transfer(object, TransferState::Complete));
+            let mls_post =
+                job.group.as_deref().zip(answer["post_id"].as_str().filter(|id| !id.is_empty()));
+            for (index, item) in job.items.iter().enumerate() {
+                self.upload_marks.remove(&item.object);
+                events.extend(self.set_transfer(&item.object, TransferState::Complete));
+                if let Some((group_id, post_id)) = mls_post
+                    && let Some(path) = self.media_files.get(&item.object).cloned()
+                {
+                    let mls_id = ramflux_desktop_core::mls_group::attachment_object_id(
+                        group_id, post_id, index,
+                    );
+                    self.media_files.insert(mls_id.clone(), path);
+                    self.media.insert(
+                        mls_id,
+                        MediaRef::MlsGroup {
+                            group_id: group_id.to_owned(),
+                            post_id: post_id.to_owned(),
+                            index: u64::try_from(index).unwrap_or(u64::MAX),
+                            expires_at: None,
+                        },
+                    );
+                }
             }
             events.extend(self.media_message(job, Receipt::Sent, now));
             return events;
@@ -820,7 +853,9 @@ impl Translator {
         error: &BusError,
     ) -> Vec<DomainEvent> {
         let expires = match self.media.get(object) {
-            Some(MediaRef::Listed { expires_at, .. }) => *expires_at,
+            Some(MediaRef::Listed { expires_at, .. } | MediaRef::MlsGroup { expires_at, .. }) => {
+                *expires_at
+            }
             _ => None,
         };
         let code = media_code(error);
@@ -857,12 +892,136 @@ impl Translator {
         known.transfer = TransferState::Complete;
         known.local_path = Some(path.display().to_string());
         // Only the content decides whether it may be opened elsewhere.
-        known.playable = known.direction == Direction::Inbound && received::is_playable(&path);
+        known.playable = received::is_playable(&path);
         if saved.is_some() {
             known.saved_to = saved;
         }
         self.media_files.insert(object.clone(), path);
         self.put_object(known)
+    }
+
+    /// Registers `Object` entries and `MediaRef::MlsGroup` download handles for
+    /// any MLS group attachment posts carried in `events`, and purges local
+    /// cached copies when an MLS post is deleted.
+    pub fn register_mls_events(&mut self, events: &[DomainEvent]) -> Vec<DomainEvent> {
+        use ramflux_desktop_core::mls_group::GroupEventKind;
+        let mut out = Vec::new();
+        for event in events {
+            match event {
+                DomainEvent::MlsHistoryPage { group_id, posts, .. } => {
+                    for post in posts {
+                        out.extend(self.register_mls_post(group_id, post));
+                    }
+                }
+                DomainEvent::MlsGroupEvent {
+                    group_id, kind: GroupEventKind::Post(post), ..
+                } => {
+                    out.extend(self.register_mls_post(group_id, post));
+                }
+                DomainEvent::MlsGroupEvent {
+                    group_id,
+                    kind: GroupEventKind::PostDeleted { post_id, .. },
+                    ..
+                } => {
+                    let prefix = format!(
+                        "{}{group_id}:{post_id}",
+                        ramflux_desktop_core::mls_group::CONTEXT_PREFIX
+                    );
+                    out.extend(self.purge_message_media(&prefix));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn register_mls_post(
+        &mut self,
+        group_id: &str,
+        post: &ramflux_desktop_core::mls_group::Post,
+    ) -> Vec<DomainEvent> {
+        use ramflux_desktop_core::mls_group::{PostBody, PostState};
+        if post.state == PostState::Deleted {
+            let prefix = format!(
+                "{}{group_id}:{}",
+                ramflux_desktop_core::mls_group::CONTEXT_PREFIX,
+                post.post_id
+            );
+            return self.purge_message_media(&prefix);
+        }
+        let PostBody::Attachment { attachments, .. } = &post.body else {
+            return Vec::new();
+        };
+        let own = post.author.as_ref().is_some_and(|a| a.is_me);
+        let mut events = Vec::new();
+        for (index, att) in attachments.iter().enumerate() {
+            let id = ramflux_desktop_core::mls_group::attachment_object_id(
+                group_id,
+                &post.post_id,
+                index,
+            );
+            let index_u64 = u64::try_from(index).unwrap_or(u64::MAX);
+            if !matches!(self.media.get(&id), Some(MediaRef::Outgoing(_))) {
+                self.media.insert(
+                    id.clone(),
+                    MediaRef::MlsGroup {
+                        group_id: group_id.to_owned(),
+                        post_id: post.post_id.clone(),
+                        index: index_u64,
+                        expires_at: None,
+                    },
+                );
+            }
+            let mut found = None;
+            if !self.media_files.contains_key(&id)
+                && let Some(kept) = self
+                    .media_folder
+                    .as_ref()
+                    .map(|dir| dir.join(crate::bridge::file_safe(id.as_str())))
+                    .filter(|path| path.is_file())
+            {
+                found = Some(received::is_playable(&kept));
+                self.media_files.insert(id.clone(), kept);
+            }
+            let local = self.media_files.get(&id).map(|p| p.display().to_string());
+            let known = self.objects.get(&id);
+            let playable = match (&local, found) {
+                (None, _) => false,
+                (Some(_), Some(ok)) => ok,
+                (Some(path), None) => match known {
+                    Some(prev) if prev.local_path.as_deref() == Some(path.as_str()) => {
+                        prev.playable
+                    }
+                    _ => self.media_files.get(&id).is_some_and(|p| received::is_playable(p)),
+                },
+            };
+            let held = known.filter(|o| {
+                o.transfer.is_under_way()
+                    || o.transfer.is_final()
+                    || (matches!(o.transfer, TransferState::Failed { .. }) && local.is_none())
+            });
+            let transfer = match (held, &local) {
+                (Some(object), _) => object.transfer.clone(),
+                (None, Some(_)) => TransferState::Complete,
+                (None, None) if att.state == "expired" => TransferState::Expired,
+                (None, None) if own => TransferState::Complete,
+                (None, None) => TransferState::Queued,
+            };
+            let object = Object {
+                id,
+                name: (!att.name.is_empty()).then(|| att.name.clone()),
+                size: Some(att.size),
+                direction: if own { Direction::Outbound } else { Direction::Inbound },
+                transfer,
+                saved_to: known.and_then(|o| o.saved_to.clone()),
+                preview: None,
+                mime: (!att.mime.is_empty()).then(|| att.mime.to_ascii_lowercase()),
+                local_path: local,
+                playable,
+            };
+            events.extend(self.put_object(object));
+        }
+        events
     }
 
     /// A downloaded file was copied to `path`, where the user chose.
@@ -948,6 +1107,7 @@ mod tests {
                 })
                 .collect(),
             caption: "three".to_owned(),
+            mentions: Vec::new(),
             as_media: true,
             operation: "desk-media-1".to_owned(),
         }
@@ -1205,6 +1365,126 @@ mod tests {
         later.row_media("m-1", "d-1", (false, false), &row);
         assert!(later.objects.get(&video).is_some_and(|o| o.playable));
         assert!(later.objects.get(&fake).is_some_and(|o| !o.playable));
+
+        // Outbound playable video (sent from this device) is also marked playable
+        // and openable once complete, while an outbound non-video stays closed.
+        let out_video_path = dir.join("sent_clip.mp4");
+        let out_fake_path = dir.join("sent_fake.mp4");
+        std::fs::write(&out_video_path, crate::importer::sample_video()).expect("write");
+        std::fs::write(&out_fake_path, b"not a video").expect("write");
+        let out_job = SendJob {
+            message: "desk-out-1".to_owned(),
+            context: ContextId::new("c-ana"),
+            group: None,
+            items: vec![
+                SendItem {
+                    object: object_id("desk-out-1", 0),
+                    source: out_video_path,
+                    name: "sent_clip.mp4".to_owned(),
+                    mime: "video/mp4".to_owned(),
+                    size: 1_000,
+                    kind: MediaKind::Video,
+                    prebaked: None,
+                },
+                SendItem {
+                    object: object_id("desk-out-1", 1),
+                    source: out_fake_path,
+                    name: "sent_fake.mp4".to_owned(),
+                    mime: "video/mp4".to_owned(),
+                    size: 11,
+                    kind: MediaKind::Video,
+                    prebaked: None,
+                },
+            ],
+            caption: String::new(),
+            mentions: Vec::new(),
+            as_media: true,
+            operation: "desk-media-out-1".to_owned(),
+        };
+        t.media_sending(&out_job, Timestamp(1));
+        assert!(
+            t.objects.get(&out_job.items[0].object).is_some_and(|o| o.playable && !o.openable()),
+            "outbound video is playable while preparing, opens once complete"
+        );
+        t.media_sent(
+            &out_job,
+            &serde_json::json!({ "message_id": "d-out-1", "delivery_state": "submitted" }),
+            Timestamp(2),
+        );
+        assert!(
+            t.objects.get(&out_job.items[0].object).is_some_and(Object::openable),
+            "outbound complete playable video is openable"
+        );
+        assert!(
+            t.objects.get(&out_job.items[1].object).is_some_and(|o| !o.playable && !o.openable()),
+            "outbound corrupt bytes stay unopenable"
+        );
+        // Subsequent read-model refresh keeps outbound playable video openable.
+        t.row_media("desk-out-1", "d-out-1", (true, true), &row);
+        assert!(
+            t.objects.get(&out_job.items[0].object).is_some_and(Object::openable),
+            "outbound video stays openable after row_media refresh"
+        );
+
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn mls_group_attachment_registers_media_ref_and_opens_after_import() {
+        let dir = std::env::temp_dir()
+            .join(format!("rf-objects-mls-video-{}", std::process::id()))
+            .join("acct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut t = translator();
+        t.set_media_folder(Some(dir.clone()));
+
+        let post = crate::translate::mls_group::post(&serde_json::json!({
+            "log_seq": 4,
+            "post_id": "p-vid-9",
+            "kind": "attachment",
+            "state": "visible",
+            "body": "demo",
+            "author": { "anchor": "anc-bob", "display": "Bob", "ai_flag": false, "is_me": false },
+            "attachments": [{
+                "attachment_id": "att-9",
+                "name": "demo.mp4",
+                "mime": "video/mp4",
+                "size": 512,
+                "state": "available"
+            }]
+        }))
+        .expect("mls post");
+        let history = DomainEvent::MlsHistoryPage {
+            group_id: "g-1".to_owned(),
+            direction: ramflux_desktop_core::mls_group::HistoryDirection::Newest,
+            posts: vec![post],
+            floor_log_seq: None,
+            last_log_seq: 4,
+            more: false,
+        };
+        let obj_events = t.register_mls_events(&[history]);
+        assert_eq!(obj_events.len(), 1);
+        let obj_id = ramflux_desktop_core::mls_group::attachment_object_id("g-1", "p-vid-9", 0);
+        assert!(matches!(
+            t.media.get(&obj_id),
+            Some(MediaRef::MlsGroup { group_id, post_id, index: 0, .. })
+                if group_id == "g-1" && post_id == "p-vid-9"
+        ));
+        assert!(t.objects.get(&obj_id).is_some_and(|o| {
+            o.direction == Direction::Inbound
+                && matches!(o.transfer, TransferState::Queued)
+                && !o.openable()
+        }));
+
+        // After download completes into extensionless cache file, object becomes openable.
+        let cached = dir.join(crate::bridge::file_safe(obj_id.as_str()));
+        std::fs::write(&cached, crate::importer::sample_video()).expect("write");
+        t.media_imported(&obj_id, cached, None);
+        assert!(
+            t.objects.get(&obj_id).is_some_and(Object::openable),
+            "downloaded MLS group video must be openable"
+        );
         let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 

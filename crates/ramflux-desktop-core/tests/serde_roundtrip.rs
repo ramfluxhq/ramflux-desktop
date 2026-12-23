@@ -1321,6 +1321,7 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             context_id: ContextId::new("c-1"),
             paths: vec!["/tmp/a.jpg".into(), "/tmp/b.gif".into()],
             caption: "two".into(),
+            mentions: Vec::new(),
         },
         IntentKind::SendSticker {
             context_id: ContextId::new("c-1"),

@@ -27,11 +27,15 @@ pub mod assignee;
 pub mod attachment;
 mod drafts;
 pub mod expression;
+pub mod mention;
 
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, RopeExt as _, Textarea,
+    TextareaState,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, v_flex,
 };
@@ -42,7 +46,7 @@ use gpui_kit::{
 use ramflux_desktop_core::{
     ContextId, MomentId, ParticipantId, ParticipantKind, UiEventKind, selectors,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption};
 
 use assignee::Agent;
@@ -105,6 +109,7 @@ pub struct Composer {
     staged: Option<Staged>,
     action: Option<MessageAction>,
     expression: ExpressionState,
+    mention: mention::MentionState,
     /// Inline refusal notice when a non-admin non-owner types `@agent /new`
     /// in an MLS group.
     reset_notice: Option<SharedString>,
@@ -137,6 +142,7 @@ impl Composer {
                 // The send button turns primary once there is text.
                 if matches!(event, InputEvent::Change) {
                     this.reset_notice = None;
+                    this.on_input_changed(window, cx);
                     cx.notify();
                 }
                 if matches!(event, InputEvent::PressEnter { secondary: false, shift: false }) {
@@ -150,9 +156,15 @@ impl Composer {
                         marked
                     });
                     if !composing {
+                        if this.accept_active_mention(window, cx) {
+                            return;
+                        }
                         this.submit(window, cx);
                     }
                 }
+            }),
+            cx.observe_in(&input, window, |this, _, window, cx| {
+                this.sync_mention_token(window, cx);
             }),
             cx.subscribe_in(&store, window, |this, store, event: &StoreEvent, window, cx| {
                 if let StoreEvent::Changed(changes) = event
@@ -164,16 +176,21 @@ impl Composer {
                     this.drafts.clear();
                     this.input.update(cx, |input, cx| input.set_value("", window, cx));
                     this.staged = None;
+                    this.mention.reset();
                 }
                 if matches!(event, StoreEvent::Changed(_)) {
                     let source = store.read(cx).store();
                     this.drafts.prune(source, this.draft.as_ref().map(|draft| &draft.context_id));
                     if this.context.as_ref().is_some_and(|id| source.context(id).is_none()) {
                         this.input.update(cx, |input, cx| input.set_value("", window, cx));
+                        this.mention.reset();
                     }
                     let next = this.staged.as_ref().and_then(|s| s.observe(store.read(cx).store()));
                     if let Some(next) = next {
                         this.staged = next;
+                        cx.notify();
+                    }
+                    if this.active_mls_group(cx).is_some() {
                         cx.notify();
                     }
                 }
@@ -195,6 +212,7 @@ impl Composer {
             staged: None,
             action: None,
             expression: ExpressionState::default(),
+            mention: mention::MentionState::default(),
             reset_notice: None,
             _subscriptions: subscriptions,
         }
@@ -211,7 +229,13 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if self.context != context || self.draft.is_some() {
+            if let Some(prev_group) =
+                self.context.as_ref().and_then(ramflux_desktop_core::mls_group::group_of)
+            {
+                self.store.read(cx).store().mls_mentions_spent(prev_group);
+            }
             self.action = None;
+            self.mention.reset();
             self.save_draft(cx);
             let text =
                 context.as_ref().and_then(|id| self.drafts.get(id)).cloned().unwrap_or_default();
@@ -240,6 +264,12 @@ impl Composer {
     ) {
         let previous = self.draft.as_ref().map(|draft| &draft.context_id).or(self.context.as_ref());
         if previous != Some(&draft.context_id) {
+            if let Some(prev_group) =
+                self.context.as_ref().and_then(ramflux_desktop_core::mls_group::group_of)
+            {
+                self.store.read(cx).store().mls_mentions_spent(prev_group);
+            }
+            self.mention.reset();
             self.save_draft(cx);
             let text = self.drafts.get(&draft.context_id).cloned().unwrap_or_default();
             self.input.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -630,6 +660,14 @@ impl Composer {
             return;
         }
         let text = self.input.read(cx).value().trim().to_owned();
+        if let Some(group_id) =
+            self.context.as_ref().and_then(ramflux_desktop_core::mls_group::group_of)
+        {
+            self.sync_recorded_mentions_for_text(group_id, &text, cx);
+        }
+        self.mention.dismissed_at = None;
+        self.mention.last_token = None;
+        self.mention.selected_index = 0;
         if let Some(draft) = self.draft.clone() {
             if !text.is_empty() {
                 sink.emit(
@@ -1079,12 +1117,47 @@ impl Render for Composer {
         });
         // Design board 02: the composer region is the 880 px reading column,
         // 8 px above and 16 px below.
+        let mention_candidates = self.active_mention_candidates(cx);
+        let mention_this = cx.weak_entity();
         v_flex()
             .id("composer")
             .test_support()
+            .relative()
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.move_mention_selection(-1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.move_mention_selection(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.shift && !action.secondary && this.accept_active_mention(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.accept_active_mention(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.dismiss_active_mention(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if this.handle_mention_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.expression.open {
+                    if this.dismiss_active_mention(cx) {
+                        cx.stop_propagation();
+                    } else if this.expression.open {
                         this.set_expression_open(false, cx);
                         cx.stop_propagation();
                     } else if this.action.is_some() {
@@ -1099,6 +1172,22 @@ impl Render for Composer {
             .gap(space(1.))
             .pt(space(2.))
             .pb(gpui_kit::rems(16.0 / 15.0))
+            .when(!mention_candidates.is_empty(), |col| {
+                col.child(
+                    div()
+                        .absolute()
+                        .bottom_full()
+                        .inset_start(gpui_kit::px(0.))
+                        .inset_end(gpui_kit::px(0.))
+                        .mb(space(1.))
+                        .child(mention::render_popover(
+                            &mention_this,
+                            &mention_candidates,
+                            self.mention.selected_index,
+                            cx,
+                        )),
+                )
+            })
             .children(identity_prompt)
             .when_some(self.reset_notice.clone(), |col, notice| {
                 col.child(
@@ -1145,6 +1234,226 @@ impl Composer {
     /// Focuses the text input.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Returns the active editable MLS group id when inline `@` mention
+    /// autocomplete is permitted, else `None`.
+    fn active_mls_group(&self, cx: &App) -> Option<String> {
+        if self.sink.is_none()
+            || self.draft.is_some()
+            || self.mode != ComposerMode::Message
+            || self.unavailable.message.is_some()
+            || matches!(self.action, Some(MessageAction::Edit { .. }))
+        {
+            return None;
+        }
+        let group_id = ramflux_desktop_core::mls_group::group_of(self.context.as_ref()?)?;
+        let store = self.store.read(cx).store();
+        if store.mls_read_only(group_id).is_some() {
+            return None;
+        }
+        Some(group_id.to_owned())
+    }
+
+    /// Active `@query` span at the current textarea cursor, if eligible and
+    /// not dismissed by `Escape`.
+    fn active_mention_span(&self, cx: &App) -> Option<(String, mention::MentionSpan)> {
+        let group_id = self.active_mls_group(cx)?;
+        let input = self.input.read(cx);
+        let text = input.value();
+        let cursor = input.cursor();
+        let span = mention::active_mention_token(text.as_ref(), cursor)?;
+        if self.mention.dismissed_at == Some(span.at_byte) {
+            return None;
+        }
+        Some((group_id, span))
+    }
+
+    /// Filtered mention candidates for the currently active `@query` span, or
+    /// empty when the popover should be hidden.
+    pub fn active_mention_candidates(&self, cx: &App) -> Vec<mention::MentionCandidate> {
+        let Some((group_id, span)) = self.active_mention_span(cx) else {
+            return Vec::new();
+        };
+        mention::filter_candidates(self.store.read(cx).store(), &group_id, &span.query)
+    }
+
+    /// Whether the Telegram-style inline `@` autocomplete popover is visible.
+    pub fn mention_popover_open(&self, cx: &App) -> bool {
+        !self.active_mention_candidates(cx).is_empty()
+    }
+
+    /// Currently highlighted candidate index in the inline `@` popover.
+    pub fn mention_selected_index(&self) -> usize {
+        self.mention.selected_index
+    }
+
+    fn on_input_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(group_id) = self.active_mls_group(cx) {
+            let text = self.input.read(cx).value().to_string();
+            self.sync_recorded_mentions_for_text(&group_id, &text, cx);
+        }
+        self.sync_mention_token(window, cx);
+    }
+
+    fn sync_recorded_mentions_for_text(&self, group_id: &str, text: &str, cx: &App) {
+        let store = self.store.read(cx).store();
+        let current = store.mls_mentions(group_id);
+        if current.is_empty() {
+            return;
+        }
+        let kept = mention::prune_mentions_for_text(current.clone(), text);
+        if kept != current {
+            store.mls_set_mentions(group_id, kept);
+        }
+    }
+
+    fn sync_mention_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group_id) = self.active_mls_group(cx) else {
+            if self.mention.last_token.is_some() || self.mention.dismissed_at.is_some() {
+                self.mention.last_token = None;
+                self.mention.dismissed_at = None;
+                self.mention.selected_index = 0;
+                cx.notify();
+            }
+            return;
+        };
+        let (text, cursor) = {
+            let input = self.input.read(cx);
+            (input.value().to_string(), input.cursor())
+        };
+        let span = mention::active_mention_token(&text, cursor);
+        match span {
+            None => {
+                if self.mention.last_token.is_some() || self.mention.dismissed_at.is_some() {
+                    self.mention.last_token = None;
+                    self.mention.dismissed_at = None;
+                    self.mention.selected_index = 0;
+                    cx.notify();
+                }
+            }
+            Some(span) => {
+                if self.mention.dismissed_at.is_some_and(|at| at != span.at_byte) {
+                    self.mention.dismissed_at = None;
+                }
+                let token_key = (span.at_byte, span.query.clone());
+                if self.mention.last_token.as_ref() != Some(&token_key) {
+                    self.mention.last_token = Some(token_key);
+                    self.mention.selected_index = 0;
+                    cx.notify();
+                }
+                // Ensure group members are loaded once when `@` triggers.
+                let loaded = self
+                    .store
+                    .read(cx)
+                    .store()
+                    .mls_members(&group_id)
+                    .is_some_and(|pages| pages.loaded);
+                if !loaded
+                    && self.mention.members_requested_for.as_deref() != Some(group_id.as_str())
+                    && let Some(sink) = self.sink.clone()
+                {
+                    self.mention.members_requested_for = Some(group_id.clone());
+                    sink.emit(
+                        UiEventKind::MlsMembersRequested { group_id, cursor: None },
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+
+    fn move_mention_selection(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let candidates = self.active_mention_candidates(cx);
+        let len = candidates.len();
+        if len == 0 {
+            return false;
+        }
+        let current = self.mention.selected_index.min(len - 1);
+        self.mention.selected_index = if delta < 0 {
+            if current == 0 { len - 1 } else { current - 1 }
+        } else {
+            (current + 1) % len
+        };
+        cx.notify();
+        true
+    }
+
+    fn dismiss_active_mention(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((_, span)) = self.active_mention_span(cx) else {
+            return false;
+        };
+        if self.active_mention_candidates(cx).is_empty() {
+            return false;
+        }
+        self.mention.dismissed_at = Some(span.at_byte);
+        self.mention.selected_index = 0;
+        cx.notify();
+        true
+    }
+
+    fn accept_active_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let candidates = self.active_mention_candidates(cx);
+        if candidates.is_empty() {
+            return false;
+        }
+        let idx = self.mention.selected_index.min(candidates.len() - 1);
+        let chosen = candidates[idx].clone();
+        self.select_mention(&chosen.anchor, &chosen.insert_name, window, cx);
+        true
+    }
+
+    fn handle_mention_key(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.mention_popover_open(cx) {
+            return false;
+        }
+        let modifiers = event.keystroke.modifiers;
+        let plain =
+            !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.function;
+        if !plain {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "up" if !modifiers.shift => self.move_mention_selection(-1, cx),
+            "down" if !modifiers.shift => self.move_mention_selection(1, cx),
+            "enter" | "tab" if !modifiers.shift => self.accept_active_mention(window, cx),
+            "escape" => self.dismiss_active_mention(cx),
+            _ => false,
+        }
+    }
+
+    /// Inserts `@<insert_name> ` in place of the active `@query` span, records
+    /// `(anchor, insert_name)` in the store's mentions for the group, keeps
+    /// focus in the composer input, and dismisses the popover.
+    pub fn select_mention(
+        &mut self,
+        anchor: &str,
+        insert_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((group_id, span)) = self.active_mention_span(cx) else {
+            return;
+        };
+        let text = self.input.read(cx).value().to_string();
+        let (next_text, next_cursor) = mention::replace_mention_span(&text, &span, insert_name);
+        self.store.read(cx).store().mls_add_mention(&group_id, anchor, insert_name);
+        self.mention.selected_index = 0;
+        self.mention.dismissed_at = None;
+        self.mention.last_token = None;
+        self.input.update(cx, |input, cx| {
+            input.replace_all(next_text.clone(), window, cx);
+            let pos = input.text().offset_to_position(next_cursor);
+            input.set_cursor_position(pos, window, cx);
+        });
+        self.sync_recorded_mentions_for_text(&group_id, &next_text, cx);
+        cx.notify();
     }
 
     /// Detects `@agent /new` (or `/new` with a selected AI mention) in an MLS

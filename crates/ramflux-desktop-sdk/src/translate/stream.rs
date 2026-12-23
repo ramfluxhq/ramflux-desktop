@@ -193,6 +193,8 @@ impl Translator {
                 }
             }
             if let Some(event) = super::mls_group::group_event(&enriched) {
+                let extra = self.register_mls_events(std::slice::from_ref(&event));
+                events.extend(extra);
                 events.push(event);
             }
         }

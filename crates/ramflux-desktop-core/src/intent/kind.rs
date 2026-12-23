@@ -199,6 +199,9 @@ pub enum IntentKind {
         paths: Vec<String>,
         /// The caption (may be empty).
         caption: String,
+        /// Mentioned anchors (for MLS group captions).
+        #[serde(default)]
+        mentions: Vec<String>,
     },
     /// Send a pre-baked static WebP sticker directly without re-encoding.
     SendSticker {

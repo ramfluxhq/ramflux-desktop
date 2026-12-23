@@ -529,6 +529,7 @@ pub(super) mod tests {
                 },
             ],
             caption: CAPTION.to_owned(),
+            mentions: Vec::new(),
             as_media: true,
             operation: "desk-media-1".to_owned(),
         }

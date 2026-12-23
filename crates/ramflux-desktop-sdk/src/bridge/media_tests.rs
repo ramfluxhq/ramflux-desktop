@@ -519,6 +519,7 @@ impl World {
             group: group.map(str::to_owned),
             items,
             caption: "CAPTION-MARKER-7".to_owned(),
+            mentions: Vec::new(),
             as_media: false,
             operation: "op".to_owned(),
         }
@@ -1437,7 +1438,7 @@ async fn removal_cancels_imports_and_prepares_then_nothing_is_recreated() {
     let object = ObjectId::new("m-in#0");
     w.task.media(Job::Import(crate::plan::media::ImportJob {
         object: object.clone(),
-        message_id: "m-in".to_owned(),
+        target: crate::plan::media::ImportTarget::Direct { message_id: "m-in".to_owned() },
         index: 0,
         expires_at: None,
         save_to: None,
@@ -1839,7 +1840,7 @@ async fn a_download_pauses_and_resumes_behind_the_download_pause() {
     let object = ObjectId::new("m-in#0");
     w.task.media(Job::Import(crate::plan::media::ImportJob {
         object: object.clone(),
-        message_id: "m-in".to_owned(),
+        target: crate::plan::media::ImportTarget::Direct { message_id: "m-in".to_owned() },
         index: 0,
         expires_at: None,
         save_to: None,
@@ -2486,7 +2487,7 @@ async fn a_fourth_download_waits_for_its_turn() {
     w.core().download = b"bytes".to_vec();
     let job = |n: usize| crate::plan::media::ImportJob {
         object: ObjectId::new(format!("m-in#{n}")),
-        message_id: "m-in".to_owned(),
+        target: crate::plan::media::ImportTarget::Direct { message_id: "m-in".to_owned() },
         index: n as u64,
         expires_at: None,
         save_to: None,
@@ -3112,6 +3113,7 @@ async fn direct_sticker_staging_preserves_webp_filename_and_thumbnail_without_re
             }),
         }],
         caption: String::new(),
+        mentions: Vec::new(),
         as_media: true,
         operation: "op-sticker".to_owned(),
     };

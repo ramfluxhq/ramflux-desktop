@@ -652,6 +652,7 @@ fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
         group: None,
         items: vec![item(0, picture, "image/png"), item(1, clip, "image/png")],
         caption: "two".to_owned(),
+        mentions: Vec::new(),
         as_media: true,
         operation: "op".to_owned(),
     }

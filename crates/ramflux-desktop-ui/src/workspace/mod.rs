@@ -1031,11 +1031,7 @@ impl Workspace {
                 self.mls.push_inspector(MlsInspectorLayer::Info, cx);
             }
             MlsPanel::Members { group_id } => {
-                self.mls.members.update(cx, |d, cx| d.open(group_id, false, window, cx));
-                self.mls.push_inspector(MlsInspectorLayer::Members, cx);
-            }
-            MlsPanel::Mentions { group_id } => {
-                self.mls.members.update(cx, |d, cx| d.open(group_id, true, window, cx));
+                self.mls.members.update(cx, |d, cx| d.open(group_id, window, cx));
                 self.mls.push_inspector(MlsInspectorLayer::Members, cx);
             }
             MlsPanel::Invites { group_id } => {

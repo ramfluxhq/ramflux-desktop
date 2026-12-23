@@ -320,6 +320,9 @@ impl IntentRoot {
                     IntentKind::MlsGroupSend { group_id, retry_of: None, .. } => {
                         Some(group_id.clone())
                     }
+                    IntentKind::AttachMedia { context_id, .. } => {
+                        ramflux_desktop_core::mls_group::group_of(context_id).map(str::to_owned)
+                    }
                     _ => None,
                 };
                 let result = self.submit(intent, window, cx);

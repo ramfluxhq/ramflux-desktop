@@ -19,7 +19,7 @@
 //! - [`info`]: the group info panel.
 //! - [`confirm`]: the confirmation of revoking, deleting and leaving.
 //! - [`chrome`]: the conversation header, the read-only banner and the
-//!   mention strip.
+//!   privacy-delay strip.
 
 pub mod banners;
 pub mod bans;
@@ -40,15 +40,13 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, Role, SharedString, div};
+use ramflux_desktop_core::Timestamp;
 use ramflux_desktop_core::mls_group::{self as mls, AdminFailure, Author, MemberRow, PrivacyDelay};
-use ramflux_desktop_core::{Store, Timestamp};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption};
 
 use crate::app::StoreHandle;
 use crate::i18n::{self, tr};
-
-pub use chrome::MentionPick;
 
 /// Navigation actions emitted by an MLS group inspector view to its single
 /// right-side drawer host.
@@ -73,17 +71,6 @@ pub fn group_initial(name: &str) -> SharedString {
     } else {
         ramflux_desktop_navigation::row::initial(name)
     }
-}
-
-/// The mentions picked for `group_id`, in the order picked. They live in
-/// the account's store, so a lock, a removal or an account switch never
-/// shows or sends another account's picks.
-pub fn picked_mentions(store: &Store, group_id: &str) -> Vec<(String, MentionPick)> {
-    store
-        .mls_mentions(group_id)
-        .into_iter()
-        .map(|(anchor, name)| (anchor, MentionPick { name: name.into() }))
-        .collect()
 }
 
 /// A name as shown: "You", the display name (bidi-isolated), or "Member".

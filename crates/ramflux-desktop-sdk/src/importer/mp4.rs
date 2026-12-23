@@ -216,13 +216,15 @@ fn tkhd_size(body: &[u8]) -> Option<(u32, u32)> {
     Some(if quarter { (height, width) } else { (width, height) })
 }
 
-/// What a downloaded file's content is, when it is a playable video.
+/// What a local file's content is, when it is a playable video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Playable {
     /// ISO base media (MP4, M4V, 3GP).
     Mp4,
     /// QuickTime.
     QuickTime,
+    /// WebM (EBML with `webm` DocType and Segment).
+    Webm,
 }
 
 impl Playable {
@@ -231,28 +233,141 @@ impl Playable {
         match self {
             Self::Mp4 => "mp4",
             Self::QuickTime => "mov",
+            Self::Webm => "webm",
         }
     }
 }
 
 /// Brands of a playable video (major or compatible).
-const VIDEO_BRANDS: [&[u8; 4]; 15] = [
-    b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V ",
-    b"qt  ", b"3gp4", b"3gp5", b"3gp6", b"M4VH",
+const VIDEO_BRANDS: [&[u8; 4]; 30] = [
+    b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"mp71", b"avc1",
+    b"hvc1", b"hev1", b"av01", b"M4V ", b"M4VH", b"M4VP", b"qt  ", b"3gp4", b"3gp5", b"3gp6",
+    b"3gp7", b"3gp8", b"3gp9", b"3g2a", b"3g2b", b"3g2c", b"f4v ", b"dash", b"msdh", b"msix",
 ];
 /// Brands of a still picture or an audio file in the same box layout.
 const NOT_VIDEO_BRANDS: [&[u8; 4]; 8] =
     [b"heic", b"heix", b"mif1", b"msf1", b"avif", b"avis", b"M4A ", b"M4B "];
 
+/// Reads an EBML variable-size integer (VINT) from `bytes` starting at `at`.
+/// Returns `(value, next_offset)` on success, or `None` if malformed/truncated.
+fn read_ebml_vint(bytes: &[u8], at: usize) -> Option<(u64, usize)> {
+    let first = *bytes.get(at)?;
+    let width = usize::try_from(first.leading_zeros()).ok()? + 1;
+    if width > 8 || at + width > bytes.len() {
+        return None;
+    }
+    let mask = if width == 8 { 0 } else { 0xFF_u8 >> width };
+    let mut value = u64::from(first & mask);
+    for &b in &bytes[at + 1..at + width] {
+        value = (value << 8) | u64::from(b);
+    }
+    Some((value, at + width))
+}
+
+/// Reads an EBML element ID (preserving the leading marker bit) from `bytes` at `at`.
+fn read_ebml_id(bytes: &[u8], at: usize) -> Option<(u32, usize)> {
+    let first = *bytes.get(at)?;
+    let width = usize::try_from(first.leading_zeros()).ok()? + 1;
+    if width > 4 || at + width > bytes.len() {
+        return None;
+    }
+    let mut id = 0_u32;
+    for &b in &bytes[at..at + width] {
+        id = (id << 8) | u32::from(b);
+    }
+    Some((id, at + width))
+}
+
+/// Checks whether `file` is a valid WebM container (bounded EBML header with
+/// `DocType == "webm"` followed by a Matroska/WebM `Segment` element).
+fn playable_webm(file: &mut std::fs::File, length: u64) -> bool {
+    const PREFIX_CAP: usize = 4_096;
+    const EBML_ID: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
+    const SEGMENT_ID: [u8; 4] = [0x18, 0x53, 0x80, 0x67];
+    const DOC_TYPE_ID: u32 = 0x4282;
+
+    if length < 16 {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let to_read = usize::try_from(length.min(PREFIX_CAP as u64)).unwrap_or(PREFIX_CAP);
+    let mut buf = vec![0_u8; to_read];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return false,
+        }
+    }
+    let data = &buf[..filled];
+    if data.get(..4) != Some(EBML_ID.as_slice()) {
+        return false;
+    }
+    let Some((header_len, body_start)) = read_ebml_vint(data, 4) else {
+        return false;
+    };
+    let Ok(header_len) = usize::try_from(header_len) else {
+        return false;
+    };
+    let Some(header_end) = body_start.checked_add(header_len) else {
+        return false;
+    };
+    if header_len < 4 || header_end > data.len() {
+        return false;
+    }
+    // Walk direct children of the EBML header looking for DocType == "webm".
+    let mut at = body_start;
+    let mut is_webm = false;
+    let mut steps = 0_usize;
+    while at < header_end && steps < 64 {
+        steps += 1;
+        let Some((id, after_id)) = read_ebml_id(data, at) else {
+            return false;
+        };
+        let Some((len, payload_start)) = read_ebml_vint(data, after_id) else {
+            return false;
+        };
+        let Ok(len) = usize::try_from(len) else {
+            return false;
+        };
+        let Some(payload_end) = payload_start.checked_add(len) else {
+            return false;
+        };
+        if payload_end > header_end {
+            return false;
+        }
+        if id == DOC_TYPE_ID {
+            let doc = &data[payload_start..payload_end];
+            // Strip optional trailing NUL padding per EBML string spec.
+            let trimmed = doc.strip_suffix(b"\0").unwrap_or(doc);
+            is_webm = trimmed == b"webm";
+        }
+        at = payload_end;
+    }
+    if !is_webm {
+        return false;
+    }
+    // Require a Matroska/WebM Segment element right after the EBML header so a
+    // bare header stub never passes.
+    data.get(header_end..header_end + 4) == Some(SEGMENT_ID.as_slice())
+}
+
 /// Whether the file at `path` is, by its content alone, a video a player
 /// can take: an `ftyp` first with a video brand and no still-picture or
-/// audio-book brand, then a movie box (within the reader's bounds) with at
-/// least one video track. The name and the declared type play no part.
+/// audio-book brand followed by a movie box with at least one video track,
+/// OR a valid WebM container (EBML header with `DocType == "webm"` followed
+/// by a Segment). The name and the declared type play no part.
 pub fn playable(path: &Path) -> Option<Playable> {
     let mut file = std::fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     let mut head = [0_u8; 8];
     file.read_exact(&mut head).ok()?;
+    if head[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        return playable_webm(&mut file, length).then_some(Playable::Webm);
+    }
     if &head[4..8] != b"ftyp" {
         return None;
     }
@@ -387,6 +502,62 @@ pub(crate) mod tests {
         bytes.extend_from_slice(b"moov");
         bytes.resize(usize::try_from(MOOV_LIMIT).expect("fits") + 100, 0);
         assert!(read(&bytes).is_err());
+    }
+
+    /// A minimal valid WebM container: EBML header with DocType `"webm"` and a
+    /// Segment header.
+    pub(crate) fn sample_webm() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        // EBML header ID + VINT size 7: DocType ID (0x42 0x82) + VINT len 4 (0x84) + "webm"
+        bytes.extend_from_slice(&[0x1A, 0x45, 0xDF, 0xA3, 0x87]);
+        bytes.extend_from_slice(&[0x42, 0x82, 0x84, b'w', b'e', b'b', b'm']);
+        // Matroska/WebM Segment ID + VINT size + minimal payload
+        bytes.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x84, 0x00, 0x00, 0x00, 0x00]);
+        bytes
+    }
+
+    #[test]
+    fn phone_hevc_brands_and_webm_pass_while_corrupt_and_matroska_fail_closed() {
+        let dir = std::env::temp_dir().join(format!("rf-mp4-playable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+
+        // Extensionless phone-recorded HEVC MP4 (`hvc1` major brand, no compatible brands).
+        let mut hevc = boxed(b"ftyp", b"hvc1\0\0\0\0");
+        hevc.extend(boxed(b"mdat", &[0x01; 64]));
+        let mut moov = mvhd(1_000, 2_000);
+        moov.extend(trak(b"vide", 1_920, 1_080));
+        hevc.extend(boxed(b"moov", &moov));
+        let extless_mp4 = dir.join("cache_blob_0");
+        std::fs::write(&extless_mp4, &hevc).expect("write");
+        assert_eq!(playable(&extless_mp4), Some(Playable::Mp4));
+
+        // Valid extensionless WebM.
+        let extless_webm = dir.join("cache_blob_1");
+        std::fs::write(&extless_webm, sample_webm()).expect("write");
+        assert_eq!(playable(&extless_webm), Some(Playable::Webm));
+
+        // Negative controls: bare EBML stub, non-webm Matroska DocType, and WebM without Segment.
+        let bare = dir.join("bare.webm");
+        std::fs::write(&bare, [0x1A, 0x45, 0xDF, 0xA3, 0x9F]).expect("write");
+        assert_eq!(playable(&bare), None, "truncated EBML stub must fail closed");
+
+        let mkv = dir.join("other.webm");
+        let mut mkv_bytes = vec![0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x82, 0x88];
+        mkv_bytes.extend_from_slice(b"matroska");
+        mkv_bytes.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x81, 0x00]);
+        std::fs::write(&mkv, &mkv_bytes).expect("write");
+        assert_eq!(playable(&mkv), None, "non-webm DocType must fail closed");
+
+        let no_segment = dir.join("noseg.webm");
+        std::fs::write(
+            &no_segment,
+            [0x1A, 0x45, 0xDF, 0xA3, 0x87, 0x42, 0x82, 0x84, b'w', b'e', b'b', b'm', 0, 0, 0, 0],
+        )
+        .expect("write");
+        assert_eq!(playable(&no_segment), None, "EBML without Segment must fail closed");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

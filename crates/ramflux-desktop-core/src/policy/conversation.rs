@@ -105,16 +105,20 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 json!({ "context_id": context_id, "path": path }),
             ))
         }),
-        IntentKind::AttachMedia { context_id, paths, caption } => {
+        IntentKind::AttachMedia { context_id, paths, caption, mentions } => {
             p.context(context_id).and_then(|_| {
                 if paths.is_empty() || paths.iter().any(|path| path.trim().is_empty()) {
                     return Err(IntentError::Empty("path"));
                 }
+                if mentions.len() > crate::model::mls_group::MAX_MENTIONS {
+                    return Err(IntentError::MlsPostInvalid);
+                }
                 supported_in(p, context_id, methods::ATTACH_OBJECT)?;
-                Ok(Decision::Call(
-                    methods::ATTACH_OBJECT,
-                    json!({ "context_id": context_id, "paths": paths, "text": caption }),
-                ))
+                let mut body = json!({ "context_id": context_id, "paths": paths, "text": caption });
+                if !mentions.is_empty() {
+                    body["mentions"] = json!(mentions);
+                }
+                Ok(Decision::Call(methods::ATTACH_OBJECT, body))
             })
         }
         IntentKind::SendSticker {
@@ -180,8 +184,11 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             })
         }
         IntentKind::PullObject { object_id } => object(p, object_id).and_then(|object| {
-            let pullable = object.direction == Direction::Inbound
-                && matches!(object.transfer, TransferState::Queued);
+            let pullable = (object.direction == Direction::Inbound
+                && matches!(object.transfer, TransferState::Queued))
+                || (object.direction == Direction::Outbound
+                    && matches!(object.transfer, TransferState::Complete)
+                    && object.local_path.is_none());
             transfer(pullable, object_id, "be pulled", methods::OBJECT_PULL)
         }),
         IntentKind::SaveObject { object_id, path } => object(p, object_id).and_then(|object| {
@@ -278,8 +285,8 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             transfer(paused, object_id, "be resumed", methods::OBJECT_RETRY)
         }),
         IntentKind::OpenObject { object_id } => object(p, object_id).and_then(|object| {
-            // Only a received, fully downloaded file whose content checked
-            // out as a playable video leaves the app.
+            // Only a complete local file whose content checked out as a
+            // playable video leaves the app.
             if !object.openable() {
                 return Err(IntentError::TransferState {
                     object: object_id.clone(),

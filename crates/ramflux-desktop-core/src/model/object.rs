@@ -185,12 +185,21 @@ pub struct Object {
     /// file this device sent). Shown inline when it is an image.
     #[serde(default)]
     pub local_path: Option<String>,
-    /// Whether the downloaded private copy checked out, by its content, as
-    /// a video another app may play (MP4 or QuickTime); the sender's name
-    /// and declared type play no part. Only such a received file is opened
-    /// outside the app.
+    /// Whether the local copy checked out, by its content, as a video
+    /// another app may play (MP4, QuickTime, or WebM); the file name and
+    /// declared type play no part. Only a complete local file that checked
+    /// out is opened outside the app.
     #[serde(default)]
     pub playable: bool,
+}
+
+/// Whether `name` carries a recognized video file extension (used when the
+/// declared MIME is absent or generic `application/octet-stream`).
+pub fn is_video_filename(name: &str) -> bool {
+    let Some((_, ext)) = name.trim().rsplit_once('.') else {
+        return false;
+    };
+    matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "m4v" | "webm" | "mkv" | "3gp")
 }
 
 impl Object {
@@ -209,16 +218,26 @@ impl Object {
         })
     }
 
-    /// Whether the declared type is a video.
+    /// Whether the object is a video (by verified content, declared `video/*`
+    /// type, or generic MIME with a recognized video filename extension).
     pub fn is_video(&self) -> bool {
-        self.mime.as_deref().is_some_and(|mime| mime.to_ascii_lowercase().starts_with("video/"))
+        if self.playable {
+            return true;
+        }
+        let mime = self.mime.as_deref().map(str::to_ascii_lowercase);
+        if mime.as_deref().is_some_and(|m| m.starts_with("video/")) {
+            return true;
+        }
+        let generic =
+            mime.as_deref().is_none_or(|m| m.is_empty() || m == "application/octet-stream");
+        generic && self.name.as_deref().is_some_and(is_video_filename)
     }
 
-    /// Whether the object may be handed to another app: received, fully
-    /// downloaded, and its private copy checked out as a playable video.
+    /// Whether the object may be handed to another app: complete (inbound or
+    /// outbound), backed by a local file, and its bytes checked out as a
+    /// playable video.
     pub fn openable(&self) -> bool {
-        self.direction == Direction::Inbound
-            && matches!(self.transfer, TransferState::Complete)
+        matches!(self.transfer, TransferState::Complete)
             && self.local_path.is_some()
             && self.playable
     }
@@ -301,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_received_downloaded_checked_video_opens() {
+    fn inbound_and_outbound_complete_checked_videos_open_and_unverified_fail_closed() {
         let mut object = Object {
             id: ObjectId::new("o"),
             name: Some("clip.mp4".to_owned()),
@@ -314,17 +333,38 @@ mod tests {
             local_path: Some("/media/acct/o".to_owned()),
             playable: true,
         };
-        assert!(object.openable());
+        assert!(object.openable(), "inbound downloaded playable video opens");
         object.playable = false;
         assert!(!object.openable(), "a declared video whose content did not check out");
         object.playable = true;
         object.direction = Direction::Outbound;
-        assert!(!object.openable(), "this device's own file");
+        assert!(object.openable(), "outbound local playable video opens");
+        object.playable = false;
+        assert!(!object.openable(), "outbound file whose content did not check out stays closed");
+        object.playable = true;
         object.direction = Direction::Inbound;
         object.transfer = TransferState::Transferring { transferred: 10 };
         assert!(!object.openable(), "an incomplete download");
         object.transfer = TransferState::Complete;
         object.local_path = None;
         assert!(!object.openable());
+
+        // Generic MIME with recognized video filename is classified as video,
+        // while non-video filename stays non-video.
+        let mut generic = Object {
+            id: ObjectId::new("o-bin"),
+            name: Some("recording.MOV".to_owned()),
+            size: Some(2_000),
+            direction: Direction::Inbound,
+            transfer: TransferState::Queued,
+            saved_to: None,
+            preview: None,
+            mime: Some("application/octet-stream".to_owned()),
+            local_path: None,
+            playable: false,
+        };
+        assert!(generic.is_video());
+        generic.name = Some("notes.txt".to_owned());
+        assert!(!generic.is_video());
     }
 }

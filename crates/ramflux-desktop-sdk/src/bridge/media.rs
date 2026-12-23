@@ -1847,7 +1847,7 @@ impl Task {
                     .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
                     && matches!(
                         answer["state"].as_str(),
-                        Some("posted" | "queued" | "delayed_privacy" | "committed")
+                        Some("sent" | "posted" | "queued" | "delayed_privacy" | "committed")
                     );
                 let submitted = state == Some("submitted") || mls_submitted;
                 let events = self.translator.media_sent(&job, &answer, now());
@@ -2612,16 +2612,15 @@ async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
             .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
             && let Some(group) = &job.group
         {
-            BusRequest::new(
-                Some(&gated.account),
-                "group",
-                "group.send",
-                json!({
-                    "group_id": group,
-                    "text": job.caption,
-                    "prepares": body["prepares"],
-                }),
-            )
+            let mut wire = json!({
+                "group_id": group,
+                "text": job.caption,
+                "prepares": body["prepares"],
+            });
+            if !job.mentions.is_empty() {
+                wire["mentions"] = json!(job.mentions);
+            }
+            BusRequest::new(Some(&gated.account), "group", "group.send", wire)
         } else {
             BusRequest::new(Some(&gated.account), "conversation", "conversation.send", body.clone())
         }
@@ -2874,12 +2873,20 @@ async fn import_once(
 ) -> Result<(PathBuf, Option<String>), BusError> {
     let operation = crate::plan::message::fresh_id("desk-import-")
         .map_err(|e| BusError::daemon("random", e))?;
-    let begun = gated
-        .call(&gated.request(
-            "attachment.import.begin",
-            json!({ "message_id": job.message_id, "index": job.index, "operation_id": operation }),
-        ))
-        .await?;
+    let begin_body = match &job.target {
+        crate::plan::media::ImportTarget::Direct { message_id } => {
+            json!({ "message_id": message_id, "index": job.index, "operation_id": operation })
+        }
+        crate::plan::media::ImportTarget::MlsGroup { group_id, post_id } => {
+            json!({
+                "group_id": group_id,
+                "post_id": post_id,
+                "index": job.index,
+                "operation_id": operation,
+            })
+        }
+    };
+    let begun = gated.call(&gated.request("attachment.import.begin", begin_body)).await?;
     let id = begun["import_id"].as_str().unwrap_or_default().to_owned();
     if id.is_empty() {
         return Err(BusError::daemon("layout_invalid", "the import has no id"));

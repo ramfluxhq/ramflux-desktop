@@ -839,6 +839,10 @@ impl Known for Translator {
         self.media_files.get(object).map(std::path::PathBuf::as_path)
     }
 
+    fn media_folder(&self) -> Option<&std::path::Path> {
+        self.media_folder.as_deref()
+    }
+
     fn transfer_state(&self, object: &ObjectId) -> Option<&ramflux_desktop_core::TransferState> {
         self.transfer_of(object)
     }

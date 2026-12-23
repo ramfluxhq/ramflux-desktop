@@ -336,6 +336,10 @@ pub fn render(
         })
 }
 
+/// Block id stamped on a click-to-download video poster so the conversation
+/// view knows to auto-open the video once download completes.
+pub(crate) const VIDEO_OPEN_PULL_BLOCK: &str = "video-open-pull";
+
 /// The reason keys after which a transfer cannot be tried again.
 pub(super) const FINAL_REASONS: [&str; 2] = ["backend.media.expired", "backend.media.deleted"];
 
@@ -358,10 +362,15 @@ enum Visual {
     File,
 }
 
-/// What a row is, from what its sender declared and its media type.
-fn visual(row: &MediaView) -> Visual {
+/// What a row is, from what its sender declared, its verified object state,
+/// and its media type / filename extension.
+fn visual(row: &MediaView, object: Option<&Object>) -> Visual {
     let mime = row.mime.to_ascii_lowercase();
-    if mime.starts_with("video/") {
+    if mime.starts_with("video/")
+        || object.is_some_and(|o| o.playable)
+        || ((mime.is_empty() || mime == "application/octet-stream")
+            && ramflux_desktop_core::is_video_filename(&row.name))
+    {
         Visual::Video
     } else if row.facts.animated == Some(true) {
         Visual::Animated
@@ -387,8 +396,10 @@ fn media_section(
 ) -> impl IntoElement {
     // An album is the pictures and videos the source reports objects for
     // (a row without one keeps its plain row).
-    let in_album =
-        |row: &MediaView| visual(row) != Visual::File && refs.objects.contains_key(&row.object_id);
+    let in_album = |row: &MediaView| {
+        let obj = refs.objects.get(&row.object_id);
+        obj.is_some() && visual(row, obj) != Visual::File
+    };
     let visuals: Vec<(usize, &MediaView)> =
         payload.media.iter().enumerate().filter(|(_, row)| in_album(row)).collect();
     let album = visuals.len() >= 2;
@@ -660,7 +671,7 @@ fn visual_box(
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let palette = ramflux_desktop_navigation::palette(cx);
-    let kind = visual(row);
+    let kind = visual(row, object);
     // The private copy of a finished download, or this device's own file
     // while it is sent.
     let local = object
@@ -720,22 +731,33 @@ fn visual_box(
                     .text_color(palette.incoming_meta),
             )
         })
-        .when(kind == Visual::Video && object.is_some_and(Object::openable), |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .size(gpui_kit::px(40.))
-                    .rounded_full()
-                    .bg(gpui_kit::black().opacity(0.55))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(IconName::Play)
-                            .with_size(gpui_kit::px(20.))
-                            .text_color(gpui_kit::white()),
-                    ),
-            )
+        .when(kind == Visual::Video, |el| {
+            let center_icon = if object.is_some_and(Object::openable) {
+                Some(IconName::Play)
+            } else if object.is_some_and(|o| o.transfer.is_under_way()) {
+                Some(IconName::LoaderCircle)
+            } else if object.is_some_and(video_pull_action_needed) {
+                Some(IconName::ArrowDown)
+            } else {
+                None
+            };
+            el.when_some(center_icon, |el, icon| {
+                el.child(
+                    div()
+                        .absolute()
+                        .size(gpui_kit::px(40.))
+                        .rounded_full()
+                        .bg(gpui_kit::black().opacity(0.55))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(icon)
+                                .with_size(gpui_kit::px(20.))
+                                .text_color(gpui_kit::white()),
+                        ),
+                )
+            })
         })
         .when(kind == Visual::Video, |el| {
             el.when_some(row.facts.duration_ms, |el, millis| {
@@ -776,19 +798,67 @@ pub(super) fn emit_open(
     );
 }
 
-/// A click on the box of a received, downloaded video opens it in another
-/// app, through the same confirmation as its Open button.
+/// Action to fetch an undownloaded video (inbound queued/failed, or outbound
+/// synced from a sibling device with no local copy yet).
+fn video_pull_action(object: &Object) -> Option<ObjectAction> {
+    if object.direction == Direction::Inbound {
+        match &object.transfer {
+            TransferState::Queued => Some(ObjectAction::Pull),
+            TransferState::Failed { reason } if !FINAL_REASONS.contains(&reason.as_str()) => {
+                Some(ObjectAction::Retry)
+            }
+            _ => None,
+        }
+    } else if object.local_path.is_none() {
+        match &object.transfer {
+            TransferState::Complete => Some(ObjectAction::Pull),
+            TransferState::Failed { reason } if !FINAL_REASONS.contains(&reason.as_str()) => {
+                Some(ObjectAction::Retry)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn video_pull_action_needed(object: &Object) -> bool {
+    video_pull_action(object).is_some()
+}
+
+/// A click on a video box opens it when ready (inbound or outbound), or pulls
+/// (or retries) an undownloaded video and arms auto-open on completion.
 fn open_on_click(
     target: gpui_kit::Stateful<gpui_kit::Div>,
+    kind: Visual,
     object: Option<&Object>,
     sink: &EventSink,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let Some(object) = object.filter(|o| o.openable()) else { return target };
-    let sink = sink.clone();
-    let object_id = object.id.clone();
+    let Some(object) = object else { return target };
+    if object.openable() {
+        let sink = sink.clone();
+        let object_id = object.id.clone();
+        return target
+            .cursor_pointer()
+            .on_click(move |_, window, cx| emit_open(object_id.clone(), &sink, window, cx));
+    }
+    if kind == Visual::Video
+        && let Some(action) = video_pull_action(object)
+    {
+        let sink = sink.scoped(Scope::Block(BlockId::new(VIDEO_OPEN_PULL_BLOCK)));
+        let object_id = object.id.clone();
+        return target.cursor_pointer().on_click(move |_, window, cx| {
+            sink.emit(
+                UiEventKind::ObjectActionPressed {
+                    object_id: object_id.clone(),
+                    action: action.clone(),
+                },
+                window,
+                cx,
+            );
+        });
+    }
     target
-        .cursor_pointer()
-        .on_click(move |_, window, cx| emit_open(object_id.clone(), &sink, window, cx))
 }
 
 /// The colour of a failure line: the bubble's own text colour on an
@@ -859,10 +929,13 @@ fn album_grid(
             &object.map_or_else(|| tr("moment.message.attachment"), |o| state_text(o, outbound)),
         ))
         .children(overlay);
-        tile_box = open_on_click(tile_box, object, sink);
-        if let Some(object) = object.filter(|o| {
-            o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
-        }) {
+        let kind = visual(row, object);
+        tile_box = open_on_click(tile_box, kind, object, sink);
+        if kind != Visual::Video
+            && let Some(object) = object.filter(|o| {
+                o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
+            })
+        {
             let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
             let object_id = object.id.clone();
             tile_box = tile_box.cursor_pointer().on_click(move |_, window, cx| {
@@ -1132,12 +1205,13 @@ fn transfer_actions(
                 );
         }
         TransferState::Complete if object.local_path.is_some() => {
-            // Only a received video whose content checked out leaves the app.
+            // Any complete local video whose content checked out may be opened.
             if object.openable() {
                 actions = actions.child(
                     Button::new(id("open"))
                         .xsmall()
-                        .design_primary(cx)
+                        .when(outbound, |button| button.design_secondary(cx))
+                        .when(!outbound, |button| button.design_primary(cx))
                         .icon(IconName::Play)
                         .design_label(tr("moment.message.media.open"))
                         .on_click(emit(ObjectAction::Open)),
@@ -1204,7 +1278,7 @@ fn media_file(
     } else {
         cx.theme().muted_foreground
     };
-    let kind = visual(row);
+    let kind = visual(row, Some(object));
     let image = (kind != Visual::File).then(|| {
         let ratio = box_ratio(row);
         let id = SharedString::from(format!("message-media-image-{index}"));
@@ -1219,7 +1293,7 @@ fn media_file(
         let picture =
             visual_box(id, row, Some(object), (MEDIA_WIDTH_PX, MEDIA_WIDTH_PX / ratio), cx)
                 .aria_label(aria);
-        open_on_click(picture, Some(object), sink).test_support()
+        open_on_click(picture, kind, Some(object), sink).test_support()
     });
     let danger = crate::tone::text(cx.theme().danger, cx);
     v_flex()

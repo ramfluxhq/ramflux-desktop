@@ -23,6 +23,7 @@ mod identity;
 mod intervention;
 pub(crate) mod markdown;
 mod message;
+pub(crate) use message::VIDEO_OPEN_PULL_BLOCK;
 pub(crate) mod message_bubble;
 pub(crate) mod message_text;
 pub(crate) mod mls_group;

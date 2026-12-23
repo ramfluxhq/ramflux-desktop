@@ -43,10 +43,10 @@ use ramflux_desktop_core::mls_group::{
     AdminResult, AgentGroupResult, Author, AvatarResult, BannedRow, CatchUp, CatchUpState,
     DeclineResult, DeleteResult, ERROR_CODES, EditResult, GroupEventKind, GroupReadiness,
     HistoryDirection, Invite, InviteLink, JoinCancelResult, JoinOutcome, JoinRecord, JoinRefusal,
-    JoinRequest, LastPost, LeaveResult, MemberRow, MembershipChange, MembershipKind, MlsAvatar,
-    MlsGroupSummary, MlsReaction, MlsRole, NotSentReason, OpaqueId, PendingReason, Post, PostBody,
-    PostKind, PostState, PrivacyDelay, PushResult, PushSetting, QueueReason, Quota, ReactResult,
-    RetryHint, SendState, SettingsChange, SkipResult, Warning, WarningCode,
+    JoinRequest, LastPost, LeaveResult, MemberRow, MembershipChange, MembershipKind, MlsAttachment,
+    MlsAvatar, MlsGroupSummary, MlsReaction, MlsRole, NotSentReason, OpaqueId, PendingReason, Post,
+    PostBody, PostKind, PostState, PrivacyDelay, PushResult, PushSetting, QueueReason, Quota,
+    ReactResult, RetryHint, SendState, SettingsChange, SkipResult, Warning, WarningCode,
 };
 use ramflux_desktop_core::{DomainEvent, Timestamp, methods};
 use serde_json::Value;
@@ -78,7 +78,7 @@ fn small(value: &Value, field: &str) -> u32 {
 }
 
 fn time(value: &Value, field: &str) -> Option<Timestamp> {
-    value.get(field).and_then(Value::as_i64).map(Timestamp)
+    value.get(field).and_then(Value::as_i64).filter(|&ms| ms > 0).map(Timestamp)
 }
 
 fn flag(value: &Value, field: &str) -> bool {
@@ -401,6 +401,22 @@ fn membership_kind(token: &str) -> MembershipKind {
     }
 }
 
+fn attachment_row(value: &Value) -> Option<MlsAttachment> {
+    if !value.is_object() {
+        return None;
+    }
+    let attachment_id = opt_string(value, "attachment_id").unwrap_or_default();
+    let name = string(value, "name");
+    let mime = string(value, "mime");
+    if attachment_id.is_empty() && name.is_empty() && mime.is_empty() {
+        return None;
+    }
+    let size = number(value, "size");
+    let state = opt_string(value, "state").unwrap_or_else(|| "available".to_owned());
+    let thumbnail = value.get("thumb").and_then(super::objects::thumbnail_from_wire);
+    Some(MlsAttachment { attachment_id, name, mime, size, state, thumbnail })
+}
+
 /// A history row (also the body of a `post`, `membership` or `settings` event).
 pub fn post(value: &Value) -> Option<Post> {
     let post_id = opt_string(value, "post_id")?;
@@ -409,6 +425,18 @@ pub fn post(value: &Value) -> Option<Post> {
     let by = || raw.get("by").and_then(author);
     let body = match &kind {
         PostKind::Text => PostBody::Text(raw.as_str().map(str::to_owned).unwrap_or_default()),
+        PostKind::Attachment => {
+            let attachments: Vec<MlsAttachment> =
+                array(value, "attachments").iter().filter_map(attachment_row).collect();
+            if attachments.is_empty() {
+                PostBody::Opaque
+            } else {
+                PostBody::Attachment {
+                    text: raw.as_str().map(str::to_owned).unwrap_or_default(),
+                    attachments,
+                }
+            }
+        }
         PostKind::Membership => PostBody::Membership {
             changes: array(&raw, "changes")
                 .iter()
@@ -1650,5 +1678,83 @@ mod tests {
         }))
         .expect("unknown post");
         assert_eq!(unknown_post.state, PostState::Unknown("future_state_token".to_owned()));
+    }
+
+    #[test]
+    fn non_positive_timestamps_map_to_none_so_empty_groups_never_show_unix_epoch() {
+        let zero = summary(&json!({
+            "group_id": "g-empty",
+            "name": "Empty Group",
+            "last_activity_at": 0,
+            "last_post": {
+                "log_seq": 0,
+                "kind": "text",
+                "appended_at": 0
+            }
+        }))
+        .expect("summary with 0");
+        assert_eq!(zero.last_activity_at, None, "0 timestamp must map to None");
+        assert_eq!(zero.last_post.as_ref().and_then(|p| p.appended_at), None);
+
+        let negative = summary(&json!({
+            "group_id": "g-neg",
+            "name": "Negative",
+            "last_activity_at": -42
+        }))
+        .expect("summary with negative");
+        assert_eq!(negative.last_activity_at, None, "negative timestamp must map to None");
+
+        // Positive control: real positive unix ms timestamp still translates.
+        let active = summary(&json!({
+            "group_id": "g-active",
+            "name": "Active",
+            "last_activity_at": 1_766_500_000_000_i64
+        }))
+        .expect("summary with positive");
+        assert_eq!(active.last_activity_at, Some(Timestamp(1_766_500_000_000)));
+    }
+
+    #[test]
+    fn attachment_post_parses_video_attachments_and_empty_falls_back_opaque() {
+        let video_post = post(&json!({
+            "log_seq": 12,
+            "post_id": "p-vid-1",
+            "kind": "attachment",
+            "state": "visible",
+            "body": "check this clip",
+            "author": { "anchor": "anc-alice", "display": "Alice", "ai_flag": false, "is_me": false },
+            "attachments": [{
+                "attachment_id": "att-1",
+                "name": "clip.mp4",
+                "mime": "video/mp4",
+                "size": 4096,
+                "state": "available"
+            }]
+        }))
+        .expect("attachment post");
+        assert_eq!(video_post.kind, PostKind::Attachment);
+        match &video_post.body {
+            PostBody::Attachment { text, attachments } => {
+                assert_eq!(text, "check this clip");
+                assert_eq!(attachments.len(), 1);
+                assert_eq!(attachments[0].name, "clip.mp4");
+                assert_eq!(attachments[0].mime, "video/mp4");
+                assert_eq!(attachments[0].size, 4096);
+                assert_eq!(attachments[0].state, "available");
+            }
+            other => panic!("expected PostBody::Attachment, got {other:?}"),
+        }
+
+        // Negative control: attachment post without valid attachment rows stays Opaque.
+        let opaque = post(&json!({
+            "log_seq": 13,
+            "post_id": "p-empty-att",
+            "kind": "attachment",
+            "state": "visible",
+            "body": "",
+            "attachments": []
+        }))
+        .expect("opaque attachment post");
+        assert_eq!(opaque.body, PostBody::Opaque);
     }
 }

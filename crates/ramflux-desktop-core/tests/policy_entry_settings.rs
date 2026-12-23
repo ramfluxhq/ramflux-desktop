@@ -205,11 +205,26 @@ fn store() -> Store {
     labelled.mime = Some("video/mp4".to_owned());
     labelled.playable = false;
     feed.ok(9, DomainEvent::ObjectUpserted(labelled));
-    // This device's own file.
-    let mut own = downloaded;
+    // This device's own playable video.
+    let mut own = downloaded.clone();
     own.id = ObjectId::new("o-own");
     own.direction = Direction::Outbound;
     feed.ok(9, DomainEvent::ObjectUpserted(own));
+    // This device's own non-video / unverified file.
+    let mut own_unplayable = downloaded;
+    own_unplayable.id = ObjectId::new("o-own-unplayable");
+    own_unplayable.direction = Direction::Outbound;
+    own_unplayable.playable = false;
+    feed.ok(9, DomainEvent::ObjectUpserted(own_unplayable));
+    // Own video sent from another device (not yet downloaded locally).
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-own-remote",
+            Direction::Outbound,
+            TransferState::Complete,
+        )),
+    );
     feed.store
 }
 
@@ -257,7 +272,9 @@ fn object_actions_follow_the_transfer_state() {
     let method = |kind| decide(&store, Intent::human(kind)).map(|e| e.method().map(str::to_owned));
     let pull = |id: &str| IntentKind::PullObject { object_id: ObjectId::new(id) };
     assert_eq!(method(pull("o-queued")), Ok(Some(methods::OBJECT_PULL.to_owned())));
+    assert_eq!(method(pull("o-own-remote")), Ok(Some(methods::OBJECT_PULL.to_owned())));
     assert!(matches!(method(pull("o-done")), Err(IntentError::TransferState { .. })));
+    assert!(matches!(method(pull("o-own")), Err(IntentError::TransferState { .. })));
     let save = IntentKind::SaveObject { object_id: ObjectId::new("o-done"), path: "/tmp/x".into() };
     assert_eq!(method(save), Ok(Some(methods::OBJECT_SAVE.to_owned())));
     let retry = |id: &str| IntentKind::RetryTransfer { object_id: ObjectId::new(id) };
@@ -294,12 +311,14 @@ fn object_actions_follow_the_transfer_state() {
     assert!(needs_confirmation(&store, cancel("o-stopped")));
     assert!(needs_confirmation(&store, remove("o-stopped")));
     assert!(matches!(method(retry("o-stopped")), Err(IntentError::TransferState { .. })));
-    // Opening a downloaded video in another app is confirmed; nothing else
-    // opens: not a file whose content is not a video whatever it was
-    // declared, not this device's own file, not an incomplete download.
+    // Opening a complete local playable video (inbound or outbound) in another
+    // app is confirmed; nothing else opens: not a file whose content is not a
+    // video whatever it was declared, not an incomplete transfer, and not an
+    // object with no local path.
     let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
     assert!(needs_confirmation(&store, open("o-local")));
-    for refused in ["o-done", "o-labelled", "o-own", "o-sending"] {
+    assert!(needs_confirmation(&store, open("o-own")));
+    for refused in ["o-done", "o-labelled", "o-own-unplayable", "o-own-remote", "o-sending"] {
         assert!(
             matches!(method(open(refused)), Err(IntentError::TransferState { .. })),
             "{refused}"

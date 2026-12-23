@@ -124,7 +124,7 @@ pub use moment::{
     RevealRecord, SecurityNoticePayload, SystemLevel, SystemPayload, TaskEventKind,
     TaskEventPayload, TaskProgressPayload, history_erase,
 };
-pub use object::{Direction, Fraction, MediaKind, Object, TransferState};
+pub use object::{Direction, Fraction, MediaKind, Object, TransferState, is_video_filename};
 pub use order::OrderKey;
 pub use protected::Protected;
 pub use recovery_ceremony::{RecoveryCeremony, RecoveryPhase};

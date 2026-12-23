@@ -11,9 +11,6 @@
 //! failed shows an error row with "Try again": the retry is the user's tap,
 //! never automatic. Search filters the rows loaded; while a search runs and
 //! pages remain, the remaining pages load, with a progress line.
-//!
-//! The same list serves the mention picker: a row chosen there adds that
-//! member to the mentions of the next post (at most 50).
 
 use std::rc::Rc;
 
@@ -37,7 +34,7 @@ use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{InspectorNav, member_name, picked_mentions};
+use super::{InspectorNav, member_name};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -46,15 +43,6 @@ use crate::i18n::{self, tr, tr_args, tr_count};
 const NEAR_END: usize = 20;
 /// Height of a row, in design pixels.
 const ROW_PX: f32 = 44.0;
-
-/// What the panel is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// The member list.
-    List,
-    /// Picking the members the next post mentions.
-    Mentions,
-}
 
 /// One line of the list.
 #[derive(Clone)]
@@ -73,7 +61,6 @@ struct Item {
     name: SharedString,
     ai: bool,
     devices: u32,
-    me: bool,
     /// Whether this account may act on the member (by its role).
     actions: bool,
 }
@@ -83,7 +70,6 @@ pub struct MlsMembers {
     store: Entity<StoreHandle>,
     sink: EventSink,
     group: Option<String>,
-    mode: Mode,
     search: Entity<InputState>,
     lines: Rc<Vec<Line>>,
     sizes: Rc<Vec<Size<Pixels>>>,
@@ -132,7 +118,6 @@ impl MlsMembers {
             store,
             sink: sink.scoped(Scope::Panel("mls_members".to_owned())),
             group: None,
-            mode: Mode::List,
             search,
             lines: Rc::new(Vec::new()),
             sizes: Rc::new(Vec::new()),
@@ -157,14 +142,7 @@ impl MlsMembers {
     }
 
     /// Opens the member list of `group_id`; the first page is asked once.
-    pub fn open(
-        &mut self,
-        group_id: String,
-        mentions: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.mode = if mentions { Mode::Mentions } else { Mode::List };
+    pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.asked = None;
         self.menu = None;
         self.details_open = false;
@@ -402,18 +380,14 @@ impl MlsMembers {
         });
         let owner = store.mls_is_owner(group);
         let admin = store.mls_is_admin(group);
-        let list = self.mode == Mode::List;
         let item = |row: &MemberRow| Item {
             anchor: row.anchor.clone(),
             name: member_name(row),
             ai: row.ai_flag || store.mls_is_ai(group, &row.anchor),
             devices: row.devices,
-            me: row.is_me,
             // Owner: every row but its own and the owner's. Admin: plain
-            // members only. A member, a read-only group and the mention
-            // picker: none.
-            actions: list
-                && !row.is_me
+            // members only. A member or a read-only group: none.
+            actions: !row.is_me
                 && match row.role {
                     MlsRole::Owner | MlsRole::Unknown(_) => false,
                     MlsRole::Admin => owner,
@@ -489,7 +463,6 @@ impl Render for MlsMembers {
         self.sizes = Rc::new(vec![size(px(0.), rows_px); lines.len()]);
         self.lines = Rc::new(lines);
         let muted = cx.theme().muted_foreground;
-        let mentions = self.mode == Mode::Mentions;
         let list_group = group.clone();
         let sizes = self.sizes.clone();
         let list = v_virtual_list(
@@ -569,16 +542,7 @@ impl Render for MlsMembers {
                                 let devices =
                                     tr_count("group.members.devices", u64::from(item.devices));
                                 let ai = item.ai;
-                                let selected = this.mode == Mode::Mentions
-                                    && picked_mentions(
-                                        this.store.read(cx).store(),
-                                        this.group.as_deref().unwrap_or_default(),
-                                    )
-                                    .iter()
-                                    .any(|(a, _)| *a == anchor);
                                 let label = item.name.clone();
-                                let pick_name = item.name.clone();
-                                let me = item.me;
                                 let group = this.group.clone().unwrap_or_default();
                                 // The row reads "Updating…" while the admin slot
                                 // holds an action on this member.
@@ -636,30 +600,12 @@ impl Render for MlsMembers {
                                                 cx.notify();
                                             }))
                                     }));
-                                if this.mode == Mode::Mentions && !me {
-                                    Button::new(SharedString::from(format!("mls-member-{anchor}")))
-                                        .ghost()
-                                        .w_full()
-                                        .selected(selected)
-                                        .accessibility_label(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(group) = this.group.clone() {
-                                                this.store.read(cx).store().mls_toggle_mention(
-                                                    &group, &anchor, &pick_name,
-                                                );
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(content)
-                                        .into_any_element()
-                                } else {
-                                    div()
-                                        .id(SharedString::from(format!("mls-member-{anchor}")))
-                                        .test_support()
-                                        .role(Role::ListItem)
-                                        .child(content)
-                                        .into_any_element()
-                                }
+                                div()
+                                    .id(SharedString::from(format!("mls-member-{anchor}")))
+                                    .test_support()
+                                    .role(Role::ListItem)
+                                    .child(content)
+                                    .into_any_element()
                             }
                         })
                     })
@@ -671,28 +617,24 @@ impl Render for MlsMembers {
         // The typed refusal of a member action: at the top of the panel, kept
         // when the re-read takes the action bar away (the role changed),
         // until Close or the next action.
-        let notice = (!mentions)
-            .then(|| {
-                let store = self.store.read(cx).store();
-                store
-                    .mls_admin_failure_shown(&group)
-                    .filter(|f| {
-                        matches!(f.kind, AdminKind::Role | AdminKind::Remove | AdminKind::Ban)
+        let notice = {
+            let store = self.store.read(cx).store();
+            store
+                .mls_admin_failure_shown(&group)
+                .filter(|f| matches!(f.kind, AdminKind::Role | AdminKind::Remove | AdminKind::Ban))
+                .and_then(|f| {
+                    super::failure_text(f).map(|text| super::Notice {
+                        text,
+                        neutral: ramflux_desktop_core::mls_group::is_readiness_refusal(&f.code),
+                        seq: f.seq,
                     })
-                    .and_then(|f| {
-                        super::failure_text(f).map(|text| super::Notice {
-                            text,
-                            neutral: ramflux_desktop_core::mls_group::is_readiness_refusal(&f.code),
-                            seq: f.seq,
-                        })
-                    })
-            })
-            .flatten()
-            .map(|notice| {
-                super::failure_notice("mls-members-notice", notice, self.store.clone(), &group, cx)
-            });
+                })
+        }
+        .map(|notice| {
+            super::failure_notice("mls-members-notice", notice, self.store.clone(), &group, cx)
+        });
         let bar = self.action_bar(&group, cx);
-        let details = (!mentions).then(|| self.details(&group, cx));
+        let details = self.details(&group, cx);
         let this_close = cx.weak_entity();
         let this_back = cx.weak_entity();
         let body = v_flex()
@@ -724,9 +666,9 @@ impl Render for MlsMembers {
                 div().flex_1().min_h(gpui_kit::rems(180.0 / 15.0)).child(list).into_any_element()
             })
             .children(bar)
-            .children(details);
+            .child(details);
         let _ = Input::new;
-        let title = tr(if mentions { "group.members.mention" } else { "group.members.title" });
+        let title = tr("group.members.title");
         crate::modal::InspectorDrawer::new("mls-members", title, &self.focus, move |_, cx| {
             this_close
                 .update(cx, |panel, cx| {

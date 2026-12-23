@@ -3,37 +3,27 @@
 
 //! The conversation chrome of an MLS group: the header (name, member count,
 //! Refresh, Info and Members), the banner that replaces the composer while
-//! the group is read only (S13), and the strip of the members the next post
-//! mentions.
+//! the group is read only (S13), and the privacy-delay ETA strip.
 //!
 //! The header has none of the old group menu. Refresh asks the group host
 //! for news now (`group.refresh`, at most once every five seconds per group,
 //! enforced by the policy).
 
-use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, IntoElement, Role, SharedString, div};
+use gpui_kit::{AnyElement, App, IntoElement, Role, div};
 use ramflux_desktop_core::mls_group::{self as mls, ReadOnly};
 use ramflux_desktop_core::{Context, Store, Timestamp, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_secondary};
 
-use super::{group_name, picked_mentions};
-use crate::app::StoreHandle;
+use super::group_name;
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_count};
-
-/// A member picked for the next post's mentions (the chip shows the name).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MentionPick {
-    /// The name on the chip.
-    pub name: SharedString,
-}
 
 /// The header of an MLS group conversation.
 pub fn header(
@@ -207,64 +197,6 @@ pub fn privacy_delay_strip(
                     &[("time", &crate::i18n::time_of_day(eta))],
                 ),
             ))
-            .into_any_element(),
-    )
-}
-
-/// The strip above the composer: the members the next post mentions, and the
-/// button that opens the picker. `None` while the group takes no posts.
-pub fn mention_strip(
-    store: &Store,
-    handle: Entity<StoreHandle>,
-    group_id: &str,
-    sink: EventSink,
-    cx: &App,
-) -> Option<AnyElement> {
-    if store.mls_read_only(group_id).is_some() {
-        return None;
-    }
-    let picked = picked_mentions(store, group_id);
-    let group = group_id.to_owned();
-    let open = {
-        let sink = sink.clone();
-        let group = group.clone();
-        Button::new("mls-mention-open")
-            .ghost()
-            .small()
-            .icon(IconName::AtSign)
-            .accessibility_label(tr("group.members.mention"))
-            .tooltip(tr("group.members.mention"))
-            .on_click(move |_, window, cx| {
-                sink.emit(
-                    UiEventKind::MlsPanelRequested {
-                        panel: mls::MlsPanel::Mentions { group_id: group.clone() },
-                    },
-                    window,
-                    cx,
-                );
-            })
-    };
-    Some(
-        h_flex()
-            .id("mls-mention-strip")
-            .test_support()
-            .w_full()
-            .px(gpui_kit::rems(24.0 / 15.0))
-            .gap(space(1.))
-            .flex_wrap()
-            .child(open)
-            .children(picked.into_iter().map(|(anchor, pick)| {
-                let group = group.clone();
-                let handle = handle.clone();
-                Button::new(SharedString::from(format!("mls-mention-chip-{anchor}")))
-                    .design_quiet(cx)
-                    .design_label(pick.name.clone())
-                    .tooltip(pick.name.clone())
-                    .on_click(move |_, _, cx| {
-                        handle.read(cx).store().mls_toggle_mention(&group, &anchor, &pick.name);
-                        cx.refresh_windows();
-                    })
-            }))
             .into_any_element(),
     )
 }

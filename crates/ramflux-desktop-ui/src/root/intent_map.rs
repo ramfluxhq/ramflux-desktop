@@ -34,7 +34,17 @@ fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
             IntentKind::AttachObject { context_id, path: path.clone() }
         }
         UiEventKind::AttachMedia { paths, caption } => {
-            IntentKind::AttachMedia { context_id, paths: paths.clone(), caption: caption.clone() }
+            let mentions = ramflux_desktop_core::mls_group::group_of(&context_id)
+                .map(|group_id| {
+                    store.mls_mentions(group_id).into_iter().map(|(anchor, _)| anchor).collect()
+                })
+                .unwrap_or_default();
+            IntentKind::AttachMedia {
+                context_id,
+                paths: paths.clone(),
+                caption: caption.clone(),
+                mentions,
+            }
         }
         UiEventKind::SendSticker {
             file_name,

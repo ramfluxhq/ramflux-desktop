@@ -75,6 +75,9 @@ pub struct Conversation {
     seek: Option<Seek>,
     /// Inbound trusted sticker objects already auto-pulled this session (prevents retry loops).
     auto_pulled_stickers: std::collections::BTreeSet<ramflux_desktop_core::ObjectId>,
+    /// Inbound video clicked while undownloaded: `(object_id, seen_under_way)`
+    /// so it auto-opens as soon as download completes while on this chat.
+    pending_open_video: Option<(ramflux_desktop_core::ObjectId, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -148,6 +151,13 @@ impl Conversation {
         let subscriptions = vec![
             cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
                 let StoreEvent::Changed(changes) = event else { return };
+                if changes.is_reset()
+                    || !ramflux_desktop_core::projection::conversations::is_visible(
+                        store.read(cx).store(),
+                    )
+                {
+                    this.pending_open_video = None;
+                }
                 let Some(context_id) = this.context_id.clone() else {
                     // The placeholder tells loading from no conversations.
                     if changes.touches_listings() {
@@ -155,6 +165,24 @@ impl Conversation {
                     }
                     return;
                 };
+                if let Some((ref id, ref mut seen_under_way)) = this.pending_open_video
+                    && let Some(obj) = store.read(cx).store().object(id)
+                {
+                    if obj.transfer.is_under_way() {
+                        *seen_under_way = true;
+                    } else if obj.openable() {
+                        cx.notify();
+                    } else if obj.transfer.is_final()
+                        || (*seen_under_way
+                            && matches!(
+                                obj.transfer,
+                                ramflux_desktop_core::TransferState::Failed { .. }
+                                    | ramflux_desktop_core::TransferState::Complete
+                            ))
+                    {
+                        this.pending_open_video = None;
+                    }
+                }
                 if changes.touches_context(store.read(cx).store(), &context_id) {
                     this.sync_rows(Some(changes), cx);
                 }
@@ -183,6 +211,7 @@ impl Conversation {
             open_tool: None,
             status: None,
             auto_pulled_stickers: std::collections::BTreeSet::new(),
+            pending_open_video: None,
             _subscriptions: subscriptions,
         }
     }
@@ -414,6 +443,7 @@ impl Conversation {
         self.view = ViewState::default();
         self.highlighted = None;
         self.seek = None;
+        self.pending_open_video = None;
         self.rows.clear();
         self.sync_rows(None, cx);
     }
@@ -737,6 +767,22 @@ impl Conversation {
                         },
                     })
                 }
+                UiEventKind::ObjectActionPressed {
+                    object_id,
+                    action:
+                        ramflux_desktop_core::ObjectAction::Pull
+                        | ramflux_desktop_core::ObjectAction::Retry,
+                } if event
+                    .block_id()
+                    .is_some_and(|b| b.as_str() == crate::moments::VIDEO_OPEN_PULL_BLOCK) =>
+                {
+                    let object_id = object_id.clone();
+                    this.update(cx, |field, _| {
+                        field.pending_open_video = Some((object_id, false));
+                    })
+                    .ok();
+                    Some(event)
+                }
                 _ => Some(event),
             },
         )
@@ -752,6 +798,36 @@ impl Render for Conversation {
             .filter_map(|row| row.card.as_ref().map(|card| card.surface_id.clone()))
             .collect();
         self.view.ensure(self.rows.stateful(), window, cx);
+        // If the user clicked an undownloaded video and its download just
+        // completed while still on this conversation, auto-open it once.
+        let auto_open_video = self
+            .pending_open_video
+            .as_ref()
+            .filter(|(id, _)| {
+                self.store
+                    .read(cx)
+                    .store()
+                    .object(id)
+                    .is_some_and(ramflux_desktop_core::Object::openable)
+            })
+            .map(|(id, _)| id.clone());
+        if let Some(object_id) = auto_open_video
+            && let Some(context_id) = self.context_id.clone()
+        {
+            self.pending_open_video = None;
+            let sink = self.root_sink.scoped(Scope::Context(context_id));
+            window.defer(cx, move |window, cx| {
+                sink.scoped(Scope::Block(ramflux_desktop_core::BlockId::new("object-actions")))
+                    .emit(
+                        UiEventKind::ObjectActionPressed {
+                            object_id,
+                            action: ramflux_desktop_core::ObjectAction::Open,
+                        },
+                        window,
+                        cx,
+                    );
+            });
+        }
         let store = self.store.read(cx).store();
         let context = self.context_id.as_ref().and_then(|id| store.context(id));
         let context_sink =
@@ -786,8 +862,7 @@ impl Render for Conversation {
                 header::render(store, context, context_sink.clone(), header::Controls { tools }, cx)
             }
         };
-        // A read-only MLS group has a banner and no composer (S13); an open
-        // one has the strip of the members the next post mentions.
+        // A read-only MLS group has a banner and no composer (S13).
         let mls_banner = mls_group
             .as_deref()
             .and_then(|g| super::mls_group::chrome::read_only_banner(store, g, cx));
@@ -800,9 +875,6 @@ impl Render for Conversation {
                 self.seek_state(),
                 cx,
             )
-        });
-        let mls_strip = mls_group.as_deref().zip(context_sink.clone()).and_then(|(g, sink)| {
-            super::mls_group::chrome::mention_strip(store, self.store.clone(), g, sink, cx)
         });
         let body = match context_sink.filter(|_| !rows.is_empty()) {
             None => {
@@ -1032,7 +1104,6 @@ impl Render for Conversation {
                     &[("time", &crate::i18n::time_of_day(until))],
                 ))
         });
-        let mls_strip = mls_strip.filter(|_| rate_tip.is_none());
         let mls_privacy_delay =
             mls_group.as_deref().filter(|_| mls_banner.is_none()).and_then(|g| {
                 super::mls_group::chrome::privacy_delay_strip(
@@ -1058,7 +1129,6 @@ impl Render for Conversation {
             })
             .children(strip)
             .children(mls_banner)
-            .children(mls_strip)
             .children(rate_tip)
             .children(mls_privacy_delay)
             // Board H01: the composer keeps 24 px gutters when the pane is

@@ -112,34 +112,57 @@ fn plain_file(path: &Path) -> bool {
 }
 
 /// Makes the hand-over link of the private copy at `private` (object
-/// `object`) and answers its path.
+/// `object`) inside `private`'s parent folder and answers its path.
 ///
 /// # Errors
 ///
 /// The copy is not a plain file at an absolute path, its content is not a
 /// playable video, or the link cannot be made.
 pub fn hand_over(private: &Path, object: &str) -> Result<PathBuf, OpenRefusal> {
-    if !plain_file(private) {
+    let folder = private.parent().ok_or(OpenRefusal::NotPrivate)?;
+    hand_over_in(private, folder, object)
+}
+
+/// Makes the hand-over link of a verified local video at `source` (inbound
+/// private cache copy or outbound local file) inside `media_folder/open`
+/// under a hashed filename with the extension its bytes call for.
+///
+/// # Errors
+///
+/// `source` is not a plain file at an absolute path, its content is not a
+/// playable video, `media_folder` has no name, or the link/copy cannot be
+/// made.
+pub fn hand_over_in(
+    source: &Path,
+    media_folder: &Path,
+    object: &str,
+) -> Result<PathBuf, OpenRefusal> {
+    if !plain_file(source) {
         return Err(OpenRefusal::NotPrivate);
     }
-    let playable = mp4::playable(private).ok_or(OpenRefusal::NotVideo)?;
-    let folder = private.parent().ok_or(OpenRefusal::NotPrivate)?;
-    let account = folder.file_name().and_then(|n| n.to_str()).ok_or(OpenRefusal::NotPrivate)?;
-    let open = folder.join(OPEN_FOLDER);
+    let playable = mp4::playable(source).ok_or(OpenRefusal::NotVideo)?;
+    let account =
+        media_folder.file_name().and_then(|n| n.to_str()).ok_or(OpenRefusal::NotPrivate)?;
+    let open = media_folder.join(OPEN_FOLDER);
     super::private_folder(&open).map_err(|_| OpenRefusal::Io)?;
     let target = open.join(open_name(account, object, playable));
     let _ = std::fs::remove_file(&target);
-    if std::fs::hard_link(private, &target).is_err() {
-        std::fs::copy(private, &target).map_err(|_| OpenRefusal::Io)?;
+    let copied = if std::fs::hard_link(source, &target).is_err() {
+        std::fs::copy(source, &target).map_err(|_| OpenRefusal::Io)?;
+        true
+    } else {
+        false
+    };
+    if copied || source.parent() == Some(media_folder) {
+        super::restrict(&target, 0o600);
     }
-    super::restrict(&target, 0o600);
     Ok(target)
 }
 
 /// Removes the hand-over links of `object` from the media folder `folder`.
 pub fn forget(folder: &Path, object: &str) {
     let Some(account) = folder.file_name().and_then(|n| n.to_str()) else { return };
-    for playable in [Playable::Mp4, Playable::QuickTime] {
+    for playable in [Playable::Mp4, Playable::QuickTime, Playable::Webm] {
         let _ = std::fs::remove_file(
             folder.join(OPEN_FOLDER).join(open_name(account, object, playable)),
         );
@@ -253,7 +276,24 @@ mod tests {
         assert!(
             hand_over(&copy, "m-1#0").expect("handed over").to_string_lossy().ends_with(".mov")
         );
+        // A valid WebM gives .webm.
+        std::fs::write(&copy, mp4::tests::sample_webm()).expect("write");
+        assert!(
+            hand_over(&copy, "m-1#0").expect("handed over").to_string_lossy().ends_with(".webm")
+        );
+        // An outbound file outside the media folder links into media_folder/open,
+        // never creating an open/ directory beside the user's original file.
+        let user_dir = folder.parent().expect("parent").join("user_movies");
+        let _ = std::fs::remove_dir_all(&user_dir);
+        std::fs::create_dir_all(&user_dir).expect("user dir");
+        let user_clip = user_dir.join("holiday");
+        std::fs::write(&user_clip, mp4::tests::sample_mp4(3, 640, 360)).expect("write");
+        let out_link = hand_over_in(&user_clip, &folder, "out-1#0").expect("outbound handover");
+        assert_eq!(out_link.parent(), Some(folder.join(OPEN_FOLDER).as_path()));
+        assert!(out_link.to_string_lossy().ends_with(".mp4"));
+        assert!(!user_dir.join(OPEN_FOLDER).exists(), "never pollute the user's folder");
         forget(&folder, "m-1#0");
+        forget(&folder, "out-1#0");
         assert_eq!(std::fs::read_dir(folder.join(OPEN_FOLDER)).expect("dir").count(), 0);
         clear(&folder);
         assert!(!folder.join(OPEN_FOLDER).exists());

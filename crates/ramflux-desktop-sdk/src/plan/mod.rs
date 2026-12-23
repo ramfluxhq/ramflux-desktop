@@ -115,6 +115,10 @@ pub trait Known {
         let _ = object;
         None
     }
+    /// The account's private media folder (for hand-over links).
+    fn media_folder(&self) -> Option<&std::path::Path> {
+        None
+    }
     /// The `contact` identifier the SDK knows `participant` by (named in its
     /// last change event or refused send, else the identity commitment).
     fn identity_contact(&self, participant: &str) -> Option<String> {

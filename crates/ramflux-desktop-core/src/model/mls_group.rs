@@ -47,6 +47,11 @@ pub fn group_of(context: &ContextId) -> Option<&str> {
     context.as_str().strip_prefix(CONTEXT_PREFIX)
 }
 
+/// The deterministic object id for file `index` of MLS group post `post_id`.
+pub fn attachment_object_id(group_id: &str, post_id: &str, index: usize) -> crate::ids::ObjectId {
+    crate::ids::ObjectId::new(format!("{CONTEXT_PREFIX}{group_id}:{post_id}#{index}"))
+}
+
 /// An invite link: a secret. It never prints and is passed on verbatim.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -660,11 +665,37 @@ pub struct SettingsChange {
     pub avatar: Option<Option<MlsAvatar>>,
 }
 
+/// One attachment carried by an MLS group attachment post (`group.history` / `group.event`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlsAttachment {
+    /// Deterministic attachment identifier reported by the SDK.
+    pub attachment_id: String,
+    /// Reported file name.
+    pub name: String,
+    /// Declared MIME type.
+    pub mime: String,
+    /// Plaintext size in bytes.
+    pub size: u64,
+    /// Availability state (`"available"`, `"expired"`, etc.).
+    #[serde(default)]
+    pub state: String,
+    /// Verified inline thumbnail, when present and valid.
+    #[serde(default)]
+    pub thumbnail: Option<crate::model::Thumbnail>,
+}
+
 /// The body of a post.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PostBody {
     /// Text.
     Text(String),
+    /// One or more attachments with an optional caption.
+    Attachment {
+        /// Optional caption text.
+        text: String,
+        /// Files attached to the post, in order.
+        attachments: Vec<MlsAttachment>,
+    },
     /// A membership row: up to 100 changes of one commit.
     Membership {
         /// The changes.
@@ -1344,11 +1375,6 @@ pub enum MlsPanel {
     },
     /// The invite panel of a group.
     Invites {
-        /// The group.
-        group_id: String,
-    },
-    /// The mention picker of a group.
-    Mentions {
         /// The group.
         group_id: String,
     },
