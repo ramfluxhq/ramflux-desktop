@@ -755,10 +755,10 @@ ron|0.12.2|registry+https://github.com/rust-lang/crates.io-index|81116b9531d61ea
 ropey|2.0.0-beta.1|registry+https://github.com/rust-lang/crates.io-index|4045a00dc327d084a2bbf126976e14125b54f23bd30511d45b842eba76c52d74
 roxmltree|0.20.0|registry+https://github.com/rust-lang/crates.io-index|6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97
 roxmltree|0.21.1|registry+https://github.com/rust-lang/crates.io-index|f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb
-rquickjs-core|0.14.0|registry+https://github.com/rust-lang/crates.io-index|6657979a24d543e5fc66f32cef2f47ca82ce8eb55cec5f7d59a12b7b570bbf24
-rquickjs-macro|0.14.0|registry+https://github.com/rust-lang/crates.io-index|0a2ea9adb03b669c933482ff740b683cd36be7cef23891657a8ccb850401d286
-rquickjs-sys|0.14.0|registry+https://github.com/rust-lang/crates.io-index|cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423
-rquickjs|0.14.0|registry+https://github.com/rust-lang/crates.io-index|a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e
+rquickjs-core|0.15.0|registry+https://github.com/rust-lang/crates.io-index|4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5
+rquickjs-macro|0.15.0|registry+https://github.com/rust-lang/crates.io-index|81590547a29773caee283d5c11185a51d3f3e7b99a311276ec57ffdd15c18e14
+rquickjs-sys|0.15.0|registry+https://github.com/rust-lang/crates.io-index|a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940
+rquickjs|0.15.0|registry+https://github.com/rust-lang/crates.io-index|7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb
 rsqlite-vfs|0.2.0|registry+https://github.com/rust-lang/crates.io-index|353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7
 rtc-crypto|0.21.2|registry+https://github.com/rust-lang/crates.io-index|d4568a9ae8e5330d200ae056caa55236818f973b6f3f7f934da8d7cc5cf35c56
 rtc-datachannel|0.21.1|registry+https://github.com/rust-lang/crates.io-index|8d93dd81014535ff0134c0f19dbccfbae4d5ceb6010cf917c1a6056ea2c0d9bb

@@ -1,5 +1,5 @@
 {
-  "core_rev": "85704d3f318eb1bc1ff3c1a61286833bc588e29a",
+  "core_rev": "bf91346e51fab49a9a721808d1ad285b9272cbe3",
   "files": [
     {
       "path": "fixtures/approval.edit.json",
@@ -383,7 +383,7 @@
     },
     {
       "path": "trust.json",
-      "blake3": "97cc7b21ff390a7f0f3f42d82e407bd769a9f6ff78681c7a0ff3b029eaf03ccd"
+      "blake3": "3588c191a9d8432da59541bc6ed3b2618aee3799c2c9723f30f70412ccf55318"
     }
   ]
 }
