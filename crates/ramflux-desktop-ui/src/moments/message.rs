@@ -1205,14 +1205,15 @@ fn transfer_actions(
                 );
         }
         TransferState::Complete if object.local_path.is_some() => {
-            // Any complete local video whose content checked out may be opened.
+            // Any complete local file verified as safe (playable video or
+            // non-executable attachment) may be opened.
             if object.openable() {
                 actions = actions.child(
                     Button::new(id("open"))
                         .xsmall()
                         .when(outbound, |button| button.design_secondary(cx))
                         .when(!outbound, |button| button.design_primary(cx))
-                        .icon(IconName::Play)
+                        .icon(if object.is_video() { IconName::Play } else { IconName::File })
                         .design_label(tr("moment.message.media.open"))
                         .on_click(emit(ObjectAction::Open)),
                 );
@@ -1584,6 +1585,7 @@ mod tests {
             mime: Some("video/mp4".to_owned()),
             local_path: Some(format!("/media/{id}")),
             playable,
+            safe_open: false,
         };
         let row = |id: &str| MediaView {
             object_id: ObjectId::new(id),

@@ -510,6 +510,7 @@ fn install_failed(code: FailureCode) -> DomainEvent {
         method: methods::RESTORE_INSTALL.to_owned(),
         code,
         message: "backend.backup.restore_setup_required".to_owned(),
+        context_id: None,
     })
 }
 

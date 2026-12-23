@@ -278,7 +278,7 @@ impl Translator {
         let is_message = matches!(moment.kind, MomentKind::Message(_));
         let digest = super::digest(&moment.kind);
         let wanted = self.resend.remove(&moment.id);
-        let known = self.moments.get(&moment.id).copied();
+        let known = self.moments.get(&moment.id);
         let event = match known {
             Some(seen) if seen.message && !is_message => return None,
             Some(seen) if seen.digest == digest && !wanted => return None,
@@ -289,7 +289,10 @@ impl Translator {
             },
             None => DomainEvent::MomentAdded(Box::new(moment.clone())),
         };
-        self.moments.insert(moment.id, super::Reported { digest, message: is_message });
+        self.moments.insert(
+            moment.id,
+            super::Reported { digest, message: is_message, context_id: moment.context_id },
+        );
         Some(event)
     }
 

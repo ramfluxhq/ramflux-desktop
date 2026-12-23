@@ -192,6 +192,8 @@ pub struct Store {
     /// Contact avatars keyed by participant id.
     contact_avatars: BTreeMap<ParticipantId, crate::model::ContactAvatarState>,
     failures: Vec<EffectFailure>,
+    /// Monotonic 1-based sequence number of each retained entry in `failures`.
+    failure_seqs: Vec<u64>,
     failures_total: u64,
     pin_order: Vec<ContextId>,
     listed: BTreeSet<Listing>,
@@ -636,6 +638,13 @@ impl Store {
         &self.failures
     }
 
+    /// Effects that failed alongside their immutable 1-based sequence numbers,
+    /// oldest first. Sequence numbers stay stable when earlier entries are
+    /// removed by `EffectSucceeded`.
+    pub fn failures_with_seq(&self) -> impl DoubleEndedIterator<Item = (u64, &EffectFailure)> {
+        self.failure_seqs.iter().copied().zip(self.failures.iter())
+    }
+
     /// How many effects failed since the store was created (keeps counting
     /// past [`MAX_FAILURES`]), so a view can tell which failures are new.
     pub fn failures_total(&self) -> u64 {
@@ -645,8 +654,8 @@ impl Store {
     /// The failures recorded after the count was `since`, oldest first
     /// (those still kept).
     pub fn failures_since(&self, since: u64) -> &[EffectFailure] {
-        let new = usize::try_from(self.failures_total.saturating_sub(since)).unwrap_or(usize::MAX);
-        &self.failures[self.failures.len().saturating_sub(new)..]
+        let start = self.failure_seqs.partition_point(|&seq| seq <= since);
+        &self.failures[start..]
     }
 
     /// Task by id.

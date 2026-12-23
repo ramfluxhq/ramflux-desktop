@@ -784,3 +784,32 @@ fn a_closed_refusal_notice_stays_closed_for_that_refusal_only() {
     refuse(&mut feed, &body, "anc-eve");
     assert!(feed.store.mls_admin_failure_shown(G).is_some(), "a later refusal shows again");
 }
+
+#[test]
+fn membership_unconfirmed_is_known_and_hideable_while_unknown_stays_unhideable() {
+    let parsed = WarningCode::parse("membership_unconfirmed", &serde_json::json!({}));
+    assert_eq!(parsed, WarningCode::MembershipUnconfirmed);
+    assert_eq!(parsed.code(), "membership_unconfirmed");
+    assert!(parsed.is_known());
+    assert!(parsed.hideable());
+    assert!(!parsed.admin_only());
+    assert!(parsed.banner_rank().is_some());
+
+    // Negative control: a genuinely unknown warning code stays Unknown and unhideable.
+    let unknown = WarningCode::parse("future_unknown_warning", &serde_json::json!({}));
+    assert_eq!(unknown, WarningCode::Unknown("future_unknown_warning".to_owned()));
+    assert!(!unknown.is_known());
+    assert!(!unknown.hideable());
+    assert_eq!(unknown.banner_rank(), None);
+
+    // Store integration: membership_unconfirmed appears in banner warnings and can be hidden.
+    let mut feed = feed();
+    warning(&mut feed, 100, WarningCode::MembershipUnconfirmed, false);
+    warning(&mut feed, 101, WarningCode::Unknown("future_unknown_warning".to_owned()), false);
+    assert!(feed.store.mls_banner_warnings(G).contains(&&WarningCode::MembershipUnconfirmed));
+    feed.store.mls_hide_banner(G, "membership_unconfirmed");
+    assert!(!feed.store.mls_banner_warnings(G).contains(&&WarningCode::MembershipUnconfirmed));
+    // Negative control: trying to hide an unknown warning code does not hide it.
+    feed.store.mls_hide_banner(G, "future_unknown_warning");
+    assert!(!feed.store.mls_banner_hidden(G, "future_unknown_warning"));
+}

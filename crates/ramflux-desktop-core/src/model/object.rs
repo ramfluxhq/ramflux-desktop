@@ -187,10 +187,14 @@ pub struct Object {
     pub local_path: Option<String>,
     /// Whether the local copy checked out, by its content, as a video
     /// another app may play (MP4, QuickTime, or WebM); the file name and
-    /// declared type play no part. Only a complete local file that checked
-    /// out is opened outside the app.
+    /// declared type play no part.
     #[serde(default)]
     pub playable: bool,
+    /// Whether the local copy checked out, by its content and type, as a
+    /// safe non-executable file (video, image, PDF, audio, plain text, or
+    /// safe non-macro office document) that may be handed to another app.
+    #[serde(default)]
+    pub safe_open: bool,
 }
 
 /// Whether `name` carries a recognized video file extension (used when the
@@ -235,11 +239,11 @@ impl Object {
 
     /// Whether the object may be handed to another app: complete (inbound or
     /// outbound), backed by a local file, and its bytes checked out as a
-    /// playable video.
+    /// playable video or safe non-executable attachment.
     pub fn openable(&self) -> bool {
         matches!(self.transfer, TransferState::Complete)
             && self.local_path.is_some()
-            && self.playable
+            && (self.playable || self.safe_open)
     }
 }
 
@@ -310,6 +314,7 @@ mod tests {
             mime: Some("video/mp4".to_owned()),
             local_path: None,
             playable: false,
+            safe_open: false,
         };
         assert_eq!(object.fraction().map(Fraction::percent), Some(60));
         assert!(object.transfer.is_under_way() && object.is_video());
@@ -332,6 +337,7 @@ mod tests {
             mime: Some("video/mp4".to_owned()),
             local_path: Some("/media/acct/o".to_owned()),
             playable: true,
+            safe_open: false,
         };
         assert!(object.openable(), "inbound downloaded playable video opens");
         object.playable = false;
@@ -341,6 +347,26 @@ mod tests {
         assert!(object.openable(), "outbound local playable video opens");
         object.playable = false;
         assert!(!object.openable(), "outbound file whose content did not check out stays closed");
+        // Safe non-video attachment (e.g. PDF) is openable without being misclassified as video.
+        let mut pdf = Object {
+            id: ObjectId::new("o-pdf"),
+            name: Some("report.pdf".to_owned()),
+            size: Some(4_096),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("application/pdf".to_owned()),
+            local_path: Some("/media/acct/o-pdf".to_owned()),
+            playable: false,
+            safe_open: true,
+        };
+        assert!(pdf.openable(), "safe non-video attachment opens");
+        assert!(!pdf.is_video(), "safe non-video attachment is never classified as video");
+        pdf.direction = Direction::Outbound;
+        assert!(pdf.openable(), "outbound safe non-video attachment opens");
+        pdf.safe_open = false;
+        assert!(!pdf.openable(), "unsafe or unverified non-video attachment stays closed");
         object.playable = true;
         object.direction = Direction::Inbound;
         object.transfer = TransferState::Transferring { transferred: 10 };
@@ -362,6 +388,7 @@ mod tests {
             mime: Some("application/octet-stream".to_owned()),
             local_path: None,
             playable: false,
+            safe_open: false,
         };
         assert!(generic.is_video());
         generic.name = Some("notes.txt".to_owned());

@@ -432,7 +432,7 @@ pub(super) enum Note {
     Progress(ObjectId, u64),
     Imported(ObjectId, Result<(PathBuf, Option<String>), BusError>),
     Copied(ObjectId, Result<String, String>),
-    Opened(Result<(), String>),
+    Opened(ObjectId, Result<(), String>),
 }
 
 impl Note {
@@ -452,7 +452,7 @@ impl Note {
     /// Whether this note may be applied while the account is closed (local
     /// file results only).
     fn local(&self) -> bool {
-        matches!(self, Self::Copied(..) | Self::Opened(_) | Self::Erased { .. })
+        matches!(self, Self::Copied(..) | Self::Opened(..) | Self::Erased { .. })
     }
 }
 
@@ -538,11 +538,11 @@ impl Task {
                     let _ = internal.send(Internal::Media(Note::Copied(object, result)));
                 });
             }
-            Job::Open { path, .. } => {
+            Job::Open { object, path } => {
                 let internal = self.internal.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = open_with_system(&path);
-                    let _ = internal.send(Internal::Media(Note::Opened(result)));
+                    let _ = internal.send(Internal::Media(Note::Opened(object, result)));
                 });
             }
             Job::Cancel { object } => self.cancel_media(&account, &object),
@@ -1137,7 +1137,8 @@ impl Task {
                 };
                 if let Err(error) = recorded {
                     let method = ramflux_desktop_core::methods::OBJECT_CANCEL;
-                    self.emit(vec![file_failure(method, &error.to_string())]);
+                    let context_id = self.translator.object_context_id(object);
+                    self.emit(vec![file_failure(method, &error.to_string(), context_id)]);
                     return;
                 }
                 entry.deleting = true;
@@ -1222,8 +1223,12 @@ impl Task {
         let Some(run) = self.media_jobs.sends.get_mut(message) else { return };
         if let Some(Err(error)) = recorded {
             run.delete = None;
-            let failure =
-                file_failure(ramflux_desktop_core::methods::OBJECT_CANCEL, &error.to_string());
+            let context_id = Some(run.job.context.as_str().to_owned());
+            let failure = file_failure(
+                ramflux_desktop_core::methods::OBJECT_CANCEL,
+                &error.to_string(),
+                context_id,
+            );
             self.emit(vec![failure]);
             return;
         }
@@ -1551,13 +1556,23 @@ impl Task {
             Note::Copied(object, result) => match result {
                 Ok(path) => self.translator.media_saved(&object, &path),
                 Err(reason) => {
-                    vec![file_failure(ramflux_desktop_core::methods::OBJECT_SAVE, &reason)]
+                    let context_id = self.translator.object_context_id(&object);
+                    vec![file_failure(
+                        ramflux_desktop_core::methods::OBJECT_SAVE,
+                        &reason,
+                        context_id,
+                    )]
                 }
             },
-            Note::Opened(result) => match result {
+            Note::Opened(object, result) => match result {
                 Ok(()) => Vec::new(),
                 Err(reason) => {
-                    vec![file_failure(ramflux_desktop_core::methods::OBJECT_OPEN, &reason)]
+                    let context_id = self.translator.object_context_id(&object);
+                    vec![file_failure(
+                        ramflux_desktop_core::methods::OBJECT_OPEN,
+                        &reason,
+                        context_id,
+                    )]
                 }
             },
         };
@@ -2254,6 +2269,7 @@ fn media_notice(reason: &str) -> DomainEvent {
         method: ramflux_desktop_core::methods::ATTACH_OBJECT.to_owned(),
         code: ramflux_desktop_core::FailureCode::Daemon("media_restart".to_owned()),
         message: reason.to_owned(),
+        context_id: None,
     })
 }
 
@@ -2263,6 +2279,7 @@ fn removal_refused(method: &str, reason: &str) -> DomainEvent {
         method: method.to_owned(),
         code: ramflux_desktop_core::FailureCode::Daemon("media_open_elsewhere".to_owned()),
         message: reason.to_owned(),
+        context_id: None,
     })
 }
 
@@ -2379,11 +2396,12 @@ fn send_body(job: &SendJob, prepares: &[Option<Prepare>]) -> Value {
     body
 }
 
-fn file_failure(method: &str, reason: &str) -> DomainEvent {
+fn file_failure(method: &str, reason: &str, context_id: Option<String>) -> DomainEvent {
     DomainEvent::EffectFailed(ramflux_desktop_core::EffectFailure {
         method: method.to_owned(),
         code: ramflux_desktop_core::FailureCode::Daemon("io".to_owned()),
         message: crate::translate::reason::keyed(key::FILE, &[("reason", reason)]),
+        context_id,
     })
 }
 

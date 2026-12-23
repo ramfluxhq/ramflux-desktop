@@ -392,9 +392,11 @@ impl Store {
             DomainEvent::EffectFailed(failure) => {
                 if self.failures.len() == super::MAX_FAILURES {
                     self.failures.remove(0);
+                    self.failure_seqs.remove(0);
                 }
-                self.failures.push(failure.clone());
                 self.failures_total += 1;
+                self.failures.push(failure.clone());
+                self.failure_seqs.push(self.failures_total);
                 self.install_failed(failure);
                 changes.source_status = true;
             }
@@ -405,8 +407,17 @@ impl Store {
                 // reported (a probe, the first add before the key check).
                 let node = method.starts_with("node.");
                 let before = self.failures.len();
-                self.failures
-                    .retain(|f| f.method != *method && !(node && f.method.starts_with("node.")));
+                let mut i = 0;
+                while i < self.failures.len() {
+                    let remove = self.failures[i].method == *method
+                        || (node && self.failures[i].method.starts_with("node."));
+                    if remove {
+                        self.failures.remove(i);
+                        self.failure_seqs.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
                 if self.failures.len() != before {
                     changes.source_status = true;
                 }

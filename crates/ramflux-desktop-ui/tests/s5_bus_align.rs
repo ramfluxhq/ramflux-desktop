@@ -307,6 +307,7 @@ fn header_shows_connecting_until_live_or_typed_reason(cx: &mut TestAppContext) {
                         method: "context.list".into(),
                         code: FailureCode::Timeout,
                         message: "unrelated timeout".into(),
+                        context_id: None,
                     }),
                 ),
             ],

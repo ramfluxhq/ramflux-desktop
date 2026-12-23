@@ -118,13 +118,23 @@ pub fn render(
     let palette = ramflux_desktop_navigation::palette(cx);
     let peer_agent =
         peer.as_ref().is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
+    let resolved_title: SharedString = {
+        let raw = selectors::context_title(store, context);
+        if matches!(context.kind, ContextKind::Group | ContextKind::MlsGroup)
+            && raw.trim().is_empty()
+        {
+            tr("group.unnamed")
+        } else {
+            raw.into()
+        }
+    };
     let title = div()
         .id("conversation-title")
         .test_support()
         .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
         .font_semibold()
         .text_color(palette.text)
-        .child(selectors::context_title(store, context))
+        .child(resolved_title)
         .into_any_element();
     // A fact is clipped with an ellipsis before it reaches the rail.
     let fact = |text: SharedString| {

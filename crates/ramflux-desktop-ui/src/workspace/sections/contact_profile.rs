@@ -229,7 +229,20 @@ impl Render for ContactProfile {
                 selectors::contexts_with(store, &id)
                     .into_iter()
                     .filter(|c| c.kind != ContextKind::Direct)
-                    .map(|c| (c.id.clone(), selectors::context_title(store, c)))
+                    .map(|c| {
+                        let raw = selectors::context_title(store, c);
+                        let title = if matches!(
+                            c.kind,
+                            ramflux_desktop_core::ContextKind::Group
+                                | ramflux_desktop_core::ContextKind::MlsGroup
+                        ) && raw.trim().is_empty()
+                        {
+                            tr("group.unnamed").to_string()
+                        } else {
+                            raw
+                        };
+                        (c.id.clone(), title)
+                    })
                     .collect();
             (
                 direct,

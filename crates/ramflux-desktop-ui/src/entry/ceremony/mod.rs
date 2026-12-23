@@ -833,6 +833,7 @@ mod tests {
             method: method.to_owned(),
             code: FailureCode::Transport,
             message: String::new(),
+            context_id: None,
         }
     }
 

@@ -110,6 +110,9 @@ impl RenderOnce for InterventionBody {
         let expanded = self.expanded;
         let failed = self.grant.as_ref().is_some_and(|g| g.failure.is_some());
         v_flex()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .gap(space(2.))
             .p(space(3.))
             .border_1()
@@ -118,6 +121,8 @@ impl RenderOnce for InterventionBody {
             .bg(cx.theme().group_box)
             .child(
                 h_flex()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap(space(2.))
                     .items_start()
                     .child(Icon::new(IconName::TriangleAlert).small().text_color(risk_color))
@@ -125,9 +130,14 @@ impl RenderOnce for InterventionBody {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .gap(space(1.))
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .truncate()
                                     .text_size(text_secondary())
                                     .text_color(cx.theme().foreground)
                                     .child(self.payload.summary.clone()),
@@ -137,6 +147,10 @@ impl RenderOnce for InterventionBody {
                             .when_some(self.grant.as_ref(), |col, grant| {
                                 col.child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .truncate()
                                         .text_size(text_caption())
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .text_color(cx.theme().muted_foreground)
@@ -147,6 +161,7 @@ impl RenderOnce for InterventionBody {
                     )
                     .child(
                         Button::new("details")
+                            .flex_none()
                             .ghost()
                             .xsmall()
                             .icon(if expanded { IconName::ChevronDown } else { forward_icon() })
@@ -242,6 +257,9 @@ fn audit_line(proposer: &SharedString, audit: Option<&AuditEntry>, cx: &App) -> 
     });
     h_flex()
         .id("intervention-audit")
+        .min_w_0()
+        .overflow_hidden()
+        .flex_wrap()
         .gap(space(2.))
         .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)

@@ -336,11 +336,37 @@ fn known_code(text: &str) -> Option<SharedString> {
         "NoNodeSelected" => return Some(tr("backend.failure.no_node_selected")),
         "NetworkingPending" => return Some(tr("backend.failure.networking_pending")),
         "CustodySetupFailed" => return Some(tr("backend.failure.custody_setup_failed")),
+        "approval_expired" => return Some(tr("backend.failure.approval_expired")),
+        "approval_not_found" => return Some(tr("backend.failure.approval_not_found")),
+        "approval_already_decided" | "not_pending" => {
+            return Some(tr("backend.failure.approval_already_decided"));
+        }
+        "StaleDecision" => return Some(tr("backend.failure.stale_decision")),
+        "HumanDecisionPending" => return Some(tr("backend.failure.human_decision_pending")),
         _ => {}
     }
     let lower = text.to_ascii_lowercase();
     if lower.starts_with("transport error:") || lower.contains("transport error") {
         return Some(tr("backend.failure.network"));
+    }
+    if lower.contains("approval_expired") || lower.contains("approval expired") {
+        return Some(tr("backend.failure.approval_expired"));
+    }
+    if lower.contains("approval_not_found") || lower.contains("approval not found") {
+        return Some(tr("backend.failure.approval_not_found"));
+    }
+    if lower.contains("approval_already_decided")
+        || lower.contains("already decided")
+        || lower.contains("not_pending")
+        || lower.contains("not pending")
+    {
+        return Some(tr("backend.failure.approval_already_decided"));
+    }
+    if lower.contains("staledecision") || lower.contains("stale decision") {
+        return Some(tr("backend.failure.stale_decision"));
+    }
+    if lower.contains("humandecisionpending") || lower.contains("human decision pending") {
+        return Some(tr("backend.failure.human_decision_pending"));
     }
     if lower.contains("no node selected") || lower.contains("nonodeselected") {
         return Some(tr("backend.failure.no_node_selected"));
@@ -379,7 +405,7 @@ pub fn action_name(method: &str) -> SharedString {
 }
 
 /// The locale family of `method`'s action word (`other` for an unknown one).
-fn action_family(method: &str) -> &'static str {
+pub(crate) fn action_family(method: &str) -> &'static str {
     match method.split_once('.').map_or(method, |(family, _)| family) {
         "restore" | "backup" => "backup",
         "context" | "conversation" => "conversation",
@@ -389,7 +415,7 @@ fn action_family(method: &str) -> &'static str {
         "contact" => "contact",
         "device" => "device",
         "grant" => "grant",
-        "group" => "group",
+        "group" | "mls_group" => "group",
         "handoff" => "handoff",
         "node" => "node",
         "object" => "object",
@@ -405,7 +431,17 @@ fn action_family(method: &str) -> &'static str {
 /// repeat it ("Contact: Contact requests can't be handled…"), so the reason
 /// stands alone.
 pub fn failure(failure: &EffectFailure) -> SharedString {
-    let reason = backend_text(&failure.message);
+    let reason = if failure.message.starts_with("backend.") {
+        backend_text(&failure.message)
+    } else if let Some(mapped) = known_code(&failure.message) {
+        mapped
+    } else if let ramflux_desktop_core::FailureCode::Daemon(code) = &failure.code
+        && let Some(mapped) = known_code(code)
+    {
+        mapped
+    } else {
+        tr("backend.failure.generic")
+    };
     let family = action_family(&failure.method);
     let names_the_object = failure
         .message
@@ -542,6 +578,49 @@ mod tests {
         assert_eq!(
             backend_text("CustodySetupFailed: did not finish setup"),
             tr("backend.failure.custody_setup_failed")
+        );
+        // Approval and task decision failure codes map to explicit localized messages.
+        assert_eq!(known_code("approval_expired"), Some(tr("backend.failure.approval_expired")));
+        assert_eq!(
+            known_code("approval_not_found"),
+            Some(tr("backend.failure.approval_not_found"))
+        );
+        assert_eq!(
+            known_code("ValidationFailed: approval not found"),
+            Some(tr("backend.failure.approval_not_found"))
+        );
+        assert_eq!(
+            known_code("approval_already_decided"),
+            Some(tr("backend.failure.approval_already_decided"))
+        );
+        assert_eq!(known_code("not_pending"), Some(tr("backend.failure.approval_already_decided")));
+        assert_eq!(known_code("StaleDecision"), Some(tr("backend.failure.stale_decision")));
+        assert_eq!(
+            known_code("HumanDecisionPending"),
+            Some(tr("backend.failure.human_decision_pending"))
+        );
+        let generic = tr("backend.failure.generic");
+        for code in [
+            "approval_expired",
+            "approval_not_found",
+            "approval not found",
+            "approval_already_decided",
+            "StaleDecision",
+            "HumanDecisionPending",
+            "not_pending",
+        ] {
+            assert_ne!(backend_text(code), generic, "{code} must not fall back to generic");
+        }
+        // EffectFailure also checks the typed daemon code when message text is opaque.
+        let by_code = EffectFailure {
+            method: ramflux_desktop_core::methods::GRANT_APPROVE.to_owned(),
+            code: ramflux_desktop_core::FailureCode::Daemon("approval_expired".to_owned()),
+            message: "opaque daemon wording".to_owned(),
+            context_id: Some("c-1".to_owned()),
+        };
+        assert!(
+            failure(&by_code).contains(tr("backend.failure.approval_expired").as_ref()),
+            "daemon code maps cleanly even with opaque message text"
         );
         assert_eq!(known_code("some unknown internal error"), None);
     }

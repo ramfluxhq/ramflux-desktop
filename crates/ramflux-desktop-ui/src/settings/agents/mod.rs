@@ -162,7 +162,7 @@ impl AgentsPanel {
                 // The session a restart was sent on answers in the background
                 // after an account switch: its answer still adopts.
                 StoreEvent::BackgroundChanged(_) => this.follow_runtime(cx),
-                StoreEvent::Inspected | StoreEvent::CallAudio => {}
+                StoreEvent::Inspected | StoreEvent::CallAudio | StoreEvent::FocusChanged(_) => {}
             }),
             cx.subscribe(&root, |this, _, event: &RootEvent, cx| match event {
                 RootEvent::ConfirmDeclined(decline) => this.confirmation_closed(Some(*decline), cx),

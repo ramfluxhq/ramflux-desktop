@@ -102,6 +102,7 @@ fn sticker_message_renders_chromeless_without_file_row_and_spoofed_falls_back(
                     mime: Some("image/webp".to_owned()),
                     local_path: None,
                     playable: false,
+                    safe_open: false,
                 }),
             );
             mock.inject(
@@ -155,6 +156,7 @@ fn sticker_message_renders_chromeless_without_file_row_and_spoofed_falls_back(
                     mime: Some("image/webp".to_owned()),
                     local_path: None,
                     playable: false,
+                    safe_open: false,
                 }),
             );
             mock.inject(

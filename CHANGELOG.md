@@ -7,6 +7,14 @@ Versioning.
 
 ## [Unreleased]
 
+- Fix systemic desktop UX, unread lifecycle, approval card, error scoping, warning, media open, and sidebar layout issues:
+  - Trigger MLS group `group.read.mark` on context selection, group open, and window focus/activation without latching before RPC confirmation; track in-flight vs confirmed sequences so RPC failures roll back and retry cleanly, and advance the read target to `max(timeline.last_log_seq, group.last_log_seq)` whenever unread count is non-zero or newer posts exist.
+  - Map approval and task decision error codes (`approval_expired`, `approval_not_found`, `"approval not found"`, `approval_already_decided`, `StaleDecision`, `HumanDecisionPending`, `not_pending`) to localized copy across all 6 beta locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`); fail closed and refresh pending approvals and tasks when a decision fails as expired, missing, or already decided; unwrap the human-readable `pending_tool` name for `ramflux-prx-bridge/prx_pending_approval` while keeping `server/tool` intact for non-bridge MCP servers; and constrain approval cards, task decision banners, and approval dock rows with `.min_w_0().overflow_hidden()` and truncation so long strings never overflow horizontally.
+  - Scope `EffectFailure` with an optional `context_id` so conversation-, group-, approval-, task-, and object-scoped failures render only in their owning conversation, auto-clear on conversation switches and subsequent same-family successes while preserving global account/network failures (`context_id: None`), and keep the status-strip dismiss button `.flex_none()` so it never clips.
+  - Add an explicit `WarningCode::MembershipUnconfirmed` variant (`"membership_unconfirmed"`) with localized copy across all 6 beta locales and `hideable() == true`, keeping genuinely unknown warning codes unhideable.
+  - Allow opening self-sent videos and verified safe non-video attachments (PDF, audio, safe raster images, plain text, and non-macro Office documents) via private handover links while continuing to refuse executables, scripts, installers, active HTML/SVG, macro-enabled documents, plain ZIP archives, and corrupt media with `OPEN_REFUSED`.
+  - Fall back blank MLS group titles to localized `"Unnamed group"` across all 6 beta locales, project attachment or activity previews for MLS groups with activity instead of `"Latest message not loaded"`, and adjust left navigation rail padding and label width so `"Messages"` fits cleanly without edge clipping.
+
 - Bump core SDK pin to bf91346e51fa (cas-pin/bf91346e51fa) and sync card trust fixtures.
 
 - Replace the standalone MLS group mention strip and drawer picker with inline `@` mention autocomplete, fix inbound/outbound DM and MLS group video opening end-to-end, and treat non-positive MLS timestamps as absent:

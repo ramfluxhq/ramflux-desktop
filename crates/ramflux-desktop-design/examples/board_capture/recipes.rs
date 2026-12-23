@@ -148,6 +148,7 @@ fn failure(method: &str) -> DomainEvent {
         method: method.to_owned(),
         code: FailureCode::Transport,
         message: "connection reset".to_owned(),
+        context_id: None,
     })
 }
 

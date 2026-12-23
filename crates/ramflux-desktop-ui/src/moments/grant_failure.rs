@@ -34,6 +34,9 @@ pub fn reason(failure: GrantFailure) -> SharedString {
 pub fn render(failure: GrantFailure, cx: &App) -> AnyElement {
     h_flex()
         .id("grant-failure")
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .items_start()
         .p(space(2.))
@@ -43,7 +46,9 @@ pub fn render(failure: GrantFailure, cx: &App) -> AnyElement {
         .child(Icon::new(IconName::CircleX).small().text_color(cx.theme().danger))
         .child(
             v_flex()
+                .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .gap(space(1.))
                 .child(
                     div()

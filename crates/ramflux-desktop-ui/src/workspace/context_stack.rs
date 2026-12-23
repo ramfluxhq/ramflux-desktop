@@ -361,10 +361,17 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             .iter()
             .any(|id| store.participant(id).is_some_and(|p| p.kind == ParticipantKind::Agent));
     let mls_mentions = mls_summary.map_or(0, |g| g.unread_mentions);
+    let title = if matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup)
+        && row.title.trim().is_empty()
+    {
+        tr("group.unnamed")
+    } else {
+        ramflux_desktop_navigation::row::list_text(&row.title)
+    };
     Some(Entry {
         id: row.context.id.clone(),
         at: row.at,
-        title: ramflux_desktop_navigation::row::list_text(&row.title),
+        title,
         preview,
         time: row.at.map_or_else(SharedString::default, |at| i18n::time_of_day(at).into()),
         kind: if agent {

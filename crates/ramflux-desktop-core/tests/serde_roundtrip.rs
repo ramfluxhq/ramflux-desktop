@@ -634,6 +634,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             mime: None,
             local_path: None,
             playable: false,
+            safe_open: false,
             id: ObjectId::new("o-1"),
             name: Some("report.pdf".to_owned()),
             size: Some(2048),
@@ -1001,6 +1002,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             method: "grant.approve".to_owned(),
             code: FailureCode::Daemon("ValidationFailed".to_owned()),
             message: "approval expired".to_owned(),
+            context_id: Some("c-1".to_owned()),
         }),
         DomainEvent::CallUpserted(Call {
             id: CallId::new("k-1"),

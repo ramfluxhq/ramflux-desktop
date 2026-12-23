@@ -87,10 +87,13 @@ impl Task {
         if let Some(method) = effect.method().filter(|m| super::gate::is_message_method(m))
             && !self.gate.is_open()
         {
+            let context_id =
+                effect.body().and_then(|body| self.translator.effect_context_id(method, body));
             let failure = EffectFailure {
                 method: method.to_owned(),
                 code: FailureCode::Daemon("SchemaGateClosed".to_owned()),
                 message: key::SCHEMA_GATE_CLOSED.to_owned(),
+                context_id,
             };
             self.emit(vec![DomainEvent::EffectFailed(failure)]);
             return;
@@ -101,10 +104,13 @@ impl Task {
                     || *m == ramflux_desktop_core::methods::CALL_SET_VIDEO
             })
         {
+            let context_id =
+                effect.body().and_then(|body| self.translator.effect_context_id(method, body));
             let failure = EffectFailure {
                 method: method.to_owned(),
                 code: FailureCode::UnsupportedByBackend,
                 message: capabilities::reason::CALLS.to_owned(),
+                context_id,
             };
             self.emit(vec![DomainEvent::EffectFailed(failure)]);
             return;
@@ -112,10 +118,15 @@ impl Task {
         if !self.found.call_video_transport
             && effect.method() == Some(ramflux_desktop_core::methods::CALL_SET_VIDEO)
         {
+            let context_id = effect.body().and_then(|body| {
+                self.translator
+                    .effect_context_id(ramflux_desktop_core::methods::CALL_SET_VIDEO, body)
+            });
             let failure = EffectFailure {
                 method: ramflux_desktop_core::methods::CALL_SET_VIDEO.to_owned(),
                 code: FailureCode::UnsupportedByBackend,
                 message: capabilities::reason::CALL_VIDEO_TRANSPORT.to_owned(),
+                context_id,
             };
             self.emit(vec![DomainEvent::EffectFailed(failure)]);
             return;
@@ -128,6 +139,7 @@ impl Task {
                 method: method.to_owned(),
                 code: FailureCode::UnsupportedByBackend,
                 message: capabilities::reason::CONTACT_REQUESTS.to_owned(),
+                context_id: None,
             };
             self.emit(vec![DomainEvent::EffectFailed(failure)]);
             return;
@@ -140,6 +152,7 @@ impl Task {
                 method: method.to_owned(),
                 code: FailureCode::UnsupportedByBackend,
                 message: capabilities::reason::FULL_BACKUP.to_owned(),
+                context_id: None,
             };
             self.emit(vec![DomainEvent::EffectFailed(failure)]);
             return;
@@ -162,6 +175,7 @@ impl Task {
                     method: method.clone(),
                     code: FailureCode::Daemon("app_lock_busy".to_owned()),
                     message: key::APP_LOCK_BUSY.to_owned(),
+                    context_id: None,
                 };
                 self.emit(vec![DomainEvent::EffectFailed(failure)]);
                 return;
@@ -195,10 +209,12 @@ impl Task {
                     None => match crate::plan::message::fresh_id("desk-msg-") {
                         Ok(id) => id,
                         Err(error) => {
+                            let context_id = self.translator.effect_context_id(&method, &body);
                             self.emit(vec![DomainEvent::EffectFailed(EffectFailure {
                                 method,
                                 code: FailureCode::Daemon("InvalidArgument".to_owned()),
                                 message: error,
+                                context_id,
                             })]);
                             return;
                         }
@@ -225,7 +241,13 @@ impl Task {
                 self.emit(crate::translate::card_session::not_sent(&method, &body));
             }
             Plan::Refuse { code, message } => {
-                self.emit(vec![DomainEvent::EffectFailed(EffectFailure { method, code, message })]);
+                let context_id = self.translator.effect_context_id(&method, &body);
+                self.emit(vec![DomainEvent::EffectFailed(EffectFailure {
+                    method,
+                    code,
+                    message,
+                    context_id,
+                })]);
             }
             Plan::Media(job) => self.media(job),
             Plan::CardImage(mut job) => {
@@ -659,7 +681,24 @@ impl Task {
                         .request_failure(method, body, &error)
                         .unwrap_or_else(|| self.translator.failure_message(method, &error)),
                 };
+                let mut refresh = refresh;
                 let closed = self.translator.effect_failed(method, body, &code, &message, now());
+                if !closed.is_empty()
+                    && matches!(method, methods::GRANT_APPROVE | methods::GRANT_DENY)
+                {
+                    let approvals =
+                        crate::plan::fetch::Fetch::first(crate::plan::fetch::Paged::Approvals);
+                    if !refresh.contains(&approvals) {
+                        refresh.push(approvals);
+                    }
+                    let grant_id = ramflux_desktop_core::GrantId::new(text(body, "grant_id"));
+                    if let Some((ctx, task_id)) = self.translator.grant_task_target(&grant_id) {
+                        let task_fetch = crate::plan::fetch::Fetch::Task(ctx, task_id);
+                        if !refresh.contains(&task_fetch) {
+                            refresh.push(task_fetch);
+                        }
+                    }
+                }
                 // A refused update request is answered in its surface, next
                 // to the button, and a refused task request on its task, next
                 // to the controls that sent it; neither is a status-strip
@@ -671,7 +710,9 @@ impl Task {
                 {
                     Vec::new()
                 } else if on_task.is_empty() {
-                    let failure = EffectFailure { method: method.to_owned(), code, message };
+                    let context_id = self.translator.effect_context_id(method, body);
+                    let failure =
+                        EffectFailure { method: method.to_owned(), code, message, context_id };
                     vec![DomainEvent::EffectFailed(failure)]
                 } else {
                     on_task

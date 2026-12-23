@@ -393,6 +393,7 @@ mod media {
                         playable: item.direction == Direction::Inbound
                             && item.mime.starts_with("video/")
                             && item.local.is_some(),
+                        safe_open: false,
                         local_path: item.local.map(|p| p.display().to_string()),
                     }),
                 ));
@@ -799,6 +800,7 @@ mod clean {
                         mime: Some(item.mime.to_owned()),
                         local_path: item.local.map(|p| p.display().to_string()),
                         playable: item.playable,
+                        safe_open: false,
                     }),
                 ));
                 media.push(MediaView {
@@ -1121,6 +1123,7 @@ mod elsewhere {
                     method: ramflux_desktop_core::methods::ATTACH_OBJECT.to_owned(),
                     code: FailureCode::Daemon("media_restart".to_owned()),
                     message: "backend.media.open_elsewhere".to_owned(),
+                    context_id: None,
                 }),
             ));
             scenario.timeline.sort_by_key(|(at, _)| *at);

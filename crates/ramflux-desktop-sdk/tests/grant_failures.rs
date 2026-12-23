@@ -186,3 +186,39 @@ fn a_refused_approval_shows_as_failed_and_is_never_sent_again() {
     assert!(account.store.rejections().is_empty(), "{:?}", account.store.rejections());
     fake.shutdown();
 }
+
+#[test]
+fn expired_not_found_and_already_decided_grant_errors_retire_pending_approval() {
+    for (code, message, expected) in [
+        ("approval_expired", "approval_expired", GrantFailure::Expired),
+        ("ValidationFailed", "approval_expired: ttl elapsed", GrantFailure::Expired),
+        ("approval_not_found", "approval_not_found", GrantFailure::AlreadyUsed),
+        ("NotFound", "approval not found", GrantFailure::AlreadyUsed),
+        ("approval_already_decided", "approval_already_decided", GrantFailure::AlreadyUsed),
+        ("not_pending", "not_pending", GrantFailure::AlreadyUsed),
+        ("StaleDecision", "decision is stale", GrantFailure::AlreadyUsed),
+    ] {
+        let mut t = translator();
+        t.decision_sent(methods::GRANT_APPROVE, &approve_body());
+        let events = t.effect_failed(
+            methods::GRANT_APPROVE,
+            &approve_body(),
+            &FailureCode::Daemon(code.to_owned()),
+            message,
+            NOW,
+        );
+        assert_eq!(failed(&events), [expected], "code={code} message={message}");
+    }
+
+    // Negative control: unrelated transient/unknown daemon failure does not retire the grant.
+    let mut t = translator();
+    t.decision_sent(methods::GRANT_APPROVE, &approve_body());
+    let events = t.effect_failed(
+        methods::GRANT_APPROVE,
+        &approve_body(),
+        &FailureCode::Daemon("Unavailable".to_owned()),
+        "temporary backend busy",
+        NOW,
+    );
+    assert!(events.is_empty(), "transient error must not falsely close a pending grant");
+}

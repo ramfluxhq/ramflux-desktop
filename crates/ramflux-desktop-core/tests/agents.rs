@@ -1175,6 +1175,7 @@ fn a_background_failure_does_not_cancel_an_install() {
             method: methods::AGENT_WATCH.to_owned(),
             code: FailureCode::Timeout,
             message: "timeout".into(),
+            context_id: None,
         }),
     );
     assert_eq!(observe(&mut actions, &feed), None);

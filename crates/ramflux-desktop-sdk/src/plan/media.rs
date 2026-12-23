@@ -442,8 +442,9 @@ fn cleanable(path: &Path, album: bool) -> Result<(), &'static str> {
 }
 
 /// Plans `object.open`: any complete local file (inbound or outbound, DM or
-/// MLS group) whose content checks out as a playable video is handed over as
-/// its hashed link with a verified video extension.
+/// MLS group) whose content checks out as a playable video or safe
+/// non-executable attachment is handed over as its hashed link with a verified
+/// extension.
 fn open(object: ObjectId, known: &impl Known) -> Plan {
     if known.media(&object).is_none()
         || !matches!(known.transfer_state(&object), Some(TransferState::Complete))
@@ -451,9 +452,18 @@ fn open(object: ObjectId, known: &impl Known) -> Plan {
         return refuse(key::NO_DIRECTION);
     }
     let Some(local) = known.media_file(&object) else { return refuse(key::NO_DIRECTION) };
+    let (declared_name, declared_mime) = known.media_meta(&object).unwrap_or((None, None));
     let handed = match known.media_folder() {
-        Some(folder) => importer::received::hand_over_in(local, folder, object.as_str()),
-        None => importer::received::hand_over(local, object.as_str()),
+        Some(folder) => importer::received::hand_over_safe_in(
+            local,
+            folder,
+            object.as_str(),
+            declared_name,
+            declared_mime,
+        ),
+        None => {
+            importer::received::hand_over_safe(local, object.as_str(), declared_name, declared_mime)
+        }
     };
     match handed {
         Ok(path) => Plan::Media(Job::Open { object, path }),
@@ -535,6 +545,7 @@ mod tests {
         media: HashMap<ObjectId, MediaRef>,
         files: HashMap<ObjectId, PathBuf>,
         states: HashMap<ObjectId, TransferState>,
+        meta: HashMap<ObjectId, (Option<String>, Option<String>)>,
     }
 
     impl Known for Fake {
@@ -552,6 +563,9 @@ mod tests {
         }
         fn media_file(&self, object: &ObjectId) -> Option<&Path> {
             self.files.get(object).map(PathBuf::as_path)
+        }
+        fn media_meta(&self, object: &ObjectId) -> Option<(Option<&str>, Option<&str>)> {
+            self.meta.get(object).map(|(n, m)| (n.as_deref(), m.as_deref()))
         }
         fn transfer_state(&self, object: &ObjectId) -> Option<&TransferState> {
             self.states.get(object)
@@ -625,6 +639,51 @@ mod tests {
         std::fs::write(&copy, importer::sample_video()).expect("write");
         let partial = known(&object, &copy, TransferState::Transferring { transferred: 1 }, true);
         assert!(matches!(open_plan(&partial, &object), Plan::Refuse { .. }));
+
+        // Safe non-video attachments (inbound & self-sent PDF, audio, images, plain text) open.
+        for (tag, name, mime, bytes, ext, listed) in [
+            ("pdf-in", "report.pdf", "application/pdf", b"%PDF-1.7\nbody".as_slice(), "pdf", true),
+            ("pdf-out", "sent.pdf", "application/pdf", b"%PDF-1.7\nbody".as_slice(), "pdf", false),
+            ("audio", "clip.mp3", "audio/mpeg", b"ID3\x04\x00\x00".as_slice(), "mp3", true),
+            ("text", "notes.txt", "text/plain", b"safe plain text".as_slice(), "txt", false),
+        ] {
+            std::fs::write(&copy, bytes).expect("write");
+            let mut f = known(&object, &copy, TransferState::Complete, listed);
+            f.meta.insert(object.clone(), (Some(name.to_owned()), Some(mime.to_owned())));
+            match open_plan(&f, &object) {
+                Plan::Media(Job::Open { path, .. }) => {
+                    assert!(
+                        path.extension().is_some_and(|e| e == ext),
+                        "{tag}: expected .{ext}, got {}",
+                        path.display()
+                    );
+                }
+                other => panic!("{tag}: expected open plan, got {other:?}"),
+            }
+        }
+
+        // Security negative controls: dangerous/executable file types stay strictly OPEN_REFUSED.
+        for (name, mime, bytes) in [
+            ("evil.sh", "text/plain", b"echo hi".as_slice()),
+            ("evil.app", "application/octet-stream", b"bundle".as_slice()),
+            ("evil.command", "text/plain", b"ls".as_slice()),
+            ("evil.exe", "application/x-dosexec", b"MZ\x90\x00".as_slice()),
+            ("evil.dmg", "application/x-apple-diskimage", b"%PDF-1.7".as_slice()),
+            ("evil.pkg", "application/x-xar", b"xar!".as_slice()),
+            ("evil.js", "application/javascript", b"alert(1)".as_slice()),
+            ("evil.jar", "application/java-archive", b"PK\x03\x04".as_slice()),
+            ("evil.dylib", "application/x-mach-binary", &[0xCF, 0xFA, 0xED, 0xFE]),
+            ("evil.so", "application/x-executable", b"\x7fELF".as_slice()),
+            ("report.pdf", "application/x-executable", b"%PDF-1.7".as_slice()),
+        ] {
+            std::fs::write(&copy, bytes).expect("write");
+            let mut f = known(&object, &copy, TransferState::Complete, true);
+            f.meta.insert(object.clone(), (Some(name.to_owned()), Some(mime.to_owned())));
+            match open_plan(&f, &object) {
+                Plan::Refuse { message, .. } => assert_eq!(message, OPEN_REFUSED, "{name}"),
+                other => panic!("MUST REFUSE {name}, got {other:?}"),
+            }
+        }
         let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 

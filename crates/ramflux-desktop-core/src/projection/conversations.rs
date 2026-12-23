@@ -176,6 +176,17 @@ pub fn row<'a>(
             Some(ContextPreview::Attachment) => Preview::Attachment,
             Some(ContextPreview::Activity) => Preview::Activity,
             Some(_) => Preview::Unavailable,
+            None if newer_unloaded && context.kind == ContextKind::MlsGroup => {
+                match crate::mls_group::group_of(&context.id)
+                    .and_then(|gid| store.mls_group(gid))
+                    .and_then(|g| g.last_post.as_ref())
+                {
+                    Some(post) if post.kind.eq_ignore_ascii_case("attachment") => {
+                        Preview::Attachment
+                    }
+                    _ => Preview::Activity,
+                }
+            }
             None if newer_unloaded => Preview::Unavailable,
             None => Preview::Empty,
         }
@@ -454,5 +465,92 @@ mod tests {
             conversations(&store, "private", 0, 100).expect("test: search").rows.is_empty(),
             "deleted text must not match search"
         );
+    }
+
+    #[test]
+    fn mls_group_projects_attachment_or_activity_instead_of_not_loaded() {
+        use crate::mls_group::{
+            LastPost, MlsGroupSummary, MlsRole, PrivacyDelay, PushSetting, Warning,
+        };
+        let mut store = Store::new();
+        let make = |id: &str, name: &str, last_post: Option<LastPost>| MlsGroupSummary {
+            group_id: id.to_owned(),
+            name: name.to_owned(),
+            tier: 1000,
+            members: 2,
+            leaves: 0,
+            agents: 0,
+            approval: false,
+            my_role: MlsRole::Member,
+            host_node: "node".to_owned(),
+            push: PushSetting::MentionsReplies,
+            catch_up: None,
+            privacy_delay: PrivacyDelay::None,
+            quota_post: None,
+            quota_commit: None,
+            last_log_seq: 3,
+            warnings: Vec::<Warning>::new(),
+            last_activity_at: Some(Timestamp(10_000)),
+            unread: 0,
+            unread_mentions: 0,
+            read_log_seq: 3,
+            last_post,
+            dissolved: false,
+            dissolved_at_log_seq: None,
+            owner: None,
+            closer_unverified: false,
+            avatar: None,
+            pending_requests: None,
+            head_commit_log_seq: None,
+            roster_ready: true,
+            readiness: None,
+        };
+        let no_post = make("g-service", "", None);
+        let att_only = make(
+            "g-att",
+            "Media Group",
+            Some(LastPost {
+                log_seq: 3,
+                kind: "attachment".to_owned(),
+                author: None,
+                snippet: None,
+                appended_at: Some(Timestamp(10_000)),
+            }),
+        );
+        let text_post = make(
+            "g-text",
+            "Chat",
+            Some(LastPost {
+                log_seq: 3,
+                kind: "text".to_owned(),
+                author: None,
+                snippet: Some("hello group".to_owned()),
+                appended_at: Some(Timestamp(10_000)),
+            }),
+        );
+        apply(
+            &mut store,
+            1,
+            DomainEvent::MlsGroupsListed {
+                rows: vec![no_post, att_only, text_post],
+                cursor: None,
+                first_page: true,
+            },
+        );
+        let page = conversations(&store, "", 0, 100).expect("mls directory");
+        let by_id = |id: &str| {
+            page.rows.iter().find(|r| r.context.id.as_str() == id).expect("mls row").preview
+        };
+        assert_eq!(
+            by_id("mls:g-service"),
+            Preview::Activity,
+            "MLS group with activity and no last_post must not show Unavailable/not_loaded"
+        );
+        assert_eq!(
+            by_id("mls:g-att"),
+            Preview::Attachment,
+            "MLS group with attachment-only last_post must project Attachment preview"
+        );
+        assert_eq!(by_id("mls:g-text"), Preview::Text("hello group"));
     }
 }

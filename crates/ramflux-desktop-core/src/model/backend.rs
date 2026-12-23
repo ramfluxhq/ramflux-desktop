@@ -120,4 +120,8 @@ pub struct EffectFailure {
     pub code: FailureCode,
     /// Message for the user; never secret material.
     pub message: String,
+    /// Conversation or group context this failure belongs to; `None` for
+    /// account-wide or global daemon/network failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_id: Option<String>,
 }

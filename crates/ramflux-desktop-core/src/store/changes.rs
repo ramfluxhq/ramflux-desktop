@@ -333,6 +333,10 @@ pub struct Changes {
     /// MLS group state changed: the groups touched (the empty string stands
     /// for account-level state such as the group list and the join owner).
     pub mls: BTreeSet<String>,
+    /// MLS groups whose read position was confirmed (`group_id -> read_log_seq`).
+    pub mls_marked_read: std::collections::BTreeMap<String, u64>,
+    /// MLS groups whose `group.mark_read` RPC failed in this batch.
+    pub mls_mark_read_failed: BTreeSet<String>,
     /// Own or contact avatar state changed.
     pub avatars: bool,
     /// Account call settings (`always_relay`) changed.
@@ -373,6 +377,8 @@ impl Changes {
             && !self.bodies_cleared
             && !self.source_status
             && self.mls.is_empty()
+            && self.mls_marked_read.is_empty()
+            && self.mls_mark_read_failed.is_empty()
             && !self.avatars
             && !self.call_settings
             && self.succeeded_methods.is_empty()
@@ -410,6 +416,8 @@ impl Changes {
             bodies_cleared,
             source_status,
             mls,
+            mls_marked_read,
+            mls_mark_read_failed,
             avatars,
             call_settings,
             succeeded_methods,
@@ -447,6 +455,11 @@ impl Changes {
         self.bodies_cleared |= bodies_cleared;
         self.source_status |= source_status;
         self.mls.extend(mls);
+        for (group, seq) in mls_marked_read {
+            let entry = self.mls_marked_read.entry(group).or_insert(0);
+            *entry = (*entry).max(seq);
+        }
+        self.mls_mark_read_failed.extend(mls_mark_read_failed);
         self.avatars |= avatars;
         self.call_settings |= call_settings;
         self.succeeded_methods.extend(succeeded_methods);

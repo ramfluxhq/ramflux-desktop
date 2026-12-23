@@ -307,6 +307,8 @@ impl Translator {
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
+            let name_opt = (!name.is_empty()).then_some(name);
+            let mime_lower = (!mime.is_empty()).then(|| mime.to_ascii_lowercase());
             let playable = match (&local, found) {
                 (None, _) => false,
                 (Some(_), Some(ok)) => ok,
@@ -315,6 +317,21 @@ impl Translator {
                         prev.playable
                     }
                     _ => self.media_files.get(&id).is_some_and(|p| received::is_playable(p)),
+                },
+            };
+            let safe_open = match &local {
+                None => false,
+                Some(path) => match known {
+                    Some(prev)
+                        if prev.local_path.as_deref() == Some(path.as_str())
+                            && prev.name.as_deref() == name_opt
+                            && prev.mime == mime_lower =>
+                    {
+                        prev.safe_open
+                    }
+                    _ => self.media_files.get(&id).is_some_and(|p| {
+                        received::is_safe_open(p, name_opt, mime_lower.as_deref())
+                    }),
                 },
             };
             let held = known.filter(|o| {
@@ -333,15 +350,16 @@ impl Translator {
             };
             let object = Object {
                 id: id.clone(),
-                name: (!name.is_empty()).then(|| name.to_owned()),
+                name: name_opt.map(str::to_owned),
                 size,
                 direction: if own { Direction::Outbound } else { Direction::Inbound },
                 transfer,
                 saved_to: known.and_then(|o| o.saved_to.clone()),
                 preview: None,
-                mime: (!mime.is_empty()).then(|| mime.to_ascii_lowercase()),
+                mime: mime_lower,
                 local_path: local,
                 playable,
+                safe_open,
             };
             events.extend(self.put_object(object));
             views.push(MediaView {
@@ -380,6 +398,7 @@ impl Translator {
                 object.transfer = TransferState::Removed;
                 object.local_path = None;
                 object.playable = false;
+                object.safe_open = false;
                 events.extend(self.put_object(object));
             }
         }
@@ -399,6 +418,8 @@ impl Translator {
             });
             let playable =
                 !item.source.as_os_str().is_empty() && received::is_playable(&item.source);
+            let safe_open = !item.source.as_os_str().is_empty()
+                && received::is_safe_open(&item.source, Some(&item.name), Some(&item.mime));
             self.upload_marks.remove(&item.object);
             let object = Object {
                 id: item.object.clone(),
@@ -411,6 +432,7 @@ impl Translator {
                 mime: Some(item.mime.clone()),
                 local_path,
                 playable,
+                safe_open,
             };
             events.extend(self.put_object(object));
         }
@@ -820,6 +842,7 @@ impl Translator {
                 mime: Some(mime.clone()),
                 local_path: None,
                 playable: false,
+                safe_open: false,
             }));
         }
         events
@@ -891,8 +914,10 @@ impl Translator {
         let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
         known.transfer = TransferState::Complete;
         known.local_path = Some(path.display().to_string());
-        // Only the content decides whether it may be opened elsewhere.
+        // Only the content (and safe allowlist) decides whether it may be opened elsewhere.
         known.playable = received::is_playable(&path);
+        known.safe_open =
+            received::is_safe_open(&path, known.name.as_deref(), known.mime.as_deref());
         if saved.is_some() {
             known.saved_to = saved;
         }
@@ -985,6 +1010,8 @@ impl Translator {
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
+            let name_opt = (!att.name.is_empty()).then_some(att.name.as_str());
+            let mime_lower = (!att.mime.is_empty()).then(|| att.mime.to_ascii_lowercase());
             let playable = match (&local, found) {
                 (None, _) => false,
                 (Some(_), Some(ok)) => ok,
@@ -993,6 +1020,21 @@ impl Translator {
                         prev.playable
                     }
                     _ => self.media_files.get(&id).is_some_and(|p| received::is_playable(p)),
+                },
+            };
+            let safe_open = match &local {
+                None => false,
+                Some(path) => match known {
+                    Some(prev)
+                        if prev.local_path.as_deref() == Some(path.as_str())
+                            && prev.name.as_deref() == name_opt
+                            && prev.mime == mime_lower =>
+                    {
+                        prev.safe_open
+                    }
+                    _ => self.media_files.get(&id).is_some_and(|p| {
+                        received::is_safe_open(p, name_opt, mime_lower.as_deref())
+                    }),
                 },
             };
             let held = known.filter(|o| {
@@ -1009,15 +1051,16 @@ impl Translator {
             };
             let object = Object {
                 id,
-                name: (!att.name.is_empty()).then(|| att.name.clone()),
+                name: name_opt.map(str::to_owned),
                 size: Some(att.size),
                 direction: if own { Direction::Outbound } else { Direction::Inbound },
                 transfer,
                 saved_to: known.and_then(|o| o.saved_to.clone()),
                 preview: None,
-                mime: (!att.mime.is_empty()).then(|| att.mime.to_ascii_lowercase()),
+                mime: mime_lower,
                 local_path: local,
                 playable,
+                safe_open,
             };
             events.extend(self.put_object(object));
         }
@@ -1055,6 +1098,7 @@ impl Translator {
             mime: Some("application/octet-stream".to_owned()),
             local_path: None,
             playable: false,
+            safe_open: false,
         });
     }
 
@@ -1071,6 +1115,21 @@ impl Translator {
         match self.media.get(object) {
             Some(MediaRef::Outgoing(job)) => Some(job.context.clone()),
             _ => None,
+        }
+    }
+
+    /// The conversation or MLS group context an attachment belongs to, when known.
+    pub fn object_context_id(&self, object: &ObjectId) -> Option<String> {
+        match self.media.get(object) {
+            Some(MediaRef::Outgoing(job)) => Some(job.context.as_str().to_owned()),
+            Some(MediaRef::MlsGroup { group_id, .. }) => {
+                Some(ramflux_desktop_core::mls_group::context_id(group_id).as_str().to_owned())
+            }
+            Some(MediaRef::Listed { message_id, .. }) => self
+                .moments
+                .get(&ramflux_desktop_core::MomentId::new(message_id))
+                .map(|r| r.context_id.as_str().to_owned()),
+            None => None,
         }
     }
 
@@ -1485,6 +1544,40 @@ mod tests {
             t.objects.get(&obj_id).is_some_and(Object::openable),
             "downloaded MLS group video must be openable"
         );
+        let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+    }
+
+    #[test]
+    fn safe_non_video_attachments_become_openable_while_dangerous_files_stay_closed() {
+        let dir = std::env::temp_dir()
+            .join(format!("rf-objects-safe-open-{}", std::process::id()))
+            .join("acct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut t = translator();
+        t.set_media_folder(Some(dir.clone()));
+
+        let row = serde_json::json!({ "content": { "message": { "media": [
+            { "fileName": "report.pdf", "mimeType": "application/pdf", "size": "12" },
+            { "fileName": "evil.sh", "mimeType": "text/plain", "size": "12" },
+        ] } } });
+        t.row_media("m-doc", "d-doc", (false, false), &row);
+        let pdf_id = object_id("m-doc", 0);
+        let sh_id = object_id("m-doc", 1);
+        let pdf_path = dir.join(crate::bridge::file_safe(pdf_id.as_str()));
+        let sh_path = dir.join(crate::bridge::file_safe(sh_id.as_str()));
+        std::fs::write(&pdf_path, b"%PDF-1.7\nhello").expect("write");
+        std::fs::write(&sh_path, b"#!/bin/sh\necho hi").expect("write");
+        t.media_imported(&pdf_id, pdf_path, None);
+        t.media_imported(&sh_id, sh_path, None);
+
+        let pdf = t.objects.get(&pdf_id).expect("pdf");
+        assert!(!pdf.playable, "PDF must not be marked as video");
+        assert!(pdf.safe_open && pdf.openable(), "verified PDF must be openable");
+
+        let sh = t.objects.get(&sh_id).expect("sh");
+        assert!(!sh.playable && !sh.safe_open && !sh.openable(), "shell script must stay closed");
+
         let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
     }
 

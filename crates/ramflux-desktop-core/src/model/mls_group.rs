@@ -2051,6 +2051,8 @@ pub enum WarningCode {
         /// The host node.
         host_node: String,
     },
+    /// Membership confirmation with other devices is still pending.
+    MembershipUnconfirmed,
     /// A code this build does not know.
     Unknown(String),
 }
@@ -2072,6 +2074,7 @@ impl WarningCode {
             Self::HostUnusual { .. } => "host_unusual",
             Self::HeadCommitRejected { .. } => "head_commit_rejected",
             Self::HostIpVisible { .. } => "host_ip_visible",
+            Self::MembershipUnconfirmed => "membership_unconfirmed",
             Self::Unknown(code) => code,
         }
     }
@@ -2104,6 +2107,7 @@ impl WarningCode {
                 None => Self::Unknown(code.to_owned()),
             },
             "host_ip_visible" => Self::HostIpVisible { host_node: text("host_node") },
+            "membership_unconfirmed" => Self::MembershipUnconfirmed,
             other => Self::Unknown(other.to_owned()),
         }
     }
@@ -2117,7 +2121,10 @@ impl WarningCode {
     pub fn hideable(&self) -> bool {
         matches!(
             self,
-            Self::Undecryptable { .. } | Self::HostUnusual { .. } | Self::AdmissionNeedsOnline
+            Self::Undecryptable { .. }
+                | Self::HostUnusual { .. }
+                | Self::AdmissionNeedsOnline
+                | Self::MembershipUnconfirmed
         )
     }
 
@@ -2136,6 +2143,7 @@ impl WarningCode {
             Self::Undecryptable { .. } => Some(3),
             Self::HostUnusual { .. } => Some(4),
             Self::AdmissionNeedsOnline => Some(5),
+            Self::MembershipUnconfirmed => Some(6),
             Self::HostIpVisible { .. } | Self::Unknown(_) => None,
         }
     }

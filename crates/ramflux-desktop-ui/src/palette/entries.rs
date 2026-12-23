@@ -122,11 +122,15 @@ fn contexts(store: &Store) -> Group {
                 ContextKind::Space => IconName::LayoutDashboard,
                 ContextKind::MlsGroup => IconName::Building2,
             };
-            let mut e = entry(
-                selectors::context_title(store, c),
-                icon,
-                PaletteChoice::Context(c.id.clone()),
-            );
+            let raw_title = selectors::context_title(store, c);
+            let label = if matches!(c.kind, ContextKind::Group | ContextKind::MlsGroup)
+                && raw_title.trim().is_empty()
+            {
+                tr("group.unnamed").to_string()
+            } else {
+                raw_title
+            };
+            let mut e = entry(label, icon, PaletteChoice::Context(c.id.clone()));
             e.keywords = c
                 .participants
                 .iter()

@@ -90,14 +90,49 @@ impl Translator {
         }
         let id = GrantId::new(text(body, "grant_id"));
         let FailureCode::Daemon(code) = code else { return Vec::new() };
+        let lower = message.to_ascii_lowercase();
+        let sent = self.bindings.get(&id).map_or(0, |b| b.decisions);
+        let decided = self.grants.get(&id).is_some_and(|s| *s != GrantState::Pending);
         let failure = match code.as_str() {
             "RemoteAppApprovalRequired" => GrantFailure::SignedApprovalRequired,
             "SignatureVerificationFailed" => GrantFailure::SignatureRejected,
             "GrantInvalidated" if self.expired(&id, now) => GrantFailure::Expired,
             "GrantInvalidated" => GrantFailure::Invalidated,
-            "ValidationFailed" if message.contains("approval not found") => {
-                let sent = self.bindings.get(&id).map_or(0, |b| b.decisions);
-                let decided = self.grants.get(&id).is_some_and(|s| *s != GrantState::Pending);
+            "approval_expired" => GrantFailure::Expired,
+            "approval_already_decided" | "not_pending" | "StaleDecision" => {
+                if sent > 1 || decided {
+                    GrantFailure::Replay
+                } else {
+                    GrantFailure::AlreadyUsed
+                }
+            }
+            "approval_not_found" => {
+                if sent > 1 || decided {
+                    GrantFailure::Replay
+                } else if self.expired(&id, now) {
+                    GrantFailure::Expired
+                } else {
+                    GrantFailure::AlreadyUsed
+                }
+            }
+            _ if lower.contains("approval_expired") || lower.contains("approval expired") => {
+                GrantFailure::Expired
+            }
+            _ if lower.contains("approval_already_decided")
+                || lower.contains("already decided")
+                || lower.contains("not_pending")
+                || lower.contains("not pending")
+                || lower.contains("staledecision") =>
+            {
+                if sent > 1 || decided {
+                    GrantFailure::Replay
+                } else {
+                    GrantFailure::AlreadyUsed
+                }
+            }
+            "ValidationFailed" | "NotFound"
+                if lower.contains("approval not found") || lower.contains("approval_not_found") =>
+            {
                 if sent > 1 || decided {
                     GrantFailure::Replay
                 } else if self.expired(&id, now) {

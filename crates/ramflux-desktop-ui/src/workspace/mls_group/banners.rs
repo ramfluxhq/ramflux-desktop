@@ -106,6 +106,7 @@ pub fn warning_text(code: &WarningCode) -> SharedString {
         WarningCode::AdmissionNeedsOnline => tr("group.warning.admission_needs_online"),
         WarningCode::HostUnusual { .. } => tr("group.warning.host_unusual"),
         WarningCode::HeadCommitRejected { .. } => tr("group.warning.head_commit_rejected"),
+        WarningCode::MembershipUnconfirmed => tr("group.warning.membership_unconfirmed"),
         WarningCode::HostIpVisible { .. } | WarningCode::Unknown(_) => tr("group.warning.generic"),
     }
 }
@@ -361,6 +362,7 @@ pub fn banners(
             )
             .children(action)
             .children(hide)
+            .test_support()
             .into_any_element(),
         );
     }

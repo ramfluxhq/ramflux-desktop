@@ -58,15 +58,26 @@ impl ApprovalsDock {
 
 fn grant_line(grant: &Grant, cx: &App) -> AnyElement {
     h_flex()
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
-        .child(i18n::risk(grant.risk))
+        .child(div().flex_none().child(i18n::risk(grant.risk)))
         .child(
-            div().font_family(cx.theme().mono_font_family.clone()).child(grant.args_hash.clone()),
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(grant.args_hash.clone()),
         )
         .when_some(grant.expiry, |row, at| {
-            row.child(tr_args("dock.approvals.expires", &[("time", &i18n::date_time(at))]))
+            row.child(
+                div()
+                    .flex_none()
+                    .child(tr_args("dock.approvals.expires", &[("time", &i18n::date_time(at))])),
+            )
         })
         .into_any_element()
 }
@@ -113,10 +124,20 @@ fn pending_row(store: &Store, grant: &Grant, sink: &EventSink, cx: &App) -> AnyE
     let decide = if failure.is_some() { None } else { decide };
     v_flex()
         .id(domain_id("approvals-pending", &grant.id))
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(1.))
         .px(space(3.))
         .py(space(1.))
-        .child(div().text_size(text_secondary()).font_medium().child(summary))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_size(text_secondary())
+                .font_medium()
+                .child(summary),
+        )
         .child(grant_line(grant, cx))
         .children(failure)
         .children(decide)
@@ -141,6 +162,8 @@ fn grant_row(grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement {
     });
     h_flex()
         .id(domain_id("approvals-grant", &grant.id))
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .px(space(3.))
         .py(space(1.))
@@ -148,8 +171,12 @@ fn grant_row(grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement {
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
                         .text_size(text_secondary())
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(grant.scope.clone()),
@@ -196,6 +223,8 @@ fn standing_row(approval: &StandingApproval, sink: &EventSink, cx: &App) -> AnyE
     );
     h_flex()
         .id(domain_id("approvals-standing", &approval.id))
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .px(space(3.))
         .py(space(1.))
@@ -203,8 +232,12 @@ fn standing_row(approval: &StandingApproval, sink: &EventSink, cx: &App) -> AnyE
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
                         .text_size(text_secondary())
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(approval.scope.clone()),
@@ -274,6 +307,8 @@ fn agent_approval_row(
     };
     h_flex()
         .id(domain_id("agent-approval", &approval.approval_id))
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .px(space(3.))
         .py(space(1.))
@@ -281,7 +316,8 @@ fn agent_approval_row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(text_secondary()).child(name))
+                .overflow_hidden()
+                .child(div().min_w_0().truncate().text_size(text_secondary()).child(name))
                 .children((!approval.tool.is_empty()).then(|| {
                     agent_text_line(
                         "dock.approvals.agent_tool",
@@ -299,7 +335,13 @@ fn agent_approval_row(
                     )
                 })),
         )
-        .child(div().text_size(text_caption()).text_color(cx.theme().muted_foreground).child(state))
+        .child(
+            div()
+                .flex_none()
+                .text_size(text_caption())
+                .text_color(cx.theme().muted_foreground)
+                .child(state),
+        )
         .when_some(owner.filter(|_| pending), |row, owner| {
             // Only an agent the owner's roster holds can be allowed; an
             // unknown agent can be denied.
@@ -317,9 +359,12 @@ fn agent_approval_row(
 fn agent_text_line(label: &str, key: &str, text: &str, cx: &App) -> AnyElement {
     div()
         .id(SharedString::from(format!("agent-approval-{key}")))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .truncate()
         .text_size(text_caption())
         .text_color(cx.theme().muted_foreground)
-        .whitespace_nowrap()
         .child(tr_args(label, &[(key, text)]))
         .into_any_element()
 }
@@ -353,6 +398,8 @@ fn audit_row(store: &Store, entry: &AuditEntry, cx: &App) -> AnyElement {
     let confirmed =
         if entry.human_confirmed { tr("audit.confirmed") } else { tr("audit.not_confirmed") };
     h_flex()
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .px(space(3.))
         .py(space(1.))

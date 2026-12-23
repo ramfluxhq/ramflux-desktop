@@ -1075,14 +1075,41 @@ impl Store {
         changes.mls.insert(String::new());
     }
 
-    pub(super) fn mls_upsert_group(&mut self, summary: MlsGroupSummary, changes: &mut Changes) {
+    pub(super) fn mls_upsert_group(&mut self, mut summary: MlsGroupSummary, changes: &mut Changes) {
         let group = summary.group_id.clone();
+        // A stale `group.info` or `group.list` arriving after `group.mark_read`
+        // must never roll the confirmed read cursor backwards or resurrect a
+        // cleared unread badge for posts already read.
+        if let Some(prev) = self.mls.groups.get(&group)
+            && prev.read_log_seq > summary.read_log_seq
+        {
+            summary.read_log_seq = prev.read_log_seq;
+            if summary.last_log_seq <= prev.read_log_seq {
+                summary.unread = prev.unread.min(summary.unread);
+                summary.unread_mentions = prev.unread_mentions.min(summary.unread_mentions);
+            }
+        }
         self.mls_warnings_seed(&summary);
         if summary.dissolved {
             self.mls.read_only.insert(group.clone(), ReadOnly::Dissolved);
             self.mls.mentions.0.lock().remove(&group);
             self.mls_admin_forget(&group);
         }
+        let preview = match summary.last_post.as_ref() {
+            Some(post) => match post.snippet.as_deref().map(str::trim) {
+                Some(snippet) if !snippet.is_empty() => {
+                    Some(crate::model::ContextPreview::Text(snippet.to_owned()))
+                }
+                _ if post.kind.eq_ignore_ascii_case("attachment") => {
+                    Some(crate::model::ContextPreview::Attachment)
+                }
+                _ => Some(crate::model::ContextPreview::Activity),
+            },
+            None if summary.last_activity_at.is_some() => {
+                Some(crate::model::ContextPreview::Activity)
+            }
+            None => None,
+        };
         let context = Context {
             last_activity: summary.last_activity_at,
             id: mls::context_id(&group),
@@ -1095,11 +1122,7 @@ impl Store {
             disappearing_secs: None,
             roles: BTreeMap::new(),
             epoch: None,
-            preview: summary
-                .last_post
-                .as_ref()
-                .and_then(|p| p.snippet.clone())
-                .map(crate::model::ContextPreview::Text),
+            preview,
         };
         if self.contexts.get(&context.id) != Some(&context) {
             self.upsert_context(&context, changes);
@@ -1144,6 +1167,11 @@ impl Store {
         }
         if method == crate::intent::methods::MLS_GROUP_JOIN_PENDING {
             self.mls.pending_wanted = false;
+        }
+        if method == crate::intent::methods::MLS_GROUP_MARK_READ
+            && let Some(group) = group
+        {
+            changes.mls_mark_read_failed.insert(group.to_owned());
         }
         changes.mls.insert(group.unwrap_or_default().to_owned());
         changes.mls.insert(String::new());
@@ -1484,6 +1512,18 @@ impl Store {
             changes.mls.insert(String::new());
             if let Some(context) = self.contexts.get_mut(&mls::context_id(group)) {
                 context.last_activity = summary_activity(post, at);
+                context.preview = Some(match &post.body {
+                    PostBody::Text(text) if !text.trim().is_empty() => {
+                        let snippet: String = text.trim().chars().take(100).collect();
+                        crate::model::ContextPreview::Text(snippet)
+                    }
+                    PostBody::Attachment { text, .. } if !text.trim().is_empty() => {
+                        let snippet: String = text.trim().chars().take(100).collect();
+                        crate::model::ContextPreview::Text(snippet)
+                    }
+                    PostBody::Attachment { .. } => crate::model::ContextPreview::Attachment,
+                    _ => crate::model::ContextPreview::Activity,
+                });
                 changes.contexts.insert(context.id.clone());
             }
         }
@@ -1721,6 +1761,10 @@ impl Store {
         mentions: u32,
         changes: &mut Changes,
     ) {
+        self.mls.failures.remove(&(
+            crate::intent::methods::MLS_GROUP_MARK_READ.to_owned(),
+            Some(group.to_owned()),
+        ));
         if let Some(summary) = self.mls.groups.get_mut(group) {
             // The position only moves forward.
             if read >= summary.read_log_seq {
@@ -1731,6 +1775,7 @@ impl Store {
                     context.unread = unread;
                     changes.contexts.insert(context.id.clone());
                 }
+                changes.mls_marked_read.insert(group.to_owned(), read);
                 changes.mls.insert(group.to_owned());
                 changes.mls.insert(String::new());
             }
@@ -1766,6 +1811,11 @@ impl Store {
                     (method.to_owned(), group.map(str::to_owned)),
                     "unavailable".to_owned(),
                 );
+                if method == crate::intent::methods::MLS_GROUP_MARK_READ
+                    && let Some(group) = group
+                {
+                    changes.mls_mark_read_failed.insert(group.to_owned());
+                }
             }
         }
         changes.mls.insert(String::new());

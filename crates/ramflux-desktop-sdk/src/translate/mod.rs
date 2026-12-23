@@ -131,10 +131,11 @@ pub const PLAINTEXT_CAPACITY: usize = 16_384;
 
 /// What the source told the store about one stored message: a digest of its
 /// payload (to emit only differences) and whether it was shown as a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reported {
     digest: u64,
     message: bool,
+    context_id: ContextId,
 }
 
 /// A stable structural digest of a payload, for change detection only
@@ -839,6 +840,10 @@ impl Known for Translator {
         self.media_files.get(object).map(std::path::PathBuf::as_path)
     }
 
+    fn media_meta(&self, object: &ObjectId) -> Option<(Option<&str>, Option<&str>)> {
+        self.objects.get(object).map(|o| (o.name.as_deref(), o.mime.as_deref()))
+    }
+
     fn media_folder(&self) -> Option<&std::path::Path> {
         self.media_folder.as_deref()
     }
@@ -853,6 +858,89 @@ impl Known for Translator {
 
     fn message_target(&self, moment: &MomentId) -> Option<&crate::plan::message::MessageTarget> {
         self.message_targets.get(moment)
+    }
+}
+
+impl Translator {
+    /// Resolves the conversation or MLS group context that a desktop effect
+    /// belongs to, so context-scoped `EffectFailure` banners never leak across
+    /// conversations. Account-wide, node, device, backup, contact, and daemon
+    /// methods return `None`.
+    pub(crate) fn effect_context_id(&self, method: &str, body: &Value) -> Option<String> {
+        // Explicit context/conversation field on the effect body.
+        for field in ["context_id", "conversation_id"] {
+            if let Some(id) = body.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                return Some(id.to_owned());
+            }
+        }
+        // MLS group actions carry `group_id`.
+        if let Some(group_id) =
+            body.get("group_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && (ramflux_desktop_core::methods::is_mls_group(method)
+                || group_id.starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX))
+        {
+            let ctx = if group_id.starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX) {
+                group_id.to_owned()
+            } else {
+                ramflux_desktop_core::mls_group::context_id(group_id).as_str().to_owned()
+            };
+            return Some(ctx);
+        }
+        // Approval / grant decisions belong to the intervention or task conversation.
+        if let Some(grant_id) = body
+            .get("grant_id")
+            .or_else(|| body.get("approval_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            let id = GrantId::new(grant_id);
+            if let Some(placement) = self.interventions.get(&id) {
+                return Some(placement.context.as_str().to_owned());
+            }
+            if let Some((ctx, _)) = self.grant_task_target(&id) {
+                return Some(ctx.as_str().to_owned());
+            }
+        }
+        // Task effects belong to their task's conversation.
+        if let Some(task_id) = body
+            .get("task_id")
+            .or_else(|| body.get("proposal_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            && let Some(target) = self.task_target(task_id)
+        {
+            return Some(target.conversation.as_str().to_owned());
+        }
+        // Surface effects belong to their surface's conversation.
+        if let Some(surface_id) =
+            body.get("surface_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && let Some(target) = self.surface_target(surface_id)
+        {
+            return Some(target.conversation_id.clone());
+        }
+        // Media object effects belong to the object's conversation.
+        if let Some(object_id) =
+            body.get("object_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+        {
+            return self.object_context_id(&ObjectId::new(object_id));
+        }
+        // Moment-scoped actions (e.g. message reply/edit/delete without context_id).
+        if let Some(moment_id) =
+            body.get("moment_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && let Some(reported) = self.moments.get(&MomentId::new(moment_id))
+        {
+            return Some(reported.context_id.as_str().to_owned());
+        }
+        None
+    }
+
+    /// Returns `(conversation, task_id)` for a known task that has a step
+    /// referencing `grant`, if any.
+    pub(crate) fn grant_task_target(&self, grant: &GrantId) -> Option<(ContextId, String)> {
+        self.tasks.values().find_map(|known| {
+            let owns = known.shown.step_grants().any(|g| g == grant);
+            owns.then(|| (known.target.conversation.clone(), known.target.task_id.clone()))
+        })
     }
 }
 

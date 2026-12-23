@@ -106,9 +106,14 @@ pub fn member_name(row: &MemberRow) -> SharedString {
     name_text(row.display.as_deref(), row.is_me)
 }
 
-/// A group name from the SDK, cut for display (S10) and isolated.
+/// A group name from the SDK, cut for display (S10) and isolated; blank names
+/// fall back to the localized "Unnamed group" label.
 pub fn group_name(name: &str) -> SharedString {
-    i18n::bidi::isolate(&display_name(name)).into()
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return tr("group.unnamed");
+    }
+    i18n::bidi::isolate(&display_name(trimmed)).into()
 }
 
 /// A time in the locale's date and time pattern.

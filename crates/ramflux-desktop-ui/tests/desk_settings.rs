@@ -164,6 +164,7 @@ fn device_directory_states_follow_source_and_unknown_origin_stays_cautious(
             method: "device.list".into(),
             code: ramflux_desktop_core::FailureCode::Transport,
             message: "Device directory disconnected".into(),
+            context_id: None,
         }),
     ));
     scenario.timeline.sort_by_key(|(at, _)| *at);
@@ -1888,6 +1889,7 @@ fn agent_wizard_step_five_waits_for_confirmation_and_isolates_creation_errors(
             method: methods::AGENT_CREATE.to_owned(),
             code: FailureCode::Daemon("AgentRefused".to_owned()),
             message: "backend.agent.custody_unknown".to_owned(),
+            context_id: None,
         }),
     );
     assert!(exists(cx, handle, "agent-wizard-result"));
@@ -1946,6 +1948,7 @@ fn settings_error_banner_has_working_dismiss_button(cx: &mut TestAppContext) {
             method: "device.revoke".to_owned(),
             code: FailureCode::Transport,
             message: "transport error: connection reset".to_owned(),
+            context_id: None,
         }),
     );
     assert!(exists(cx, handle, "settings-last-error"));
@@ -2004,6 +2007,7 @@ fn settings_account_offers_unlink_and_remove_local_with_single_tap_confirm_and_o
             method: methods::DEVICE_UNLINK_SELF.to_owned(),
             code: FailureCode::Daemon("NetworkUnreachable".to_owned()),
             message: "home_node_unreachable".to_owned(),
+            context_id: None,
         }),
     );
     assert!(exists(cx, handle, "account-unlink-error"));
@@ -2233,6 +2237,7 @@ fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
             method: methods::AGENT_UPDATE.to_owned(),
             code: FailureCode::Daemon("AgentRefused".to_owned()),
             message: "backend.agent.revision_conflict".to_owned(),
+            context_id: None,
         }),
     );
     click(cx, handle, "agent-settings-agent-a");
@@ -2251,6 +2256,7 @@ fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
             method: methods::AGENT_UPDATE.to_owned(),
             code: FailureCode::Daemon("AgentRefused".to_owned()),
             message: "backend.agent.revision_conflict".to_owned(),
+            context_id: None,
         }),
     );
     assert!(
@@ -2291,6 +2297,7 @@ fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
             method: methods::AGENT_PERSONA_EDIT.to_owned(),
             code: FailureCode::Daemon("AgentRefused".to_owned()),
             message: "backend.agent.persona_invalid".to_owned(),
+            context_id: None,
         }),
     );
     assert!(
@@ -2322,6 +2329,7 @@ fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
             method: methods::AGENT_ACCESS_SET.to_owned(),
             code: FailureCode::Daemon("AgentRefused".to_owned()),
             message: "backend.agent.stale_base".to_owned(),
+            context_id: None,
         }),
     );
     assert!(exists(cx, handle, "agent-access-save"), "failed access save must keep form open");

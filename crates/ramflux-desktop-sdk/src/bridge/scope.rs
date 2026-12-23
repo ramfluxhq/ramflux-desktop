@@ -1790,6 +1790,17 @@ impl Task {
                 let events = self.translator.requests_read_failed(error);
                 return self.emit(events);
             }
+            let context_id = match fetch {
+                Fetch::Messages(ctx)
+                | Fetch::MessagesBefore(ctx, _)
+                | Fetch::MessageChanges(ctx, _)
+                | Fetch::Tasks(ctx, _)
+                | Fetch::Task(ctx, _)
+                | Fetch::Surfaces(ctx, _)
+                | Fetch::GroupHistory(ctx)
+                | Fetch::GroupHistoryBefore(ctx, _) => Some(ctx.as_str().to_owned()),
+                _ => None,
+            };
             let failure = ramflux_desktop_core::EffectFailure {
                 method: fetch.request(self.account().as_deref()).method,
                 code: match error {
@@ -1800,6 +1811,7 @@ impl Task {
                     }
                 },
                 message: error.message(),
+                context_id,
             };
             return self.emit(vec![DomainEvent::EffectFailed(failure)]);
         }

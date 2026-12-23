@@ -272,7 +272,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap(space(3.))
-            .px(space(2.))
+            .px(space(1.))
             .pt(rems(20.0 / 15.0))
             .pb(rems(20.0 / 15.0))
             .bg(theme::colors(cx).rail)
@@ -468,12 +468,15 @@ pub fn rail_item_with_unread(
                 .gap(space(1.))
                 .child(Icon::new(icon).with_size(gpui_kit::px(RAIL_ICON_PX)).text_color(fg))
                 .child(
-                    // The caption may use the rail's own inset on both sides
-                    // (centred, wider than the item), so "Messages" fits; a
-                    // longer one still ends in an ellipsis.
+                    // Stay strictly inside the button's width (60 px inside
+                    // the 68 px rail) with a small inset so "Messages" fits
+                    // cleanly without overflowing or edge clipping.
                     div()
-                        .flex_none()
-                        .w(design_px(RAIL_LABEL_PX))
+                        .id(gpui_kit::SharedString::from(format!("{id}-label")))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .px(design_px(2.0))
                         .text_center()
                         .truncate()
                         .design_text(if selected {
@@ -487,10 +490,7 @@ pub fn rail_item_with_unread(
         )
 }
 
-/// The width a rail item's caption may take: the rail less 4 px each side.
-const RAIL_LABEL_PX: f32 = ramflux_desktop_navigation::geometry::RAIL - 8.0;
-
-/// A rail item's side.
+/// A rail item's height.
 const RAIL_ITEM_PX: f32 = 52.0;
 /// A rail item's icon.
 const RAIL_ICON_PX: f32 = 20.0;

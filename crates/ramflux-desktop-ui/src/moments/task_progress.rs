@@ -79,6 +79,9 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
     let stalled = task.flags.stalled && !task.state.is_terminal();
     v_flex()
         .id("task-progress")
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(2.))
         .p(space(3.))
         .border_1()
@@ -376,15 +379,20 @@ fn step_row(
     });
     v_flex()
         .id(domain_id("step", &step.id))
+        .min_w_0()
+        .overflow_hidden()
         .gap(space(1.))
         .child(
             h_flex()
+                .min_w_0()
+                .overflow_hidden()
                 .gap(space(2.))
                 .text_size(text_secondary())
                 .child(Icon::new(icon).xsmall().text_color(color))
-                .child(div().flex_1().min_w_0().child(step.label.clone()))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(step.label.clone()))
                 .child(
                     div()
+                        .flex_none()
                         .text_size(text_caption())
                         .text_color(card_text(color, cx))
                         .child(i18n::step_state(step.state)),
@@ -463,6 +471,8 @@ fn decision(ix: usize, grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement 
     let open = grant.state == GrantState::Pending && grant.failure.is_none();
     v_flex()
         .id("step-decision")
+        .min_w_0()
+        .overflow_hidden()
         .margin_start(gpui_kit::rems(1.25))
         .gap(space(2.))
         .p(space(2.))
@@ -473,6 +483,10 @@ fn decision(ix: usize, grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement 
         // stays as the grant's evidence.
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .truncate()
                 .text_size(text_caption())
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_color(cx.theme().muted_foreground)
@@ -483,6 +497,8 @@ fn decision(ix: usize, grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement 
             Some(failure) => super::grant_failure::render(failure, cx),
             // Deny first, the granting action rightmost (D-7).
             None if open => h_flex()
+                .min_w_0()
+                .flex_wrap()
                 .gap(space(2.))
                 .child(
                     Button::new("step-deny")

@@ -353,6 +353,7 @@ fn failed(method: &str, code: FailureCode, message: &str) -> DomainEvent {
         method: method.to_owned(),
         code,
         message: message.to_owned(),
+        context_id: None,
     })
 }
 

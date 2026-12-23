@@ -29,8 +29,84 @@ fn risk(value: &Value) -> Risk {
     }
 }
 
+/// Maximum characters kept for an unwrapped PRX bridge pending tool label.
+const MAX_PENDING_TOOL_CHARS: usize = 64;
+
+fn sanitize_tool_name(raw: &str) -> Option<String> {
+    let mut clean = String::new();
+    let mut prev_space = false;
+    for c in raw.chars() {
+        let bidi = matches!(
+            c,
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+        );
+        if c.is_control() || bidi {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !clean.is_empty() && !prev_space {
+                clean.push(' ');
+                prev_space = true;
+            }
+        } else {
+            clean.push(c);
+            prev_space = false;
+        }
+    }
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() > MAX_PENDING_TOOL_CHARS {
+        let cut: String = trimmed.chars().take(MAX_PENDING_TOOL_CHARS - 1).collect();
+        Some(format!("{cut}\u{2026}"))
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn pending_tool_in_args(args: &Value) -> Option<String> {
+    let parsed;
+    let obj = match args {
+        Value::Object(_) => args,
+        Value::String(raw) if raw.len() <= 16_384 => {
+            parsed = serde_json::from_str::<Value>(raw).ok()?;
+            &parsed
+        }
+        _ => return None,
+    };
+    obj.get("pending_tool").and_then(Value::as_str).and_then(sanitize_tool_name).or_else(|| {
+        obj.get("arguments_summary")
+            .and_then(|s| s.get("pending_tool"))
+            .and_then(Value::as_str)
+            .and_then(sanitize_tool_name)
+    })
+}
+
+fn unwrap_prx_pending_tool(record: &Value) -> Option<String> {
+    pending_tool_in_args(&record["details"]["arguments"])
+        .or_else(|| pending_tool_in_args(&record["details"]["arguments_summary"]))
+        .or_else(|| pending_tool_in_args(&record["arguments"]))
+        .or_else(|| {
+            record["details"]["arguments_summary"]["pending_tool"]
+                .as_str()
+                .and_then(sanitize_tool_name)
+        })
+        .or_else(|| {
+            record["tool_scope"]
+                .as_str()
+                .filter(|s| !s.is_empty() && *s != "prx_pending_approval")
+                .and_then(sanitize_tool_name)
+        })
+}
+
 pub(super) fn scope(record: &Value) -> String {
-    let tool = format!("{}/{}", text(record, "server_id"), text(record, "tool_name"));
+    let server = text(record, "server_id");
+    let tool_name = text(record, "tool_name");
+    if server == "ramflux-prx-bridge" && tool_name == "prx_pending_approval" {
+        return unwrap_prx_pending_tool(record).unwrap_or_else(|| "pending_approval".to_owned());
+    }
+    let tool = format!("{server}/{tool_name}");
     match record["tool_scope"].as_str() {
         Some(extra) if !extra.is_empty() => format!("{tool} ({extra})"),
         _ => tool,
@@ -163,5 +239,78 @@ impl Translator {
             }
         }
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::scope;
+
+    #[test]
+    fn prx_bridge_pending_approval_unwraps_real_tool_name() {
+        let direct = json!({
+            "server_id": "ramflux-prx-bridge",
+            "tool_name": "prx_pending_approval",
+            "tool_scope": "prx_pending_approval",
+            "details": {
+                "arguments": {
+                    "pending_tool": "shell_exec"
+                }
+            }
+        });
+        assert_eq!(scope(&direct), "shell_exec");
+
+        let summary_fallback = json!({
+            "server_id": "ramflux-prx-bridge",
+            "tool_name": "prx_pending_approval",
+            "tool_scope": "prx_pending_approval",
+            "details": {
+                "arguments": {
+                    "arguments_summary": {
+                        "pending_tool": "http.request\n\u{202E}"
+                    }
+                }
+            }
+        });
+        assert_eq!(scope(&summary_fallback), "http.request");
+
+        let long_name = "x".repeat(90);
+        let bounded = json!({
+            "server_id": "ramflux-prx-bridge",
+            "tool_name": "prx_pending_approval",
+            "details": { "arguments": { "pending_tool": long_name } }
+        });
+        let shown = scope(&bounded);
+        assert_eq!(shown.chars().count(), 64);
+        assert!(shown.ends_with('\u{2026}'));
+
+        let no_tool = json!({
+            "server_id": "ramflux-prx-bridge",
+            "tool_name": "prx_pending_approval",
+            "tool_scope": "prx_pending_approval",
+            "details": {}
+        });
+        assert!(!scope(&no_tool).contains("ramflux-prx-bridge"));
+        assert!(!scope(&no_tool).contains("prx_pending_approval"));
+    }
+
+    #[test]
+    fn non_bridge_mcp_server_keeps_normal_server_tool_formatting() {
+        let plain = json!({
+            "server_id": "qa-local-audit",
+            "tool_name": "conversation.list",
+            "details": { "arguments": { "pending_tool": "ignored" } }
+        });
+        assert_eq!(scope(&plain), "qa-local-audit/conversation.list");
+
+        let with_scope = json!({
+            "server_id": "qa-local-audit",
+            "tool_name": "conversation.list",
+            "tool_scope": "read",
+            "details": {}
+        });
+        assert_eq!(scope(&with_scope), "qa-local-audit/conversation.list (read)");
     }
 }

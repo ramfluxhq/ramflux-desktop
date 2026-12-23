@@ -485,7 +485,9 @@ impl IncomingCall {
             let relevant = match event {
                 StoreEvent::Changed(changes) => changes.touches_calls(),
                 StoreEvent::BackgroundChanged(_) => true,
-                StoreEvent::CallAudio | StoreEvent::Inspected => false,
+                StoreEvent::CallAudio | StoreEvent::Inspected | StoreEvent::FocusChanged(_) => {
+                    false
+                }
             };
             if relevant {
                 cx.notify();
@@ -839,7 +841,9 @@ impl CallUiState {
                 let relevant = match event {
                     StoreEvent::Changed(changes) => changes.touches_calls(),
                     StoreEvent::CallAudio => true,
-                    StoreEvent::BackgroundChanged(_) | StoreEvent::Inspected => false,
+                    StoreEvent::BackgroundChanged(_)
+                    | StoreEvent::Inspected
+                    | StoreEvent::FocusChanged(_) => false,
                 };
                 if relevant {
                     this.sync_from_store(store, window, cx);

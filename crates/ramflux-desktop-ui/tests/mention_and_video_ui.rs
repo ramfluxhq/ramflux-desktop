@@ -520,6 +520,7 @@ fn dm_video_click_pulls_then_auto_opens_outbound_opens_and_corrupt_fails_closed(
                     mime: Some("video/mp4".to_owned()),
                     local_path: None,
                     playable: false,
+                    safe_open: false,
                 }),
             );
             mock.inject(
@@ -583,6 +584,7 @@ fn dm_video_click_pulls_then_auto_opens_outbound_opens_and_corrupt_fails_closed(
                     mime: Some("video/mp4".to_owned()),
                     local_path: Some("/private/media/m-vid-in_0".to_owned()),
                     playable: true,
+                    safe_open: false,
                 }),
             );
         });
@@ -622,6 +624,7 @@ fn dm_video_click_pulls_then_auto_opens_outbound_opens_and_corrupt_fails_closed(
                     mime: Some("video/quicktime".to_owned()),
                     local_path: Some("/local/media/sent_phone.mov".to_owned()),
                     playable: true,
+                    safe_open: false,
                 }),
             );
             mock.inject(
@@ -664,6 +667,7 @@ fn dm_video_click_pulls_then_auto_opens_outbound_opens_and_corrupt_fails_closed(
                     mime: Some("video/mp4".to_owned()),
                     local_path: Some("/private/media/m-vid-bad_0".to_owned()),
                     playable: false,
+                    safe_open: false,
                 }),
             );
             mock.inject(

@@ -24,7 +24,7 @@ use crate::directory::field;
 /// Where an approval is shown.
 #[derive(Debug, Clone)]
 pub(crate) struct Placement {
-    context: ContextId,
+    pub(super) context: ContextId,
     moment: Moment,
     shown: bool,
 }

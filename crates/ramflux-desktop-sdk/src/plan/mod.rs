@@ -115,6 +115,11 @@ pub trait Known {
         let _ = object;
         None
     }
+    /// The declared filename and MIME type of an attachment, if known.
+    fn media_meta(&self, object: &ObjectId) -> Option<(Option<&str>, Option<&str>)> {
+        let _ = object;
+        None
+    }
     /// The account's private media folder (for hand-over links).
     fn media_folder(&self) -> Option<&std::path::Path> {
         None

@@ -70,6 +70,8 @@ pub enum StoreEvent {
     Inspected,
     /// The current call's audio changed (started, failed, muted).
     CallAudio,
+    /// The focused conversation in the active account changed.
+    FocusChanged(Option<ContextId>),
 }
 
 /// One "needs me" item in any account.
@@ -549,14 +551,23 @@ impl StoreHandle {
         self.live.is_some()
     }
 
+    /// The conversation currently focused in the active account, if any.
+    pub fn focused_context(&self) -> Option<&ContextId> {
+        self.session().and_then(AccountSession::focused_context)
+    }
+
     /// Tells the rendered account's source which context the user looks at;
     /// what that conversation shows as a system notification is taken back.
     pub fn focus(&mut self, context: Option<&ContextId>, cx: &mut Context<Self>) {
+        let changed = self.focused_context() != context;
         if let Some(session) = self.active_session_mut() {
             session.focus(context);
         }
         if let (Some(account), Some(context)) = (self.active.clone(), context) {
             crate::notify::withdraw_conversation(&account, context, cx);
+        }
+        if changed {
+            cx.emit(StoreEvent::FocusChanged(context.cloned()));
         }
     }
 

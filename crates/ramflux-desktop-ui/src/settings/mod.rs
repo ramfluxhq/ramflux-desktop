@@ -219,7 +219,7 @@ impl SettingsPage {
                         this.errors.note_listed(account, own);
                     }
                 }
-                StoreEvent::Inspected | StoreEvent::CallAudio => {}
+                StoreEvent::Inspected | StoreEvent::CallAudio | StoreEvent::FocusChanged(_) => {}
             }),
             cx.observe(&root, |_, _, cx| cx.notify()),
             cx.subscribe_in(&root, window, |this, root, event: &RootEvent, window, cx| {

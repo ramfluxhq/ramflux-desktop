@@ -116,10 +116,14 @@ struct MlsViews {
     /// Groups whose server notice was shown while the app runs (the notice
     /// is not kept on disk).
     noticed: std::collections::BTreeSet<(Option<ramflux_desktop_core::AccountId>, String)>,
-    /// The newest position a mark-read call was sent for, per account and
-    /// group: the same position is not sent again while the call runs or
-    /// until the group moves on or is opened again.
-    marked: std::collections::BTreeMap<(Option<ramflux_desktop_core::AccountId>, String), u64>,
+    /// In-flight mark-read calls per `(account, group_id) -> target log_seq`.
+    /// Rolled back on RPC failure so retries are never permanently latched.
+    mark_read_in_flight:
+        std::collections::BTreeMap<(Option<ramflux_desktop_core::AccountId>, String), u64>,
+    /// Confirmed mark-read position per `(account, group_id)` latched only on
+    /// `MlsMarkedRead` / `GroupEventKind::Read` confirmation.
+    mark_read_confirmed:
+        std::collections::BTreeMap<(Option<ramflux_desktop_core::AccountId>, String), u64>,
     /// Centered modal dialogs (`Create`, `Join`), back to front.
     modal_order: Vec<MlsModalLayer>,
     /// Single right-side Group Inspector navigation stack, bottom to top; only
@@ -358,7 +362,8 @@ impl Workspace {
                 mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), window, cx)
             }),
             noticed: std::collections::BTreeSet::new(),
-            marked: std::collections::BTreeMap::new(),
+            mark_read_in_flight: std::collections::BTreeMap::new(),
+            mark_read_confirmed: std::collections::BTreeMap::new(),
             modal_order: vec![MlsModalLayer::Create, MlsModalLayer::Join],
             inspector_stack: Vec::new(),
             scope: {
@@ -456,6 +461,11 @@ impl Workspace {
                     this.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
                 }
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.mls_mark_read(window, cx);
+                }
+            }),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 if let StoreEvent::Changed(changes) = event {
                     // A lock, a removal or an account switch: nothing of the
@@ -466,6 +476,8 @@ impl Workspace {
                     };
                     if scope != this.mls.scope {
                         this.mls.scope = scope;
+                        this.mls.mark_read_in_flight.clear();
+                        this.mls.mark_read_confirmed.clear();
                         this.mls.close_all(window, cx);
                         this.conversation.update(cx, |field, cx| field.cancel_seek(cx));
                     }
@@ -484,10 +496,36 @@ impl Workspace {
                             who.as_ref().is_none_or(|id| known.contains(id))
                         };
                         this.mls.noticed.retain(|(who, _)| kept(who));
-                        this.mls.marked.retain(|(who, _), _| kept(who));
+                        this.mls.mark_read_in_flight.retain(|(who, _), _| kept(who));
+                        this.mls.mark_read_confirmed.retain(|(who, _), _| kept(who));
+                    }
+                    let account = this.store.read(cx).active_account().cloned();
+                    for (group, &read_seq) in &changes.domain().mls_marked_read {
+                        let key = (account.clone(), group.clone());
+                        let entry = this.mls.mark_read_confirmed.entry(key.clone()).or_insert(0);
+                        *entry = (*entry).max(read_seq);
+                        if this
+                            .mls
+                            .mark_read_in_flight
+                            .get(&key)
+                            .is_some_and(|&sent| sent <= read_seq)
+                        {
+                            this.mls.mark_read_in_flight.remove(&key);
+                        }
+                    }
+                    for group in &changes.domain().mls_mark_read_failed {
+                        let key = (account.clone(), group.clone());
+                        this.mls.mark_read_in_flight.remove(&key);
                     }
                     if !changes.domain().mls.is_empty() {
-                        this.mls_mark_read(window, cx);
+                        let current_failed = this
+                            .current
+                            .as_ref()
+                            .and_then(ramflux_desktop_core::mls_group::group_of)
+                            .is_some_and(|g| changes.domain().mls_mark_read_failed.contains(g));
+                        if !current_failed {
+                            this.mls_mark_read(window, cx);
+                        }
                         this.seek_step(window, cx);
                     }
                 }
@@ -956,9 +994,9 @@ impl Workspace {
             return;
         };
         let sink = IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone()));
-        // Opening again lets a mark-read that failed be sent once more.
+        // Opening again lets a mark-read that failed or was dropped be sent once more.
         let account = self.store.read(cx).active_account().cloned();
-        self.mls.marked.remove(&(account, group.clone()));
+        self.mls.mark_read_in_flight.remove(&(account, group.clone()));
         let store = self.store.read(cx).store();
         let kept = store.mls_timeline(&group).is_some_and(|tl| tl.loaded);
         let read_only = store.mls_read_only(&group).is_some();
@@ -976,10 +1014,15 @@ impl Workspace {
             sink.emit(UiEventKind::MlsInfoRequested { group_id: group.clone() }, window, cx);
             sink.emit(UiEventKind::MlsRefreshPressed { group_id: group }, window, cx);
         }
+        if kept {
+            self.mls_mark_read(window, cx);
+        }
     }
 
-    /// The shown MLS group is read up to its newest post (the position only
-    /// moves forward; the policy refuses a call that would not move it).
+    /// The shown MLS group is read up to its newest known post (the position
+    /// only moves forward; the policy refuses a call that would not move it).
+    /// Tracks in-flight vs confirmed separately so a failed RPC rolls back and
+    /// retries on the next open or window activation.
     fn mls_mark_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
         let Some(group) = ramflux_desktop_core::mls_group::group_of(&id).map(str::to_owned) else {
@@ -991,18 +1034,30 @@ impl Workspace {
         let account = self.store.read(cx).active_account().cloned();
         let store = self.store.read(cx).store();
         let Some(tl) = store.mls_timeline(&group).filter(|tl| tl.loaded) else { return };
-        let read = store.mls_group(&group).map_or(u64::MAX, |g| g.read_log_seq);
-        if tl.last_log_seq > read && store.mls_read_only(&group).is_none() {
-            let log_seq = tl.last_log_seq;
-            // One call per position: the policy would let the same one pass
-            // until the reply moves `read_log_seq`.
+        let Some(summary) = store.mls_group(&group) else { return };
+        if store.mls_read_only(&group).is_some() {
+            return;
+        }
+        let read = summary.read_log_seq;
+        let target = tl.last_log_seq.max(summary.last_log_seq);
+        if (summary.unread > 0 || tl.last_log_seq > read) && target > read {
+            // One in-flight call per position until confirmed or rolled back.
             let key = (account, group.clone());
-            if self.mls.marked.get(&key).is_some_and(|sent| *sent >= log_seq) {
+            if self.mls.mark_read_in_flight.get(&key).is_some_and(|&sent| sent >= target) {
                 return;
             }
-            self.mls.marked.insert(key, log_seq);
+            if summary.unread == 0
+                && self
+                    .mls
+                    .mark_read_confirmed
+                    .get(&key)
+                    .is_some_and(|&confirmed| confirmed >= target)
+            {
+                return;
+            }
+            self.mls.mark_read_in_flight.insert(key, target);
             IntentRoot::sink(&self.root).scoped(Scope::Context(id)).emit(
-                UiEventKind::MlsMarkReadRequested { group_id: group, log_seq },
+                UiEventKind::MlsMarkReadRequested { group_id: group, log_seq: target },
                 window,
                 cx,
             );
@@ -1278,8 +1333,12 @@ impl Workspace {
             }
         }
         self.conversation.update(cx, |field, cx| field.set_context(id.clone(), cx));
-        if changed && let Some(id) = &id {
-            self.mls_opened(id, window, cx);
+        if let Some(id) = &id {
+            if changed {
+                self.mls_opened(id, window, cx);
+            } else {
+                self.mls_mark_read(window, cx);
+            }
         }
         self.sync_composer(cx);
         self.composer.update(cx, |composer, cx| composer.set_sink(id.clone(), sink, window, cx));

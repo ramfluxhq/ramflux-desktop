@@ -88,6 +88,7 @@ impl Translator {
                         key::SURFACE_ACTION_REJECTED,
                         &[("reason", &refusal_text(code))],
                     ),
+                    context_id: self.effect_context_id(method, body),
                 })],
             },
             methods::SURFACE_REQUEST_RESYNC => {

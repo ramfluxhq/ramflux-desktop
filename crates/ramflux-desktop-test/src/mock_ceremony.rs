@@ -166,6 +166,7 @@ impl MockCeremony {
                 method: method.to_owned(),
                 code: FailureCode::Transport,
                 message: "local bus connection lost".to_owned(),
+                context_id: None,
             })]);
         }
         if let Some(events) = self.recovery.answer(effect, now_ms, epoch) {
@@ -318,6 +319,7 @@ impl MockCeremony {
                 method: method.clone(),
                 code: FailureCode::Daemon("wrong_passphrase".to_owned()),
                 message: "local bus error: wrong passphrase".to_owned(),
+                context_id: None,
             })
         }])
     }

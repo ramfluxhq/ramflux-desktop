@@ -427,6 +427,11 @@ impl AccountSession {
         }
     }
 
+    /// The conversation currently focused by the user, if any.
+    pub fn focused_context(&self) -> Option<&ContextId> {
+        self.focused_context.as_ref()
+    }
+
     /// Tells the source which context the user looks at.
     pub fn focus(&mut self, context: Option<&ContextId>) {
         self.focused_context = context.cloned();
@@ -1683,6 +1688,7 @@ mod tests {
                 method: methods::RESTORE_INSTALL.to_owned(),
                 code: FailureCode::Daemon("restore_setup_required".to_owned()),
                 message: "backend.backup.restore_setup_required".to_owned(),
+                context_id: None,
             }));
             world.session.advance(0);
             assert!(matches!(install(&mut world, "483926"), DispatchOutcome::Submitted(_)));
@@ -1691,6 +1697,7 @@ mod tests {
                 method: methods::RESTORE_INSTALL.to_owned(),
                 code: FailureCode::Transport,
                 message: "connection lost".to_owned(),
+                context_id: None,
             }));
             world.session.advance(0);
             assert!(refused(&install(&mut world, "483926")));

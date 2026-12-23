@@ -214,6 +214,7 @@ fn failures_are_counted_past_the_cap_and_new_ones_found() {
             method: format!("m-{n}"),
             code: FailureCode::Transport,
             message: String::new(),
+            context_id: None,
         })
     };
     for n in 0..MAX_FAILURES {

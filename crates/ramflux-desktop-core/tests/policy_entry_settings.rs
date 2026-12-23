@@ -39,6 +39,7 @@ fn object(id: &str, direction: Direction, transfer: TransferState) -> Object {
         mime: None,
         local_path: None,
         playable: false,
+        safe_open: false,
         id: ObjectId::new(id),
         name: Some(format!("{id}.bin")),
         size: Some(10),
@@ -211,11 +212,19 @@ fn store() -> Store {
     own.direction = Direction::Outbound;
     feed.ok(9, DomainEvent::ObjectUpserted(own));
     // This device's own non-video / unverified file.
-    let mut own_unplayable = downloaded;
+    let mut own_unplayable = downloaded.clone();
     own_unplayable.id = ObjectId::new("o-own-unplayable");
     own_unplayable.direction = Direction::Outbound;
     own_unplayable.playable = false;
     feed.ok(9, DomainEvent::ObjectUpserted(own_unplayable));
+    // Safe non-video attachment (e.g. PDF) verified for opening.
+    let mut safe_pdf = downloaded;
+    safe_pdf.id = ObjectId::new("o-safe-pdf");
+    safe_pdf.name = Some("report.pdf".to_owned());
+    safe_pdf.mime = Some("application/pdf".to_owned());
+    safe_pdf.playable = false;
+    safe_pdf.safe_open = true;
+    feed.ok(9, DomainEvent::ObjectUpserted(safe_pdf));
     // Own video sent from another device (not yet downloaded locally).
     feed.ok(
         9,
@@ -318,6 +327,7 @@ fn object_actions_follow_the_transfer_state() {
     let open = |id: &str| IntentKind::OpenObject { object_id: ObjectId::new(id) };
     assert!(needs_confirmation(&store, open("o-local")));
     assert!(needs_confirmation(&store, open("o-own")));
+    assert!(needs_confirmation(&store, open("o-safe-pdf")));
     for refused in ["o-done", "o-labelled", "o-own-unplayable", "o-own-remote", "o-sending"] {
         assert!(
             matches!(method(open(refused)), Err(IntentError::TransferState { .. })),
