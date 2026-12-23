@@ -423,7 +423,11 @@ impl AgentsPanel {
     /// Install: the key is taken from its field once and cleared there.
     /// Nothing happens while a runtime action waits for its confirmation.
     fn install_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.runtime_confirmation_pending(cx) || self.is_external_runtime(cx) {
+        let handle = self.store.read(cx);
+        if (handle.is_live() && handle.active_account().is_none())
+            || self.runtime_confirmation_pending(cx)
+            || self.is_external_runtime(cx)
+        {
             return;
         }
         let provider = self.runtime_inputs.provider.read(cx).value().trim().to_owned();
@@ -451,7 +455,9 @@ impl AgentsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        if self.runtime_confirmation_pending(cx)
+        let handle = self.store.read(cx);
+        if (handle.is_live() && handle.active_account().is_none())
+            || self.runtime_confirmation_pending(cx)
             || (action != AgentRuntimeAction::Status && self.is_external_runtime(cx))
         {
             return None;

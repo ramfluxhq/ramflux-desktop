@@ -336,10 +336,17 @@ fn startup_with_zero_unlocked_accounts_sends_no_owner_agent_requests_until_unloc
         owner_agent_calls_before.is_empty(),
         "must not dispatch owner-scoped agent requests with 0 unlocked accounts: {owner_agent_calls_before:?}"
     );
+    let daemon_failures =
+        cx.update(|cx| shell.read(cx).store().read(cx).entry_store().failures().to_vec());
     assert_eq!(
         cx.update(|cx| shell.read(cx).store().read(cx).entry_store().failures_total()),
         0,
-        "no ownerless agent failure may be recorded in daemon store"
+        "no ownerless agent failure may be recorded in daemon store: {daemon_failures:?}"
+    );
+    assert!(
+        cx.update(|cx| shell.read(cx).store().read(cx).entry_store().agent_host().is_none()),
+        "must not dispatch local PRX host status probe onto daemon store with 0 unlocked accounts: {:?}",
+        cx.update(|cx| shell.read(cx).store().read(cx).entry_store().agent_host().cloned())
     );
 
     // Positive control: once a human account unlocks on the daemon, the panel

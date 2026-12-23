@@ -238,18 +238,18 @@ impl AgentsPanel {
     }
 
     /// Called when Settings › Agents becomes visible: on a live daemon
-    /// session, fetches the PRX catalog (which then refreshes the agent roster)
-    /// and probes local PRX status when neither has loaded yet.
+    /// session with an unlocked owner account, fetches the PRX catalog (which
+    /// then refreshes the agent roster) and probes local PRX status when
+    /// neither has loaded yet. While no account is unlocked, never dispatches
+    /// agent or local PRX runtime probes onto `Scope::Daemon`.
     pub(super) fn on_open(&mut self, cx: &mut Context<Self>) {
         let handle = self.store.read(cx);
-        if !handle.is_live() {
+        if !handle.is_live() || handle.active_account().is_none() {
             return;
         }
-        let has_owner = handle.active_account().is_some();
         let store = handle.store();
-        let need_catalog = has_owner
-            && (store.agent_catalog().is_none()
-                || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading);
+        let need_catalog = store.agent_catalog().is_none()
+            || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading;
         let need_host = store.agent_host().is_none() && store.agent_catalog().is_none();
         if need_catalog {
             if store.agent_catalog().is_none() {
