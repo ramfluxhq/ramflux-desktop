@@ -166,6 +166,7 @@ pub fn row<'a>(
     context: &'a Context,
     activity: Option<Timestamp>,
 ) -> ConversationRow<'a> {
+    let activity = activity.filter(|at| at.0 > 0);
     let latest = store.context_moments(&context.id).next_back();
     let newer_unloaded = activity.is_some_and(|at| latest.is_none_or(|moment| at > moment.at));
     let preview = if newer_unloaded || latest.is_none() {
@@ -211,7 +212,7 @@ pub fn row<'a>(
         context,
         title: selectors::context_title(store, context),
         preview,
-        at: activity.max(latest.map(|m| m.at)),
+        at: activity.max(latest.map(|m| m.at).filter(|at| at.0 > 0)),
         receipt,
         attention: selectors::needs_me_count(store, &context.id),
     }
@@ -552,5 +553,121 @@ mod tests {
             "MLS group with attachment-only last_post must project Attachment preview"
         );
         assert_eq!(by_id("mls:g-text"), Preview::Text("hello group"));
+    }
+
+    #[test]
+    fn mls_floor_synthetic_zero_timestamp_does_not_leak_sidebar_activity_time() {
+        use crate::mls_group::{
+            Author, HistoryDirection, MlsGroupSummary, MlsRole, Post, PostBody, PostKind,
+            PostState, PrivacyDelay, PushSetting, Warning,
+        };
+        let mut store = Store::new();
+        let empty_group = MlsGroupSummary {
+            group_id: "g-floor-only".to_owned(),
+            name: "Quiet Floor".to_owned(),
+            tier: 1000,
+            members: 1,
+            leaves: 0,
+            agents: 0,
+            approval: false,
+            my_role: MlsRole::Owner,
+            host_node: "node".to_owned(),
+            push: PushSetting::MentionsReplies,
+            catch_up: None,
+            privacy_delay: PrivacyDelay::None,
+            quota_post: None,
+            quota_commit: None,
+            last_log_seq: 0,
+            warnings: Vec::<Warning>::new(),
+            last_activity_at: None,
+            unread: 0,
+            unread_mentions: 0,
+            read_log_seq: 0,
+            last_post: None,
+            dissolved: false,
+            dissolved_at_log_seq: None,
+            owner: None,
+            closer_unverified: false,
+            avatar: None,
+            pending_requests: None,
+            head_commit_log_seq: None,
+            roster_ready: true,
+            readiness: None,
+        };
+        apply(
+            &mut store,
+            1,
+            DomainEvent::MlsGroupsListed {
+                rows: vec![empty_group],
+                cursor: None,
+                first_page: true,
+            },
+        );
+        apply(
+            &mut store,
+            2,
+            DomainEvent::MlsHistoryPage {
+                group_id: "g-floor-only".to_owned(),
+                direction: HistoryDirection::Newest,
+                posts: Vec::new(),
+                floor_log_seq: Some(1),
+                last_log_seq: 0,
+                more: false,
+            },
+        );
+        let page = conversations(&store, "", 0, 100).expect("mls directory");
+        let floor_row = page
+            .rows
+            .iter()
+            .find(|r| r.context.id.as_str() == "mls:g-floor-only")
+            .expect("floor group row");
+        assert_eq!(
+            floor_row.at, None,
+            "Floor moment with synthetic Timestamp(0) must not populate sidebar activity time"
+        );
+
+        // Negative control: once a real post arrives with a positive timestamp,
+        // sidebar activity time reflects it.
+        let real_at = Timestamp(1_766_500_000_000);
+        apply(
+            &mut store,
+            3,
+            DomainEvent::MlsHistoryPage {
+                group_id: "g-floor-only".to_owned(),
+                direction: HistoryDirection::Newest,
+                posts: vec![Post {
+                    log_seq: Some(1),
+                    post_id: "p-1".to_owned(),
+                    author: Some(Author {
+                        anchor: "anchor-alice".to_owned(),
+                        display: Some("Alice".to_owned()),
+                        ai_flag: false,
+                        is_me: false,
+                    }),
+                    appended_at: Some(real_at),
+                    kind: PostKind::Text,
+                    body: PostBody::Text("hello".to_owned()),
+                    reply_to: None,
+                    mentions: Vec::new(),
+                    state: PostState::Sent,
+                    send: None,
+                    revision: 0,
+                    edited_at: None,
+                    reactions: Vec::new(),
+                    surface_ref: None,
+                    surface_id: None,
+                }],
+                floor_log_seq: Some(1),
+                last_log_seq: 1,
+                more: false,
+            },
+        );
+        let after = conversations(&store, "", 0, 100).expect("mls directory after post");
+        let active_row = after
+            .rows
+            .iter()
+            .find(|r| r.context.id.as_str() == "mls:g-floor-only")
+            .expect("active group row");
+        assert_eq!(active_row.at, Some(real_at));
     }
 }

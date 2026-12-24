@@ -373,7 +373,10 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         at: row.at,
         title,
         preview,
-        time: row.at.map_or_else(SharedString::default, |at| i18n::time_of_day(at).into()),
+        time: row
+            .at
+            .filter(|at| at.0 > 0)
+            .map_or_else(SharedString::default, |at| i18n::time_of_day(at).into()),
         kind: if agent {
             AvatarKind::Agent
         } else if matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup) {

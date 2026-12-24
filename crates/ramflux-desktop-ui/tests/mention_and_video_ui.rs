@@ -14,6 +14,9 @@
 //!    and auto-open, plus corrupt/non-video fail-closed negative control).
 //! 3. Non-positive `last_activity_at: 0` on empty MLS groups maps to `None` and
 //!    never renders `"Jan 1, 1970"` in the sidebar.
+//! 4. MLS `MlsServiceLine::Floor` (`Timestamp(0)`) never emits a `"Jan 1, 1970"`
+//!    day header pill while real posts emit and collapse calendar day headers
+//!    across live append and full rebuild.
 
 mod common;
 
@@ -325,6 +328,17 @@ fn mls_inline_mention_autocomplete_keyboard_mouse_filtering_and_negative_control
     });
     assert_eq!(empty_activity, None, "0 timestamp on empty group must map to None");
     assert!(!has_label(cx, handle, "1970"), "sidebar must never show Jan 1, 1970");
+
+    // Floor line (`Timestamp(0)`) in the open MLS group must omit any day
+    // header pill while the first real post still carries its calendar day.
+    let mention_headers =
+        cx.read(|cx| shell.read(cx).workspace().read(cx).conversation().read(cx).day_headers());
+    assert_eq!(mention_headers.len(), 2, "Floor + ForeignAI post: {mention_headers:?}");
+    assert_eq!(mention_headers[0], None, "Floor row must never emit a day header");
+    assert!(
+        mention_headers[1].as_deref().is_some_and(|h| !h.is_empty() && !h.contains("1970")),
+        "first real post after Floor must emit a real calendar day header: {mention_headers:?}"
+    );
 
     // Negative control: typing an email `user@example.com` MUST NOT trigger popover.
     type_into(cx, handle, "composer-input", "user@example.com");
@@ -970,4 +984,235 @@ fn mls_group_video_attachment_imports_via_group_post_and_auto_opens_while_corrup
 
     drop(fake);
     let _ = std::fs::remove_dir_all(&media_root);
+}
+
+#[gpui_kit::test]
+fn mls_floor_line_omits_epoch_day_header_across_rebuild_and_patch_append(cx: &mut TestAppContext) {
+    use chrono::{Duration as ChronoDuration, Local, TimeZone as _};
+
+    let _locale = locale_guard();
+
+    const GROUP_FLOOR: &str = "g-floor-day";
+    let path = socket_path("mls-floor-day-ui");
+    let frames: BTreeMap<String, Value> = serde_json::from_str(include_str!(
+        "../../ramflux-desktop-sdk/tests/fixtures/rfd_frames.json"
+    ))
+    .expect("rfd_frames fixture");
+
+    let fake = FakeBus::start(&path, move |method, _account, _body| match method {
+        "account.list" => Reply::Ok(json!({
+            "active_account_id": OWNER_ID,
+            "accounts": [{ "id": OWNER_ID, "display_name": "Owner", "locked": false }],
+            "account_details": [{
+                "id": OWNER_ID,
+                "local_account_id": OWNER_ID,
+                "account_anchor": OWNER_ANCHOR,
+                "kind": "human",
+                "display_name": "Owner",
+                "state": "unlocked",
+                "networking": "live",
+                "locked": false
+            }]
+        })),
+        "account.status" => {
+            let mut s = frames.get(method).cloned().unwrap_or(json!({}));
+            s["networking"] = json!("live");
+            s["authority_blocked"] = json!(false);
+            Reply::Ok(s)
+        }
+        "account.app_lock.state" => Reply::Ok(json!({
+            "enabled": false,
+            "timeout_ms": 0,
+            "state": "unlocked",
+            "generation": 1
+        })),
+        "group.list" => Reply::Ok(json!({
+            "groups": [{
+                "group_id": GROUP_FLOOR,
+                "name": "Floor Day Room",
+                "my_role": "owner",
+                "members": 2,
+                "agents": 0,
+                "approval": false,
+                "last_log_seq": 0,
+                "read_log_seq": 0,
+                "last_activity_at": 0,
+                "ready": true
+            }],
+            "cursor": null
+        })),
+        "group.info" => Reply::Ok(json!({
+            "group_id": GROUP_FLOOR,
+            "name": "Floor Day Room",
+            "my_role": "owner",
+            "members": 2,
+            "agents": 0,
+            "approval": false,
+            "last_log_seq": 0,
+            "read_log_seq": 0,
+            "last_activity_at": 0,
+            "ready": true
+        })),
+        "group.history" => Reply::Ok(json!({
+            "posts": [],
+            "floor_log_seq": 1,
+            "last_log_seq": 0,
+            "more": false
+        })),
+        "conversation.list" => Reply::Ok(json!({ "conversations": [], "cursor": null })),
+        other => Reply::Ok(frames.get(other).cloned().unwrap_or(json!({}))),
+    });
+
+    fake.enable_stream();
+    let mut cfg = SdkConfig::new(&path);
+    cfg.call_api = false;
+    cfg.backup_api = false;
+    let options = ShellOptions {
+        source: SourceChoice::Rfd(cfg),
+        scenario: String::new(),
+        start_clock: true,
+        wall_clock: false,
+        prefs: PrefsStore::in_memory(),
+        launch: ramflux_desktop_ui::launch::LaunchOptions::in_memory(),
+    };
+    let (handle, shell) = open_with(cx, options);
+    wait_for(cx, "floor MLS group listed", |cx| {
+        cx.read(|cx| shell.read(cx).store().read(cx).store().mls_group(GROUP_FLOOR).is_some())
+    });
+
+    let ctx = context_id(GROUP_FLOOR);
+    in_window(cx, handle, |window, cx| {
+        shell.update(cx, |s, cx| {
+            s.workspace().update(cx, |ws, cx| ws.select_context(Some(ctx.clone()), window, cx));
+        });
+    });
+    wait_for(cx, "floor line loaded and rendered", |cx| {
+        cx.read(|cx| {
+            shell
+                .read(cx)
+                .store()
+                .read(cx)
+                .store()
+                .mls_timeline(GROUP_FLOOR)
+                .is_some_and(|tl| tl.loaded)
+        }) && exists(cx, handle, "mls-service-line")
+    });
+
+    let headers = |cx: &mut TestAppContext| -> Vec<Option<String>> {
+        cx.read(|cx| shell.read(cx).workspace().read(cx).conversation().read(cx).day_headers())
+    };
+    let row_count = |cx: &mut TestAppContext| -> usize {
+        cx.read(|cx| shell.read(cx).workspace().read(cx).conversation().read(cx).row_count())
+    };
+
+    // Positive: Floor-only timeline emits no day header pill (never Jan 1, 1970)
+    // and does not leak synthetic Timestamp(0) into the sidebar row activity.
+    assert_eq!(headers(cx), vec![None], "Floor-only timeline must never show Jan 1, 1970");
+    let floor_sidebar_at = cx.read(|cx| {
+        let store = shell.read(cx).store().read(cx).store();
+        ramflux_desktop_core::projection::conversations::conversations(store, "", 0, 50)
+            .expect("conversations")
+            .rows
+            .into_iter()
+            .find(|r| r.context.id == ctx)
+            .and_then(|r| r.at)
+    });
+    assert_eq!(floor_sidebar_at, None, "Floor Timestamp(0) must not populate sidebar row time");
+
+    // Pick local-noon timestamps for yesterday and today relative to session `now`
+    // so day boundaries never flake near midnight or across timezones.
+    let now = cx
+        .read(|cx| shell.read(cx).store().read(cx).session().map(|s| s.now()).unwrap_or_default());
+    let local_now = Local.timestamp_millis_opt(now.millis()).single().expect("valid local now");
+    let today = local_now.date_naive();
+    let yesterday = today - ChronoDuration::days(1);
+    let local_noon_ms = |day: chrono::NaiveDate| -> i64 {
+        let naive = day.and_hms_opt(12, 0, 0).expect("noon");
+        Local.from_local_datetime(&naive).earliest().expect("valid local noon").timestamp_millis()
+    };
+    let day1_ms = local_noon_ms(yesterday);
+    let day1_later_ms = day1_ms + 60_000;
+    let day2_ms = local_noon_ms(today);
+
+    let publish_post = |seq: u64, log_seq: u64, post_id: &str, text: &str, at_ms: i64| {
+        fake.publish(
+            OWNER_ID,
+            "group.event",
+            json!({
+                "seq": seq,
+                "group_id": GROUP_FLOOR,
+                "kind": "post",
+                "log_seq": log_seq,
+                "post": {
+                    "log_seq": log_seq,
+                    "post_id": post_id,
+                    "author": {
+                        "anchor": ALICE_ANCHOR,
+                        "display": "Alice",
+                        "ai_flag": false,
+                        "is_me": false
+                    },
+                    "appended_at": at_ms,
+                    "kind": "text",
+                    "body": text,
+                    "mentions": [],
+                    "state": "visible"
+                }
+            }),
+        );
+    };
+
+    // Positive: live append of first real post after Floor emits its real day header.
+    publish_post(10, 1, "p-day1-a", "First real post", day1_ms);
+    wait_for(cx, "first real post appended", |cx| row_count(cx) == 2);
+    let h1 = headers(cx);
+    let yesterday_word = ramflux_desktop_ui::i18n::tr("clock.yesterday");
+    let today_word = ramflux_desktop_ui::i18n::tr("clock.today");
+    let expected_day1 = ramflux_desktop_ui::i18n::day_label(Timestamp(day1_ms), now).to_string();
+    assert!(
+        expected_day1.starts_with(yesterday_word.as_ref()) && !expected_day1.contains("1970"),
+        "unexpected yesterday label: {expected_day1}"
+    );
+    assert_eq!(h1, vec![None, Some(expected_day1.clone())]);
+
+    // Negative control 1: second real post on the SAME calendar day collapses.
+    publish_post(11, 2, "p-day1-b", "Second same-day post", day1_later_ms);
+    wait_for(cx, "same-day post appended", |cx| row_count(cx) == 3);
+    assert_eq!(
+        headers(cx),
+        vec![None, Some(expected_day1.clone()), None],
+        "same-day posts must collapse to a single day header"
+    );
+
+    // Negative control 2: real post on a DISTINCT calendar day emits a distinct header.
+    publish_post(12, 3, "p-day2-a", "Next day post", day2_ms);
+    wait_for(cx, "next-day post appended", |cx| row_count(cx) == 4);
+    let expected_day2 = ramflux_desktop_ui::i18n::day_label(Timestamp(day2_ms), now).to_string();
+    assert!(
+        expected_day2.starts_with(today_word.as_ref()) && !expected_day2.contains("1970"),
+        "unexpected today label: {expected_day2}"
+    );
+    assert_ne!(expected_day1, expected_day2);
+    let expected_all = vec![None, Some(expected_day1), None, Some(expected_day2)];
+    assert_eq!(headers(cx), expected_all);
+
+    // Full rebuild parity: deselect and re-select the MLS group to force `Rows::rebuild`.
+    in_window(cx, handle, |window, cx| {
+        shell.update(cx, |s, cx| {
+            s.workspace().update(cx, |ws, cx| ws.select_context(None, window, cx));
+        });
+    });
+    in_window(cx, handle, |window, cx| {
+        shell.update(cx, |s, cx| {
+            s.workspace().update(cx, |ws, cx| ws.select_context(Some(ctx.clone()), window, cx));
+        });
+    });
+    wait_for(cx, "rebuilt floor group rows", |cx| row_count(cx) == 4);
+    assert_eq!(
+        headers(cx),
+        expected_all,
+        "full rebuild must match incremental append day headers with zero 1970 pill"
+    );
+
+    drop(fake);
 }

@@ -183,6 +183,7 @@ impl MlsGroupsSection {
                 };
                 let time = g
                     .last_activity_at
+                    .filter(|at| at.0 > 0)
                     .map(|at| {
                         if i18n::format::same_day(at, now) {
                             i18n::time_of_day(at).into()

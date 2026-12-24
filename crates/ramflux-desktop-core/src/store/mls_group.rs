@@ -1502,16 +1502,23 @@ impl Store {
         changes: &mut Changes,
     ) {
         self.mls_learn_post(group, post);
-        self.mls.activity.insert(group.to_owned(), post.appended_at.unwrap_or(at));
+        let activity = summary_activity(post, at);
+        if let Some(activity) = activity {
+            self.mls.activity.insert(group.to_owned(), activity);
+        }
         if let Some(summary) = self.mls.groups.get_mut(group) {
-            summary.last_activity_at = Some(post.appended_at.unwrap_or(at));
+            if activity.is_some() {
+                summary.last_activity_at = activity;
+            }
             if let Some(ls) = post.log_seq {
                 summary.last_log_seq = summary.last_log_seq.max(ls);
             }
             changes.mls.insert(group.to_owned());
             changes.mls.insert(String::new());
             if let Some(context) = self.contexts.get_mut(&mls::context_id(group)) {
-                context.last_activity = summary_activity(post, at);
+                if activity.is_some() {
+                    context.last_activity = activity;
+                }
                 context.preview = Some(match &post.body {
                     PostBody::Text(text) if !text.trim().is_empty() => {
                         let snippet: String = text.trim().chars().take(100).collect();
@@ -2480,7 +2487,7 @@ impl Store {
 }
 
 fn summary_activity(post: &Post, at: Timestamp) -> Option<Timestamp> {
-    Some(post.appended_at.unwrap_or(at))
+    post.appended_at.filter(|ts| ts.0 > 0).or_else(|| (at.0 > 0).then_some(at))
 }
 
 fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -> MlsGroupSummary {
@@ -2501,7 +2508,7 @@ fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -
         quota_commit: None,
         last_log_seq: 0,
         warnings: Vec::new(),
-        last_activity_at: Some(at),
+        last_activity_at: (at.0 > 0).then_some(at),
         unread: 0,
         unread_mentions: 0,
         read_log_seq: 0,
