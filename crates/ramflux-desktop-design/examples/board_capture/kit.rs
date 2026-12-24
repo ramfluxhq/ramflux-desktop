@@ -281,11 +281,10 @@ pub fn components() -> Vec<Component> {
         Component {
             slug: "navigation-item",
             how: A("workspace::rail_item", |_, cx, _| {
-                // The component (00B) is 68 wide with a "68px" caption above
-                // the 52 px item, on no fill.
+                // Uses the live rail width token (80 px) with 4 px rail inset.
                 div()
-                    .w(rem(68.0))
-                    .px(rem(8.0))
+                    .w(rem(ramflux_desktop_navigation::geometry::RAIL))
+                    .px(space(1.))
                     .pt(rem(32.0))
                     .child(ramflux_desktop_ui::workspace::rail_item(
                         "nav",

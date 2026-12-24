@@ -43,3 +43,10 @@ lists it next to Light, Dark and Follow system.
   source. A later sync from the design pipeline must carry these two values
   over (or the source must be updated first), or it will undo the contrast
   fix.
+- Navigation rail width. The left navigation rail is widened from `68 px` to
+  `80 px` (`geometry.rail`, `geometry.rs`, `generated/rf_geometry.rs`, and the
+  design manifests) so active semibold rail captions (`Messages`, `Contacts`,
+  Spanish `Mensajes` / `Contactos`, and CJK labels) fit inside the rail item
+  buttons with clear horizontal breathing margin and zero edge clipping. A
+  later sync from the design pipeline must carry this `80 px` rail width over
+  (or update the design source first).

@@ -62,7 +62,10 @@ pub use context_stack::{ContextStack, ContextStackEvent};
 pub use conversation::{Conversation, TIMERS, timer_label};
 pub use docks::prefs::{DockPrefs, LAYOUT_SCHEMA, PrefsStore};
 pub use docks::{DockRail, DockTool, DockToolEvent, DockToolPanel};
-pub use navigation::{WorkspaceRoute, rail_item};
+pub use navigation::{
+    RAIL_BORDER_PX, RAIL_LABEL_INNER_PX, RAIL_LABEL_INSET_PX, RAIL_PAD_STEPS, WorkspaceRoute,
+    rail_item, rail_item_with_label,
+};
 pub use new_conversation::{NewConversation, NewConversationEvent};
 pub use status_strip::StatusStrip;
 

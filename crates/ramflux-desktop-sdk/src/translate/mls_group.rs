@@ -782,6 +782,14 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
     let reply = match result {
         Ok(reply) => reply,
         Err(error) => {
+            if method == methods::MLS_GROUP_MARK_READ {
+                super::log_read_failure(
+                    "group.mark_read",
+                    "group",
+                    str_of(body, "group_id").unwrap_or_default(),
+                    error,
+                );
+            }
             return vec![error_outcome(method, body, error).unwrap_or_else(|| failed(error))];
         }
     };
@@ -1756,5 +1764,100 @@ mod tests {
         }))
         .expect("opaque attachment post");
         assert_eq!(opaque.body, PostBody::Opaque);
+    }
+
+    #[test]
+    fn mark_read_failure_logs_diagnostic_warning_and_success_stays_quiet() {
+        let body = json!({ "group_id": "g-cap-256", "log_seq": 9 });
+        let cursor = app_log::capture_cursor();
+        let failed = outcome(
+            methods::MLS_GROUP_MARK_READ,
+            &body,
+            &Err(BusError::Daemon {
+                retry_after_ms: None,
+                code: "Internal".to_owned(),
+                message: "own-device retry capacity exceeded".to_owned(),
+                reason_code: Some("retry_capacity_exceeded".to_owned()),
+                details: None,
+                cause: None,
+                code_attempts: None,
+            }),
+        );
+        assert!(matches!(
+            failed.as_slice(),
+            [DomainEvent::MlsFailed { method, group_id, code, .. }]
+                if method == methods::MLS_GROUP_MARK_READ
+                    && group_id.as_deref() == Some("g-cap-256")
+                    && code == "retry_capacity_exceeded"
+        ));
+        let lines = app_log::captured_since(cursor);
+        assert!(
+            lines.iter().any(|l| {
+                l.contains(" WARN ")
+                    && l.contains("group.mark_read failed:")
+                    && l.contains("group=g-cap-256")
+                    && l.contains("err=Internal")
+                    && l.contains("reason=retry_capacity_exceeded")
+                    && l.contains("own-device retry capacity exceeded")
+            }),
+            "expected group.mark_read diagnostic warning in app_log, got: {lines:?}"
+        );
+
+        // Long opaque group ids are compacted so app_log::redact preserves them,
+        // while embedded secrets in daemon detail are still redacted.
+        let long_cursor = app_log::capture_cursor();
+        let _ = outcome(
+            methods::MLS_GROUP_MARK_READ,
+            &json!({ "group_id": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "log_seq": 10 }),
+            &Err(BusError::daemon(
+                "InternalError",
+                "token=secretvalue123 own-device retry capacity exceeded",
+            )),
+        );
+        let long_lines = app_log::captured_since(long_cursor);
+        assert!(
+            long_lines.iter().any(|l| {
+                l.contains("group=a1b2c3d4e5f6..")
+                    && l.contains("err=InternalError")
+                    && l.contains("token=[redacted]")
+                    && !l.contains("secretvalue123")
+            }),
+            "expected compacted group id and redacted secret, got: {long_lines:?}"
+        );
+
+        // Timeout emits err=Timeout.
+        let timeout_cursor = app_log::capture_cursor();
+        let _ = outcome(methods::MLS_GROUP_MARK_READ, &body, &Err(BusError::Timeout));
+        let timeout_lines = app_log::captured_since(timeout_cursor);
+        assert!(
+            timeout_lines.iter().any(|l| {
+                l.contains("group.mark_read failed:")
+                    && l.contains("group=g-cap-256")
+                    && l.contains("err=Timeout")
+            }),
+            "expected Timeout warning, got: {timeout_lines:?}"
+        );
+
+        // Negative control: succeeded group.mark_read emits MlsMarkedRead and zero warnings.
+        let ok_cursor = app_log::capture_cursor();
+        let ok_events = outcome(
+            methods::MLS_GROUP_MARK_READ,
+            &body,
+            &Ok(json!({ "read_log_seq": 9, "unread": 0, "unread_mentions": 0 })),
+        );
+        assert_eq!(
+            ok_events,
+            vec![DomainEvent::MlsMarkedRead {
+                group_id: "g-cap-256".to_owned(),
+                read_log_seq: 9,
+                unread: 0,
+                unread_mentions: 0,
+            }]
+        );
+        let ok_lines = app_log::captured_since(ok_cursor);
+        assert!(
+            !ok_lines.iter().any(|l| l.contains("group.mark_read") && l.contains("g-cap-256")),
+            "negative control: succeeded group.mark_read must not emit failure warning: {ok_lines:?}"
+        );
     }
 }

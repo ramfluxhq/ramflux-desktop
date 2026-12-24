@@ -448,6 +448,7 @@ impl Translator {
         self.newest_peer.insert(context.clone(), PeerReadMark { at, id: id.to_owned(), is_call });
         self.refused_call_reads.remove(context);
         self.read_fallback.remove(context);
+        self.read_retry_on_focus.remove(context);
     }
 
     fn record_own_message(&mut self, context: &ContextId, id: &str, at: u64) {
@@ -470,6 +471,11 @@ impl Translator {
             .map(|(id, _)| id.clone())
     }
 
+    /// Clears any pending refocus retry after `message.receipt.read` succeeds.
+    pub fn read_succeeded(&mut self, context: &ContextId) {
+        self.read_retry_on_focus.remove(context);
+    }
+
     /// Handles a failed `message.receipt.read` request.
     ///
     /// Shared call-summary rows carry `hlc = 0` in Core's storage identity, so
@@ -478,27 +484,34 @@ impl Translator {
     /// key. Falling back to the earliest subsequent own non-deleted message row
     /// advances the local read cursor and clears the unread badge without
     /// marking unseen incoming messages.
+    ///
+    /// Any non-fallback failure (such as `own-device retry capacity exceeded`,
+    /// `Internal`, or `Timeout`) is logged to `desktop.log` without locally
+    /// faking unread counts; transient/non-authorization failures are armed to
+    /// retry on the next refocus rather than looping immediately.
     pub fn read_failed(
         &mut self,
         context: &ContextId,
         message_id: &str,
         error: &crate::bus::BusError,
     ) {
+        if is_call_read_refused(error)
+            && let Some(mark) = self.newest_peer.get(context).cloned()
+            && mark.is_call
+            && mark.id == message_id
+        {
+            if let Some(fallback) = self.earliest_own_message_after(context, mark.at) {
+                self.refused_call_reads.remove(context);
+                self.read_fallback.insert(context.clone(), fallback);
+            } else {
+                self.refused_call_reads.insert(context.clone(), (mark.at, mark.id));
+            }
+            return;
+        }
         if !is_call_read_refused(error) {
-            return;
+            self.read_retry_on_focus.insert(context.clone());
         }
-        let Some(mark) = self.newest_peer.get(context).cloned() else {
-            return;
-        };
-        if !mark.is_call || mark.id != message_id {
-            return;
-        }
-        if let Some(fallback) = self.earliest_own_message_after(context, mark.at) {
-            self.refused_call_reads.remove(context);
-            self.read_fallback.insert(context.clone(), fallback);
-        } else {
-            self.refused_call_reads.insert(context.clone(), (mark.at, mark.id));
-        }
+        super::log_read_failure("message.receipt.read", "context", context.as_str(), error);
     }
 
     /// The read receipts due: the conversation shown (focused) is marked
@@ -1111,5 +1124,139 @@ mod tests {
         // ...and MUST NOT overwrite the pagination cursor (which is already at p3).
         let next_older = translator.older_read(&context).expect("cursor p3 intact");
         assert_eq!(next_older, Fetch::MessagesBefore(context, "{\"cursor\":\"p3\"}".to_owned()));
+    }
+
+    #[test]
+    fn non_fallback_read_receipt_failure_logs_warning_and_retries_only_on_refocus() {
+        let context = ContextId::new("dm:peer-retry-256");
+        let mut translator = translator_with_dm("dm:peer-retry-256");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 20,
+            "next_before": null,
+            "messages": [{
+                "id": "m-peer-9",
+                "is_own": false,
+                "state": "content",
+                "kind": "message",
+                "text": "hello",
+                "hlc_ms": 500_000,
+                "journal_sequence": 20,
+                "receipts": [],
+                "author": { "device_id": "dev-peer" }
+            }]
+        });
+        let _ = translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(500_100));
+        translator.set_focus(Some(context.clone()));
+
+        let first = translator.take_reads();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].method, "message.receipt.read");
+        assert_eq!(first[0].body["message_id"], "m-peer-9");
+
+        // Core rejects due to own-device retry queue capacity: must emit a clear
+        // warning to app_log and must not tight-loop while staying focused.
+        let cursor = crate::local::app_log::capture_cursor();
+        translator.read_failed(
+            &context,
+            "m-peer-9",
+            &BusError::daemon("Internal", "own-device retry capacity exceeded"),
+        );
+        let lines = crate::local::app_log::captured_since(cursor);
+        assert!(
+            lines.iter().any(|l| {
+                l.contains(" WARN ")
+                    && l.contains("message.receipt.read failed:")
+                    && l.contains("context=dm:peer-retry-256")
+                    && l.contains("err=Internal")
+                    && l.contains("own-device retry capacity exceeded")
+            }),
+            "expected diagnostic warning for message.receipt.read failure, got: {lines:?}"
+        );
+        assert!(
+            translator.take_reads().is_empty(),
+            "failed message.receipt.read must not immediately tight-loop while focused"
+        );
+
+        // Switching focus away and returning retries cleanly once.
+        translator.set_focus(None);
+        translator.set_focus(Some(context.clone()));
+        let retry = translator.take_reads();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].method, "message.receipt.read");
+        assert_eq!(retry[0].body["message_id"], "m-peer-9");
+
+        // Negative control: once succeeded, no failure warning is logged and refocusing
+        // does not redundantly resend the same read mark.
+        let ok_cursor = crate::local::app_log::capture_cursor();
+        translator.read_succeeded(&context);
+        let ok_lines = crate::local::app_log::captured_since(ok_cursor);
+        assert!(
+            !ok_lines
+                .iter()
+                .any(|l| { l.contains("message.receipt.read") && l.contains("dm:peer-retry-256") }),
+            "negative control: succeeded read must not emit warning: {ok_lines:?}"
+        );
+        translator.set_focus(None);
+        translator.set_focus(Some(context));
+        assert!(
+            translator.take_reads().is_empty(),
+            "confirmed read mark must not resend on refocus"
+        );
+    }
+
+    #[test]
+    fn call_summary_fallback_does_not_emit_spurious_failure_warning() {
+        let context = ContextId::new("dm:peer-call-quiet");
+        let mut translator = translator_with_dm("dm:peer-call-quiet");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 12,
+            "next_before": null,
+            "messages": [
+                {
+                    "id": "own-after-call",
+                    "is_own": true,
+                    "state": "content",
+                    "kind": "message",
+                    "text": "called back",
+                    "hlc_ms": 300_000,
+                    "journal_sequence": 12,
+                    "receipts": [],
+                    "author": { "device_id": "dev-self" }
+                },
+                {
+                    "id": "call-missed-quiet",
+                    "is_own": false,
+                    "state": "content",
+                    "kind": "call",
+                    "hlc_ms": 0,
+                    "journal_sequence": 11,
+                    "content": { "call": { "summary": { "created_at": 200, "ended_at": 200 } } },
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                }
+            ]
+        });
+        let _ = translator.fetched(&Fetch::Messages(context.clone()), &page, Timestamp(400));
+        translator.set_focus(Some(context.clone()));
+        assert_eq!(translator.take_reads()[0].body["message_id"], "call-missed-quiet");
+
+        let cursor = crate::local::app_log::capture_cursor();
+        translator.read_failed(
+            &context,
+            "call-missed-quiet",
+            &BusError::daemon("authorization_rejected", "read cursor cannot rewind"),
+        );
+        let lines = crate::local::app_log::captured_since(cursor);
+        assert!(
+            !lines.iter().any(|l| {
+                l.contains("message.receipt.read") && l.contains("dm:peer-call-quiet")
+            }),
+            "expected call-summary fallback must not emit spurious warning: {lines:?}"
+        );
+        let fallback = translator.take_reads();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].body["message_id"], "own-after-call");
     }
 }

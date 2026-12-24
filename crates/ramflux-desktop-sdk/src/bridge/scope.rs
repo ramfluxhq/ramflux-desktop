@@ -1550,6 +1550,7 @@ impl Task {
             }
             Internal::ReadDone { context, message_id, result } => match result {
                 Ok(()) => {
+                    self.translator.read_succeeded(&context);
                     self.spawn_fetches(vec![Fetch::first(Paged::Conversations)]);
                 }
                 Err(error) => {

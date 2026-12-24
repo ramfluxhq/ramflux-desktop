@@ -210,7 +210,8 @@ impl Workspace {
     pub(super) fn navigation_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         // Design board 02: monogram, Messages / Groups / Agents, a short
         // divider, Contacts, then Settings and the account at the
-        // bottom. Items are 52 px squares with a 20 px icon over a caption.
+        // bottom. Items sit full-width inside the 80 px rail (72 x 52 px)
+        // with a 20 px icon over a caption.
         let palette = ramflux_desktop_navigation::palette(cx);
         let settings_open = self.root.read(cx).host() == crate::root::ConfirmHost::Settings;
         let (dm_unread, groups_unread) = {
@@ -272,7 +273,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .gap(space(3.))
-            .px(space(1.))
+            .px(space(RAIL_PAD_STEPS))
             .pt(rems(20.0 / 15.0))
             .pb(rems(20.0 / 15.0))
             .bg(theme::colors(cx).rail)
@@ -294,6 +295,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .id("navigation-rail-items")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -378,11 +380,11 @@ impl Workspace {
     }
 }
 
-/// A rail item (design `Navigation item`, boards 00B and 02): a 52 px
-/// square at the md radius, the 20 px icon over its caption in the caption
-/// style, `rf-selected` when it is the shown section. A caption longer than
-/// the item ends in an ellipsis; the item's tooltip carries the whole name
-/// (the design has no rule for long captions).
+/// A rail item (design `Navigation item`, boards 00B and 02): 52 px tall and
+/// full-width inside the rail's 4 px horizontal inset (72 px button inside the
+/// 80 px rail), with a 20 px icon over its caption in the caption style and
+/// `rf-selected` when active. Overlong captions truncate with an ellipsis while
+/// the tooltip carries the full name.
 pub fn rail_item(
     id: &'static str,
     key: &'static str,
@@ -407,16 +409,28 @@ pub fn rail_item_with_unread(
     unread: u32,
     cx: &gpui_kit::App,
 ) -> Button {
+    rail_item_with_label(id, tr(key), icon, selected, unread, cx)
+}
+
+/// Builds a rail item button with an explicit visible caption.
+pub fn rail_item_with_label(
+    id: &'static str,
+    label: gpui_kit::SharedString,
+    icon: IconName,
+    selected: bool,
+    unread: u32,
+    cx: &gpui_kit::App,
+) -> Button {
     let palette = ramflux_desktop_navigation::palette(cx);
     let accent = crate::style::active_accent(cx);
     let fg = if selected { accent } else { palette.secondary };
     let spoken = if unread > 0 {
         crate::i18n::join(
-            &tr(key),
+            &label,
             &crate::i18n::tr_args("stack.unread", &[("count", &unread.to_string())]),
         )
     } else {
-        tr(key)
+        label.clone()
     };
     Button::new(id)
         .custom(crate::style::rail_button_variant(selected, cx))
@@ -468,15 +482,17 @@ pub fn rail_item_with_unread(
                 .gap(space(1.))
                 .child(Icon::new(icon).with_size(gpui_kit::px(RAIL_ICON_PX)).text_color(fg))
                 .child(
-                    // Stay strictly inside the button's width (60 px inside
-                    // the 68 px rail) with a small inset so "Messages" fits
-                    // cleanly without overflowing or edge clipping.
+                    // Stay strictly inside the button's inner width (70 px
+                    // inside the 72 px button / 80 px rail) with 2 px
+                    // horizontal inset (66 px text box) so active Semibold
+                    // captions fit with clear breathing margin and zero edge
+                    // clipping.
                     div()
                         .id(gpui_kit::SharedString::from(format!("{id}-label")))
                         .test_support()
                         .w_full()
                         .min_w_0()
-                        .px(design_px(2.0))
+                        .px(design_px(RAIL_LABEL_INSET_PX))
                         .text_center()
                         .truncate()
                         .design_text(if selected {
@@ -485,11 +501,22 @@ pub fn rail_item_with_unread(
                             text_style::caption()
                         })
                         .text_color(fg)
-                        .child(tr(key)),
+                        .child(label),
                 ),
         )
 }
 
+/// Horizontal padding steps (on the 4 px grid) on each side of the rail.
+pub const RAIL_PAD_STEPS: f32 = 1.0;
+/// Border width on each side of a rail item button (design px).
+pub const RAIL_BORDER_PX: f32 = 1.0;
+/// Horizontal inset on each side of a rail item's caption box (design px).
+pub const RAIL_LABEL_INSET_PX: f32 = 2.0;
+/// Inner text width available to a rail caption at 1x scale (design px).
+pub const RAIL_LABEL_INNER_PX: f32 = ramflux_desktop_navigation::geometry::RAIL
+    - 2.0 * (RAIL_PAD_STEPS * ramflux_desktop_navigation::scale::STEP_PX)
+    - 2.0 * RAIL_BORDER_PX
+    - 2.0 * RAIL_LABEL_INSET_PX;
 /// A rail item's height.
 const RAIL_ITEM_PX: f32 = 52.0;
 /// A rail item's icon.
@@ -796,7 +823,10 @@ fn identity_popover(
 
 #[cfg(test)]
 mod tests {
-    use super::format_unread_badge;
+    use super::{
+        RAIL_BORDER_PX, RAIL_LABEL_INNER_PX, RAIL_LABEL_INSET_PX, RAIL_PAD_STEPS,
+        format_unread_badge,
+    };
 
     #[test]
     fn rail_unread_badge_caps_at_ninety_nine_plus() {
@@ -804,5 +834,31 @@ mod tests {
         assert_eq!(format_unread_badge(99), "99");
         assert_eq!(format_unread_badge(100), "99+");
         assert_eq!(format_unread_badge(u32::MAX), "99+");
+    }
+
+    #[test]
+    fn rail_geometry_gives_clear_breathing_room_for_active_captions() {
+        let rail = ramflux_desktop_navigation::geometry::RAIL;
+        let pad = RAIL_PAD_STEPS * ramflux_desktop_navigation::scale::STEP_PX;
+        let button = rail - 2.0 * pad;
+        let inner = button - 2.0 * RAIL_BORDER_PX - 2.0 * RAIL_LABEL_INSET_PX;
+        assert!((rail - 80.0).abs() < f32::EPSILON, "rail width updated to 80 px: {rail}");
+        assert!((RAIL_LABEL_INNER_PX - inner).abs() < f32::EPSILON);
+        assert!(
+            (RAIL_LABEL_INNER_PX - 66.0).abs() < f32::EPSILON,
+            "inner label width must be 66 px (got {RAIL_LABEL_INNER_PX})"
+        );
+        // Active Semibold 11 px "Messages" reaches ~54.7 px in SF Pro / 52.8 px
+        // in 0.6em monospace test metrics / 48.4 px in Hanken Grotesk; even the
+        // widest font leaves >= 4 px breathing margin on each side (>= 8 px total).
+        let worst_en_semibold_px = 55.0;
+        assert!(
+            RAIL_LABEL_INNER_PX - worst_en_semibold_px >= 8.0,
+            "English rail labels need >= 4 px each side (>= 8 px total): inner={RAIL_LABEL_INNER_PX}"
+        );
+        // Negative control: the prior 68 px rail yielded only 54 px inner width,
+        // which failed the 8 px breathing budget and clipped 55 px SF Pro text.
+        let legacy_inner = 68.0 - 2.0 * pad - 2.0 * RAIL_BORDER_PX - 2.0 * RAIL_LABEL_INSET_PX;
+        assert!(legacy_inner < worst_en_semibold_px);
     }
 }

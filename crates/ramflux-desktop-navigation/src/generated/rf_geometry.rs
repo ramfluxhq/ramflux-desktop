@@ -4,4 +4,4 @@
 /// Scale design pixels against the Kit default 15px rem; application zoom remains relative.
 pub fn design_rem(value: f32) -> gpui_kit::Rems { gpui_kit::rems(value / 15.0) }
 pub const AVATAR: f32 = 40.0;
-pub const RAIL: f32 = 68.0;
+pub const RAIL: f32 = 80.0;

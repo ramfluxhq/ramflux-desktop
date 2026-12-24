@@ -144,7 +144,8 @@ fn shell_geometry_and_compact_back_work_at_all_requested_widths_and_themes(
                 let rail = window.find("navigation-rail").bounds();
                 let list = window.find("section-list").bounds();
                 assert!(
-                    (f32::from(rail.size.width) - 68.).abs() < 1.,
+                    (f32::from(rail.size.width) - ramflux_desktop_navigation::geometry::RAIL).abs()
+                        < 1.,
                     "RF rail must resolve to its token width at {width}"
                 );
                 assert!(

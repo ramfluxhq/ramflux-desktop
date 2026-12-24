@@ -2,9 +2,9 @@
   "format_version": 1,
   "generator": "PEN-GEN-01",
   "files": {
-    "design/tokens/rf-tokens.json": "f3afd9e2f605fb1f9e658562dd43290670aedbc687416811fd3c2855197447cf",
+    "design/tokens/rf-tokens.json": "d072913676269b7e59eaacac1e66e9d242326cbe5e4b6c0d6ba6f2f7a8ce2ce3",
     "design/generated/light.json": "4cae1eeb99a54ec753a8b1aa7f29ad1cd15514f6781af014e0f73ab7e8d3a1f8",
     "design/generated/dark.json": "0c2a7dd424f6e02dba98bc90e137ebb4eac46ad6de785dc267b1431206c8f5b3",
-    "crates/ramflux-desktop-navigation/src/geometry.rs": "dde20beee955a9e53c370fb0bd9b3f19f6035d8bffa38bcd53883b2eb02ed96f"
+    "crates/ramflux-desktop-navigation/src/geometry.rs": "dd8e49e98299cb643fcb6f0ca18491b2c88624d73d0c832fd1c0aa35eb7226b5"
   }
 }

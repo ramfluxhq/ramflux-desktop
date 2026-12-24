@@ -69,6 +69,22 @@ struct Log {
 
 static LOG: OnceLock<Log> = OnceLock::new();
 
+#[cfg(any(test, feature = "test-support"))]
+static TEST_CAPTURE: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+/// Returns a cursor into the in-memory log capture buffer for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn capture_cursor() -> usize {
+    TEST_CAPTURE.get_or_init(|| Mutex::new(Vec::new())).lock().len()
+}
+
+/// Returns every redacted log line written since `cursor` (tests only).
+#[cfg(any(test, feature = "test-support"))]
+pub fn captured_since(cursor: usize) -> Vec<String> {
+    let lines = TEST_CAPTURE.get_or_init(|| Mutex::new(Vec::new())).lock();
+    lines.get(cursor..).map_or_else(Vec::new, <[String]>::to_vec)
+}
+
 /// Opens the process-wide log in `dir` (created if needed), rotating an
 /// oversized file first. Later calls do nothing. Returns the log file.
 pub fn init(dir: Option<PathBuf>) -> Option<PathBuf> {
@@ -114,6 +130,8 @@ pub fn rotate(path: &Path, max_bytes: u64, keep: usize) {
 /// large; echoes it to standard error.
 pub fn write(level: &str, message: &str) {
     let line = format!("{} {level} {}", timestamp(), redact(message));
+    #[cfg(any(test, feature = "test-support"))]
+    TEST_CAPTURE.get_or_init(|| Mutex::new(Vec::new())).lock().push(line.clone());
     eprintln!("{line}");
     let Some(log) = LOG.get() else { return };
     let mut file = log.file.lock();

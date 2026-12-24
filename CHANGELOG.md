@@ -7,6 +7,10 @@ Versioning.
 
 ## [Unreleased]
 
+- Widen the left navigation rail token from `68 px` to `80 px` (`design/tokens/rf-tokens.json`, `geometry.rs`, `generated/rf_geometry.rs`, and design manifests) so active semibold rail captions (`Messages`, `Groups`, `Agents`, `Contacts`, and localized labels) render inside the `72 px` rail buttons (`66 px` inner text box) with clear horizontal breathing room and zero edge clipping, backed by GPUI text-shaping and bounds regression tests with an overlong clamping negative control.
+
+- Emit redaction-safe diagnostic warnings to `desktop.log` (`app_log::warn`) when `group.mark_read` or non-fallback `message.receipt.read` fails (recording method, compact group/context identifier, error code/reason, and sanitized failure detail such as `own-device retry capacity exceeded` while keeping unread counts intact with zero fake clearing, preserving the `hlc = 0` call-summary fallback, and retrying failed DM read receipts cleanly on refocus without tight-looping).
+
 - Skip non-positive/synthetic timestamps (`Timestamp(0)`, such as `MlsServiceLine::Floor`) when computing conversation day headers in `Rows::day_row` and `Rows::patch` (walking backwards past unset timestamps to resolve `last_day` and rebuilding if a changed moment shifts day) as well as sidebar activity times in `MlsGroupsSection`, `ContextStack`, `conversations::row`, and `store::mls_group`, so MLS group timelines no longer display a spurious `"Jan 1, 1970"` day header pill above the floor line while still emitting real calendar day headers for real posts across full rebuilds and incremental patch appends.
 
 - Fix systemic desktop UX, unread lifecycle, approval card, error scoping, warning, media open, and sidebar layout issues:

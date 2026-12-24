@@ -1803,7 +1803,7 @@
     "rail": {
       "$type": "dimension",
       "$value": {
-        "value": 68,
+        "value": 80,
         "unit": "px"
       }
     },

@@ -242,6 +242,10 @@ pub struct Translator {
     own_messages: BTreeMap<ContextId, BTreeMap<String, u64>>,
     /// The read mark last sent for each conversation.
     read_sent: BTreeMap<ContextId, String>,
+    /// Conversations whose last `message.receipt.read` failed with a
+    /// non-call-refused error; cleared on refocus so the user can retry cleanly
+    /// without causing an immediate retry loop while staying in the thread.
+    read_retry_on_focus: BTreeSet<ContextId>,
     /// Pending fallback own-message read marks queued after an incoming call
     /// summary read was refused with `authorization_rejected`.
     read_fallback: BTreeMap<ContextId, String>,
@@ -367,6 +371,7 @@ impl Translator {
             newest_peer: BTreeMap::new(),
             own_messages: BTreeMap::new(),
             read_sent: BTreeMap::new(),
+            read_retry_on_focus: BTreeSet::new(),
             read_fallback: BTreeMap::new(),
             refused_call_reads: BTreeMap::new(),
             left: BTreeSet::new(),
@@ -439,7 +444,17 @@ impl Translator {
     }
 
     /// Records the context the user looks at.
+    ///
+    /// Re-focusing a conversation whose previous `message.receipt.read` failed
+    /// clears its sent latch so `take_reads` retries cleanly without looping
+    /// while the user stayed on the failed thread.
     pub fn set_focus(&mut self, context: Option<ContextId>) {
+        if self.focus != context
+            && let Some(target) = context.as_ref()
+            && self.read_retry_on_focus.remove(target)
+        {
+            self.read_sent.remove(target);
+        }
         self.focus = context;
     }
 
@@ -980,6 +995,87 @@ pub(crate) fn text<'a>(value: &'a Value, field: &str) -> &'a str {
 /// The array under `field`, or empty.
 pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value.get(field).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// Logs a non-secret, redaction-safe diagnostic warning to `desktop.log` when
+/// `group.mark_read` or `message.receipt.read` fails.
+///
+/// Identifiers longer than 16 characters are compacted (`<prefix>..`) so they
+/// stay identifiable in `desktop.log` without tripping `app_log::redact`'s
+/// 24-character opaque-token scrubber or dumping full opaque keys. Error codes
+/// use `err=` instead of `code=` because `app_log::redact` treats `code` as a
+/// secret field name.
+pub(crate) fn log_read_failure(
+    method: &str,
+    scope_kind: &str,
+    scope_id: &str,
+    error: &crate::bus::BusError,
+) {
+    let target = compact_log_id(scope_id);
+    let (err_kind, reason, detail) = match error {
+        crate::bus::BusError::Daemon { code, reason_code, message, .. } => {
+            let reason = reason_code.as_deref().filter(|r| !r.is_empty() && *r != code.as_str());
+            (code.as_str(), reason, sanitize_log_detail(message))
+        }
+        crate::bus::BusError::Timeout => ("Timeout", None, "request timed out".to_owned()),
+        crate::bus::BusError::Transport(detail) => ("Transport", None, sanitize_log_detail(detail)),
+    };
+    let mut line = format!("{method} failed: {scope_kind}={target} err={err_kind}");
+    if let Some(reason) = reason {
+        line.push_str(&format!(" reason={}", sanitize_log_detail(reason)));
+    }
+    if !detail.is_empty() {
+        line.push_str(&format!(" detail: {detail}"));
+    }
+    crate::local::app_log::warn(&line);
+}
+
+fn compact_log_id(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() || c.is_whitespace() { '_' } else { c })
+        .collect();
+    if clean.is_empty() {
+        return "unknown".to_owned();
+    }
+    // Preserve a short domain prefix such as `dm:` or `mls:` plus up to 14 chars
+    // without compaction (keeping every bare `context=<id>` token strictly under
+    // `app_log::redact`'s 24-char opaque-token threshold).
+    let prefix_len = clean
+        .split_once(':')
+        .filter(|(p, _)| !p.is_empty() && p.chars().count() <= 4)
+        .map_or(0, |(p, _)| p.chars().count() + 1);
+    if clean.chars().count() <= prefix_len + 14 {
+        return clean;
+    }
+    let head: String = clean.chars().take(prefix_len + 12).collect();
+    format!("{head}..")
+}
+
+fn sanitize_log_detail(raw: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let mut out = String::new();
+    let mut prev_space = true;
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() || ch.is_whitespace() { ' ' } else { ch };
+        if mapped == ' ' {
+            if prev_space {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if count >= MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(mapped);
+        count += 1;
+    }
+    out.trim_end().to_owned()
 }
 
 #[cfg(test)]
