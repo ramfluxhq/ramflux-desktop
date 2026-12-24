@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Bump core SDK pin to 446ad2948251 (cas-pin/446ad2948251) and sync card trust fixtures.
+
 - Widen the left navigation rail token from `68 px` to `80 px` (`design/tokens/rf-tokens.json`, `geometry.rs`, `generated/rf_geometry.rs`, and design manifests) so active semibold rail captions (`Messages`, `Groups`, `Agents`, `Contacts`, and localized labels) render inside the `72 px` rail buttons (`66 px` inner text box) with clear horizontal breathing room and zero edge clipping, backed by GPUI text-shaping and bounds regression tests with an overlong clamping negative control.
 
 - Emit redaction-safe diagnostic warnings to `desktop.log` (`app_log::warn`) when `group.mark_read` or non-fallback `message.receipt.read` fails (recording method, compact group/context identifier, error code/reason, and sanitized failure detail such as `own-device retry capacity exceeded` while keeping unread counts intact with zero fake clearing, preserving the `hlc = 0` call-summary fallback, and retrying failed DM read receipts cleanly on refocus without tight-looping).
