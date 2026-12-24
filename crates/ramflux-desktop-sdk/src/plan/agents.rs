@@ -192,7 +192,7 @@ pub fn agent_effect(method: &str, body: &Value, account: Option<&AccountId>) -> 
             }
             Ok((
                 json!({ "approval_id": approval, "decision": decision }),
-                vec![Fetch::AgentApprovals],
+                vec![Fetch::AgentApprovals, Fetch::Grants],
             ))
         }
         _ => return refuse_invalid("no daemon counterpart"),
@@ -341,7 +341,7 @@ mod tests {
         let (request, refresh) =
             request(agent_effect(methods::AGENT_APPROVAL_DECIDE, &body, Some(&owner())));
         assert_eq!(request.body, json!({"approval_id": "ap-1", "decision": "denied"}));
-        assert_eq!(refresh, vec![Fetch::AgentApprovals]);
+        assert_eq!(refresh, vec![Fetch::AgentApprovals, Fetch::Grants]);
     }
 
     #[test]

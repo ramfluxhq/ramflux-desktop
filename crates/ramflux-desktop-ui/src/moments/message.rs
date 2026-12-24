@@ -66,56 +66,60 @@ pub fn render(
                 div().id("message-deleted").aria_label(text.clone()).child(text).test_support(),
             );
     }
-    let attachment = payload.attachment.as_ref().map(|id| {
-        let object = refs.objects.get(id);
-        let name = object
-            .and_then(|o| o.name.as_deref())
-            .filter(|name| !name.trim().is_empty())
-            // A file name never carries directional controls (a spoofed
-            // extension); it is shown as it reads.
-            .map_or_else(
-                || tr("moment.message.attachment"),
-                |name| crate::i18n::bidi::strip_controls(name).into_owned().into(),
-            );
-        let moving =
-            object.is_some_and(|o| matches!(o.transfer, TransferState::Transferring { .. }));
-        let failed = object.is_some_and(|o| matches!(o.transfer, TransferState::Failed { .. }));
-        let detail = object.map(|o| match &o.transfer {
-            TransferState::Failed { reason } => i18n::join(
-                &i18n::join(&i18n::size(o.size), &i18n::transfer(&o.transfer)),
-                &i18n::backend_text(reason),
-            )
-            .to_string(),
-            other => i18n::join(&i18n::size(o.size), &i18n::transfer(other)).to_string(),
+    let attachment = payload
+        .attachment
+        .as_ref()
+        .filter(|id| !payload.media.iter().any(|m| &m.object_id == *id))
+        .map(|id| {
+            let object = refs.objects.get(id);
+            let name = object
+                .and_then(|o| o.name.as_deref())
+                .filter(|name| !name.trim().is_empty())
+                // A file name never carries directional controls (a spoofed
+                // extension); it is shown as it reads.
+                .map_or_else(
+                    || tr("moment.message.attachment"),
+                    |name| crate::i18n::bidi::strip_controls(name).into_owned().into(),
+                );
+            let moving =
+                object.is_some_and(|o| matches!(o.transfer, TransferState::Transferring { .. }));
+            let failed = object.is_some_and(|o| matches!(o.transfer, TransferState::Failed { .. }));
+            let detail = object.map(|o| match &o.transfer {
+                TransferState::Failed { reason } => i18n::join(
+                    &i18n::join(&i18n::size(o.size), &i18n::transfer(&o.transfer)),
+                    &i18n::backend_text(reason),
+                )
+                .to_string(),
+                other => i18n::join(&i18n::size(o.size), &i18n::transfer(other)).to_string(),
+            });
+            let label = detail
+                .as_ref()
+                .map_or_else(|| name.to_string(), |detail| i18n::join(&name, detail).to_string());
+            div()
+                .id("message-attachment")
+                .aria_label(label)
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                // Design B24 (message attachments): a file row inside the bubble, a 40 px
+                // icon tile, the name over its size and state.
+                .child(file_row(
+                    name,
+                    detail.unwrap_or_default().into(),
+                    outbound,
+                    h_flex()
+                        .when(moving, |row| row.child(Icon::new(IconName::LoaderCircle).xsmall()))
+                        .when(failed, |row| {
+                            row.child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .text_color(crate::tone::text(cx.theme().danger, cx)),
+                            )
+                        }),
+                    cx,
+                ))
+                .test_support()
         });
-        let label = detail
-            .as_ref()
-            .map_or_else(|| name.to_string(), |detail| i18n::join(&name, detail).to_string());
-        div()
-            .id("message-attachment")
-            .aria_label(label)
-            .min_w_0()
-            .w_full()
-            .overflow_hidden()
-            // Design B24 (message attachments): a file row inside the bubble, a 40 px
-            // icon tile, the name over its size and state.
-            .child(file_row(
-                name,
-                detail.unwrap_or_default().into(),
-                outbound,
-                h_flex()
-                    .when(moving, |row| row.child(Icon::new(IconName::LoaderCircle).xsmall()))
-                    .when(failed, |row| {
-                        row.child(
-                            Icon::new(IconName::TriangleAlert)
-                                .xsmall()
-                                .text_color(crate::tone::text(cx.theme().danger, cx)),
-                        )
-                    }),
-                cx,
-            ))
-            .test_support()
-    });
     let text = body.cloned();
     let reply = payload.reply_to.as_ref().map(|target| {
         let label = if refs.reply_deleted {

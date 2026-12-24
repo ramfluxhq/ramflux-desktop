@@ -806,9 +806,41 @@ impl Store {
         self.agents.values()
     }
 
-    /// The roster agent an approval names: by anchor or by runtime name.
+    /// The roster agent an approval names: by anchor, principal id, runtime name,
+    /// or the verified AI participant of `approval.conversation_id` when `approval.agent` is omitted.
     pub fn agent_of_approval(&self, approval: &AgentApproval) -> Option<&AgentRecord> {
-        self.agents.values().find(|record| record.is_named(&approval.agent))
+        if let Some(found) = self.agents.values().find(|record| record.is_named(&approval.agent)) {
+            return Some(found);
+        }
+        if approval.conversation_id.is_empty() {
+            return None;
+        }
+        let cid = crate::ids::ContextId::new(&approval.conversation_id);
+        let ctx = self.contexts.get(&cid)?;
+        for pid in &ctx.participants {
+            if let Some(found) = self.agents.values().find(|record| record.is_named(pid.as_str())) {
+                return Some(found);
+            }
+        }
+        let ai_participants: Vec<_> = ctx
+            .participants
+            .iter()
+            .filter_map(|pid| self.participants.get(pid))
+            .filter(|p| p.kind == crate::model::ParticipantKind::Agent || p.ai_flag)
+            .collect();
+        if ai_participants.len() == 1 {
+            let ai_name = ai_participants[0].display.trim();
+            if !ai_name.is_empty() {
+                let mut by_name = self.agents.values().filter(|record| {
+                    record.lifecycle == crate::model::AgentLifecycle::Active
+                        && record.persona.name.trim() == ai_name
+                });
+                if let (Some(only), None) = (by_name.next(), by_name.next()) {
+                    return Some(only);
+                }
+            }
+        }
+        None
     }
 
     /// The roster's read state (loading until the first read).

@@ -233,6 +233,12 @@ pub struct Translator {
     /// Old daemon or local message ids superseded by an in-place manual retry
     /// so stale failed journal rows never overwrite the retried moment.
     superseded_ids: BTreeSet<String>,
+    /// Last authoritative reaction counts projected per DM moment, used as a
+    /// baseline when recording optimistic DM reaction toggles.
+    last_dm_reactions: BTreeMap<MomentId, Vec<ramflux_desktop_core::ReactionCount>>,
+    /// In-flight or recently toggled optimistic DM reactions held briefly so
+    /// an immediate pre-commit `Fetch::Messages` snapshot cannot wipe them.
+    pending_dm_reactions: BTreeMap<(MomentId, String), messages::PendingDmReaction>,
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
@@ -373,6 +379,8 @@ impl Translator {
             failed_sends: Vec::new(),
             failed_ids: BTreeSet::new(),
             superseded_ids: BTreeSet::new(),
+            last_dm_reactions: BTreeMap::new(),
+            pending_dm_reactions: BTreeMap::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
             own_messages: BTreeMap::new(),
@@ -571,7 +579,28 @@ impl Translator {
             Fetch::Calls => self.call_list(value),
             Fetch::ContactRequests => Translated::events(self.contact_request_list(value)),
             Fetch::BackupJobs => self.backup_job_list(value),
-            Fetch::GroupHistory(_) | Fetch::GroupHistoryBefore(_, _) => Translated::default(),
+            Fetch::GroupHistory(context) => {
+                if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context) {
+                    Translated::events(mls_group::outcome(
+                        ramflux_desktop_core::methods::MLS_GROUP_HISTORY,
+                        &serde_json::json!({ "group_id": group_id }),
+                        &Ok(value.clone()),
+                    ))
+                } else {
+                    Translated::default()
+                }
+            }
+            Fetch::GroupHistoryBefore(context, before) => {
+                if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context) {
+                    Translated::events(mls_group::outcome(
+                        ramflux_desktop_core::methods::MLS_GROUP_HISTORY,
+                        &serde_json::json!({ "group_id": group_id, "before_log_seq": before }),
+                        &Ok(value.clone()),
+                    ))
+                } else {
+                    Translated::default()
+                }
+            }
             Fetch::UsernameStatus(_) => {
                 let mut events = account::username_status(value);
                 if let Some(id) = self.scope.account() {

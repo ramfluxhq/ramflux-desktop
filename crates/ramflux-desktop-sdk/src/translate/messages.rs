@@ -39,6 +39,16 @@ pub(super) struct PeerReadMark {
     pub(super) is_call: bool,
 }
 
+/// An optimistic 1:1 / Agent DM reaction toggle held until `message.read`
+/// catches up (or the short hold window expires).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PendingDmReaction {
+    pub(super) remove: bool,
+    pub(super) baseline_count: u32,
+    pub(super) baseline_mine: bool,
+    pub(super) recorded_at: std::time::Instant,
+}
+
 impl Translator {
     /// Remembers the text of a message this device sent, shown until the
     /// read model lists it.
@@ -368,7 +378,9 @@ impl Translator {
                         self.plaintext.get(&MomentId::new(message)).map(ToString::to_string)
                     })
                     .unwrap_or_default();
-                let reactions = self.row_reactions(row);
+                let authoritative = self.row_reactions(row);
+                let reactions = self.reconcile_dm_reactions(&moment_id, authoritative);
+                let attachment = super::objects::single_file_attachment(&media);
                 MomentKind::Message(MessagePayload {
                     text: body,
                     receipt: if own {
@@ -382,6 +394,7 @@ impl Translator {
                     } else {
                         Receipt::default()
                     },
+                    attachment,
                     media,
                     revision: row["revision"].as_u64().unwrap_or(0),
                     reply_to,
@@ -440,11 +453,89 @@ impl Translator {
         // Invalidate the cached digest so the following `message.read` always
         // reconciles the authoritative reaction counts back into `Store`.
         reported.digest = 0;
+        let baseline = self
+            .last_dm_reactions
+            .get(moment_id)
+            .and_then(|list| list.iter().find(|r| r.token == token));
+        let baseline_count = baseline.map_or(0, |r| r.count);
+        let baseline_mine = baseline.is_some_and(|r| r.mine);
+        self.pending_dm_reactions.insert(
+            (moment_id.clone(), token.to_owned()),
+            PendingDmReaction {
+                remove,
+                baseline_count,
+                baseline_mine,
+                recorded_at: std::time::Instant::now(),
+            },
+        );
         vec![DomainEvent::MomentReactionToggled {
             moment_id: moment_id.clone(),
             token: token.to_owned(),
             remove,
         }]
+    }
+
+    fn reconcile_dm_reactions(
+        &mut self,
+        moment_id: &MomentId,
+        authoritative: Vec<ramflux_desktop_core::ReactionCount>,
+    ) -> Vec<ramflux_desktop_core::ReactionCount> {
+        const HOLD_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+        self.last_dm_reactions.insert(moment_id.clone(), authoritative.clone());
+        self.pending_dm_reactions.retain(|_, pending| pending.recorded_at.elapsed() < HOLD_TTL);
+        let matching_keys: Vec<(MomentId, String)> =
+            self.pending_dm_reactions.keys().filter(|(mid, _)| mid == moment_id).cloned().collect();
+        if matching_keys.is_empty() {
+            return authoritative;
+        }
+        let mut merged = authoritative;
+        for key in matching_keys {
+            let Some(pending) = self.pending_dm_reactions.get(&key).copied() else {
+                continue;
+            };
+            let token = &key.1;
+            if pending.remove {
+                if let Some(pos) = merged.iter().position(|r| r.token == *token) {
+                    let (was_mine, was_count) = (merged[pos].mine, merged[pos].count);
+                    let caught_up =
+                        !was_mine && (!pending.baseline_mine || was_count < pending.baseline_count);
+                    if caught_up {
+                        self.pending_dm_reactions.remove(&key);
+                    } else {
+                        merged[pos].mine = false;
+                        if was_mine || was_count >= pending.baseline_count {
+                            merged[pos].count = merged[pos].count.saturating_sub(1);
+                        }
+                        if merged[pos].count == 0 {
+                            merged.remove(pos);
+                        }
+                    }
+                } else {
+                    self.pending_dm_reactions.remove(&key);
+                }
+            } else if let Some(existing) = merged.iter_mut().find(|r| r.token == *token) {
+                if existing.mine {
+                    self.pending_dm_reactions.remove(&key);
+                } else if !pending.baseline_mine && existing.count > pending.baseline_count {
+                    // Authoritative count already reflects our reaction even if
+                    // `mine` was omitted by an older read model; keep `mine = true`.
+                    existing.mine = true;
+                } else {
+                    existing.mine = true;
+                    if !pending.baseline_mine {
+                        existing.count =
+                            existing.count.max(pending.baseline_count.saturating_add(1));
+                    }
+                }
+            } else {
+                merged.push(ramflux_desktop_core::ReactionCount {
+                    token: token.clone(),
+                    count: pending.baseline_count.saturating_add(1).max(1),
+                    mine: true,
+                });
+            }
+        }
+        merged
     }
 
     fn row_reactions(&self, row: &Value) -> Vec<ramflux_desktop_core::ReactionCount> {
@@ -462,12 +553,31 @@ impl Translator {
             .unwrap_or(false)
             .then(|| text(&row["author"], "account_anchor"))
             .filter(|s| !s.is_empty());
-        let is_self_actor = |anchor: &str| {
-            !anchor.is_empty()
-                && (Some(anchor) == self_anchor
-                    || Some(anchor) == self_commitment
-                    || Some(anchor) == self_principal
-                    || Some(anchor) == own_row_anchor)
+        let is_self_actor = |raw: &str| {
+            let stripped = raw.strip_prefix("principal-").unwrap_or(raw);
+            !raw.is_empty()
+                && (Some(raw) == self_anchor
+                    || Some(stripped) == self_anchor
+                    || Some(raw) == self_commitment
+                    || Some(stripped) == self_commitment
+                    || Some(raw) == self_principal
+                    || (self_principal
+                        .is_some_and(|p| p.strip_prefix("principal-").unwrap_or(p) == stripped))
+                    || Some(raw) == own_row_anchor
+                    || Some(stripped) == own_row_anchor)
+        };
+        let list_has_self = |arr: Option<&Vec<Value>>| {
+            arr.is_some_and(|actors| {
+                actors.iter().any(|actor| {
+                    actor
+                        .as_str()
+                        .or_else(|| actor["anchor"].as_str())
+                        .or_else(|| actor["account_anchor"].as_str())
+                        .or_else(|| actor["principal_id"].as_str())
+                        .or_else(|| actor["principal"].as_str())
+                        .is_some_and(&is_self_actor)
+                })
+            })
         };
         items
             .iter()
@@ -481,15 +591,11 @@ impl Translator {
                     return None;
                 }
                 let mine = item["mine"].as_bool().unwrap_or(false)
+                    || item["is_me"].as_bool().unwrap_or(false)
                     || item["me"].as_bool().unwrap_or(false)
-                    || item["actors"].as_array().is_some_and(|actors| {
-                        actors.iter().any(|actor| {
-                            actor
-                                .as_str()
-                                .or_else(|| actor["anchor"].as_str())
-                                .is_some_and(&is_self_actor)
-                        })
-                    });
+                    || item["reacted_by_me"].as_bool().unwrap_or(false)
+                    || list_has_self(item["actors"].as_array())
+                    || list_has_self(item["by"].as_array());
                 Some(ramflux_desktop_core::ReactionCount { token: token.to_owned(), count, mine })
             })
             .collect()

@@ -253,16 +253,23 @@ pub fn username_refusal(code: &str, retry_after_ms: Option<u64>) -> SharedString
     }
 }
 
+fn is_catalogue_key(key: &str) -> bool {
+    key.contains('.')
+        && !key.contains(char::is_whitespace)
+        && in_catalogue(locale::SOURCE, key, None).is_some()
+}
+
 /// A backend reason or message: translated when it is a locale key
-/// (`backend.*`) or a typed code the desktop knows. Any other text (a daemon
-/// or transport message) is never shown as written: the user reads the
-/// generic sentence. This runs while views render, so it logs nothing; the
-/// text went to the app log once, where the failure entered the store
-/// ([`log_unmapped`]). A key may be followed by one space and a JSON object
-/// of string arguments, substituted into the translation
+/// (`backend.*` or another known catalogue key) or a typed code the desktop
+/// knows. Any other text (a daemon or transport message) is never shown as
+/// written: the user reads the generic sentence. This runs while views render,
+/// so it logs nothing; the text went to the app log once, where the failure
+/// entered the store ([`log_unmapped`]). A key may be followed by one space
+/// and a JSON object of string arguments, substituted into the translation
 /// (`backend.failure.partial {"done":"1","total":"2",…}`).
 pub fn backend_text(text: &str) -> SharedString {
-    if !text.starts_with("backend.") {
+    let key_part = text.split_once(' ').map_or(text, |(k, _)| k);
+    if !text.starts_with("backend.") && !is_catalogue_key(key_part) {
         return known_code(text).unwrap_or_else(|| tr("backend.failure.generic"));
     }
     let Some((key, args)) = text.split_once(' ') else { return tr(text) };
@@ -275,7 +282,8 @@ pub fn backend_text(text: &str) -> SharedString {
         .iter()
         .map(|(name, value)| {
             let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-            let value = if value.starts_with("backend.") {
+            let nested_key = value.split_once(' ').map_or(value.as_str(), |(k, _)| k);
+            let value = if value.starts_with("backend.") || is_catalogue_key(nested_key) {
                 backend_text(&value).to_string()
             } else {
                 value
@@ -299,7 +307,12 @@ const LOGGED_TEXTS: usize = 256;
 /// store, never from a render path. Only a hash of each logged text is kept.
 pub fn log_unmapped(text: &str) {
     use std::hash::{Hash as _, Hasher as _};
-    if text.is_empty() || text.starts_with("backend.") || known_code(text).is_some() {
+    let key_part = text.split_once(' ').map_or(text, |(k, _)| k);
+    if text.is_empty()
+        || text.starts_with("backend.")
+        || is_catalogue_key(key_part)
+        || known_code(text).is_some()
+    {
         return;
     }
     // The store is applied on the UI thread: no lock is needed.

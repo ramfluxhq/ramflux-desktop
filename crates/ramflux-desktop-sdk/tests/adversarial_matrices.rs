@@ -1401,6 +1401,19 @@ fn matrix2_media_sent_reconciles_out_of_order_wire_id_and_seeds_target_plus_mult
         .expect("pdf object");
     assert_eq!(pdf_obj.direction, Direction::Outbound);
     assert!(pdf_obj.openable(), "completed PDF document must be safe-openable");
+    assert!(
+        account.store.context_moments(&ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.attachment.as_ref() == Some(&pdf_obj.id)
+                        && p.media.len() == 1
+                        && p.media[0].object_id == pdf_obj.id
+                        && p.media[0].name == "spec.pdf"
+            )
+        }),
+        "single-file PDF attachment in DM must populate both MessagePayload.attachment and MessagePayload.media"
+    );
     let cached_pdf_path = pdf_obj.local_path.clone().expect("local cached pdf copy");
     assert!(std::path::Path::new(&cached_pdf_path).exists(), "private media cache copy exists");
 
@@ -2995,4 +3008,403 @@ fn dm_scope_pending_contact_mls_media_presence_proof_task_grants_and_read_marks(
 
     drop(account);
     fake.shutdown();
+}
+
+#[test]
+fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() {
+    use ramflux_desktop_core::{
+        AgentAccess, AgentApproval, AgentLifecycle, AgentPersona, AgentRecord, ConfirmationIssuer,
+        Context, ContextKind, IntentError, ReactionCount,
+        mls_group::{QueueReason, SendState},
+    };
+    use ramflux_desktop_sdk::plan::fetch::Fetch;
+    use ramflux_desktop_sdk::translate::{Scope, Translator, agents, mls_group};
+
+    // 1. Approval agent resolution: omitted `agent: ""` resolves via the conversation's
+    //    `principal-<agent_anchor>` AI participant; `agent_anchor` field is accepted directly;
+    //    foreign unowned AI conversation fails closed on `approved: true` while permitting `Deny`.
+    let owner = AccountId::new("acct-owner");
+    let owner_anchor = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let owned_bot_anchor = "g_nnUTvSsM3bjVwrKvIjC_DiAa3Ue2vycKoZB86boyY";
+    let foreign_bot_anchor = "fffffffffffffffffffffffffffffffffffffffffff";
+
+    let mut tr = Translator::new(Scope::Account(owner.clone()), "/sock");
+    let mut store = Store::new();
+    let mut seq = 0_u64;
+
+    let acct_out = tr.fetched(
+        &Fetch::AccountStatus(owner.clone()),
+        &json!({
+            "lock_state": "unlocked",
+            "account_anchor": owner_anchor,
+            "principal_id": format!("principal-{owner_anchor}"),
+            "device_id": "dev-desk"
+        }),
+        Timestamp(100),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(100), acct_out.events);
+    let dev_out = tr.fetched(
+        &Fetch::DeviceList,
+        &json!({
+            "devices": [{
+                "device_id": "dev-desk",
+                "label": "Desktop",
+                "is_primary": false,
+                "this_device": true,
+                "revoked": false
+            }]
+        }),
+        Timestamp(100),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(100), dev_out.events);
+    let ident_out = tr.fetched(
+        &Fetch::first(Paged::Identities),
+        &json!({
+            "identities": [
+                {
+                    "principal_id": format!("principal-{owned_bot_anchor}"),
+                    "display_name": "Owned Bot",
+                    "kind": "headless_ai",
+                    "verified_classification": "ai_agent",
+                    "ai_flag": true
+                },
+                {
+                    "principal_id": format!("principal-{foreign_bot_anchor}"),
+                    "display_name": "Foreign Bot",
+                    "kind": "headless_ai",
+                    "verified_classification": "ai_agent",
+                    "ai_flag": true
+                }
+            ]
+        }),
+        Timestamp(100),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(100), ident_out.events);
+
+    let parsed_from_anchor = agents::read_events(
+        &Fetch::AgentApprovals,
+        &json!({
+            "approvals": [
+                {
+                    "approval_id": "ap-empty-agent",
+                    "conversation_id": "dm:owned-agent-conv",
+                    "tool": "shell",
+                    "preview": "echo ok",
+                    "status": "pending"
+                },
+                {
+                    "approval_id": "ap-explicit-anchor",
+                    "conversation_id": "dm:other",
+                    "agent_anchor": owned_bot_anchor,
+                    "tool": "shell",
+                    "preview": "pwd",
+                    "status": "pending"
+                },
+                {
+                    "approval_id": "ap-foreign-empty",
+                    "conversation_id": "dm:foreign-agent-conv",
+                    "tool": "shell",
+                    "preview": "whoami",
+                    "status": "pending"
+                }
+            ]
+        }),
+    );
+    let mut setup_events = vec![
+        DomainEvent::AgentRecordUpdated(Box::new(AgentRecord {
+            agent_anchor: owned_bot_anchor.into(),
+            custodian_anchor: owner_anchor.into(),
+            persona: AgentPersona {
+                name: "Owned Bot".into(),
+                avatar: "preset:spark:teal".into(),
+                responsibility: "Assistant".into(),
+            },
+            lifecycle: AgentLifecycle::Active,
+            access: AgentAccess::owner_only(),
+            role: "named".into(),
+            base: json!({"id": "b1"}),
+            runtime_name: String::new(),
+            settings: None,
+        })),
+        DomainEvent::ContextUpserted(Context {
+            id: ContextId::new("dm:owned-agent-conv"),
+            kind: ContextKind::Direct,
+            title: "Owned Bot".into(),
+            participants: vec![
+                ParticipantId::new(format!("principal-{owner_anchor}")),
+                ParticipantId::new(format!("principal-{owned_bot_anchor}")),
+            ],
+            pinned: false,
+            muted: false,
+            disappearing_secs: None,
+            unread: 0,
+            last_activity: None,
+            roles: Default::default(),
+            epoch: None,
+            preview: None,
+        }),
+        DomainEvent::ContextUpserted(Context {
+            id: ContextId::new("dm:foreign-agent-conv"),
+            kind: ContextKind::Direct,
+            title: "Foreign Bot".into(),
+            participants: vec![
+                ParticipantId::new(format!("principal-{owner_anchor}")),
+                ParticipantId::new(format!("principal-{foreign_bot_anchor}")),
+            ],
+            pinned: false,
+            muted: false,
+            disappearing_secs: None,
+            unread: 0,
+            last_activity: None,
+            roles: Default::default(),
+            epoch: None,
+            preview: None,
+        }),
+    ];
+    setup_events.extend(parsed_from_anchor);
+    apply_all(&mut store, &mut seq, Timestamp(105), setup_events);
+
+    let empty_owned: &AgentApproval = store
+        .agent_approvals()
+        .iter()
+        .find(|a| a.approval_id == "ap-empty-agent")
+        .expect("ap-empty-agent");
+    assert_eq!(empty_owned.agent, "");
+    assert_eq!(
+        store.agent_of_approval(empty_owned).map(|r| r.agent_anchor.as_str()),
+        Some(owned_bot_anchor),
+        "approval with empty agent field must resolve owned AgentRecord from conversation participant"
+    );
+    let explicit_anchor = store
+        .agent_approvals()
+        .iter()
+        .find(|a| a.approval_id == "ap-explicit-anchor")
+        .expect("ap-explicit-anchor");
+    assert_eq!(explicit_anchor.agent, owned_bot_anchor);
+    assert_eq!(
+        store.agent_of_approval(explicit_anchor).map(|r| r.agent_anchor.as_str()),
+        Some(owned_bot_anchor)
+    );
+    let approve_owned = Intent::human(IntentKind::AgentApprovalDecide {
+        owner_id: owner.clone(),
+        approval_id: "ap-empty-agent".into(),
+        approved: true,
+    })
+    .confirmed_by_human(ConfirmationIssuer::new().issue_tap());
+    assert!(
+        handle_intent(&store, approve_owned, Timestamp(200)).is_ok(),
+        "owned agent approval with empty agent field must pass policy on Approve"
+    );
+
+    // Negative control: foreign unowned agent conversation with empty `agent` must still fail closed on Approve!
+    let foreign_empty = store
+        .agent_approvals()
+        .iter()
+        .find(|a| a.approval_id == "ap-foreign-empty")
+        .expect("ap-foreign-empty");
+    assert!(store.agent_of_approval(foreign_empty).is_none());
+    let approve_foreign = Intent::human(IntentKind::AgentApprovalDecide {
+        owner_id: owner.clone(),
+        approval_id: "ap-foreign-empty".into(),
+        approved: true,
+    })
+    .confirmed_by_human(ConfirmationIssuer::new().issue_tap());
+    assert!(
+        matches!(
+            handle_intent(&store, approve_foreign, Timestamp(200)),
+            Err(IntentError::AgentApprovalOwner(_))
+        ),
+        "foreign unowned agent approval must still be refused with AgentApprovalOwner"
+    );
+    let deny_foreign = Intent::human(IntentKind::AgentApprovalDecide {
+        owner_id: owner.clone(),
+        approval_id: "ap-foreign-empty".into(),
+        approved: false,
+    });
+    assert!(
+        handle_intent(&store, deny_foreign, Timestamp(200)).is_ok(),
+        "denying an unowned pending approval must remain permitted"
+    );
+
+    // 2. Optimistic DM reaction hold across immediate pre-commit `message.read` (`reactions: []`),
+    //    `mine`/`by`/`is_me` parsing, and clean removal hold across stale pre-remove `message.read`.
+    let conv_out = tr.fetched(
+        &Fetch::first(Paged::Conversations),
+        &frames()["conversation.directory"],
+        Timestamp(105),
+    );
+    let mut dm_store = Store::new();
+    let mut dm_seq = 0_u64;
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(105), conv_out.events);
+    let dm_ctx = ContextId::new(DM_ANA);
+    let initial_read = tr.fetched(
+        &Fetch::Messages(dm_ctx.clone()),
+        &json!({
+            "schema": "ramflux.message.read_model.v1",
+            "conversation_id": DM_ANA,
+            "messages": [{
+                "id": "m-react-1",
+                "is_own": true,
+                "author": {"device_id": "dev-desk", "account_anchor": owner_anchor},
+                "state": "content",
+                "kind": "message",
+                "text": "Test DM reaction hold",
+                "hlc_ms": 1_710_000_000_000_u64,
+                "reactions": [{"token": "❤️", "count": 1, "mine": false, "by": ["peer-anchor"]}],
+                "receipts": [{"state": "delivered"}]
+            }]
+        }),
+        Timestamp(110),
+    );
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(110), initial_read.events);
+    let mid = MomentId::new(&format!("msg:{DM_ANA}:m-react-1"));
+    // Negative control: peer-only reaction has `mine == false`.
+    assert!(matches!(
+        &dm_store.moment(&mid).expect("moment").kind,
+        MomentKind::Message(p)
+            if p.reactions == vec![ReactionCount { token: "❤️".into(), count: 1, mine: false }]
+    ));
+
+    // Optimistic `+👍` via `effect_done(MESSAGE_REACT)` followed IMMEDIATELY by stale `message.read`
+    // where `"👍"` has not yet projected (`reactions` still only has `"❤️"`): `"👍"` MUST hold!
+    let opt_add = tr.effect_done(
+        methods::MESSAGE_REACT,
+        &json!({"context_id": DM_ANA, "moment_id": mid.as_str(), "token": "👍", "remove": false}),
+        &json!({"accepted": true}),
+        Timestamp(120),
+    );
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(120), opt_add);
+    let stale_after_add = tr.fetched(
+        &Fetch::Messages(dm_ctx.clone()),
+        &json!({
+            "schema": "ramflux.message.read_model.v1",
+            "conversation_id": DM_ANA,
+            "messages": [{
+                "id": "m-react-1",
+                "is_own": true,
+                "author": {"device_id": "dev-desk", "account_anchor": owner_anchor},
+                "state": "content",
+                "kind": "message",
+                "text": "Test DM reaction hold",
+                "hlc_ms": 1_710_000_000_000_u64,
+                "reactions": [{"token": "❤️", "count": 1, "mine": false, "by": ["peer-anchor"]}],
+                "receipts": [{"state": "delivered"}]
+            }]
+        }),
+        Timestamp(125),
+    );
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(125), stale_after_add.events);
+    assert!(
+        matches!(
+            &dm_store.moment(&mid).expect("moment").kind,
+            MomentKind::Message(p)
+                if p.reactions.contains(&ReactionCount { token: "👍".into(), count: 1, mine: true })
+                    && p.reactions.contains(&ReactionCount { token: "❤️".into(), count: 1, mine: false })
+        ),
+        "immediate stale Fetch::Messages must NOT wipe optimistic +👍 reaction"
+    );
+
+    // Authoritative `message.read` commits `"👍"` with `by: [owner_anchor]` (testing `by` / `mine` recognition):
+    let committed_add = tr.fetched(
+        &Fetch::Messages(dm_ctx.clone()),
+        &json!({
+            "schema": "ramflux.message.read_model.v1",
+            "conversation_id": DM_ANA,
+            "messages": [{
+                "id": "m-react-1",
+                "is_own": true,
+                "author": {"device_id": "dev-desk", "account_anchor": owner_anchor},
+                "state": "content",
+                "kind": "message",
+                "text": "Test DM reaction hold",
+                "hlc_ms": 1_710_000_000_000_u64,
+                "reactions": [
+                    {"token": "❤️", "count": 1, "mine": false, "by": ["peer-anchor"]},
+                    {"token": "👍", "count": 1, "by": [owner_anchor]}
+                ],
+                "receipts": [{"state": "delivered"}]
+            }]
+        }),
+        Timestamp(130),
+    );
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(130), committed_add.events);
+    assert!(matches!(
+        &dm_store.moment(&mid).expect("moment").kind,
+        MomentKind::Message(p)
+            if p.reactions.contains(&ReactionCount { token: "👍".into(), count: 1, mine: true })
+    ));
+
+    // Optimistic `-👍` followed IMMEDIATELY by stale `message.read` that still includes `"👍"` -> stays removed!
+    let opt_rem = tr.effect_done(
+        methods::MESSAGE_REACT,
+        &json!({"context_id": DM_ANA, "moment_id": mid.as_str(), "token": "👍", "remove": true}),
+        &json!({"accepted": true}),
+        Timestamp(140),
+    );
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(140), opt_rem);
+    let stale_after_rem = tr.fetched(
+        &Fetch::Messages(dm_ctx.clone()),
+        &json!({
+            "schema": "ramflux.message.read_model.v1",
+            "conversation_id": DM_ANA,
+            "messages": [{
+                "id": "m-react-1",
+                "is_own": true,
+                "author": {"device_id": "dev-desk", "account_anchor": owner_anchor},
+                "state": "content",
+                "kind": "message",
+                "text": "Test DM reaction hold",
+                "hlc_ms": 1_710_000_000_000_u64,
+                "reactions": [
+                    {"token": "❤️", "count": 1, "mine": false, "by": ["peer-anchor"]},
+                    {"token": "👍", "count": 1, "mine": true}
+                ],
+                "receipts": [{"state": "delivered"}]
+            }]
+        }),
+        Timestamp(145),
+    );
+    apply_all(&mut dm_store, &mut dm_seq, Timestamp(145), stale_after_rem.events);
+    assert!(
+        matches!(
+            &dm_store.moment(&mid).expect("moment").kind,
+            MomentKind::Message(p) if !p.reactions.iter().any(|r| r.token == "👍")
+        ),
+        "immediate stale Fetch::Messages must NOT resurrect removed 👍 reaction"
+    );
+
+    // 3. MLS `"uploading"` send state maps cleanly without warnings, and `Fetch::GroupHistory("mls:<gid>")`
+    //    strips the `"mls:"` prefix on wire and translates `MlsHistoryPage`!
+    assert_eq!(
+        mls_group::send_state("uploading", &json!({}), None),
+        SendState::Queued(QueueReason::Unknown)
+    );
+    let mls_fetch = Fetch::GroupHistory(ContextId::new("mls:g-upload-test"));
+    let req = mls_fetch.request(Some("acct-owner"));
+    assert_eq!(req.method, "group.history");
+    assert_eq!(
+        req.body["group_id"], "g-upload-test",
+        "Fetch::GroupHistory must strip mls: prefix before calling group.history"
+    );
+    let mls_translated = tr.fetched(
+        &mls_fetch,
+        &json!({
+            "posts": [{
+                "post_id": "p-up-1",
+                "log_seq": 1,
+                "kind": "text",
+                "state": "uploading",
+                "body": "Uploading post"
+            }],
+            "last_log_seq": 1,
+            "more": false
+        }),
+        Timestamp(150),
+    );
+    assert!(
+        mls_translated.events.iter().any(
+            |ev| matches!(ev, DomainEvent::MlsHistoryPage { group_id, .. } if group_id == "g-upload-test")
+        ),
+        "Fetch::GroupHistory on mls:<gid> must emit DomainEvent::MlsHistoryPage"
+    );
 }

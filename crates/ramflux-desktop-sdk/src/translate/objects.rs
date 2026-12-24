@@ -48,6 +48,26 @@
 
 use std::path::PathBuf;
 
+/// Returns the object id when `media` consists of a single non-visual file
+/// attachment (such as `application/pdf`), so callers inspecting either
+/// `MessagePayload::attachment` or `MessagePayload::media` resolve it while
+/// the message bubble renders strictly one file row.
+pub(super) fn single_file_attachment(
+    media: &[ramflux_desktop_core::MediaView],
+) -> Option<ramflux_desktop_core::ObjectId> {
+    let [single] = media else { return None };
+    let mime = single.mime.to_ascii_lowercase();
+    let is_visual = mime.starts_with("video/")
+        || single.facts.animated == Some(true)
+        || matches!(
+            mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp"
+        )
+        || ((mime.is_empty() || mime == "application/octet-stream")
+            && ramflux_desktop_core::is_video_filename(&single.name));
+    (!is_visual).then(|| single.object_id.clone())
+}
+
 use ramflux_desktop_core::{
     ContactLink, ContextId, Direction, DomainEvent, Fraction, Lifecycle, MediaFacts, MediaState,
     MediaView, MessagePayload, Moment, MomentKind, Object, ObjectId, ParticipantId, Receipt,
@@ -458,10 +478,8 @@ impl Translator {
                 Receipt::Sending => Lifecycle::InProgress,
                 _ => Lifecycle::Done,
             },
-            kind: MomentKind::Message(MessagePayload {
-                text: job.caption.clone(),
-                receipt,
-                media: job
+            kind: {
+                let media: Vec<MediaView> = job
                     .items
                     .iter()
                     .map(|item| MediaView {
@@ -484,9 +502,16 @@ impl Translator {
                             }
                         }),
                     })
-                    .collect(),
-                ..Default::default()
-            }),
+                    .collect();
+                let attachment = single_file_attachment(&media);
+                MomentKind::Message(MessagePayload {
+                    text: job.caption.clone(),
+                    receipt,
+                    attachment,
+                    media,
+                    ..Default::default()
+                })
+            },
         };
         if !job.caption.is_empty() {
             self.plaintext.insert(&moment.id, job.caption.clone());

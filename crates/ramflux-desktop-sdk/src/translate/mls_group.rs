@@ -319,6 +319,7 @@ pub fn invite(value: &Value) -> Option<Invite> {
 
 fn queue_reason(params: &Value) -> QueueReason {
     match str_of(params, "reason").unwrap_or_default() {
+        "" => QueueReason::Unknown,
         "catching_up" => QueueReason::CatchingUp,
         "host_unreachable" => QueueReason::HostUnreachable,
         "fetching_tokens" => QueueReason::FetchingTokens,
@@ -338,7 +339,7 @@ pub fn send_state(state: &str, params: &Value, log_seq: Option<u64>) -> SendStat
             .and_then(Value::as_u64)
             .or(log_seq)
             .map_or(SendState::Queued(QueueReason::Unknown), |log_seq| SendState::Sent { log_seq }),
-        "queued" | "pending" => SendState::Queued(queue_reason(params)),
+        "queued" | "pending" | "uploading" => SendState::Queued(queue_reason(params)),
         "delayed_privacy" => time(params, "send_after")
             .map_or(SendState::Queued(QueueReason::Unknown), |send_after| SendState::Delayed {
                 send_after,
@@ -371,7 +372,7 @@ fn post_kind(token: &str) -> PostKind {
 fn post_state(token: &str) -> PostState {
     match token {
         "sent" | "visible" => PostState::Sent,
-        "pending" => PostState::Pending,
+        "pending" | "uploading" => PostState::Pending,
         "queued" => PostState::Queued,
         "delayed_privacy" => PostState::DelayedPrivacy,
         "rate_limited" => PostState::RateLimited,

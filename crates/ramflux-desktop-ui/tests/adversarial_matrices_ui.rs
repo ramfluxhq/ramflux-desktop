@@ -1943,4 +1943,22 @@ fn pending_contact_gate_canonical_dm_start_unedited_mls_edit_and_rail_approvals_
             })
             && with_store(cx, &shell, |s| s.agent_approvals().is_empty())
     });
+
+    // 5. `i18n::backend_text` translates valid non-`backend.` catalogue keys (e.g.
+    //    `"pairing.error.primary_required"`, `"settings.account.username_unavailable"`)
+    //    without degrading to `backend.failure.generic`, while untrusted raw daemon
+    //    strings still fall back to `backend.failure.generic`.
+    let generic = ramflux_desktop_ui::i18n::tr("backend.failure.generic");
+    let primary_req = ramflux_desktop_ui::i18n::backend_text("pairing.error.primary_required");
+    assert_eq!(primary_req, ramflux_desktop_ui::i18n::tr("pairing.error.primary_required"));
+    assert_ne!(
+        primary_req, generic,
+        "catalogue key pairing.error.primary_required must render its specific localized sentence"
+    );
+    let raw_untrusted =
+        ramflux_desktop_ui::i18n::backend_text("untrusted_internal_daemon_stack_trace");
+    assert_eq!(
+        raw_untrusted, generic,
+        "negative control: untrusted raw daemon strings must still render generic failure sentence"
+    );
 }

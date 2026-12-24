@@ -234,6 +234,10 @@ pub fn failure_key(method: &str, error: &BusError) -> Option<&'static str> {
             || lower.contains("approval_already_decided")
             || lower.contains("approval_decided")
             || lower.contains("already decided")
+            || lower.contains("inboundpending")
+            || lower.contains("not in needs_me")
+            || lower.contains("task is cancelled")
+            || lower.contains("task is declined")
         {
             return Some("backend.failure.approval_already_decided");
         }
@@ -397,7 +401,10 @@ fn approval_of(value: &Value) -> Option<AgentApproval> {
     Some(AgentApproval {
         approval_id,
         conversation_id: text_of(value, &["conversationId", "conversation_id"]),
-        agent: text_of(value, &["agent"]),
+        agent: text_of(
+            value,
+            &["agent", "agent_anchor", "agentAnchor", "agent_account_id", "agentAccountId"],
+        ),
         tool: plain_line(&text_of(value, &["tool"]), 128),
         preview: plain_line(&text_of(value, &["preview"]), 512),
         status: approval_status(value),

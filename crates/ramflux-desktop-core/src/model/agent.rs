@@ -251,12 +251,13 @@ impl AgentCatalog {
 }
 
 impl AgentRecord {
-    /// Whether an approval's `agent` text names this agent: its anchor or
-    /// its runtime name.
+    /// Whether an approval's `agent` text (or a conversation participant id)
+    /// names this agent: its anchor, its `principal-<anchor>` id, or its runtime name.
     #[must_use]
     pub fn is_named(&self, agent: &str) -> bool {
-        !agent.is_empty()
-            && (self.agent_anchor == agent
+        let normalized = agent.strip_prefix("principal-").unwrap_or(agent);
+        !normalized.is_empty()
+            && (self.agent_anchor == normalized
                 || (!self.runtime_name.is_empty() && self.runtime_name == agent))
     }
 }

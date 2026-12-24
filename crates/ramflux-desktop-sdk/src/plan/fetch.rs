@@ -206,18 +206,26 @@ impl Fetch {
                 BusRequest::new(account, "contact", "contact.requests.list", empty)
             }
             Self::BackupJobs => BusRequest::new(account, "account", "account.backup.jobs", empty),
-            Self::GroupHistory(group) => BusRequest::new(
-                account,
-                "group",
-                "group.history",
-                json!({ "group_id": group, "limit": GROUP_PAGE_LIMIT }),
-            ),
-            Self::GroupHistoryBefore(group, before) => BusRequest::new(
-                account,
-                "group",
-                "group.history",
-                json!({ "group_id": group, "before_log_seq": before, "limit": GROUP_PAGE_LIMIT }),
-            ),
+            Self::GroupHistory(group) => {
+                let group_id =
+                    ramflux_desktop_core::mls_group::group_of(group).unwrap_or(group.as_str());
+                BusRequest::new(
+                    account,
+                    "group",
+                    "group.history",
+                    json!({ "group_id": group_id, "limit": GROUP_PAGE_LIMIT }),
+                )
+            }
+            Self::GroupHistoryBefore(group, before) => {
+                let group_id =
+                    ramflux_desktop_core::mls_group::group_of(group).unwrap_or(group.as_str());
+                BusRequest::new(
+                    account,
+                    "group",
+                    "group.history",
+                    json!({ "group_id": group_id, "before_log_seq": before, "limit": GROUP_PAGE_LIMIT }),
+                )
+            }
             Self::AgentList => BusRequest::new(
                 account,
                 "agent",
