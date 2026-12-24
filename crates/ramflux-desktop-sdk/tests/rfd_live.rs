@@ -196,6 +196,7 @@ fn contact_request(method: &str, participant: &str) -> ramflux_desktop_sdk::bus:
         requester_id: requester.to_owned(),
         target_id: target.to_owned(),
         state,
+        request_state: None,
     };
     let known = Links(vec![
         ("principal-ana", link("l1", "principal-me", "principal-ana", ContactLink::Accepted)),

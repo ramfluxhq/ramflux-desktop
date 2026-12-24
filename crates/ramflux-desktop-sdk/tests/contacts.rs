@@ -41,6 +41,7 @@ fn link(id: &str, requester: &str, target: &str, state: ContactLink) -> KnownLin
         requester_id: requester.to_owned(),
         target_id: target.to_owned(),
         state,
+        request_state: None,
     }
 }
 

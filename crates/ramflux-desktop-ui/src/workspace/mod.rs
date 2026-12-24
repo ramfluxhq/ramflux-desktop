@@ -505,15 +505,17 @@ impl Workspace {
                     let account = this.store.read(cx).active_account().cloned();
                     for (group, &read_seq) in &changes.domain().mls_marked_read {
                         let key = (account.clone(), group.clone());
-                        let entry = this.mls.mark_read_confirmed.entry(key.clone()).or_insert(0);
+                        let sent = this.mls.mark_read_in_flight.remove(&key);
+                        let all_read = this
+                            .store
+                            .read(cx)
+                            .store()
+                            .mls_group(group)
+                            .is_some_and(|s| s.unread == 0);
+                        let entry = this.mls.mark_read_confirmed.entry(key).or_insert(0);
                         *entry = (*entry).max(read_seq);
-                        if this
-                            .mls
-                            .mark_read_in_flight
-                            .get(&key)
-                            .is_some_and(|&sent| sent <= read_seq)
-                        {
-                            this.mls.mark_read_in_flight.remove(&key);
+                        if all_read && let Some(sent) = sent {
+                            *entry = (*entry).max(sent);
                         }
                     }
                     for group in &changes.domain().mls_mark_read_failed {
@@ -1479,6 +1481,16 @@ impl Workspace {
     /// Opens a tool (summoned), selecting its tab.
     pub fn open_tool(&mut self, tool: DockTool, window: &mut Window, cx: &mut Context<Self>) {
         self.minimize_call_stage(cx);
+        if tool == DockTool::Approvals && self.store.read(cx).active_account().is_some() {
+            self.store.update(cx, |store, cx| {
+                store.dispatch(
+                    ramflux_desktop_core::Intent::human(
+                        ramflux_desktop_core::IntentKind::AgentApprovalsRefresh,
+                    ),
+                    cx,
+                );
+            });
+        }
         let panel = self.panel_id(tool, cx);
         self.dock_area.update(cx, |area, cx| {
             if !area.is_dock_open(DockPlacement::Right) {

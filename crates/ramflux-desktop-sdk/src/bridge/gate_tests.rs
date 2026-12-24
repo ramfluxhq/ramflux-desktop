@@ -475,6 +475,7 @@ const INVENTORY: &[(&str, bool)] = &[
     ("conversation.delete", true),
     ("conversation.edit", true),
     ("conversation.mute", true),
+    ("conversation.react", true),
     ("conversation.reply", true),
     ("conversation.security", true),
     ("conversation.send", true),
@@ -1744,7 +1745,11 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         // The image read of a card slot: fetch, begin, read, finish and the
         // directory row, each an object-class request gated at the client.
         ("card_image.rs", 5, 0, 0),
-        ("effects.rs", 7, 0, 0),
+        // Planned effect dispatch (including one-shot `account.presence.note`
+        // mint + retry on `presence_required`, task-step resolution, local-network
+        // node lookup retry, and home-node probe on `home_profile_stale`), all
+        // through the gated `BusClient::call`.
+        ("effects.rs", 9, 0, 0),
         // Attachments: enable, the prepare steps and the message send, the
         // import steps, the cancels, and the transfer pause, resume and
         // listing; each an object- or message-class request gated at the

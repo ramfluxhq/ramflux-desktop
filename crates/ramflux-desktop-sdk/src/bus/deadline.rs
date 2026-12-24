@@ -89,6 +89,7 @@ const NETWORK: &[&str] = &[
     "conversation.send",
     "conversation.reply",
     "conversation.edit",
+    "conversation.react",
     "conversation.delete",
     "message.receipt.read",
     "group.leave",

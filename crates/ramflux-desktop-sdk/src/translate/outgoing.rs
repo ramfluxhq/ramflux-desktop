@@ -81,13 +81,29 @@ impl Translator {
         self.report_moment(moment).into_iter().collect()
     }
 
+    /// Resolves the canonical `ContextId` of a `CONVERSATION_START` call:
+    /// prefers `answer["conversation_id"]` when returned by the daemon, else
+    /// derives the canonical `dm:<base64url>` scope (falling back to
+    /// `body["context_id"]` only in synthetic non-base64url fixtures).
+    pub(crate) fn resolved_started_context_id(&self, body: &Value, answer: &Value) -> ContextId {
+        let fallback = ContextId::new(text(body, "context_id"));
+        if let Some(ans_cid) = answer["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+            return ContextId::new(ans_cid);
+        }
+        let participant = text(body, "participant_id");
+        if participant.is_empty() {
+            return fallback;
+        }
+        self.directory.resolve_direct_conversation_id(participant, &fallback).unwrap_or(fallback)
+    }
+
     /// A conversation this device started (its first message was accepted).
     pub(super) fn conversation_started(
         &mut self,
         body: &Value,
         answer: &Value,
     ) -> Vec<DomainEvent> {
-        let id = ContextId::new(text(body, "context_id"));
+        let id = self.resolved_started_context_id(body, answer);
         if id.as_str().is_empty() || self.contexts.contains_key(&id) {
             return Vec::new();
         }
@@ -221,6 +237,67 @@ impl Translator {
         let canonical = self.local_id(local).to_owned();
         self.sending.remove(local);
         self.sending.remove(&canonical);
+    }
+
+    /// Replaces a temporary pending `CONVERSATION_START` moment (`msg:<ctx>:<temp_id>`)
+    /// with the settled wire moment (`msg:<ctx>:<wire_id>`) at `at` and seeds its
+    /// daemon target so follow-up sends in flight cannot drop the first message.
+    pub(crate) fn replace_temp_start_moment(
+        &mut self,
+        context: &ContextId,
+        temp_id: &str,
+        wire_id: &str,
+        body: &Value,
+        at: Timestamp,
+    ) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        self.sending.remove(temp_id);
+        self.sending.remove(wire_id);
+        let temp_moment = message_moment_id(context, temp_id);
+        let wire_moment = message_moment_id(context, wire_id);
+        if temp_moment != wire_moment {
+            self.message_targets.remove(&temp_moment);
+            self.moment_page_cursor.remove(&temp_moment);
+            self.resend.remove(&temp_moment);
+            self.plaintext.remove(&ramflux_desktop_core::MomentId::new(temp_id));
+            if self.moments.remove(&temp_moment).is_some() {
+                events.push(DomainEvent::MomentRemoved { moment_id: temp_moment });
+            }
+        }
+        if !wire_id.is_empty() && !context.as_str().is_empty() {
+            self.message_targets.entry(wire_moment).or_insert_with(|| {
+                crate::plan::message::MessageTarget { daemon_id: wire_id.to_owned(), revision: 0 }
+            });
+        }
+        let target_id = if wire_id.is_empty() { temp_id } else { wire_id };
+        events.extend(self.outgoing_message(body, target_id, Receipt::Sent, at));
+        events
+    }
+
+    /// Removes a locally tracked failed outgoing moment (`DeleteScope::Local`)
+    /// that was never persisted as a daemon journal target, or clears failed
+    /// tracking state when a daemon-backed local delete completes.
+    pub(crate) fn remove_local_failed_moment(
+        &mut self,
+        context: &ContextId,
+        moment_id: &ramflux_desktop_core::MomentId,
+    ) -> Vec<DomainEvent> {
+        let prefix = message_moment_id(context, "");
+        if let Some(local_id) = moment_id.as_str().strip_prefix(prefix.as_str()) {
+            self.sending.remove(local_id);
+            self.failed_ids.remove(local_id);
+            self.failed_sends.retain(|(ctx, id, _)| !(ctx == context && id == local_id));
+            self.plaintext.remove(&ramflux_desktop_core::MomentId::new(local_id));
+            self.superseded_ids.insert(local_id.to_owned());
+        }
+        self.message_targets.remove(moment_id);
+        self.moment_page_cursor.remove(moment_id);
+        self.resend.remove(moment_id);
+        if self.moments.remove(moment_id).is_some() {
+            vec![DomainEvent::MomentRemoved { moment_id: moment_id.clone() }]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The id this device gave a message it sent, else `message` itself.

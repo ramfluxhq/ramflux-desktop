@@ -367,6 +367,7 @@ fn contact_row(
     };
     let unreachable = (contact.reachable == Some(false))
         .then(|| tr_args("dock.contacts.unreachable_reason", &[("name", &contact.display)]));
+    let message_gate = outgoing.map(|r| r.note.clone()).or(unreachable);
     let message = (contact.link_state() == ContactLink::Accepted).then(|| {
         crate::gate::gated(
             Button::new("message")
@@ -375,7 +376,7 @@ fn contact_row(
                 .design_label(tr("dock.contacts.message"))
                 .accessibility_label(tr_args("dock.contacts.message_to", &[("name", &name)]))
                 .on_click(emit(ContactsDirectoryEvent::Message(id.clone()))),
-            unreachable,
+            message_gate,
             cx,
         )
     });

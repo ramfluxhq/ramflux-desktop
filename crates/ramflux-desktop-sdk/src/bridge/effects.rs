@@ -232,7 +232,9 @@ impl Task {
         match operation {
             Plan::Local => {
                 let events = self.translator.local(&method, &body);
-                self.persist_pins();
+                if matches!(method.as_str(), methods::CONTEXT_PIN | methods::CONTEXT_UNPIN) {
+                    self.persist_pins();
+                }
                 self.emit(events);
             }
             Plan::Refuse { .. } if crate::plan::card_session::is_card_method(&method) => {
@@ -315,6 +317,17 @@ impl Task {
         method: &str,
         body: &Value,
         named: Option<&ramflux_desktop_core::AccountId>,
+        result: Result<Value, BusError>,
+        refresh: Vec<Fetch>,
+    ) {
+        self.on_effect_done_with_op(method, body, (named, None), result, refresh);
+    }
+
+    pub(super) fn on_effect_done_with_op(
+        &mut self,
+        method: &str,
+        body: &Value,
+        (named, operation_id): (Option<&ramflux_desktop_core::AccountId>, Option<String>),
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
     ) {
@@ -404,12 +417,9 @@ impl Task {
         match result {
             Ok(answer) => {
                 let mut events = self.translator.effect_done(method, body, &answer, now());
-                if method == methods::CONVERSATION_START
-                    && answer["delivery_state"].as_str() == Some("pending")
-                {
-                    self.track_accepted_conversation_start(body, &answer, None, refresh.clone());
-                }
                 events.push(DomainEvent::EffectSucceeded { method: method.to_owned() });
+                let pending_start = method == methods::CONVERSATION_START
+                    && answer["delivery_state"].as_str() == Some("pending");
                 if method == ramflux_desktop_core::methods::APP_LOCK_CONFIGURE {
                     let verified_code = self.app_lock_code.take_answer();
                     self.app_lock_code.finish();
@@ -488,6 +498,14 @@ impl Task {
                     self.account_removed(id);
                 }
                 self.emit(events);
+                if pending_start {
+                    self.track_accepted_conversation_start(
+                        body,
+                        &answer,
+                        operation_id,
+                        refresh.clone(),
+                    );
+                }
                 self.spawn_fetches(refresh);
                 self.resolve_task_step(method, body, &answer);
                 if method == ramflux_desktop_core::methods::ACCOUNT_LOCK
@@ -544,6 +562,11 @@ impl Task {
                     // Still settle the agent roster even if PRX catalog lookup
                     // failed or hit backpressure so the roster does not stay stuck loading.
                     self.spawn_fetches(vec![Fetch::AgentList]);
+                }
+                if method == methods::AGENT_APPROVAL_DECIDE && !error.is_connection_lost() {
+                    // Refresh pending agent approvals immediately so expired or
+                    // already-decided items leave the drawer without a ghost card.
+                    self.spawn_fetches(vec![Fetch::AgentApprovals]);
                 }
                 // On `account.reach.set` revision conflict, adopt the server's
                 // reported mode & revision from `details` (or re-fetch).
@@ -704,6 +727,9 @@ impl Task {
                         }
                     }
                 }
+                if is_home_profile_stale(&error, &message) {
+                    self.auto_probe_home_node();
+                }
                 // A refused update request is answered in its surface, next
                 // to the button, and a refused task request on its task, next
                 // to the controls that sent it; neither is a status-strip
@@ -802,7 +828,7 @@ async fn perform(
             ];
             let retry_backpressure = request.method == methods::AGENT_CATALOG;
             let mut attempt = 0;
-            let result = loop {
+            let mut result = loop {
                 let res = client.call(&request).await;
                 if retry_backpressure
                     && res.as_ref().is_err_and(is_account_backpressure)
@@ -814,6 +840,36 @@ async fn perform(
                 }
                 break res;
             };
+            if result.as_ref().is_err_and(is_presence_required)
+                && let Some(reference) = presence_reference_of(&request)
+            {
+                let note_req = BusRequest::new(
+                    request.account.as_deref(),
+                    "account",
+                    "account.presence.note",
+                    json!({ "reference": reference }),
+                );
+                if let Ok(note) = client.call(&note_req).await
+                    && let Some(proof) =
+                        note.get("presence_proof").and_then(Value::as_str).filter(|s| !s.is_empty())
+                {
+                    let mut with_proof = request.body.clone();
+                    with_proof["presence_proof"] = json!(proof);
+                    let mut retry_req = BusRequest::new(
+                        request.account.as_deref(),
+                        request.sdk_api,
+                        request.method.clone(),
+                        with_proof,
+                    );
+                    if request.operation_id.is_some()
+                        && let Ok(key) = idempotency::fresh_key()
+                    {
+                        retry_req = retry_req.with_operation_id(key);
+                    }
+                    result = client.call(&retry_req).await;
+                    wipe(retry_req.body);
+                }
+            }
             wipe(request.body);
             (result, refresh)
         }
@@ -858,8 +914,83 @@ fn is_account_backpressure(error: &BusError) -> bool {
         error,
         BusError::Daemon { code, reason_code, .. }
             if code == "AccountCommandBackpressure"
+                || code == "account_command_backpressure"
                 || reason_code.as_deref() == Some("account_command_backpressure")
     )
+}
+
+fn is_presence_required(error: &BusError) -> bool {
+    matches!(
+        error,
+        BusError::Daemon { code, reason_code, message, .. }
+            if code == "presence_required"
+                || reason_code.as_deref() == Some("presence_required")
+                || message.contains("presence_required")
+    )
+}
+
+fn presence_reference_of(request: &BusRequest) -> Option<String> {
+    match request.method.as_str() {
+        "agent.approval.decide" if request.body["decision"].as_str() == Some("approved") => {
+            request.body["approval_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+        }
+        "grant.approve" | "mcp.approval.decide" => request.body["approval_id"]
+            .as_str()
+            .or_else(|| request.body["grant_id"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        "task.accept" => {
+            request.body["task_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
+fn is_home_profile_stale(error: &BusError, mapped_message: &str) -> bool {
+    mapped_message == crate::translate::reason::key::CONTACT_HOME_STALE
+        || matches!(
+            error,
+            BusError::Daemon { code, reason_code, message, .. }
+                if code == "home_profile_stale"
+                    || reason_code.as_deref() == Some("home_profile_stale")
+                    || message.contains("home_profile_stale")
+        )
+}
+
+impl Task {
+    fn auto_probe_home_node(&mut self) {
+        let Some(node_id) = self
+            .scope
+            .account()
+            .and_then(|id| self.translator.home_node_id(id))
+            .filter(|n| !n.is_empty())
+        else {
+            return;
+        };
+        let client = self.client.clone();
+        let internal = self.internal.clone();
+        let retries: Vec<Duration> = self
+            .config
+            .local_network_retry_ms
+            .iter()
+            .take_while(|ms| **ms > 0)
+            .map(|ms| Duration::from_millis(u64::from(*ms)))
+            .collect();
+        tokio::spawn(async move {
+            let body = json!({ "node_id": node_id });
+            let req = BusRequest::new(None, "node", "node.probe", body.clone());
+            let result = node_lookup(&client, req, &retries).await;
+            let _ = internal.send(Internal::EffectDone {
+                method: methods::NODE_PROBE.to_owned(),
+                body,
+                named: None,
+                operation_id: None,
+                result,
+                refresh: vec![Fetch::NodeList],
+                code_arm: None,
+            });
+        });
+    }
 }
 
 /// A node lookup, repeated after each of `retries` while it fails the way
@@ -1059,6 +1190,10 @@ impl Task {
             })
             .flatten();
         let named = header_account(&other);
+        let operation_id = match &other {
+            Plan::Call { request, .. } => request.operation_id.clone(),
+            _ => None,
+        };
         let credential_save = self.pending_credential_save(&method, &body, &other);
         let credentials = self.config.credentials.clone();
         let credential_scope = crate::local::scope_for_socket(&self.config.socket_path);
@@ -1103,6 +1238,7 @@ impl Task {
                 method,
                 body,
                 named,
+                operation_id,
                 result,
                 refresh,
                 code_arm,

@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{AccountId, ContextId, GrantId, MomentId, NodeId, StepId, TaskId, Timestamp};
 use crate::model::{
     Account, AccountRemovalReason, AgentApproval, AgentCatalog, AgentCreation, AgentHostStatus,
-    AgentJob, AgentRecord, AgentRosterState, AgentSettings, AppLock, AuditEntry, BackupJob, Call,
-    Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo, Device, Disappearing,
-    EffectFailure, Grant, GrantFailure, GrantState, Integrations, Lifecycle, Listing, LockState,
-    Moment, MomentKind, NeedsMe, Node, NodeHealth, NodeProbe, Object, Participant,
-    RecoveryCeremony, RequestFloors, RequestPolicy, StandingApproval, StepState, SyncStatus, Task,
-    TaskAnswer, TaskState,
+    AgentJob, AgentProgress, AgentRecord, AgentRosterState, AgentSettings, AppLock, AuditEntry,
+    BackupJob, Call, Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo,
+    Device, Disappearing, EffectFailure, Grant, GrantFailure, GrantState, Integrations, Lifecycle,
+    Listing, LockState, Moment, MomentKind, NeedsMe, Node, NodeHealth, NodeProbe, Object,
+    Participant, RecoveryCeremony, RequestFloors, RequestPolicy, StandingApproval, StepState,
+    SyncStatus, Task, TaskAnswer, TaskState,
 };
 
 use crate::card_event::CardEvent;
@@ -167,6 +167,16 @@ pub enum DomainEvent {
         /// New payload.
         #[serde(default)]
         kind: Option<MomentKind>,
+    },
+    /// Optimistic reaction toggle on a direct/agent message moment before the
+    /// next `message.read` snapshot reconciles authoritative reaction counts.
+    MomentReactionToggled {
+        /// Moment.
+        moment_id: MomentId,
+        /// Emoji reaction token.
+        token: String,
+        /// Whether this account removed (`true`) or added (`false`) the reaction.
+        remove: bool,
     },
     /// An agent surface fact (its snapshot and the authority's answers).
     Surface(SurfaceEvent),
@@ -551,6 +561,8 @@ pub enum DomainEvent {
     },
     /// The approvals of agents waiting for an answer (the whole list).
     AgentApprovalsUpdated(Vec<AgentApproval>),
+    /// Live transient agent turn progress (`agent.progress`), kept in memory only.
+    AgentProgressUpdated(AgentProgress),
     /// A call of an MLS group method was accepted by the source and is on
     /// its way (the join owner, the send owner and the gap guard record it).
     MlsStarted(MlsStart),
@@ -839,6 +851,9 @@ pub enum DomainEvent {
         group_id: String,
         /// The post.
         post_id: String,
+        /// The replacement text submitted with the edit, when carried.
+        #[serde(default)]
+        text: Option<String>,
         /// How it ended.
         result: EditResult,
     },

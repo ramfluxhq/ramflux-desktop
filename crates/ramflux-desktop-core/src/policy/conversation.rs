@@ -78,25 +78,54 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
-        IntentKind::DeleteMessage { moment_id, scope } => {
-            message_target(p, moment_id).and_then(|(moment, _)| {
-                let scope = match scope {
-                    DeleteScope::Local => "local",
-                    DeleteScope::Everyone => {
-                        if !own(p, moment) {
-                            return Err(IntentError::NotActionable(moment_id.clone()));
-                        }
-                        "everyone"
-                    }
-                };
-                supported_in(p, &moment.context_id, methods::MESSAGE_DELETE)?;
-                Ok(p.gated(
-                    crate::model::Risk::High,
-                    methods::MESSAGE_DELETE,
-                    json!({"context_id":moment.context_id,"moment_id":moment_id,"scope":scope}),
+        IntentKind::ReactMessage { moment_id, token, remove } => message_target(p, moment_id)
+            .and_then(|(moment, _)| {
+                if token.trim().is_empty() {
+                    return Err(IntentError::Empty("reaction token"));
+                }
+                supported_in(p, &moment.context_id, methods::MESSAGE_REACT)?;
+                Ok(Decision::Call(
+                    methods::MESSAGE_REACT,
+                    json!({
+                        "context_id": moment.context_id,
+                        "moment_id": moment_id,
+                        "token": token,
+                        "remove": remove,
+                    }),
                 ))
-            })
-        }
+            }),
+        IntentKind::DeleteMessage { moment_id, scope } => (|| {
+            let moment = p
+                .store
+                .moment(moment_id)
+                .ok_or_else(|| IntentError::UnknownMoment(moment_id.clone()))?;
+            let crate::MomentKind::Message(payload) = &moment.kind else {
+                return Err(IntentError::NotActionable(moment_id.clone()));
+            };
+            let local_failed_text = *scope == DeleteScope::Local
+                && !payload.tombstone
+                && own(p, moment)
+                && payload.media.is_empty()
+                && matches!(payload.receipt, crate::Receipt::Failed { .. });
+            if !local_failed_text {
+                message_target(p, moment_id)?;
+            }
+            let scope = match scope {
+                DeleteScope::Local => "local",
+                DeleteScope::Everyone => {
+                    if !own(p, moment) {
+                        return Err(IntentError::NotActionable(moment_id.clone()));
+                    }
+                    "everyone"
+                }
+            };
+            supported_in(p, &moment.context_id, methods::MESSAGE_DELETE)?;
+            Ok(p.gated(
+                crate::model::Risk::High,
+                methods::MESSAGE_DELETE,
+                json!({"context_id":moment.context_id,"moment_id":moment_id,"scope":scope}),
+            ))
+        })(),
         IntentKind::AttachObject { context_id, path } => p.context(context_id).and_then(|_| {
             non_empty(path, "path")?;
             supported_in(p, context_id, methods::ATTACH_OBJECT)?;

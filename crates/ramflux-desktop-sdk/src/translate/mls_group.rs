@@ -419,10 +419,24 @@ fn attachment_row(value: &Value) -> Option<MlsAttachment> {
 
 /// A history row (also the body of a `post`, `membership` or `settings` event).
 pub fn post(value: &Value) -> Option<Post> {
-    let post_id = opt_string(value, "post_id")?;
     let kind = post_kind(str_of(value, "kind").unwrap_or("text"));
     let raw = value.get("body").cloned().unwrap_or(Value::Null);
-    let by = || raw.get("by").and_then(author);
+    let service_raw = value.get("body").filter(|b| b.is_object()).unwrap_or(value);
+    let log_seq = value
+        .get("log_seq")
+        .and_then(Value::as_u64)
+        .or_else(|| service_raw.get("log_seq").and_then(Value::as_u64));
+    let post_id = match opt_string(value, "post_id") {
+        Some(id) => id,
+        None => match (&kind, log_seq) {
+            (PostKind::Membership, Some(ls)) => format!("membership-{ls}"),
+            (PostKind::Settings, Some(ls)) => format!("settings-{ls}"),
+            (PostKind::Void, Some(ls)) => format!("void-{ls}"),
+            (PostKind::Dissolved, Some(ls)) => format!("dissolved-{ls}"),
+            _ => return None,
+        },
+    };
+    let by = || service_raw.get("by").and_then(author);
     let body = match &kind {
         PostKind::Text => PostBody::Text(raw.as_str().map(str::to_owned).unwrap_or_default()),
         PostKind::Attachment => {
@@ -438,7 +452,7 @@ pub fn post(value: &Value) -> Option<Post> {
             }
         }
         PostKind::Membership => PostBody::Membership {
-            changes: array(&raw, "changes")
+            changes: array(service_raw, "changes")
                 .iter()
                 .filter_map(|c| {
                     Some(MembershipChange {
@@ -455,20 +469,20 @@ pub fn post(value: &Value) -> Option<Post> {
         },
         PostKind::Settings => PostBody::Settings {
             change: SettingsChange {
-                name: opt_string(&raw, "name"),
-                approval: raw.get("approval").and_then(Value::as_bool),
-                avatar: raw.get("avatar").map(avatar),
+                name: opt_string(service_raw, "name"),
+                approval: service_raw.get("approval").and_then(Value::as_bool),
+                avatar: service_raw.get("avatar").map(avatar),
             },
             by: by(),
         },
         PostKind::Void => PostBody::Void {
-            voided_log_seq: raw.get("voided_log_seq").and_then(Value::as_u64),
+            voided_log_seq: service_raw.get("voided_log_seq").and_then(Value::as_u64),
             by: by(),
         },
         PostKind::Dissolved => PostBody::Dissolved {
             by: by(),
-            closer_unverified: str_of(&raw, "closer_reason") == Some("closer_unverified")
-                || flag(&raw, "closer_unverified"),
+            closer_unverified: str_of(service_raw, "closer_reason") == Some("closer_unverified")
+                || flag(service_raw, "closer_unverified"),
         },
         _ => PostBody::Opaque,
     };
@@ -488,11 +502,15 @@ pub fn post(value: &Value) -> Option<Post> {
             None,
         )
     });
+    let revision = match kind {
+        PostKind::Text | PostKind::Attachment | PostKind::Card => small(value, "revision").max(1),
+        _ => small(value, "revision"),
+    };
     Some(Post {
-        log_seq: value.get("log_seq").and_then(Value::as_u64),
+        log_seq,
         post_id,
         author: value.get("author").and_then(author),
-        appended_at: time(value, "appended_at"),
+        appended_at: time(value, "appended_at").or_else(|| time(value, "created_at")),
         kind,
         body,
         reply_to: opt_string(value, "reply_to"),
@@ -502,7 +520,7 @@ pub fn post(value: &Value) -> Option<Post> {
             .collect(),
         state,
         send,
-        revision: small(value, "revision"),
+        revision,
         edited_at: time(value, "edited_at"),
         reactions: array(value, "reactions").iter().filter_map(reaction).collect(),
         surface_ref,
@@ -607,11 +625,15 @@ fn warning_code(code: &str, params: &Value) -> WarningCode {
 pub fn group_event(frame: &Value) -> Option<DomainEvent> {
     let group_id = opt_string(frame, "group_id")?;
     let seq = number(frame, "seq");
-    let log_seq = frame.get("log_seq").and_then(Value::as_u64);
+    let mut log_seq = frame
+        .get("log_seq")
+        .and_then(Value::as_u64)
+        .or_else(|| frame.get("body").and_then(|b| b.get("log_seq")).and_then(Value::as_u64));
     let row = frame.get("post").unwrap_or(frame);
     let kind = match str_of(frame, "kind")? {
         "post" => {
             let row = post(row)?;
+            log_seq = log_seq.or(row.log_seq);
             // A void row is the same row whichever way it arrives.
             if row.kind == PostKind::Void {
                 GroupEventKind::Void(Box::new(row))
@@ -620,13 +642,79 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
             }
         }
         "membership" => {
-            let mut row = post(row)?;
+            let raw = frame.get("body").filter(|b| b.is_object()).unwrap_or(row);
+            let mut row = post(row).unwrap_or_else(|| Post {
+                log_seq,
+                post_id: log_seq.map_or_else(
+                    || format!("membership-ev-{seq}"),
+                    |ls| format!("membership-{ls}"),
+                ),
+                author: None,
+                appended_at: time(frame, "appended_at").or_else(|| time(raw, "appended_at")),
+                kind: PostKind::Membership,
+                body: PostBody::Membership {
+                    changes: array(raw, "changes")
+                        .iter()
+                        .filter_map(|c| {
+                            Some(MembershipChange {
+                                kind: membership_kind(str_of(c, "change")?),
+                                anchor: opt_string(c, "anchor")?,
+                                display: opt_string(c, "display"),
+                                ai_flag: flag(c, "ai_flag"),
+                                role: str_of(c, "role").map(role),
+                                is_me: flag(c, "is_me"),
+                            })
+                        })
+                        .collect(),
+                    by: raw.get("by").and_then(author),
+                },
+                reply_to: None,
+                mentions: Vec::new(),
+                state: PostState::Sent,
+                send: None,
+                revision: 0,
+                edited_at: None,
+                reactions: Vec::new(),
+                surface_ref: None,
+                surface_id: None,
+            });
             row.kind = PostKind::Membership;
+            if row.log_seq.is_none() {
+                row.log_seq = log_seq;
+            }
             GroupEventKind::Membership(Box::new(row))
         }
         "settings" => {
-            let mut row = post(row)?;
+            let raw = frame.get("body").filter(|b| b.is_object()).unwrap_or(row);
+            let mut row = post(row).unwrap_or_else(|| Post {
+                log_seq,
+                post_id: log_seq
+                    .map_or_else(|| format!("settings-ev-{seq}"), |ls| format!("settings-{ls}")),
+                author: None,
+                appended_at: time(frame, "appended_at").or_else(|| time(raw, "appended_at")),
+                kind: PostKind::Settings,
+                body: PostBody::Settings {
+                    change: SettingsChange {
+                        name: opt_string(raw, "name"),
+                        approval: raw.get("approval").and_then(Value::as_bool),
+                        avatar: raw.get("avatar").map(avatar),
+                    },
+                    by: raw.get("by").and_then(author),
+                },
+                reply_to: None,
+                mentions: Vec::new(),
+                state: PostState::Sent,
+                send: None,
+                revision: 0,
+                edited_at: None,
+                reactions: Vec::new(),
+                surface_ref: None,
+                surface_id: None,
+            });
             row.kind = PostKind::Settings;
+            if row.log_seq.is_none() {
+                row.log_seq = log_seq;
+            }
             GroupEventKind::Settings(Box::new(row))
         }
         "post_state" => GroupEventKind::PostState {
@@ -719,24 +807,44 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
         }
         "post_edited" => {
             let body = frame.get("body").unwrap_or(frame);
+            let event_log_seq = body.get("log_seq").and_then(Value::as_u64).or(log_seq);
+            log_seq = log_seq.or(event_log_seq);
             GroupEventKind::PostEdited {
                 post_id: opt_string(body, "post_id").or_else(|| opt_string(frame, "post_id"))?,
                 text: string(body, "text"),
                 revision: small(body, "revision"),
                 edited_at: time(body, "edited_at").or_else(|| time(frame, "appended_at")),
-                log_seq,
+                log_seq: event_log_seq,
             }
         }
         "reaction" => {
             let body = frame.get("body").unwrap_or(frame);
+            let event_log_seq = body.get("log_seq").and_then(Value::as_u64).or(log_seq);
+            log_seq = log_seq.or(event_log_seq);
+            let token = opt_string(body, "token")?;
+            let remove = flag(body, "remove");
+            let reactions = body
+                .get("reactions")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(reaction).collect::<Vec<MlsReaction>>());
             let by_author = body.get("by").and_then(author);
+            let actor = opt_string(body, "actor");
+            let summary_mine = !remove
+                && reactions
+                    .as_ref()
+                    .is_some_and(|rs| rs.iter().any(|r| r.token == token && r.mine));
+            let is_me =
+                flag(body, "is_me") || by_author.as_ref().is_some_and(|a| a.is_me) || summary_mine;
+            let by =
+                by_author.map(|a| OpaqueId::new(a.anchor)).or_else(|| actor.map(OpaqueId::new));
             GroupEventKind::Reaction {
                 post_id: opt_string(body, "post_id").or_else(|| opt_string(frame, "post_id"))?,
-                token: opt_string(body, "token")?,
-                remove: flag(body, "remove"),
-                is_me: flag(body, "is_me") || by_author.as_ref().is_some_and(|a| a.is_me),
-                by: by_author.map(|a| OpaqueId::new(a.anchor)),
-                log_seq,
+                token,
+                remove,
+                is_me,
+                by,
+                log_seq: event_log_seq,
+                reactions,
             }
         }
         "dissolved" => {
@@ -1015,6 +1123,7 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
         methods::MLS_GROUP_MESSAGE_EDIT => DomainEvent::MlsEditOutcome {
             group_id: group().unwrap_or_default(),
             post_id: string(body, "post_id"),
+            text: opt_string(body, "text"),
             result: match str_of(reply, "state").unwrap_or_default() {
                 "queued" => EditResult::Queued,
                 "delayed_privacy" => EditResult::Delayed,
@@ -1058,7 +1167,7 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
 /// The code a refusal shows: a code with its own text stays; any other is
 /// logged by its token (nothing else) and read as generic.
 fn typed_code(code: String) -> String {
-    const OTHERS: [&str; 24] = [
+    const OTHERS: [&str; 27] = [
         "void_not_head",
         "unavailable",
         "generic",
@@ -1083,9 +1192,21 @@ fn typed_code(code: String) -> String {
         "policy_not_ready",
         "catch_up_running",
         "mutation_refused",
+        "account_command_backpressure",
+        "AccountCommandBackpressure",
+        "[redacted]",
     ];
-    if ERROR_CODES.contains(&code.as_str()) || OTHERS.contains(&code.as_str()) {
+    if ERROR_CODES.contains(&code.as_str()) {
         code
+    } else if OTHERS.contains(&code.as_str()) {
+        if matches!(
+            code.as_str(),
+            "account_command_backpressure" | "AccountCommandBackpressure" | "[redacted]"
+        ) {
+            "unavailable".to_owned()
+        } else {
+            code
+        }
     } else {
         unknown("error code", &code);
         "generic".to_owned()
@@ -1228,13 +1349,24 @@ fn error_outcome(method: &str, body: &Value, error: &BusError) -> Option<DomainE
                     current_revision: details
                         .get("current_revision")
                         .and_then(Value::as_u64)
+                        .or_else(|| {
+                            details
+                                .get("expected")
+                                .and_then(Value::as_u64)
+                                .map(|expected| expected.saturating_sub(1))
+                        })
                         .and_then(|n| u32::try_from(n).ok()),
                 },
                 "delayed_privacy" => EditResult::Delayed,
                 "queued" => EditResult::Queued,
                 _ => EditResult::Failed { code: typed_code(code) },
             };
-            DomainEvent::MlsEditOutcome { group_id, post_id: string(body, "post_id"), result }
+            DomainEvent::MlsEditOutcome {
+                group_id,
+                post_id: string(body, "post_id"),
+                text: opt_string(body, "text"),
+                result,
+            }
         }
         methods::MLS_GROUP_MESSAGE_REACT => DomainEvent::MlsReactOutcome {
             group_id,
@@ -1859,5 +1991,302 @@ mod tests {
             !ok_lines.iter().any(|l| l.contains("group.mark_read") && l.contains("g-cap-256")),
             "negative control: succeeded group.mark_read must not emit failure warning: {ok_lines:?}"
         );
+    }
+
+    #[test]
+    fn core_group_event_wire_schema_reaction_post_edited_deleted_reply_membership_and_settings() {
+        // 1. Core `mutation.rs` reaction add & remove wire JSON
+        // (`body.actor`, `body.log_seq`, `body.reactions = [{token, count, mine, by}]`,
+        // top-level `log_seq` omitted).
+        let add_ev = group_event(&json!({
+            "seq": 21,
+            "kind": "reaction",
+            "group_id": "g-wire",
+            "body": {
+                "post_id": "pid-1",
+                "token": "\u{1f44d}",
+                "remove": false,
+                "actor": "anc-me",
+                "log_seq": 12,
+                "reactions": [
+                    { "token": "\u{1f44d}", "count": 1, "mine": true, "by": ["anc-me"] }
+                ]
+            }
+        }))
+        .expect("reaction add event");
+        match add_ev {
+            DomainEvent::MlsGroupEvent {
+                seq,
+                group_id,
+                log_seq,
+                kind:
+                    GroupEventKind::Reaction {
+                        post_id,
+                        token,
+                        remove,
+                        by,
+                        is_me,
+                        log_seq: inner_log_seq,
+                        reactions,
+                    },
+            } => {
+                assert_eq!(seq, 21);
+                assert_eq!(group_id, "g-wire");
+                assert_eq!(log_seq, Some(12), "outer log_seq must populate from body.log_seq");
+                assert_eq!(inner_log_seq, Some(12));
+                assert_eq!(post_id, "pid-1");
+                assert_eq!(token, "\u{1f44d}");
+                assert!(!remove);
+                assert!(is_me, "mine:true in body.reactions must mark is_me=true");
+                assert_eq!(by, Some(OpaqueId::new("anc-me")));
+                assert_eq!(
+                    reactions,
+                    Some(vec![MlsReaction {
+                        token: "\u{1f44d}".to_owned(),
+                        count: 1,
+                        mine: true,
+                        by: vec![OpaqueId::new("anc-me")],
+                    }])
+                );
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Negative control: peer reaction (`mine: false`) keeps `is_me == false`, and reaction
+        // removal (`remove: true`, empty post-removal `reactions: []`) preserves `actor` & empty summary.
+        let peer_add = group_event(&json!({
+            "seq": 22,
+            "kind": "reaction",
+            "group_id": "g-wire",
+            "body": {
+                "post_id": "pid-1",
+                "token": "\u{1f44d}",
+                "remove": false,
+                "actor": "anc-peer",
+                "log_seq": 13,
+                "reactions": [
+                    { "token": "\u{1f44d}", "count": 1, "mine": false, "by": ["anc-peer"] }
+                ]
+            }
+        }))
+        .expect("peer reaction");
+        assert!(matches!(
+            peer_add,
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(13),
+                kind: GroupEventKind::Reaction {
+                    is_me: false,
+                    by: Some(ref actor),
+                    reactions: Some(ref summary),
+                    ..
+                },
+                ..
+            } if actor == &OpaqueId::new("anc-peer") && summary.len() == 1 && !summary[0].mine
+        ));
+
+        let remove_ev = group_event(&json!({
+            "seq": 23,
+            "kind": "reaction",
+            "group_id": "g-wire",
+            "body": {
+                "post_id": "pid-1",
+                "token": "\u{1f44d}",
+                "remove": true,
+                "actor": "anc-me",
+                "log_seq": 14,
+                "reactions": []
+            }
+        }))
+        .expect("reaction remove");
+        assert!(matches!(
+            remove_ev,
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(14),
+                kind: GroupEventKind::Reaction {
+                    remove: true,
+                    by: Some(ref actor),
+                    log_seq: Some(14),
+                    reactions: Some(ref summary),
+                    ..
+                },
+                ..
+            } if actor == &OpaqueId::new("anc-me") && summary.is_empty()
+        ));
+
+        // 2. Core `post_edited` with `body.log_seq` and omitted top-level `log_seq`.
+        let edited_ev = group_event(&json!({
+            "seq": 24,
+            "kind": "post_edited",
+            "group_id": "g-wire",
+            "body": {
+                "post_id": "pid-1",
+                "text": "updated body",
+                "revision": 2,
+                "edited_at": 1_766_500_000_000_i64,
+                "log_seq": 15
+            }
+        }))
+        .expect("post_edited");
+        assert!(matches!(
+            edited_ev,
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(15),
+                kind: GroupEventKind::PostEdited {
+                    ref post_id,
+                    ref text,
+                    revision: 2,
+                    log_seq: Some(15),
+                    ..
+                },
+                ..
+            } if post_id == "pid-1" && text == "updated body"
+        ));
+
+        // 3. `post_deleted` & `post` with `reply_to`.
+        let reply_ev = group_event(&json!({
+            "seq": 25,
+            "kind": "post",
+            "group_id": "g-wire",
+            "post": {
+                "post_id": "pid-2",
+                "log_seq": 16,
+                "kind": "text",
+                "state": "visible",
+                "body": "replying",
+                "reply_to": "pid-1",
+                "appended_at": 1_766_500_001_000_i64,
+                "author": { "anchor": "anc-peer", "display": "Peer", "ai_flag": false, "is_me": false }
+            }
+        }))
+        .expect("reply post");
+        assert!(matches!(
+            reply_ev,
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(16),
+                kind: GroupEventKind::Post(ref p),
+                ..
+            } if p.post_id == "pid-2" && p.reply_to.as_deref() == Some("pid-1")
+        ));
+
+        let deleted_ev = group_event(&json!({
+            "seq": 26,
+            "kind": "post_deleted",
+            "group_id": "g-wire",
+            "post_id": "pid-2",
+            "post_log_seq": 16,
+            "log_seq": 17
+        }))
+        .expect("post_deleted");
+        assert!(matches!(
+            deleted_ev,
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(17),
+                kind: GroupEventKind::PostDeleted {
+                    ref post_id,
+                    post_log_seq: Some(16),
+                    log_seq: Some(17),
+                },
+                ..
+            } if post_id == "pid-2"
+        ));
+
+        // 4. Core `membership` & `settings` WITHOUT `post_id` (both `group.event` nested `body`
+        // AND `group.history` flattened `ServiceRow::json()` produce identical `post_id`!).
+        let mem_ev = group_event(&json!({
+            "seq": 27,
+            "kind": "membership",
+            "group_id": "g-wire",
+            "log_seq": 18,
+            "body": {
+                "changes": [{
+                    "change": "joined",
+                    "anchor": "anc-new",
+                    "display": "Newbie",
+                    "ai_flag": false,
+                    "role": "member",
+                    "is_me": false
+                }],
+                "by": { "anchor": "anc-me", "display": "Me", "ai_flag": false, "is_me": true }
+            }
+        }))
+        .expect("membership group.event without post_id");
+        let mem_hist = post(&json!({
+            "kind": "membership",
+            "log_seq": 18,
+            "appended_at": 1_766_500_002_000_i64,
+            "changes": [{
+                "change": "joined",
+                "anchor": "anc-new",
+                "display": "Newbie",
+                "ai_flag": false,
+                "role": "member",
+                "is_me": false
+            }],
+            "by": { "anchor": "anc-me", "display": "Me", "ai_flag": false, "is_me": true }
+        }))
+        .expect("membership ServiceRow::json() without post_id");
+        match mem_ev {
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(18),
+                kind: GroupEventKind::Membership(p),
+                ..
+            } => {
+                assert_eq!(p.post_id, "membership-18");
+                assert_eq!(p.post_id, mem_hist.post_id);
+                assert_eq!(p.body, mem_hist.body);
+            }
+            other => panic!("expected Membership event, got {other:?}"),
+        }
+
+        let set_ev = group_event(&json!({
+            "seq": 28,
+            "kind": "settings",
+            "group_id": "g-wire",
+            "log_seq": 19,
+            "body": {
+                "name": "Ship Room",
+                "approval": true,
+                "by": { "anchor": "anc-me", "display": "Me", "ai_flag": false, "is_me": true }
+            }
+        }))
+        .expect("settings group.event without post_id");
+        let set_hist = post(&json!({
+            "kind": "settings",
+            "log_seq": 19,
+            "appended_at": 1_766_500_003_000_i64,
+            "name": "Ship Room",
+            "approval": true,
+            "by": { "anchor": "anc-me", "display": "Me", "ai_flag": false, "is_me": true }
+        }))
+        .expect("settings ServiceRow::json() without post_id");
+        match set_ev {
+            DomainEvent::MlsGroupEvent {
+                log_seq: Some(19),
+                kind: GroupEventKind::Settings(p),
+                ..
+            } => {
+                assert_eq!(p.post_id, "settings-19");
+                assert_eq!(p.post_id, set_hist.post_id);
+                assert_eq!(p.body, set_hist.body);
+            }
+            other => panic!("expected Settings event, got {other:?}"),
+        }
+
+        // Empty-snapshot reload `settings_event(gid, None, None, None)` (`log_seq: None`) also parses.
+        let reload_set = group_event(&json!({
+            "seq": 29,
+            "kind": "settings",
+            "group_id": "g-wire",
+            "body": { "by": null }
+        }))
+        .expect("empty settings wakeup event");
+        assert!(matches!(
+            reload_set,
+            DomainEvent::MlsGroupEvent {
+                log_seq: None,
+                kind: GroupEventKind::Settings(ref p),
+                ..
+            } if p.log_seq.is_none() && p.post_id == "settings-ev-29"
+        ));
     }
 }

@@ -69,6 +69,7 @@ pub fn is_agent_method(method: &str) -> bool {
             | methods::AGENT_JOB_PAUSE
             | methods::AGENT_JOB_RESUME
             | methods::AGENT_JOB_REMOVE
+            | methods::AGENT_APPROVAL_LIST
             | methods::AGENT_APPROVAL_DECIDE
             | methods::AGENT_TURN_STOP
             | methods::AGENT_JOB_LIST
@@ -102,7 +103,18 @@ pub fn agent_effect(method: &str, body: &Value, account: Option<&AccountId>) -> 
         // The catalog and the configuration calls carry closed bodies core
         // built (`agent_anchor`, the revision, the changed fields only): they
         // go as they are, and the daemon refuses any field it does not know.
-        methods::AGENT_CATALOG => Ok((json!({}), vec![Fetch::AgentList])),
+        methods::AGENT_CATALOG => Ok((
+            json!({}),
+            crate::business::read_plan(crate::business::Area::Agents, &AccountId::new(owner)).reads,
+        )),
+        methods::AGENT_APPROVAL_LIST => Ok((
+            json!({}),
+            vec![
+                Fetch::AgentList,
+                Fetch::first(crate::plan::fetch::Paged::Approvals),
+                Fetch::Grants,
+            ],
+        )),
         methods::AGENT_GET => {
             let anchor = text(body, "agent_anchor");
             if anchor.is_empty() {

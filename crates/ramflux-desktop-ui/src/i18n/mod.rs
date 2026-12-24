@@ -245,6 +245,9 @@ pub fn username_refusal(code: &str, retry_after_ms: Option<u64>) -> SharedString
             tr_args("username.error.retry", &[("seconds", &seconds)])
         }
         ("directory_unavailable", _) => tr("settings.account.username_unavailable"),
+        ("home_profile_stale", _) => tr("backend.contact.home_profile_stale"),
+        ("home_profile_missing", _) => tr("backend.contact.no_home_node"),
+        ("home_insecure_transport", _) => tr("backend.contact.home_insecure_transport"),
         ("transport" | "timeout", _) => tr("username.error.unreachable"),
         _ => tr("username.error.other"),
     }
@@ -336,13 +339,36 @@ fn known_code(text: &str) -> Option<SharedString> {
         "NoNodeSelected" => return Some(tr("backend.failure.no_node_selected")),
         "NetworkingPending" => return Some(tr("backend.failure.networking_pending")),
         "CustodySetupFailed" => return Some(tr("backend.failure.custody_setup_failed")),
+        "PrimaryRequired" => return Some(tr("pairing.error.primary_required")),
         "approval_expired" => return Some(tr("backend.failure.approval_expired")),
-        "approval_not_found" => return Some(tr("backend.failure.approval_not_found")),
-        "approval_already_decided" | "not_pending" => {
+        "approval_not_found" | "approval_unknown" => {
+            return Some(tr("backend.failure.approval_not_found"));
+        }
+        "approval_already_decided" | "approval_decided" | "not_pending" => {
             return Some(tr("backend.failure.approval_already_decided"));
         }
-        "StaleDecision" => return Some(tr("backend.failure.stale_decision")),
+        "StaleDecision" | "presence_required" | "PresenceRequired" => {
+            return Some(tr("backend.failure.stale_decision"));
+        }
         "HumanDecisionPending" => return Some(tr("backend.failure.human_decision_pending")),
+        "home_profile_stale" => return Some(tr("backend.contact.home_profile_stale")),
+        "home_profile_missing" => return Some(tr("backend.contact.no_home_node")),
+        "home_insecure_transport" => return Some(tr("backend.contact.home_insecure_transport")),
+        "ContactRequestPending" | "contact_request_pending" => {
+            return Some(tr("backend.open.reach_closed"));
+        }
+        "peer_upgrade_required" | "PeerUpgradeRequired" => {
+            return Some(tr("backend.media.peer_upgrade"));
+        }
+        "conversation absent"
+        | "unknown conversation"
+        | "ConversationAbsent"
+        | "UnknownConversation" => {
+            return Some(tr("backend.gap.no_route"));
+        }
+        "account_command_backpressure" | "AccountCommandBackpressure" | "[redacted]" => {
+            return Some(tr("group.error.rate_limited"));
+        }
         _ => {}
     }
     let lower = text.to_ascii_lowercase();
@@ -352,10 +378,14 @@ fn known_code(text: &str) -> Option<SharedString> {
     if lower.contains("approval_expired") || lower.contains("approval expired") {
         return Some(tr("backend.failure.approval_expired"));
     }
-    if lower.contains("approval_not_found") || lower.contains("approval not found") {
+    if lower.contains("approval_not_found")
+        || lower.contains("approval_unknown")
+        || lower.contains("approval not found")
+    {
         return Some(tr("backend.failure.approval_not_found"));
     }
     if lower.contains("approval_already_decided")
+        || lower.contains("approval_decided")
         || lower.contains("already decided")
         || lower.contains("not_pending")
         || lower.contains("not pending")
@@ -367,6 +397,9 @@ fn known_code(text: &str) -> Option<SharedString> {
     }
     if lower.contains("humandecisionpending") || lower.contains("human decision pending") {
         return Some(tr("backend.failure.human_decision_pending"));
+    }
+    if lower.contains("primaryrequired") {
+        return Some(tr("pairing.error.primary_required"));
     }
     if lower.contains("no node selected") || lower.contains("nonodeselected") {
         return Some(tr("backend.failure.no_node_selected"));
@@ -394,6 +427,24 @@ fn known_code(text: &str) -> Option<SharedString> {
     }
     if lower.contains("recipient_blocked") {
         return Some(tr("backend.open.recipient_blocked"));
+    }
+    if lower.contains("home_profile_stale") {
+        return Some(tr("backend.contact.home_profile_stale"));
+    }
+    if lower.contains("contactrequestpending") || lower.contains("contact_request_pending") {
+        return Some(tr("backend.open.reach_closed"));
+    }
+    if lower.contains("peer_upgrade_required") {
+        return Some(tr("backend.media.peer_upgrade"));
+    }
+    if lower.contains("presence_required") {
+        return Some(tr("backend.failure.stale_decision"));
+    }
+    if lower.contains("conversation absent") || lower.contains("unknown conversation") {
+        return Some(tr("backend.gap.no_route"));
+    }
+    if lower.contains("account_command_backpressure") || lower == "[redacted]" {
+        return Some(tr("group.error.rate_limited"));
     }
     None
 }

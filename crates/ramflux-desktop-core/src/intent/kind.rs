@@ -136,6 +136,15 @@ pub enum IntentKind {
         /// New text.
         text: String,
     },
+    /// Add or remove a reaction on a direct conversation message.
+    ReactMessage {
+        /// The message reacted to.
+        moment_id: MomentId,
+        /// The reaction token.
+        token: String,
+        /// Remove when true, add when false.
+        remove: bool,
+    },
     /// Delete a message, on this device only or for everyone (needs a
     /// confirmation). Everyone is limited to this account's own message.
     DeleteMessage {
@@ -844,6 +853,8 @@ pub enum IntentKind {
     /// Read the PRX catalog of models, tools and reserved names
     /// (`agent.catalog`). Read only.
     AgentCatalogRefresh,
+    /// Read the pending PRX agent approvals (`agent.approval.list`). Read only.
+    AgentApprovalsRefresh,
     /// Read one agent's record (`agent.get`): its configuration with the
     /// revision a change must be sent with. Read only.
     AgentRead {

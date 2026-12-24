@@ -118,7 +118,21 @@ impl Translator {
     /// an intervention in the conversation it came from.
     pub(super) fn approval(&mut self, record: &Value, now: Timestamp) -> Vec<DomainEvent> {
         let id = GrantId::new(text(record, "approval_id"));
-        if id.as_str().is_empty() || self.grants.contains_key(&id) {
+        if id.as_str().is_empty() {
+            return Vec::new();
+        }
+        if self.grants.contains_key(&id) {
+            if self.grants.get(&id) == Some(&GrantState::Pending)
+                && let Some(status) = record["status"].as_str()
+                && status != "pending"
+            {
+                return match status {
+                    "approved" | "granted" => self.resolve(&id, GrantState::Approved),
+                    "denied" | "rejected" => self.resolve(&id, GrantState::Denied),
+                    "expired" => self.fail_grant(&id, ramflux_desktop_core::GrantFailure::Expired),
+                    _ => self.fail_grant(&id, ramflux_desktop_core::GrantFailure::Invalidated),
+                };
+            }
             return Vec::new();
         }
         if record["status"].as_str().is_some_and(|s| s != "pending") {
@@ -150,6 +164,41 @@ impl Translator {
 
     pub(super) fn approval_list(&mut self, rows: &[Value], now: Timestamp) -> Vec<DomainEvent> {
         rows.iter().flat_map(|record| self.approval(record, now)).collect()
+    }
+
+    /// Reconciles a complete `Paged::Approvals` (`mcp.approval.list`) snapshot:
+    /// records newly listed pending approvals and closes any previously listed
+    /// pending approval that disappeared while offline or retired without an
+    /// approved grant record.
+    pub(super) fn paged_approval_list(
+        &mut self,
+        rows: &[Value],
+        now: Timestamp,
+    ) -> Vec<DomainEvent> {
+        let mut active_pending = std::collections::BTreeSet::new();
+        for record in rows {
+            let id = text(record, "approval_id");
+            if !id.is_empty() && record["status"].as_str().is_none_or(|s| s == "pending") {
+                active_pending.insert(GrantId::new(id));
+            }
+        }
+        let mut events = self.approval_list(rows, now);
+        let vanished: Vec<GrantId> =
+            self.paged_approvals.difference(&active_pending).cloned().collect();
+        self.paged_approvals = active_pending;
+        for old_id in vanished {
+            if self.grants.get(&old_id) == Some(&GrantState::Pending)
+                && !self.daemon_grants.contains_key(old_id.as_str())
+            {
+                let failure = if self.is_grant_expired(&old_id, now) {
+                    ramflux_desktop_core::GrantFailure::Expired
+                } else {
+                    ramflux_desktop_core::GrantFailure::Invalidated
+                };
+                events.extend(self.fail_grant(&old_id, failure));
+            }
+        }
+        events
     }
 
     /// A decision on a known pending grant.

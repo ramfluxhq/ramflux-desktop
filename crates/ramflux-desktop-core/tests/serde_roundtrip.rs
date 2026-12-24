@@ -37,6 +37,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::ContextRemoved { .. } => "ContextRemoved",
         DomainEvent::MomentAdded(_) => "MomentAdded",
         DomainEvent::MomentUpdated { .. } => "MomentUpdated",
+        DomainEvent::MomentReactionToggled { .. } => "MomentReactionToggled",
         DomainEvent::Surface(_) => "Surface",
         DomainEvent::Card(_) => "Card",
         DomainEvent::ObjectUpserted(_) => "ObjectUpserted",
@@ -98,6 +99,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentCursorReset => "AgentCursorReset",
         DomainEvent::AgentJobsUpdated { .. } => "AgentJobsUpdated",
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
+        DomainEvent::AgentProgressUpdated(_) => "AgentProgressUpdated",
         DomainEvent::MlsStarted(_) => "MlsStarted",
         DomainEvent::MlsGroupsListed { .. } => "MlsGroupsListed",
         DomainEvent::MlsFailed { .. } => "MlsFailed",
@@ -137,7 +139,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 113;
+const DOMAIN_EVENT_VARIANTS: usize = 115;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -169,6 +171,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SendMessage { .. } => "SendMessage",
         IntentKind::ReplyMessage { .. } => "ReplyMessage",
         IntentKind::EditMessage { .. } => "EditMessage",
+        IntentKind::ReactMessage { .. } => "ReactMessage",
         IntentKind::DeleteMessage { .. } => "DeleteMessage",
         IntentKind::AddContactByUsername { .. } => "AddContactByUsername",
         IntentKind::ResolveUsername { .. } => "ResolveUsername",
@@ -263,6 +266,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AgentJobsRefresh { .. } => "AgentJobsRefresh",
         IntentKind::AgentWatchRefresh => "AgentWatchRefresh",
         IntentKind::AgentCatalogRefresh => "AgentCatalogRefresh",
+        IntentKind::AgentApprovalsRefresh => "AgentApprovalsRefresh",
         IntentKind::AgentRead { .. } => "AgentRead",
         IntentKind::AgentUpdate { .. } => "AgentUpdate",
         IntentKind::AgentSwitch { .. } => "AgentSwitch",
@@ -328,7 +332,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 150;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 152;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -338,6 +342,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::SubmitMessage { .. } => "SubmitMessage",
         UiEventKind::ReplyPressed => "ReplyPressed",
         UiEventKind::EditPressed => "EditPressed",
+        UiEventKind::MessageReactPressed { .. } => "MessageReactPressed",
         UiEventKind::DeleteForMePressed => "DeleteForMePressed",
         UiEventKind::DeleteForEveryonePressed => "DeleteForEveryonePressed",
         UiEventKind::SubmitReply { .. } => "SubmitReply",
@@ -447,7 +452,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::RemoveLocalAccountPressed { .. } => "RemoveLocalAccountPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 113;
+const UI_EVENT_KIND_VARIANTS: usize = 114;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -624,6 +629,11 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             moment_id: MomentId::new("m-1"),
             lifecycle: Some(Lifecycle::Done),
             kind: Some(message("edited")),
+        },
+        DomainEvent::MomentReactionToggled {
+            moment_id: MomentId::new("m-1"),
+            token: "\u{1f44d}".to_owned(),
+            remove: false,
         },
         DomainEvent::Card(CardEvent::Refused {
             surface_id: SurfaceId::new("s-1"),
@@ -969,6 +979,18 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             preview: "ls".into(),
             expires_at: Some(1_900_000_000),
         }]),
+        DomainEvent::AgentProgressUpdated(AgentProgress {
+            context_id: ContextId::new("c-1"),
+            agent: "agent-1".into(),
+            run_id: "run-1".into(),
+            idx: 1,
+            kind: "tool".into(),
+            state: None,
+            tool: Some("web_search".into()),
+            task_id: Some("turn-1.web_search-1".into()),
+            turn_id: Some("turn-1".into()),
+            updated_at: Timestamp(1_000),
+        }),
         DomainEvent::DaemonInfoUpdated(DaemonInfo {
             socket_path: "/tmp/rfd.sock".to_owned(),
             open_accounts: 1,
@@ -1193,6 +1215,11 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::SendMessage { context_id: ContextId::new("c-1"), text: "hi".into() },
         IntentKind::ReplyMessage { moment_id: MomentId::new("m-1"), text: "re".into() },
         IntentKind::EditMessage { moment_id: MomentId::new("m-1"), text: "ed".into() },
+        IntentKind::ReactMessage {
+            moment_id: MomentId::new("m-1"),
+            token: "thumbs_up".into(),
+            remove: false,
+        },
         IntentKind::DeleteMessage { moment_id: MomentId::new("m-1"), scope: DeleteScope::Everyone },
         IntentKind::AddContactByUsername { name: "ana".into() },
         IntentKind::ResolveUsername { name: "@ana".into() },
@@ -1381,6 +1408,7 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::AgentJobsRefresh { agent: "agent-anchor".into() },
         IntentKind::AgentWatchRefresh,
         IntentKind::AgentCatalogRefresh,
+        IntentKind::AgentApprovalsRefresh,
         IntentKind::AgentRead { agent: "agent-anchor".into() },
         IntentKind::AgentUpdate {
             owner_id: AccountId::new("a-1"),
@@ -1461,6 +1489,7 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::SubmitMessage { text: "hi".into() },
         UiEventKind::ReplyPressed,
         UiEventKind::EditPressed,
+        UiEventKind::MessageReactPressed { token: "thumbs_up".into(), remove: false },
         UiEventKind::DeleteForMePressed,
         UiEventKind::DeleteForEveryonePressed,
         UiEventKind::SubmitReply { target: MomentId::new("m-1"), text: "re".into() },

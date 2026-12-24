@@ -381,6 +381,7 @@ pub fn contact_row(
 ) -> AnyElement {
     let unreachable = (contact.reachable == Some(false))
         .then(|| tr_args("dock.contacts.unreachable_reason", &[("name", &contact.display)]));
+    let message_gate = request.as_ref().map(|r| r.note.clone()).or(unreachable);
     let message = (contact.link_state() == ContactLink::Accepted).then(|| {
         crate::gate::gated(
             Button::new("message")
@@ -392,7 +393,7 @@ pub fn contact_row(
                     &[("name", &contact.display)],
                 ))
                 .on_click(on_message),
-            unreachable,
+            message_gate,
             cx,
         )
     });

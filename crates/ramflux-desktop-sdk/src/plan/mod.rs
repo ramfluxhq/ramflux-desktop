@@ -94,10 +94,22 @@ pub trait Known {
         let _ = task_id;
         None
     }
-    /// What a reply, edit or delete of a listed message names.
+    /// What a reply, edit, reaction or delete of a listed message names.
     fn message_target(&self, moment: &MomentId) -> Option<&message::MessageTarget> {
         let _ = moment;
         None
+    }
+    /// Whether `context` is a direct conversation this session started that
+    /// `conversation.directory` may not have listed yet.
+    fn is_started_context(&self, context: &ContextId) -> bool {
+        let _ = context;
+        false
+    }
+    /// Whether `moment` is a locally tracked failed outgoing text moment that
+    /// has no daemon journal target yet.
+    fn is_local_failed_moment(&self, moment: &MomentId) -> bool {
+        let _ = moment;
+        false
     }
     /// The delete for everyone that started a PRX history erase of
     /// `context`, as it was sent.
@@ -279,9 +291,10 @@ pub(crate) fn refuse(reason: &str) -> Plan {
 /// The conversation actions an MLS group does not take in this build: the
 /// group interface has no reply, edit, delete, mute or disappearing setting
 /// yet (GROUP-MLS-UI). Attachments are gated by kind in the capability table.
-const GROUP_MLS_GAPS: [&str; 5] = [
+const GROUP_MLS_GAPS: [&str; 6] = [
     methods::MESSAGE_REPLY,
     methods::MESSAGE_EDIT,
+    methods::MESSAGE_REACT,
     methods::MESSAGE_DELETE,
     methods::CONTEXT_MUTE,
     methods::CONTEXT_DISAPPEARING,
@@ -521,9 +534,10 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
             refresh: vec![Fetch::DeviceList],
         },
         methods::SEND_MESSAGE => message::send(acct, body, known),
-        methods::MESSAGE_REPLY | methods::MESSAGE_EDIT | methods::MESSAGE_DELETE => {
-            message::mutate(acct, method, body, known)
-        }
+        methods::MESSAGE_REPLY
+        | methods::MESSAGE_EDIT
+        | methods::MESSAGE_REACT
+        | methods::MESSAGE_DELETE => message::mutate(acct, method, body, known),
         methods::PRX_HISTORY_ERASE_RETRY => message::erase_retry(body, known),
         methods::USERNAME_CONTACT_ADD => contact::username_add(acct, body),
         methods::USERNAME_RESOLVE => username::resolve(acct, body),

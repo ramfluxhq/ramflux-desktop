@@ -44,6 +44,7 @@ pub const READ_TOPICS: &[&str] = &[
     "mcp.approval.request",
     "mcp.approval.granted",
     "mcp.approval.denied",
+    "agent.approval",
     "message.unrouted",
     "surface.changed",
     "surface.rejected",
@@ -64,6 +65,10 @@ pub const CALL_TOPIC: &str = "call.changed";
 /// terminal (`submitted` / `failed`) and intermediate (`pending`) outcomes
 /// correlated by `operation_id` and `client_message_id`.
 pub const SEND_CHANGED_TOPIC: &str = "conversation.send.changed";
+
+/// Live PRX agent turn progress topic (`agent.progress`), carrying transient
+/// thinking / tool / terminal state per run without mutating message history.
+pub const AGENT_PROGRESS_TOPIC: &str = "agent.progress";
 
 /// Approval and tool topics the stream carries as pushed events (their
 /// bodies are translated directly, besides the reads they call for).
@@ -86,7 +91,12 @@ pub fn topics() -> Vec<&'static str> {
         .iter()
         .chain(STATE_TOPICS.iter())
         .copied()
-        .chain([super::objects::TRANSFER_TOPIC, super::history_erase::TOPIC, SEND_CHANGED_TOPIC])
+        .chain([
+            super::objects::TRANSFER_TOPIC,
+            super::history_erase::TOPIC,
+            SEND_CHANGED_TOPIC,
+            AGENT_PROGRESS_TOPIC,
+        ])
         .collect()
 }
 
@@ -178,6 +188,11 @@ impl Translator {
         if topic == super::history_erase::TOPIC {
             events.extend(self.history_erase(body, frame, now));
         }
+        if topic == AGENT_PROGRESS_TOPIC
+            && let Some(event) = super::agents::progress_event(&self.contexts, body, frame, now)
+        {
+            events.push(event);
+        }
         if topic == super::mls_group::GROUP_EVENT {
             let mut enriched = body.clone();
             if let Some(obj) = enriched.as_object_mut() {
@@ -263,6 +278,19 @@ impl Translator {
             "mcp.approval.request" | "mcp.approval.granted" | "mcp.approval.denied" => {
                 vec![Fetch::first(Paged::Approvals), Fetch::Grants]
             }
+            topic if topic == "agent.approval" || topic.starts_with("agent.approval.") => {
+                vec![Fetch::AgentApprovals]
+            }
+            "state.changed"
+                if body
+                    .get("key")
+                    .or_else(|| body.get("kind"))
+                    .or_else(|| body.get("state_kind"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k.starts_with("agent-approval/")) =>
+            {
+                vec![Fetch::AgentApprovals]
+            }
             // Held until the daemon can route it; it lists it then.
             "message.unrouted" => vec![conversations],
             // Metadata only: read the surface when it names another state
@@ -278,11 +306,18 @@ impl Translator {
                 }
                 reads
             }
-            // Metadata only: read the task when it names a state not shown.
+            // Metadata only: read the task when it names a state not shown,
+            // plus approvals and grants so inline Approve/Deny resolves
+            // `grant_approval_* -> task_approval_*` immediately.
             "task.changed" => {
                 let mut reads: Vec<Fetch> = Vec::new();
                 if self.task_stale(body) {
                     reads.extend(Self::task_read(body));
+                    for extra in [Fetch::first(Paged::Approvals), Fetch::Grants] {
+                        if !reads.contains(&extra) {
+                            reads.push(extra);
+                        }
+                    }
                 }
                 if context.is_some() && kind.is_none() {
                     reads.push(conversations);

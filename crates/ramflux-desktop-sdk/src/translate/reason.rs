@@ -96,6 +96,8 @@ pub mod key {
     pub const GROUP_ROUTES_UNRESOLVED: &str = "backend.failure.group_routes_unresolved";
     /// An edit named a revision the message no longer has (`edit_conflict`).
     pub const MESSAGE_EDIT_CONFLICT: &str = "backend.message.edit_conflict";
+    /// A mutation targeted an optimistic send not yet sealed by the daemon.
+    pub const MESSAGE_NOT_READY: &str = "backend.message.not_ready";
     /// The node's host is unreachable because Local Network access was not
     /// allowed (macOS privacy).
     pub const LOCAL_NETWORK: &str = "backend.failure.local_network";
@@ -277,7 +279,7 @@ pub mod key {
     pub const VAULT_MODE_MISMATCH: &str = "backend.failure.vault_mode_mismatch";
 
     /// Every key above (each needs a translation).
-    pub const ALL: [&str; 100] = [
+    pub const ALL: [&str; 101] = [
         CREDENTIAL_INPUT_REFUSED,
         GROUP_LEAVING,
         VAULT_MISSING,
@@ -323,6 +325,7 @@ pub mod key {
         FILE,
         GROUP_ROUTES_UNRESOLVED,
         MESSAGE_EDIT_CONFLICT,
+        MESSAGE_NOT_READY,
         LOCAL_NETWORK,
         LOCAL_NETWORK_MAYBE,
         PARTIAL,

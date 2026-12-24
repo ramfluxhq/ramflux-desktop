@@ -146,7 +146,11 @@ pub(crate) fn render(
                 }
                 // The time sits at the end of the body line (design `RF / Bubble`):
                 // reserve its width and the 8 px gap before it.
-                let time: gpui_kit::SharedString = i18n::time_of_day(row.moment.at).into();
+                let time: gpui_kit::SharedString = if row.moment.at.0 > 0 {
+                    i18n::time_of_day(row.moment.at).into()
+                } else {
+                    gpui_kit::SharedString::default()
+                };
                 let run = gpui_kit::TextRun {
                     len: time.len(),
                     font: font.clone(),
@@ -263,6 +267,11 @@ pub(crate) fn render(
         body
     };
     let is_sticker = is_sticker && !has_invite;
+    let bubble_time: gpui_kit::SharedString = if row.moment.at.0 > 0 {
+        i18n::time_of_day(row.moment.at).into()
+    } else {
+        gpui_kit::SharedString::default()
+    };
     let content = if is_sticker {
         let meta_pill = h_flex().w_full().when(row.outbound, |line| line.justify_row_end()).child(
             h_flex()
@@ -275,7 +284,7 @@ pub(crate) fn render(
                 .bg(theme.surface.opacity(0.85))
                 .design_text(style::caption().line(18.0))
                 .text_color(theme.secondary)
-                .child(i18n::time_of_day(row.moment.at))
+                .child(bubble_time)
                 .children(receipt_meta(payload, row.outbound)),
         );
         content.child(rendered_body).child(meta_pill)
@@ -304,7 +313,7 @@ pub(crate) fn render(
                         } else {
                             theme.incoming_meta
                         })
-                        .child(i18n::time_of_day(row.moment.at))
+                        .child(bubble_time)
                         .children(receipt_meta(payload, row.outbound)),
                 ),
         )
@@ -340,13 +349,7 @@ pub(crate) fn render(
     let posted = own && posted_any;
     let mls_group_id =
         ramflux_desktop_core::mls_group::group_of(&row.moment.context_id).map(str::to_owned);
-    let mls_post_id = row
-        .moment
-        .id
-        .as_str()
-        .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
-        .and_then(|rest| rest.split_once(':'))
-        .map(|(_, tail)| tail.to_owned());
+    let mls_post_id = row.refs.mls_post_id.clone();
     let actions = MenuActions {
         sink: sink.clone(),
         copy_enabled,
@@ -370,6 +373,7 @@ pub(crate) fn render(
             .collect(),
         reply_gated: row.refs.reply_gated,
         edit_gated: row.refs.edit_gated,
+        react_gated: row.refs.react_gated,
         delete_gated: row.refs.delete_gated,
     };
     let menu_focus = state.menu_focus.clone();
@@ -521,6 +525,7 @@ struct MenuActions {
     mine_reactions: Vec<String>,
     reply_gated: bool,
     edit_gated: bool,
+    react_gated: bool,
     delete_gated: bool,
 }
 
@@ -610,10 +615,36 @@ impl MenuActions {
                 UiEventKind::EditPressed,
             );
         }
+        if self.accepted && !self.react_gated && Mutation::React.check().is_ok() {
+            let sink = self.sink.clone();
+            let mine = self.mine_reactions.clone();
+            menu = menu.submenu(tr("group.message.react"), window, cx, move |mut sub, _, _| {
+                for emoji in crate::emoji::QUICK_REACTIONS {
+                    let already = mine.iter().any(|t| t == emoji);
+                    let sink = sink.clone();
+                    let kind = UiEventKind::MessageReactPressed {
+                        token: (*emoji).to_owned(),
+                        remove: already,
+                    };
+                    sub = sub.item(
+                        PopupMenuItem::new(gpui_kit::SharedString::from(*emoji))
+                            .checked(already)
+                            .on_click(move |_, window, cx| {
+                                sink.emit(kind.clone(), window, cx);
+                            }),
+                    );
+                }
+                sub
+            });
+        } else {
+            menu = menu.item(PopupMenuItem::new(tr("group.message.react")).disabled(true));
+        }
         menu = item(
             menu,
             "message_ui.delete_me",
-            self.accepted && !self.delete_gated && Mutation::DeleteLocal.check().is_ok(),
+            (self.accepted || self.retry_text)
+                && !self.delete_gated
+                && Mutation::DeleteLocal.check().is_ok(),
             UiEventKind::DeleteForMePressed,
         );
         if self.own {

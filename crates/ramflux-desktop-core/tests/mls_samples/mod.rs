@@ -240,6 +240,7 @@ pub fn events() -> Vec<DomainEvent> {
         DomainEvent::MlsEditOutcome {
             group_id: "g-1".to_owned(),
             post_id: "p-1".to_owned(),
+            text: Some("edited".to_owned()),
             result: EditResult::Committed {
                 log_seq: 11,
                 revision: 1,

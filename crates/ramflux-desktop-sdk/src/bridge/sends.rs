@@ -90,7 +90,7 @@ impl Task {
         let canonical = self.translator.local_id(&id).to_owned();
         self.accepted_sends.remove(&id);
         self.accepted_sends.remove(&canonical);
-        let at = super::now();
+        let at = self.next_outgoing_at();
         let events = self.translator.outgoing_message(&body, &id, Receipt::Sending, at);
         self.emit(events);
         self.sends.insert(
@@ -108,7 +108,7 @@ impl Task {
         self.dispatch_send(&id);
     }
 
-    fn dispatch_send(&self, id: &str) {
+    fn dispatch_send(&mut self, id: &str) {
         let Some(send) = self.sends.get(id) else { return };
         let request = BusRequest::new(
             send.request.account.as_deref(),
@@ -120,9 +120,15 @@ impl Task {
             Some(key) => request.with_operation_id(key.clone()),
             None => request,
         };
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let prev = self.send_tail.replace(done_rx);
         let (client, internal, id) = (self.client.clone(), self.internal.clone(), id.to_owned());
         tokio::spawn(async move {
+            if let Some(prev) = prev {
+                let _ = prev.await;
+            }
             let result = client.call(&request).await;
+            let _ = done_tx.send(());
             wipe(request.body);
             let _ = internal.send(Internal::SendDone { id, result });
         });
@@ -265,7 +271,7 @@ impl Task {
         operation_id: Option<String>,
         refresh: Vec<Fetch>,
     ) {
-        let context_id = ContextId::new(text(body, "context_id"));
+        let context_id = self.translator.resolved_started_context_id(body, answer);
         if context_id.as_str().is_empty() {
             return;
         }
@@ -279,12 +285,21 @@ impl Task {
             .or_else(|| op.clone())
             .or_else(|| crate::plan::message::fresh_id("desk-start-").ok());
         let Some(key) = key else { return };
+        let temp_id =
+            wire_id.clone().or_else(|| cmi.clone()).unwrap_or_else(|| format!("start:{key}"));
+        let at = self.next_outgoing_at();
+        let mut start_body = body.clone();
+        if let Some(obj) = start_body.as_object_mut() {
+            obj.insert("context_id".to_owned(), Value::String(context_id.as_str().to_owned()));
+        }
+        let events = self.translator.outgoing_message(&start_body, &temp_id, Receipt::Sending, at);
+        self.emit(events);
         self.accepted_sends.insert(
-            format!("start:{key}"),
+            temp_id,
             AcceptedSend {
-                body: body.clone(),
+                body: start_body,
                 context_id,
-                at: super::now(),
+                at,
                 operation_id: op,
                 client_message_id: cmi,
                 wire_message_id: wire_id,
@@ -351,7 +366,18 @@ impl Task {
             match state {
                 "submitted" => {
                     if let Some(send) = self.accepted_sends.remove(&local_id) {
-                        if !send.conversation_start {
+                        if send.conversation_start {
+                            let final_id =
+                                send.wire_message_id.as_deref().unwrap_or(local_id.as_str());
+                            let events = self.translator.replace_temp_start_moment(
+                                &send.context_id,
+                                &local_id,
+                                final_id,
+                                &send.body,
+                                send.at,
+                            );
+                            self.emit(events);
+                        } else {
                             let already_projected = !removed_duplicate
                                 && send.wire_message_id.as_deref().is_some_and(|wire| {
                                     self.translator
@@ -375,17 +401,9 @@ impl Task {
                 }
                 "failed" => {
                     if let Some(send) = self.accepted_sends.remove(&local_id) {
-                        let fallback_id = if send.conversation_start {
-                            send.wire_message_id
-                                .clone()
-                                .or_else(|| send.client_message_id.clone())
-                                .unwrap_or_else(|| local_id.clone())
-                        } else {
-                            local_id.clone()
-                        };
                         let events = self.translator.outgoing_message(
                             &send.body,
-                            &fallback_id,
+                            &local_id,
                             Receipt::Failed { retryable: true },
                             send.at,
                         );

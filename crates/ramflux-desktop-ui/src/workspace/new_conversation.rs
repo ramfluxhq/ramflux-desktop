@@ -171,9 +171,15 @@ impl NewConversation {
     fn observe(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = self.draft.clone() else { return };
         let store = self.store.read(cx).store();
-        if store.context(&draft.context_id).is_some() {
+        let started_id = store.context(&draft.context_id).map(|c| c.id.clone()).or_else(|| {
+            ramflux_desktop_core::selectors::contexts_with(store, &draft.participant)
+                .into_iter()
+                .find(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+                .map(|c| c.id.clone())
+        });
+        if let Some(started_id) = started_id {
             self.draft = None;
-            cx.emit(NewConversationEvent::Started(draft.context_id));
+            cx.emit(NewConversationEvent::Started(started_id));
             cx.notify();
             return;
         }

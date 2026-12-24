@@ -88,11 +88,7 @@ fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         }
         UiEventKind::SubmitEdit { target, text } => {
             if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(&context_id) {
-                let post_id = target
-                    .as_str()
-                    .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
-                    .and_then(|rest| rest.split_once(':'))
-                    .map_or_else(|| target.to_string(), |(_, tail)| tail.to_owned());
+                let post_id = mls_post_of(store, target)?;
                 let expected_revision = store
                     .mls_timeline(group_id)
                     .and_then(|tl| tl.posted.values().find(|p| p.post_id == post_id))
@@ -118,6 +114,9 @@ fn moment_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
     Some(match &event.kind {
         UiEventKind::RetryMessagePressed => IntentKind::RetryMessage { moment_id },
         UiEventKind::RetryHistoryErasePressed => IntentKind::RetryHistoryErase { moment_id },
+        UiEventKind::MessageReactPressed { token, remove } => {
+            IntentKind::ReactMessage { moment_id, token: token.clone(), remove: *remove }
+        }
         UiEventKind::DeleteForMePressed => {
             IntentKind::DeleteMessage { moment_id, scope: DeleteScope::Local }
         }

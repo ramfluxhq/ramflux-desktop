@@ -184,28 +184,33 @@ pub fn render(
         .is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent || p.ai_flag);
     let body_size = gpui_kit::rems(ramflux_desktop_navigation::palette(cx).size_body / 15.0);
     let is_sticker = super::is_chromeless_sticker(row, payload);
-    let mls_react_target = row
-        .moment
-        .id
-        .as_str()
-        .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+    let is_mls_moment =
+        row.moment.id.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX);
+    let mls_react_target = is_mls_moment
         .then(|| {
             if !crate::root::intent_map::mls_posted(&row.moment.id) || refs.mls_deleting {
                 return None;
             }
             let group_id =
                 ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
-            let post_id = row
-                .moment
-                .id
-                .as_str()
-                .strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)?
-                .split_once(':')?
-                .1
-                .to_owned();
+            let post_id = refs.mls_post_id.clone()?;
             Some((group_id, post_id))
         })
         .flatten();
+    let dm_react_enabled = !is_mls_moment
+        && !payload.tombstone
+        && (!outbound
+            || !matches!(
+                payload.receipt,
+                ramflux_desktop_core::Receipt::Sending
+                    | ramflux_desktop_core::Receipt::Failed { .. }
+                    | ramflux_desktop_core::Receipt::WaitingForNode { .. }
+                    | ramflux_desktop_core::Receipt::Queued { .. }
+                    | ramflux_desktop_core::Receipt::Delayed { .. }
+                    | ramflux_desktop_core::Receipt::NotSent { .. }
+            ))
+        && !refs.react_gated
+        && ramflux_desktop_core::projection::messages::Mutation::React.check().is_ok();
     v_flex()
         .id("message-body")
         .gap(space(1.))
@@ -286,25 +291,23 @@ pub fn render(
                         };
                         let label =
                             i18n::tr_args(key, &[("token", &chip.token), ("count", &count)]);
-                        let react_toggle = mls_react_target.clone().map(|(group_id, post_id)| {
-                            let sink = sink.clone();
-                            let token = chip.token.clone();
-                            let remove = chip.mine;
-                            move |_: &gpui_kit::ClickEvent,
-                                  window: &mut gpui_kit::Window,
-                                  cx: &mut App| {
-                                sink.emit(
-                                    UiEventKind::MlsMessageReactPressed {
-                                        group_id: group_id.clone(),
-                                        post_id: post_id.clone(),
-                                        token: token.clone(),
-                                        remove,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }
-                        });
+                        let react_event =
+                            if let Some((group_id, post_id)) = mls_react_target.clone() {
+                                Some(UiEventKind::MlsMessageReactPressed {
+                                    group_id,
+                                    post_id,
+                                    token: chip.token.clone(),
+                                    remove: chip.mine,
+                                })
+                            } else if dm_react_enabled {
+                                Some(UiEventKind::MessageReactPressed {
+                                    token: chip.token.clone(),
+                                    remove: chip.mine,
+                                })
+                            } else {
+                                None
+                            };
+                        let sink = sink.clone();
                         div()
                             .id(SharedString::from(format!("message-reaction-{}", chip.token)))
                             .aria_label(label.clone())
@@ -319,8 +322,10 @@ pub fn render(
                             .rounded(cx.theme().radius)
                             .text_size(text_caption())
                             .text_color(cx.theme().foreground)
-                            .when_some(react_toggle, |el, handler| {
-                                el.cursor_pointer().on_click(handler)
+                            .when_some(react_event, |el, kind| {
+                                el.cursor_pointer().on_click(move |_, window, cx| {
+                                    sink.emit(kind.clone(), window, cx);
+                                })
                             })
                             .child(label)
                             .test_support()

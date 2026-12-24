@@ -59,6 +59,8 @@ pub struct KnownLink {
     pub target_id: String,
     /// State.
     pub state: ContactLink,
+    /// Outgoing contact request state explicitly reported on the contact row, if any.
+    pub request_state: Option<ramflux_desktop_core::RequestState>,
 }
 
 /// Plans a `contact.*` effect for account `acct`.

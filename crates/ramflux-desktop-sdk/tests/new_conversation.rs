@@ -71,6 +71,8 @@ const NEW: &str = "0f3c2a91-5b7e-4d0a-9c1e-2f4b6d8a0c13";
 
 #[test]
 fn the_first_message_goes_over_conversation_send() {
+    // 1. When `conversation.directory` already lists a direct conversation for
+    //    `principal-ana` (`dm-ana`), `start()` resolves `dm-ana` directly.
     let Plan::Call { request, refresh } =
         planned_with(common::directory(), start_body(NEW, "principal-ana"))
     else {
@@ -81,10 +83,38 @@ fn the_first_message_goes_over_conversation_send() {
     assert_eq!(request.sdk_api, "conversation");
     assert!(request.operation_id.is_some(), "a start carries a retry key");
     let body = request.wire_body();
-    assert_eq!(body, json!({ "conversation_id": NEW, "text": "Hello Ana" }));
+    assert_eq!(body, json!({ "conversation_id": "dm-ana", "text": "Hello Ana" }));
     assert!(body.get("recipient_device_id").is_none());
     assert!(body.get("federation").is_none());
-    assert_eq!(refresh, [Fetch::first(Paged::Conversations), Fetch::Messages(ContextId::new(NEW))]);
+    assert_eq!(
+        refresh,
+        [Fetch::first(Paged::Conversations), Fetch::Messages(ContextId::new("dm-ana"))]
+    );
+
+    // 2. When no direct conversation is listed yet and both principals hold
+    //    canonical 32-byte base64url root commitments, `start()` derives the
+    //    canonical `dm:<blake3>` conversation id instead of sending random `NEW`.
+    let own_root = ramflux_protocol::encode_base64url([0x11; 32]);
+    let peer_root = ramflux_protocol::encode_base64url([0x22; 32]);
+    let expected_dm =
+        ramflux_protocol::message::dm_scope::derive(&own_root, &peer_root).expect("dm scope");
+    let mut canonical_dir = common::directory();
+    canonical_dir.conversations.clear();
+    canonical_dir.self_commitment = Some(own_root);
+    canonical_dir.identities.get_mut("principal-ana").expect("ana").commitment = Some(peer_root);
+    let Plan::Call { request: derived_req, refresh: derived_refresh } =
+        planned_with(canonical_dir, start_body(NEW, "principal-ana"))
+    else {
+        panic!("derived request expected");
+    };
+    assert_eq!(
+        derived_req.wire_body(),
+        json!({ "conversation_id": expected_dm, "text": "Hello Ana" })
+    );
+    assert_eq!(
+        derived_refresh,
+        [Fetch::first(Paged::Conversations), Fetch::Messages(ContextId::new(&expected_dm))]
+    );
 }
 
 #[test]
@@ -129,14 +159,15 @@ fn a_known_conversation_is_never_started_again() {
     assert!(matches!(plan, Plan::Refuse { .. }), "{plan:?}");
 }
 
-/// The fixture's conversation directory, plus the new conversation once
+/// The fixture's conversation directory, plus the new conversation with Cy once
 /// `started` is set (as the daemon records it from the submission).
 fn conversations(started: bool) -> Value {
     let mut frame = frames()["conversation.directory"].clone();
     if started {
         let mut row = frame["conversations"][0].clone();
         row["id"] = json!(NEW);
-        row["title"] = json!("Ana");
+        row["title"] = json!("Cy");
+        row["participants"] = json!(["principal-cy", "principal-me"]);
         row["unread_count"] = json!(0);
         row["is_unread"] = json!(false);
         frame["conversations"].as_array_mut().expect("rows").push(row);
@@ -177,17 +208,18 @@ fn a_started_conversation_is_shown_with_its_first_message() {
     let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
     account.until("the identities", |s, _| {
         s.context(&ContextId::new("dm-ana")).is_some()
-            && s.participant(&"principal-ana".into()).is_some()
+            && s.participant(&"principal-cy".into()).is_some()
     });
-    account.source.submit(Effect::Call {
-        method: methods::CONVERSATION_START.to_owned(),
-        body: start_body(NEW, "principal-ana"),
-    });
+    let mut start_cy = start_body(NEW, "principal-cy");
+    start_cy["title"] = json!("Cy");
+    account
+        .source
+        .submit(Effect::Call { method: methods::CONVERSATION_START.to_owned(), body: start_cy });
     let id = ContextId::new(NEW);
     account.until("the new conversation", |s, _| s.context(&id).is_some());
     let context = account.store.context(&id).cloned().expect("context");
     assert_eq!(context.kind, ContextKind::Direct);
-    assert_eq!(context.title, "Ana");
+    assert_eq!(context.title, "Cy");
     account.source.focus(Some(&id));
     let first = MomentId::new(format!("msg:{NEW}:desk-msg-first"));
     account.until("the first message", |s, _| s.body(&first).is_some());
@@ -257,10 +289,11 @@ fn a_listing_read_before_the_start_and_answered_last_removes_nothing() {
     account.until("a listing read before the start", |_, _| {
         fake.seen().iter().skip(mark).any(|s| s.method == "conversation.directory")
     });
-    account.source.submit(Effect::Call {
-        method: methods::CONVERSATION_START.to_owned(),
-        body: start_body(NEW, "principal-ana"),
-    });
+    let mut start_cy = start_body(NEW, "principal-cy");
+    start_cy["title"] = json!("Cy");
+    account
+        .source
+        .submit(Effect::Call { method: methods::CONVERSATION_START.to_owned(), body: start_cy });
     let id = ContextId::new(NEW);
     account.until("a listing read after the start", |_, _| {
         let seen = fake.seen();
@@ -346,10 +379,11 @@ fn async_pending_start_and_followup_dms_render_single_bubbles_across_send_change
     });
 
     // 1. Async CONVERSATION_START (`message_id: null, delivery_state: "pending"` -> `send.changed`).
-    account.source.submit(Effect::Call {
-        method: methods::CONVERSATION_START.to_owned(),
-        body: start_body(NEW, "principal-ana"),
-    });
+    let mut start_cy = start_body(NEW, "principal-cy");
+    start_cy["title"] = json!("Cy");
+    account
+        .source
+        .submit(Effect::Call { method: methods::CONVERSATION_START.to_owned(), body: start_cy });
     let conv_id = ContextId::new(NEW);
     account.until("optimistic started context", |s, _| s.context(&conv_id).is_some());
     account.source.focus(Some(&conv_id));

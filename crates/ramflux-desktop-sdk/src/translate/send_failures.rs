@@ -118,6 +118,40 @@ impl Translator {
         {
             return key::MESSAGE_EDIT_CONFLICT.to_owned();
         }
+        if let BusError::Daemon { code, reason_code, message, .. } = error
+            && (code == "PrimaryRequired"
+                || reason_code.as_deref() == Some("PrimaryRequired")
+                || message.contains("PrimaryRequired"))
+        {
+            return "pairing.error.primary_required".to_owned();
+        }
+        if let BusError::Daemon { code, reason_code, message, .. } = error {
+            let reason = reason_code.as_deref().unwrap_or(code.as_str());
+            if reason == "home_profile_stale" || message.contains("home_profile_stale") {
+                return key::CONTACT_HOME_STALE.to_owned();
+            }
+            if matches!(reason, "ContactRequestPending" | "contact_request_pending")
+                || message.contains("ContactRequestPending")
+                || message.contains("contact_request_pending")
+            {
+                return key::OPEN_REACH_CLOSED.to_owned();
+            }
+            if matches!(reason, "peer_upgrade_required" | "PeerUpgradeRequired")
+                || message.contains("peer_upgrade_required")
+            {
+                return key::MEDIA_PEER_UPGRADE.to_owned();
+            }
+            if matches!(
+                reason,
+                "account_command_backpressure" | "AccountCommandBackpressure" | "[redacted]"
+            ) || message.contains("account_command_backpressure")
+            {
+                return key::CONTACT_UNAVAILABLE.to_owned();
+            }
+            if message == "conversation absent" || message == "unknown conversation" {
+                return key::NO_ROUTE.to_owned();
+            }
+        }
         if method == methods::SURFACE_ACTION
             && let BusError::Daemon { code, .. } = error
             && super::surface_answers::code_of(code).is_some()

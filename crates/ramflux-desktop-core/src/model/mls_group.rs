@@ -952,6 +952,9 @@ pub enum GroupEventKind {
         is_me: bool,
         /// The log position of the reaction record.
         log_seq: Option<u64>,
+        /// Authoritative post-mutation reaction summary from Core (`body.reactions`), when present.
+        #[serde(default)]
+        reactions: Option<Vec<MlsReaction>>,
     },
     /// The group was dissolved.
     Dissolved {

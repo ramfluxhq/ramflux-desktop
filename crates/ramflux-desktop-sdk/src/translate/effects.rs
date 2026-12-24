@@ -57,6 +57,7 @@ impl Translator {
             }
             // The roster's changes since the cursor: its records and the new cursor.
             methods::AGENT_WATCH => agents::read_events(&Fetch::AgentList, answer),
+            methods::AGENT_APPROVAL_LIST => agents::read_events(&Fetch::AgentApprovals, answer),
             // The job list of the agent the panel asked for.
             methods::AGENT_JOB_LIST => agents::read_events(
                 &Fetch::AgentJobs(text(body, "agent_anchor").to_owned()),
@@ -261,6 +262,27 @@ impl Translator {
                 }
                 Vec::new()
             }
+            methods::MESSAGE_REPLY => {
+                if let Some(id) = answer["event_id"]
+                    .as_str()
+                    .or_else(|| answer["message_id"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    self.remember_sent(id, text(body, "text"));
+                    self.local_ids.entry(id.to_owned()).or_insert_with(|| id.to_owned());
+                }
+                Vec::new()
+            }
+            methods::MESSAGE_REACT => {
+                let moment_id = ramflux_desktop_core::MomentId::new(text(body, "moment_id"));
+                let token = text(body, "token");
+                let remove = body["remove"].as_bool().unwrap_or(false);
+                self.optimistic_dm_reaction(&moment_id, token, remove)
+            }
+            methods::MESSAGE_DELETE if text(body, "scope") == "local" => {
+                let moment_id = ramflux_desktop_core::MomentId::new(text(body, "moment_id"));
+                self.remove_local_failed_moment(&context(), &moment_id)
+            }
             methods::SURFACE_ACTION | methods::SURFACE_REQUEST_RESYNC => {
                 self.surface_effect_done(method, body, answer)
             }
@@ -268,9 +290,14 @@ impl Translator {
         }
     }
 
-    /// Applies a desktop-local effect (pin) and returns its events.
+    /// Applies a desktop-local effect (pin or local failed-message dismissal)
+    /// and returns its events.
     pub fn local(&mut self, method: &str, body: &Value) -> Vec<DomainEvent> {
         let context = ContextId::new(text(body, "context_id"));
+        if method == methods::MESSAGE_DELETE {
+            let moment_id = ramflux_desktop_core::MomentId::new(text(body, "moment_id"));
+            return self.remove_local_failed_moment(&context, &moment_id);
+        }
         self.local_pin(&context, method == methods::CONTEXT_PIN)
     }
 

@@ -67,6 +67,14 @@ impl Translator {
         })
     }
 
+    /// Home `node_id` reported for `id`, if known.
+    pub(crate) fn home_node_id(&self, id: &AccountId) -> Option<String> {
+        self.accounts
+            .get(id)
+            .and_then(|account| account.node_id.as_ref())
+            .map(|n| n.as_str().to_owned())
+    }
+
     pub(super) fn account_status(&mut self, id: &AccountId, value: &Value) -> Vec<DomainEvent> {
         let mut account = self.account_record(id);
         account.lock_state = LockState::Unlocked;
@@ -75,12 +83,23 @@ impl Translator {
         if let Some(sessions) = secure_sessions(value) {
             account.secure_sessions = sessions;
         }
+        let anchor = field(value, "account_anchor")
+            .or_else(|| field(value, "principal_commitment"))
+            .or_else(|| field(value, "principal_id"));
+        if anchor.is_some() {
+            account.account_anchor.clone_from(&anchor);
+        }
         if self.scope == Scope::Account(id.clone()) {
-            let principal = field(value, "principal_id");
+            let principal = field(value, "principal_id").or(anchor);
             if principal.is_some() {
                 self.directory.self_principal.clone_from(&principal);
             }
-            if let Some(commitment) = field(value, "principal_commitment") {
+            if let Some(commitment) = field(value, "principal_commitment").or_else(|| {
+                account
+                    .account_anchor
+                    .clone()
+                    .filter(|a| crate::plan::fetch::is_valid_commitment(a))
+            }) {
                 self.directory.self_commitment = Some(commitment);
             }
             // The daemon names this account's own device in its status; it

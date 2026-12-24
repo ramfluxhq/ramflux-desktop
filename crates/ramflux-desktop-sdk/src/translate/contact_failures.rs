@@ -32,8 +32,9 @@ use crate::bus::BusError;
 pub const ROOT_REPLACEMENT_REQUIRED: &str = "root_replacement_confirmation_required";
 
 /// Methods whose refusals carry contact reason codes.
-const CONTACT_METHODS: [&str; 5] = [
+const CONTACT_METHODS: [&str; 6] = [
     methods::CONTACT_ADD,
+    methods::USERNAME_CONTACT_ADD,
     methods::CONTACT_CARD_IMPORT,
     methods::CONTACT_CARD_EXPORT,
     methods::CONTACT_ACCEPT,

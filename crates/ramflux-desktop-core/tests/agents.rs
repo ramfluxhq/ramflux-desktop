@@ -490,6 +490,70 @@ fn an_approval_of_an_agent_another_account_owns_is_refused_both_ways() {
 }
 
 #[test]
+fn an_account_whose_local_id_differs_from_its_principal_anchor_owns_its_agents_and_approvals() {
+    let mut feed = Feed::new();
+    let mut owner_acct = account(
+        "acct-local-uuid",
+        AccountKind::HumanInteractive,
+        LockState::Unlocked,
+        Networking::Live,
+    );
+    owner_acct.account_anchor = Some("anchor-owner-principal".into());
+    let mut other_acct = account(
+        "acct-stranger-uuid",
+        AccountKind::HumanInteractive,
+        LockState::Unlocked,
+        Networking::Live,
+    );
+    other_acct.account_anchor = Some("anchor-stranger-principal".into());
+    feed.ok(1, DomainEvent::AccountUpdated(owner_acct));
+    feed.ok(2, DomainEvent::AccountUpdated(other_acct));
+    feed.ok(
+        3,
+        DomainEvent::AgentsListed {
+            records: vec![record("agent-real", AgentLifecycle::Active, "anchor-owner-principal")],
+            journal_cursor: "c-1".into(),
+        },
+    );
+    feed.ok(4, DomainEvent::AgentApprovalsUpdated(vec![approval("ap-real", "agent-real", None)]));
+    let store = feed.store;
+
+    // Positive control: local `AccountId("acct-local-uuid")` matches `record.custodian_anchor == "anchor-owner-principal"`.
+    let sent = handle_intent(
+        &store,
+        confirmed(decide_approval("acct-local-uuid", "ap-real")),
+        Timestamp(10),
+    )
+    .expect("local account id with matching account_anchor decides approval");
+    assert_eq!(sent[0].method(), Some("agent.approval.decide"));
+
+    let edited = handle_intent(
+        &store,
+        confirmed(IntentKind::AgentPersonaEdit {
+            agent: "agent-real".into(),
+            persona: AgentPersona {
+                name: "Orbit".into(),
+                avatar: "preset:spark:teal".into(),
+                responsibility: "Updated".into(),
+            },
+        }),
+        Timestamp(10),
+    )
+    .expect("live_record resolves custodian via account_anchor");
+    assert_eq!(edited[0].method(), Some("agent.persona.edit"));
+
+    // Negative control: another local account with a different `account_anchor` is refused!
+    assert!(matches!(
+        handle_intent(
+            &store,
+            confirmed(decide_approval("acct-stranger-uuid", "ap-real")),
+            Timestamp(10),
+        ),
+        Err(IntentError::AgentApprovalOwner(_))
+    ));
+}
+
+#[test]
 fn an_approval_is_refused_for_another_account_an_unknown_id_or_an_expired_one() {
     let mut feed = world();
     feed.ok(

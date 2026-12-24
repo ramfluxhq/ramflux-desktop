@@ -84,17 +84,21 @@ pub(super) fn start(acct: Option<&str>, body: &Value, known: &impl Known) -> Pla
     if directory.self_principal.is_none() || known.self_device().is_none() {
         return refuse(key::NO_SELF);
     }
+    let wire_context = match directory.resolve_direct_conversation_id(participant, &context) {
+        Ok(id) => id,
+        Err(reason) => return refuse_invalid(&reason),
+    };
     Plan::Call {
         request: BusRequest::new(
             acct,
             "conversation",
             "conversation.send",
             json!({
-                "conversation_id": context.as_str(),
+                "conversation_id": wire_context.as_str(),
                 "text": text(body, "text"),
             }),
         ),
-        refresh: vec![Fetch::first(Paged::Conversations), Fetch::Messages(context.clone())],
+        refresh: vec![Fetch::first(Paged::Conversations), Fetch::Messages(wire_context)],
     }
 }
 

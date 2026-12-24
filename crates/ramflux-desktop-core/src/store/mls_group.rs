@@ -858,7 +858,7 @@ impl Store {
                 changes.mls.insert(group_id.clone());
                 changes.mls.insert(String::new());
             }
-            DomainEvent::MlsEditOutcome { group_id, post_id, result } => {
+            DomainEvent::MlsEditOutcome { group_id, post_id, text, result } => {
                 let key = (group_id.clone(), post_id.clone());
                 match result {
                     mls::EditResult::Queued | mls::EditResult::Delayed => {
@@ -868,24 +868,59 @@ impl Store {
                     mls::EditResult::Committed { revision, edited_at, .. } => {
                         self.mls.pending_edits.remove(&key);
                         self.mls.mutation_notices.0.lock().remove(group_id);
-                        if let Some(tl) = self.mls.timelines.get_mut(group_id)
-                            && let Some(post) =
-                                tl.posted.values_mut().find(|p| &p.post_id == post_id)
-                        {
-                            post.revision = (*revision).max(post.revision);
-                            if edited_at.is_some() {
-                                post.edited_at = *edited_at;
+                        if let Some(tl) = self.mls.timelines.get_mut(group_id) {
+                            if tl.loaded && !tl.tail_cut {
+                                if tl.gap_in_flight {
+                                    tl.gap_dirty = true;
+                                } else {
+                                    tl.gap_pending = true;
+                                }
                             }
-                            self.mls_reproject(group_id, changes);
+                            if let Some(post) =
+                                tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                            {
+                                let next_rev = if *revision > post.revision {
+                                    *revision
+                                } else {
+                                    post.revision.max(1).saturating_add(1)
+                                };
+                                if let Some(new_text) = text.as_ref().filter(|s| !s.is_empty())
+                                    && matches!(post.body, PostBody::Text(_))
+                                {
+                                    post.body = PostBody::Text(new_text.clone());
+                                }
+                                post.revision = next_rev;
+                                post.edited_at = (*edited_at).or(Some(at));
+                                self.mls_reproject(group_id, changes);
+                            }
                         }
                     }
-                    mls::EditResult::Conflict { .. } | mls::EditResult::Failed { .. } => {
+                    mls::EditResult::Conflict { current_revision } => {
+                        self.mls.pending_edits.remove(&key);
+                        if let Some(tl) = self.mls.timelines.get_mut(group_id) {
+                            if tl.loaded && !tl.tail_cut {
+                                if tl.gap_in_flight {
+                                    tl.gap_dirty = true;
+                                } else {
+                                    tl.gap_pending = true;
+                                }
+                            }
+                            if let Some(cur) = current_revision
+                                && *cur > 0
+                                && let Some(post) =
+                                    tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                            {
+                                post.revision = *cur;
+                            }
+                        }
+                    }
+                    mls::EditResult::Failed { .. } => {
                         self.mls.pending_edits.remove(&key);
                     }
                 }
                 changes.mls.insert(group_id.clone());
             }
-            DomainEvent::MlsReactOutcome { group_id, post_id, token, result, .. } => {
+            DomainEvent::MlsReactOutcome { group_id, post_id, token, remove, result } => {
                 let key = (group_id.clone(), post_id.clone(), token.clone());
                 match result {
                     mls::ReactResult::Queued | mls::ReactResult::Delayed => {
@@ -895,6 +930,22 @@ impl Store {
                     mls::ReactResult::Committed { .. } => {
                         self.mls.pending_reactions.remove(&key);
                         self.mls.mutation_notices.0.lock().remove(group_id);
+                        let my_actor = self.mls.my_anchor.as_deref().map(mls::OpaqueId::new);
+                        if let Some(tl) = self.mls.timelines.get_mut(group_id) {
+                            if tl.loaded && !tl.tail_cut {
+                                if tl.gap_in_flight {
+                                    tl.gap_dirty = true;
+                                } else {
+                                    tl.gap_pending = true;
+                                }
+                            }
+                            if let Some(post) =
+                                tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                            {
+                                apply_mls_reaction(post, token, *remove, my_actor.as_ref(), true);
+                                self.mls_reproject(group_id, changes);
+                            }
+                        }
                     }
                     mls::ReactResult::Failed { .. } => {
                         self.mls.pending_reactions.remove(&key);
@@ -1087,6 +1138,12 @@ impl Store {
             if summary.last_log_seq <= prev.read_log_seq {
                 summary.unread = prev.unread.min(summary.unread);
                 summary.unread_mentions = prev.unread_mentions.min(summary.unread_mentions);
+            } else {
+                let max_new = u32::try_from(summary.last_log_seq.saturating_sub(prev.read_log_seq))
+                    .unwrap_or(u32::MAX);
+                summary.unread = summary.unread.min(prev.unread.saturating_add(max_new));
+                summary.unread_mentions =
+                    summary.unread_mentions.min(prev.unread_mentions.saturating_add(max_new));
             }
         }
         self.mls_warnings_seed(&summary);
@@ -1354,8 +1411,9 @@ impl Store {
                 }
             }
         }
+        let clock = self.mls.clock;
         for post in posts {
-            merge_post(tl, post.clone(), known_anchor.as_deref());
+            merge_post(tl, post.clone(), known_anchor.as_deref(), clock);
         }
         trim_window(tl, direction);
         self.mls_trim_timelines(group, changes);
@@ -1406,65 +1464,81 @@ impl Store {
             GroupEventKind::Void(post) => {
                 self.mls_post_event(at, group, post, kind, changes);
             }
-            GroupEventKind::PostEdited { post_id, text, revision, edited_at, .. } => {
+            GroupEventKind::PostEdited { post_id, text, revision, edited_at, log_seq } => {
                 self.mls.pending_edits.remove(&(group.to_owned(), post_id.clone()));
                 self.mls.mutation_notices.0.lock().remove(group);
-                if let Some(tl) = self.mls.timelines.get_mut(group)
-                    && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                if let Some(ls) = *log_seq
+                    && let Some(summary) = self.mls.groups.get_mut(group)
                 {
-                    if *revision >= post.revision {
-                        post.body = PostBody::Text(text.clone());
-                        post.revision = *revision;
-                        post.edited_at = *edited_at;
+                    summary.last_log_seq = summary.last_log_seq.max(ls);
+                }
+                if let Some(tl) = self.mls.timelines.get_mut(group) {
+                    if let Some(ls) = *log_seq
+                        && tl.loaded
+                        && !tl.tail_cut
+                    {
+                        if ls > tl.last_log_seq + 1 {
+                            if tl.gap_in_flight {
+                                tl.gap_dirty = true;
+                            } else {
+                                tl.gap_pending = true;
+                            }
+                        } else {
+                            tl.last_log_seq = tl.last_log_seq.max(ls);
+                        }
                     }
-                    self.mls_reproject(group, changes);
+                    if let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id) {
+                        if *revision >= post.revision {
+                            post.body = PostBody::Text(text.clone());
+                            post.revision = *revision;
+                            post.edited_at = *edited_at;
+                        }
+                        self.mls_reproject(group, changes);
+                    }
                 }
                 changes.mls.insert(group.to_owned());
             }
-            GroupEventKind::Reaction { post_id, token, remove, by, is_me, .. } => {
+            GroupEventKind::Reaction { post_id, token, remove, by, is_me, log_seq, reactions } => {
                 self.mls.pending_reactions.remove(&(
                     group.to_owned(),
                     post_id.clone(),
                     token.clone(),
                 ));
                 self.mls.mutation_notices.0.lock().remove(group);
-                if let Some(tl) = self.mls.timelines.get_mut(group)
-                    && let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id)
+                if let Some(ls) = *log_seq
+                    && let Some(summary) = self.mls.groups.get_mut(group)
                 {
-                    if *remove {
-                        if let Some(existing) =
-                            post.reactions.iter_mut().find(|r| &r.token == token)
-                        {
-                            if let Some(actor) = by {
-                                existing.by.retain(|a| a != actor);
-                            }
-                            if *is_me {
-                                existing.mine = false;
-                            }
-                            existing.count = existing.count.saturating_sub(1);
-                        }
-                        post.reactions.retain(|r| r.count > 0);
-                    } else if let Some(existing) =
-                        post.reactions.iter_mut().find(|r| &r.token == token)
+                    summary.last_log_seq = summary.last_log_seq.max(ls);
+                }
+                let actor_is_me = *is_me
+                    || self
+                        .mls
+                        .my_anchor
+                        .as_deref()
+                        .is_some_and(|me| by.as_ref().map(|a| a.expose()) == Some(me));
+                if let Some(tl) = self.mls.timelines.get_mut(group) {
+                    if let Some(ls) = *log_seq
+                        && tl.loaded
+                        && !tl.tail_cut
                     {
-                        if let Some(actor) = by
-                            && !existing.by.contains(actor)
-                        {
-                            existing.by.push(actor.clone());
+                        if ls > tl.last_log_seq + 1 {
+                            if tl.gap_in_flight {
+                                tl.gap_dirty = true;
+                            } else {
+                                tl.gap_pending = true;
+                            }
+                        } else {
+                            tl.last_log_seq = tl.last_log_seq.max(ls);
                         }
-                        if *is_me {
-                            existing.mine = true;
-                        }
-                        existing.count = existing.count.saturating_add(1);
-                    } else {
-                        post.reactions.push(mls::MlsReaction {
-                            token: token.clone(),
-                            count: 1,
-                            mine: *is_me,
-                            by: by.clone().into_iter().collect(),
-                        });
                     }
-                    self.mls_reproject(group, changes);
+                    if let Some(post) = tl.posted.values_mut().find(|p| &p.post_id == post_id) {
+                        if let Some(summary) = reactions {
+                            post.reactions = summary.clone();
+                        } else {
+                            apply_mls_reaction(post, token, *remove, by.as_ref(), actor_is_me);
+                        }
+                        self.mls_reproject(group, changes);
+                    }
                 }
                 changes.mls.insert(group.to_owned());
             }
@@ -1545,14 +1619,39 @@ impl Store {
         ) {
             self.mls.info_wanted.insert(group.to_owned());
         }
-        if matches!(kind, GroupEventKind::Void(_)) || matches!(post.body, PostBody::Void { .. }) {
-            // The roster may revert with an undone change.
+        if matches!(kind, GroupEventKind::Membership(_) | GroupEventKind::Void(_))
+            || matches!(post.body, PostBody::Membership { .. } | PostBody::Void { .. })
+            || (matches!(kind, GroupEventKind::Settings(_)) && post.log_seq.is_none())
+        {
+            // Roster changes, undone commits, and empty-snapshot settings wakeups reload members.
             self.mls.admin.members_wanted.insert(group.to_owned());
+        }
+        if let PostBody::Settings { change, .. } = &post.body {
+            if let Some(summary) = self.mls.groups.get_mut(group) {
+                if let Some(name) = change.name.as_ref().filter(|n| !n.trim().is_empty()) {
+                    summary.name = name.clone();
+                }
+                if let Some(approval) = change.approval {
+                    summary.approval = approval;
+                }
+                if let Some(avatar) = &change.avatar {
+                    summary.avatar = avatar.clone();
+                }
+                changes.mls.insert(group.to_owned());
+                changes.mls.insert(String::new());
+            }
+            if let Some(name) = change.name.as_ref().filter(|n| !n.trim().is_empty())
+                && let Some(context) = self.contexts.get_mut(&mls::context_id(group))
+            {
+                context.title = name.clone();
+                changes.contexts.insert(context.id.clone());
+            }
         }
         self.mls_admin_on_commit_row(group, post, true, changes);
         if let PostBody::Membership { changes: rows, .. } = &post.body {
             self.mls_membership_effects(group, rows, changes);
         }
+        let clock = self.mls.clock;
         if let Some(tl) = self.mls.timelines.get_mut(group) {
             let my = self.mls.my_anchor.clone();
             if let Some(ls) = post.log_seq {
@@ -1566,12 +1665,12 @@ impl Store {
                     } else {
                         tl.last_log_seq = tl.last_log_seq.max(ls);
                     }
-                    merge_post(tl, post.clone(), my.as_deref());
+                    merge_post(tl, post.clone(), my.as_deref(), clock);
                 } else {
                     tl.last_log_seq = tl.last_log_seq.max(ls);
                 }
             } else {
-                merge_post(tl, post.clone(), my.as_deref());
+                merge_post(tl, post.clone(), my.as_deref(), clock);
             }
             trim_window(tl, HistoryDirection::After(0));
             self.mls_reproject(group, changes);
@@ -1670,19 +1769,29 @@ impl Store {
             self.mls_buffer_state(group, post_id, state);
             return;
         };
+        let clock = self.mls.clock;
         match state {
             SendState::Sent { log_seq } => {
                 let item = tl.own.remove(ix);
                 // Any other row of the same post goes with it.
                 tl.own.retain(|i| i.post_id.as_deref() != Some(post_id));
-                let my = self.mls.my_anchor.clone();
-                let post = own_as_post(&item, Some(log_seq), my.as_deref());
-                merge_post(tl, post, my.as_deref());
+                if !tl.posted.contains_key(&log_seq)
+                    && !tl.posted.values().any(|p| p.post_id == post_id)
+                {
+                    let my = self.mls.my_anchor.clone();
+                    let post = own_as_post(&item, Some(log_seq), my.as_deref());
+                    merge_post(tl, post, my.as_deref(), clock);
+                }
                 tl.last_log_seq = tl.last_log_seq.max(log_seq);
             }
             other => {
-                for item in tl.own.iter_mut().filter(|i| i.post_id.as_deref() == Some(post_id)) {
-                    item.send = other;
+                if tl.posted.values().any(|p| p.post_id == post_id) {
+                    tl.own.retain(|i| i.post_id.as_deref() != Some(post_id));
+                } else {
+                    for item in tl.own.iter_mut().filter(|i| i.post_id.as_deref() == Some(post_id))
+                    {
+                        item.send = other;
+                    }
                 }
             }
         }
@@ -1949,6 +2058,7 @@ impl Store {
             // Merged already by an event, or cleared: nothing to apply.
             return;
         };
+        let clock = self.mls.clock;
         if let Some(post_id) = post_id {
             tl.own[ix].post_id = Some(post_id.to_owned());
             // The SDK's own unsent row may have arrived while the call ran:
@@ -1956,11 +2066,21 @@ impl Store {
             tl.own.retain(|i| i.local_id == local_id || i.post_id.as_deref() != Some(post_id));
         }
         let Some(ix) = tl.own.iter().position(|i| i.local_id == local_id) else { return };
+        if post_id.is_some_and(|pid| tl.posted.values().any(|p| p.post_id == pid)) {
+            tl.own.remove(ix);
+            if let SendState::Sent { log_seq } = state {
+                tl.last_log_seq = tl.last_log_seq.max(log_seq);
+            }
+            self.mls_reproject(group, changes);
+            return;
+        }
         match state {
             SendState::Sent { log_seq } => {
                 let item = tl.own.remove(ix);
-                let post = own_as_post(&item, Some(log_seq), my.as_deref());
-                merge_post(tl, post, my.as_deref());
+                if !tl.posted.contains_key(&log_seq) {
+                    let post = own_as_post(&item, Some(log_seq), my.as_deref());
+                    merge_post(tl, post, my.as_deref(), clock);
+                }
                 tl.last_log_seq = tl.last_log_seq.max(log_seq);
             }
             other => tl.own[ix].send = other,
@@ -2114,7 +2234,7 @@ impl Store {
             }
         }
         for (ls, post) in &tl.posted {
-            let at = post.appended_at.unwrap_or(last_at);
+            let at = post.appended_at.filter(|ts| ts.0 > 0).unwrap_or(last_at);
             last_at = at;
             let id = id_of(*ls);
             if post.state == PostState::Deleted {
@@ -2129,6 +2249,20 @@ impl Store {
                         None => (service_participant(), false),
                     };
                     let _ = mine;
+                    let reactions = post
+                        .reactions
+                        .iter()
+                        .map(|r| ReactionCount {
+                            token: r.token.clone(),
+                            count: r.count,
+                            mine: r.mine,
+                        })
+                        .collect();
+                    let ui_revision = if post.edited_at.is_some() || post.revision > 1 {
+                        u64::from(post.revision.saturating_sub(1).max(1))
+                    } else {
+                        0
+                    };
                     out.push(make(
                         id,
                         origin,
@@ -2137,6 +2271,8 @@ impl Store {
                             text: text.clone(),
                             receipt: Receipt::Sent,
                             reply_to: reply(&post.reply_to),
+                            revision: ui_revision,
+                            reactions,
                             ..Default::default()
                         }),
                         Lifecycle::Done,
@@ -2225,6 +2361,11 @@ impl Store {
                             mine: r.mine,
                         })
                         .collect();
+                    let ui_revision = if post.edited_at.is_some() || post.revision > 1 {
+                        u64::from(post.revision.saturating_sub(1).max(1))
+                    } else {
+                        0
+                    };
                     out.push(make(
                         id,
                         origin,
@@ -2234,7 +2375,7 @@ impl Store {
                             receipt: Receipt::Sent,
                             reply_to: reply(&post.reply_to),
                             media,
-                            revision: u64::from(post.revision),
+                            revision: ui_revision,
                             reactions,
                             ..Default::default()
                         }),
@@ -2322,8 +2463,13 @@ impl Store {
                 ));
             }
         }
-        let at_for_line =
-            |ls: u64| tl.posted.get(&ls).and_then(|p| p.appended_at).unwrap_or(self.mls.clock);
+        let at_for_line = |ls: u64| {
+            tl.posted
+                .get(&ls)
+                .and_then(|p| p.appended_at)
+                .filter(|ts| ts.0 > 0)
+                .unwrap_or(self.mls.clock)
+        };
         for line in lines {
             let (service, id, ls) = match line {
                 Line::Joined(who, ls) => {
@@ -2376,10 +2522,11 @@ impl Store {
                 Some(p) => format!("mls:{group}:p:{p}"),
                 None => format!("mls:{group}:l:{}", item.local_id),
             };
+            let item_at = if item.at.0 > 0 { item.at } else { last_at };
             out.push(make(
                 MomentId::new(id),
                 me.clone(),
-                item.at,
+                item_at,
                 MomentKind::Message(MessagePayload {
                     text: item.text.clone(),
                     receipt,
@@ -2543,7 +2690,7 @@ fn own_as_post(item: &OwnItem, log_seq: Option<u64>, my: Option<&str>) -> Post {
         mentions: item.mentions.clone(),
         state: PostState::Sent,
         send: None,
-        revision: 0,
+        revision: 1,
         edited_at: None,
         reactions: Vec::new(),
         surface_ref: None,
@@ -2551,9 +2698,65 @@ fn own_as_post(item: &OwnItem, log_seq: Option<u64>, my: Option<&str>) -> Post {
     }
 }
 
+/// Applies a reaction add/remove idempotently so overlapping `MlsReactOutcome`
+/// and `GroupEventKind::Reaction` or history snapshots never double-count or
+/// underflow a post's reactions.
+fn apply_mls_reaction(
+    post: &mut Post,
+    token: &str,
+    remove: bool,
+    by: Option<&mls::OpaqueId>,
+    is_me: bool,
+) {
+    if remove {
+        if let Some(existing) = post.reactions.iter_mut().find(|r| r.token == token) {
+            let mut changed = false;
+            if let Some(actor) = by {
+                if existing.by.contains(actor) {
+                    existing.by.retain(|a| a != actor);
+                    changed = true;
+                } else if existing.by.is_empty() && !is_me {
+                    changed = true;
+                }
+            }
+            if is_me && existing.mine {
+                existing.mine = false;
+                changed = true;
+            }
+            if by.is_none() && !is_me {
+                changed = true;
+            }
+            if changed {
+                existing.count = existing.count.saturating_sub(1);
+            }
+        }
+        post.reactions.retain(|r| r.count > 0);
+    } else if let Some(existing) = post.reactions.iter_mut().find(|r| r.token == token) {
+        let already = (is_me && existing.mine) || by.is_some_and(|a| existing.by.contains(a));
+        if let Some(actor) = by
+            && !existing.by.contains(actor)
+        {
+            existing.by.push(actor.clone());
+        }
+        if is_me {
+            existing.mine = true;
+        }
+        if !already {
+            existing.count = existing.count.saturating_add(1);
+        }
+    } else {
+        post.reactions.push(mls::MlsReaction {
+            token: token.to_owned(),
+            count: 1,
+            mine: is_me,
+            by: by.cloned().into_iter().collect(),
+        });
+    }
+}
+
 /// Merges a post into a timeline: by log position when it has one (a
 /// deleted slot stays deleted), else as an own post by `post_id`.
-fn merge_post(tl: &mut MlsTimeline, post: Post, my: Option<&str>) {
+fn merge_post(tl: &mut MlsTimeline, post: Post, my: Option<&str>, clock: Timestamp) {
     if let Some(ls) = post.log_seq {
         // An own item for this post (by id, or the single submitting item
         // with the same text) is the same post.
@@ -2621,7 +2824,7 @@ fn merge_post(tl: &mut MlsTimeline, post: Post, my: Option<&str>) {
         reply_to: post.reply_to.clone(),
         mentions: post.mentions.clone(),
         send,
-        at: post.appended_at.unwrap_or_default(),
+        at: post.appended_at.filter(|ts| ts.0 > 0).unwrap_or(clock),
         order,
     });
 }

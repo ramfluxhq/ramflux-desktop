@@ -199,13 +199,18 @@ impl Translator {
             let is_own = row["is_own"].as_bool().unwrap_or(false);
             if state == "content" {
                 let kind = text(row, "kind");
-                if kind == "call" {
-                    // Incoming call summaries (missed/declined/completed) are
-                    // rendered via `call.list`, not as message moments, but
-                    // they still increment Core's unread count and must advance
-                    // the read mark when the conversation is opened.
+                if matches!(kind, "call" | "task" | "surface") {
+                    // Incoming call summaries (rendered via `call.list`) and
+                    // peer task/surface rows (rendered via `task.list` /
+                    // `surface.list`) still increment Core's DM `unread_count`
+                    // and must advance the read mark when focused.
                     if !is_own {
-                        self.record_peer_read_mark(context, id, row_read_order_ms(row), true);
+                        self.record_peer_read_mark(
+                            context,
+                            id,
+                            row_read_order_ms(row),
+                            kind == "call",
+                        );
                     }
                     continue;
                 }
@@ -215,10 +220,17 @@ impl Translator {
             }
             // An own row the daemon lists before it answered the send is
             // that send: it is shown once its id is known (the send's
-            // refresh reads it again), never as a second message.
+            // refresh reads it again), never as a second message. Sibling
+            // devices (a message sent from this user's phone while Desktop
+            // has a local send in flight) carry a distinct non-empty
+            // `author.device_id` and must never be held back or hijacked.
+            let row_device = author_device(row);
+            let authored_by_this_device = row_device.is_empty()
+                || self.self_device.as_deref().is_none_or(|me| row_device == me);
             let sending_in_context =
                 self.sending.values().any(|ctx| ctx == context || ctx.as_str().is_empty());
             if is_own
+                && authored_by_this_device
                 && sending_in_context
                 && !self.local_ids.contains_key(id)
                 && !self.moments.contains_key(&message_moment_id(context, id))
@@ -229,6 +241,7 @@ impl Translator {
             // the DM journal, reconcile the journal row onto the existing failed
             // local moment instead of spawning a second `✓` bubble.
             if is_own
+                && authored_by_this_device
                 && !id.is_empty()
                 && !self.local_ids.contains_key(id)
                 && !self.moments.contains_key(&message_moment_id(context, id))
@@ -355,6 +368,7 @@ impl Translator {
                         self.plaintext.get(&MomentId::new(message)).map(ToString::to_string)
                     })
                     .unwrap_or_default();
+                let reactions = self.row_reactions(row);
                 MomentKind::Message(MessagePayload {
                     text: body,
                     receipt: if own {
@@ -371,6 +385,7 @@ impl Translator {
                     media,
                     revision: row["revision"].as_u64().unwrap_or(0),
                     reply_to,
+                    reactions,
                     ..Default::default()
                 })
             }
@@ -391,7 +406,10 @@ impl Translator {
             id: moment_id,
             context_id: context.clone(),
             origin,
-            at: row["hlc_ms"].as_u64().map_or(now, |ms| Timestamp(ms.try_into().unwrap_or(0))),
+            at: row["hlc_ms"]
+                .as_u64()
+                .filter(|&ms| ms > 0)
+                .map_or(now, |ms| Timestamp(ms.try_into().unwrap_or(0))),
             kind,
             lifecycle: if row_failed {
                 Lifecycle::Failed
@@ -402,6 +420,79 @@ impl Translator {
             },
         };
         (moment, objects)
+    }
+
+    pub(super) fn optimistic_dm_reaction(
+        &mut self,
+        moment_id: &MomentId,
+        token: &str,
+        remove: bool,
+    ) -> Vec<DomainEvent> {
+        if token.is_empty() {
+            return Vec::new();
+        }
+        let Some(reported) = self.moments.get_mut(moment_id) else {
+            return Vec::new();
+        };
+        if !reported.message {
+            return Vec::new();
+        }
+        // Invalidate the cached digest so the following `message.read` always
+        // reconciles the authoritative reaction counts back into `Store`.
+        reported.digest = 0;
+        vec![DomainEvent::MomentReactionToggled {
+            moment_id: moment_id.clone(),
+            token: token.to_owned(),
+            remove,
+        }]
+    }
+
+    fn row_reactions(&self, row: &Value) -> Vec<ramflux_desktop_core::ReactionCount> {
+        let Some(items) = row["reactions"].as_array() else { return Vec::new() };
+        let self_anchor = self
+            .scope
+            .account()
+            .and_then(|id| self.accounts.get(id))
+            .and_then(|a| a.account_anchor.as_deref())
+            .filter(|s| !s.is_empty());
+        let self_commitment = self.directory.self_commitment.as_deref().filter(|s| !s.is_empty());
+        let self_principal = self.directory.self_principal.as_deref().filter(|s| !s.is_empty());
+        let own_row_anchor = row["is_own"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| text(&row["author"], "account_anchor"))
+            .filter(|s| !s.is_empty());
+        let is_self_actor = |anchor: &str| {
+            !anchor.is_empty()
+                && (Some(anchor) == self_anchor
+                    || Some(anchor) == self_commitment
+                    || Some(anchor) == self_principal
+                    || Some(anchor) == own_row_anchor)
+        };
+        items
+            .iter()
+            .filter_map(|item| {
+                let token = item["token"]
+                    .as_str()
+                    .or_else(|| item["emoji"].as_str())
+                    .filter(|s| !s.is_empty())?;
+                let count = item["count"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+                if count == 0 {
+                    return None;
+                }
+                let mine = item["mine"].as_bool().unwrap_or(false)
+                    || item["me"].as_bool().unwrap_or(false)
+                    || item["actors"].as_array().is_some_and(|actors| {
+                        actors.iter().any(|actor| {
+                            actor
+                                .as_str()
+                                .or_else(|| actor["anchor"].as_str())
+                                .is_some_and(&is_self_actor)
+                        })
+                    });
+                Some(ramflux_desktop_core::ReactionCount { token: token.to_owned(), count, mine })
+            })
+            .collect()
     }
 }
 

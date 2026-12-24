@@ -615,25 +615,41 @@ impl Translator {
         answer: &Value,
         now: Timestamp,
     ) -> Vec<DomainEvent> {
+        let is_mls =
+            job.context.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX);
+        let mut events = Vec::new();
+        if let Some(cmi) = answer["client_message_id"].as_str().filter(|id| !id.is_empty())
+            && !is_mls
+        {
+            self.sent_as(&job.message, cmi);
+        }
         if let Some(daemon) = answer["message_id"]
             .as_str()
             .or_else(|| answer["post_id"].as_str())
             .filter(|id| !id.is_empty())
         {
-            self.sent_as(&job.message, daemon);
+            if is_mls {
+                self.sent_as(&job.message, daemon);
+            } else {
+                let (dedup_events, _) = self.reconcile_wire_message_id(
+                    &job.context,
+                    &job.message,
+                    daemon,
+                    &job.caption,
+                );
+                events.extend(dedup_events);
+            }
         }
         if answer["delivery_state"].as_str() == Some("pending") {
-            return Vec::new();
+            return events;
         }
-        self.sending.remove(&job.message);
-        let mls_submitted =
-            job.context.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
-                && matches!(
-                    answer["state"].as_str(),
-                    Some("sent" | "posted" | "queued" | "delayed_privacy" | "committed")
-                );
+        self.clear_sending(&job.message);
+        let mls_submitted = is_mls
+            && matches!(
+                answer["state"].as_str(),
+                Some("sent" | "posted" | "queued" | "delayed_privacy" | "committed")
+            );
         if answer["delivery_state"].as_str() == Some("submitted") || mls_submitted {
-            let mut events = Vec::new();
             let mls_post =
                 job.group.as_deref().zip(answer["post_id"].as_str().filter(|id| !id.is_empty()));
             for (index, item) in job.items.iter().enumerate() {
@@ -671,7 +687,8 @@ impl Translator {
             })
             .unwrap_or("upload_rejected");
         let reason = self.named_reason(job, &send_reason(code));
-        self.media_send_failed(job, &reason, now)
+        events.extend(self.media_send_failed(job, &reason, now));
+        events
     }
 
     /// `reason` with the contact's name, for the refusal that names it.
@@ -929,11 +946,52 @@ impl Translator {
     /// any MLS group attachment posts carried in `events`, and purges local
     /// cached copies when an MLS post is deleted.
     pub fn register_mls_events(&mut self, events: &[DomainEvent]) -> Vec<DomainEvent> {
-        use ramflux_desktop_core::mls_group::GroupEventKind;
+        use ramflux_desktop_core::mls_group::{GroupEventKind, JoinOutcome, LeaveResult};
         let mut out = Vec::new();
         for event in events {
             match event {
+                DomainEvent::MlsGroupsListed { rows, first_page, .. } => {
+                    if *first_page {
+                        self.mls_groups.clear();
+                    }
+                    for row in rows {
+                        if !row.dissolved {
+                            self.mls_groups.insert(row.group_id.clone());
+                        }
+                    }
+                }
+                DomainEvent::MlsGroupInfoRead { summary, .. } => {
+                    if summary.dissolved {
+                        self.mls_groups.remove(&summary.group_id);
+                    } else {
+                        self.mls_groups.insert(summary.group_id.clone());
+                    }
+                }
+                DomainEvent::MlsCreated { group_id, .. } => {
+                    if !group_id.is_empty() {
+                        self.mls_groups.insert(group_id.clone());
+                    }
+                }
+                DomainEvent::MlsJoinOutcome {
+                    outcome: JoinOutcome::Joined { group_id, .. },
+                    ..
+                } => {
+                    if !group_id.is_empty() {
+                        self.mls_groups.insert(group_id.clone());
+                    }
+                }
+                DomainEvent::MlsRefreshed { group_id, .. } => {
+                    if !group_id.is_empty() {
+                        self.mls_groups.insert(group_id.clone());
+                    }
+                }
+                DomainEvent::MlsLeft { group_id, result: LeaveResult::Committed } => {
+                    self.mls_groups.remove(group_id);
+                }
                 DomainEvent::MlsHistoryPage { group_id, posts, .. } => {
+                    if !group_id.is_empty() {
+                        self.mls_groups.insert(group_id.clone());
+                    }
                     for post in posts {
                         out.extend(self.register_mls_post(group_id, post));
                     }
@@ -941,6 +999,9 @@ impl Translator {
                 DomainEvent::MlsGroupEvent {
                     group_id, kind: GroupEventKind::Post(post), ..
                 } => {
+                    if !group_id.is_empty() {
+                        self.mls_groups.insert(group_id.clone());
+                    }
                     out.extend(self.register_mls_post(group_id, post));
                 }
                 DomainEvent::MlsGroupEvent {
@@ -953,6 +1014,16 @@ impl Translator {
                         ramflux_desktop_core::mls_group::CONTEXT_PREFIX
                     );
                     out.extend(self.purge_message_media(&prefix));
+                }
+                DomainEvent::MlsGroupEvent {
+                    group_id,
+                    kind: GroupEventKind::Dissolved { .. },
+                    ..
+                } => {
+                    self.mls_groups.remove(group_id);
+                }
+                DomainEvent::MlsGroupEvent { group_id, .. } if !group_id.is_empty() => {
+                    self.mls_groups.insert(group_id.clone());
                 }
                 _ => {}
             }

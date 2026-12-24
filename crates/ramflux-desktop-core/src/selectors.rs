@@ -227,7 +227,7 @@ pub fn active_agent_turn(
     }) {
         return Some((task.assignee.as_str().to_owned(), Some(task.id.as_str().to_owned())));
     }
-    store
+    if let Some(found) = store
         .in_progress()
         .find(|m| {
             m.context_id == *context_id
@@ -236,6 +236,28 @@ pub fn active_agent_turn(
                     .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
         })
         .map(|m| (m.origin.as_str().to_owned(), None))
+    {
+        return Some(found);
+    }
+    let progress = store.agent_progress(context_id).filter(|p| !p.is_terminal())?;
+    let agent_id = if !progress.agent.is_empty() {
+        store
+            .agents()
+            .find(|rec| rec.is_named(&progress.agent))
+            .map_or_else(|| progress.agent.clone(), |rec| rec.agent_anchor.clone())
+    } else {
+        store
+            .context(context_id)
+            .and_then(|ctx| {
+                ctx.participants.iter().find(|pid| {
+                    store
+                        .participant(pid)
+                        .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+                })
+            })
+            .map(|pid| pid.as_str().to_owned())?
+    };
+    Some((agent_id, progress.turn_id.clone()))
 }
 
 /// Moments of one context ordered by `(at, id)`; O(k) in the context's size.

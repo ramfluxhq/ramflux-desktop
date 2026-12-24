@@ -195,6 +195,8 @@ pub(super) enum Internal {
         body: Value,
         /// The account the request's header named, if it named one.
         named: Option<ramflux_desktop_core::AccountId>,
+        /// The retry key the request frame carried, when present.
+        operation_id: Option<String>,
         result: Result<Value, BusError>,
         refresh: Vec<Fetch>,
         /// The attended gate a configure held; released once the answer is handled.
@@ -363,6 +365,13 @@ pub(super) struct Task {
         BTreeMap<ramflux_desktop_core::CallId, Arc<std::sync::atomic::AtomicBool>>,
     /// The running attachment jobs.
     pub(super) media_jobs: super::media::MediaJobs,
+    /// Monotonic floor for locally originated outgoing moment timestamps so
+    /// sub-millisecond message bursts never tie on `(order: None, at)` and sort
+    /// by random `desk-msg-*` ids instead of FIFO send order.
+    pub(super) last_outgoing_at: ramflux_desktop_core::Timestamp,
+    /// FIFO chain ensuring rapid burst `conversation.send` calls hit the
+    /// daemon socket in exact user send order rather than tokio spawn race order.
+    pub(super) send_tail: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 /// Whether a `Fetch::BackupJobs` refusal means the daemon lacks the backup job
@@ -498,6 +507,8 @@ pub(super) fn build(
             .map(|creation| (creation.request_id.clone(), creation))
             .collect(),
         creations_restored: false,
+        last_outgoing_at: ramflux_desktop_core::Timestamp(0),
+        send_tail: None,
         pins,
         config,
         scope,
@@ -991,8 +1002,10 @@ impl Task {
                 if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
                     reads.push(Fetch::BackupJobs);
                 }
-                // Reconcile unfinished prepare sends on reconnect/unlock.
+                // Reconcile unfinished prepare sends and named-agent approvals on reconnect/unlock.
                 reads.push(Fetch::PendingSends);
+                reads.push(Fetch::AgentList);
+                reads.push(Fetch::AgentApprovals);
                 reads
             }
         }
@@ -1479,6 +1492,19 @@ impl Task {
         Stamp { epoch: self.gate.epoch(), attempt: self.read_attempt }
     }
 
+    /// Allocates a strictly monotonic outgoing timestamp so multiple sends
+    /// dispatched within the same millisecond preserve exact FIFO order.
+    pub(super) fn next_outgoing_at(&mut self) -> ramflux_desktop_core::Timestamp {
+        let candidate = super::now();
+        let next = if candidate.0 > self.last_outgoing_at.0 {
+            candidate
+        } else {
+            ramflux_desktop_core::Timestamp(self.last_outgoing_at.0.saturating_add(1))
+        };
+        self.last_outgoing_at = next;
+        next
+    }
+
     fn internal(&mut self, internal: Internal) {
         self.observe_connection();
         // The one place a superseded read is rejected: before bookkeeping
@@ -1547,8 +1573,22 @@ impl Task {
                 self.read_ended(&fetch, finished);
                 self.rerun_fetch(&fetch);
             }
-            Internal::EffectDone { method, body, named, result, refresh, code_arm } => {
-                self.on_effect_done(&method, &body, named.as_ref(), result, refresh);
+            Internal::EffectDone {
+                method,
+                body,
+                named,
+                operation_id,
+                result,
+                refresh,
+                code_arm,
+            } => {
+                self.on_effect_done_with_op(
+                    &method,
+                    &body,
+                    (named.as_ref(), operation_id),
+                    result,
+                    refresh,
+                );
                 // The configure's record is reset: the gate is free for the next one.
                 drop(code_arm);
             }

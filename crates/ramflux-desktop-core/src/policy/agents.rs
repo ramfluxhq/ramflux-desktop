@@ -49,6 +49,33 @@ pub fn check_agent_custodian(store: &Store, owner: &AccountId) -> Result<(), Age
     Ok(())
 }
 
+/// Resolves a record's `custodian_anchor` to the local [`AccountId`] on this
+/// daemon: matches `account.id` directly (scenarios/tests), `account_anchor`,
+/// or `self_participant_id` from `account.status`.
+fn custodian_account_id(store: &Store, custodian_anchor: &str) -> AccountId {
+    if store.account(&AccountId::new(custodian_anchor)).is_some() {
+        return AccountId::new(custodian_anchor);
+    }
+    store
+        .accounts()
+        .find(|a| {
+            a.account_anchor.as_deref() == Some(custodian_anchor)
+                || a.self_participant_id.as_ref().map(|p| p.as_str()) == Some(custodian_anchor)
+        })
+        .map_or_else(|| AccountId::new(custodian_anchor), |a| a.id.clone())
+}
+
+/// Whether `owner` (`AccountId`) owns a record whose custodian is
+/// `custodian_anchor` (matching `owner` directly, `account_anchor`, or
+/// `self_participant_id`).
+fn owner_matches_custodian(store: &Store, owner: &AccountId, custodian_anchor: &str) -> bool {
+    custodian_anchor == owner.as_str()
+        || store.account(owner).is_some_and(|a| {
+            a.account_anchor.as_deref() == Some(custodian_anchor)
+                || a.self_participant_id.as_ref().map(|p| p.as_str()) == Some(custodian_anchor)
+        })
+}
+
 /// The owner a decision names is the active account: the one this store
 /// belongs to. A store that was not given an account (a scenario) cannot say,
 /// and the other checks stand alone.
@@ -106,7 +133,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             p.human_only(WHAT).and_then(|()| {
                 check_active_owner(p.store, owner_id)?;
                 let record = live_record(p.store, agent)?;
-                if record.custodian_anchor != owner_id.as_str() {
+                if !owner_matches_custodian(p.store, owner_id, &record.custodian_anchor) {
                     return Err(IntentError::AgentApprovalOwner(agent.clone()));
                 }
                 if id.trim().is_empty() {
@@ -150,7 +177,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 // Approving needs a roster record whose custodian is the owner.
                 // Denying an agent the roster does not hold stays allowed.
                 match p.store.agent_of_approval(approval) {
-                    Some(record) if record.custodian_anchor == owner_id.as_str() => {}
+                    Some(record)
+                        if owner_matches_custodian(p.store, owner_id, &record.custodian_anchor) => {
+                    }
                     Some(_) => return Err(IntentError::AgentApprovalOwner(approval_id.clone())),
                     None if !*approved => {}
                     None => return Err(IntentError::AgentApprovalOwner(approval_id.clone())),
@@ -170,6 +199,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }
         IntentKind::AgentCatalogRefresh => {
             p.human_only(WHAT).map(|()| Decision::Call(methods::AGENT_CATALOG, json!({})))
+        }
+        IntentKind::AgentApprovalsRefresh => {
+            p.human_only(WHAT).map(|()| Decision::Call(methods::AGENT_APPROVAL_LIST, json!({})))
         }
         IntentKind::AgentRead { agent } => p.human_only(WHAT).and_then(|()| {
             live_record(p.store, agent)?;
@@ -250,7 +282,7 @@ fn live_record<'a>(store: &'a Store, agent: &str) -> Result<&'a AgentRecord, Int
         AgentLifecycle::Retired => return Err(IntentError::AgentRecordRetired(agent.to_owned())),
         AgentLifecycle::Other => return Err(IntentError::AgentRecordUnknown(agent.to_owned())),
     }
-    let owner = AccountId::new(record.custodian_anchor.as_str());
+    let owner = custodian_account_id(store, &record.custodian_anchor);
     check_agent_custodian(store, &owner).map_err(IntentError::AgentCustody)?;
     Ok(record)
 }
@@ -263,7 +295,7 @@ fn owned_live_record<'a>(
 ) -> Result<&'a AgentRecord, IntentError> {
     check_active_owner(store, owner)?;
     let record = live_record(store, agent)?;
-    if record.custodian_anchor != owner.as_str() {
+    if !owner_matches_custodian(store, owner, &record.custodian_anchor) {
         return Err(IntentError::AgentApprovalOwner(agent.to_owned()));
     }
     Ok(record)

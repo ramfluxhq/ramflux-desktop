@@ -106,6 +106,13 @@ pub enum UiEventKind {
     /// Edit chosen in an own message's menu: the composer takes its text
     /// (view-local; the edit itself is [`Self::SubmitEdit`]).
     EditPressed,
+    /// Add or remove a reaction on the scoped direct conversation message.
+    MessageReactPressed {
+        /// The reaction token.
+        token: String,
+        /// Remove when true, add when false.
+        remove: bool,
+    },
     /// Delete for me (this device only) chosen in a message's menu.
     DeleteForMePressed,
     /// Delete for everyone chosen in an own message's menu.

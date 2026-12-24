@@ -573,6 +573,7 @@ fn mutation_refused_clears_pending_edit_and_reaction_and_sets_dismissible_notice
         DomainEvent::MlsEditOutcome {
             group_id: G.to_owned(),
             post_id: "p-1".to_owned(),
+            text: Some("edited".to_owned()),
             result: EditResult::Queued,
         },
     );
@@ -805,6 +806,7 @@ fn mls_group_card_posts_project_surfaces_with_fallback_and_lifecycle() {
             is_me: false,
             by: Some(OpaqueId::new("anc-peer")),
             log_seq: Some(4),
+            reactions: None,
         },
     );
     let updated = feed.store.moment(&card_moment_id).expect("updated card moment");
@@ -876,4 +878,212 @@ fn mls_group_card_posts_project_surfaces_with_fallback_and_lifecycle() {
     );
     assert!(feed.store.surface_moment(&surface_id).is_none());
     assert!(feed.store.surface(&card_moment_id).is_none());
+}
+
+#[test]
+fn core_group_event_reaction_summary_post_edited_membership_and_settings_wire_parity() {
+    let mut feed = Feed::new();
+    let mut group = mls_samples::summary();
+    group.group_id = G.to_owned();
+    group.name = "Initial Room".to_owned();
+    group.approval = false;
+    group.last_log_seq = 1;
+    feed.ok(1, DomainEvent::MlsGroupsListed { rows: vec![group], cursor: None, first_page: true });
+    feed.ok(
+        2,
+        DomainEvent::MlsMembersPage {
+            group_id: G.to_owned(),
+            rows: vec![
+                MemberRow {
+                    anchor: "anc-me".to_owned(),
+                    display: Some("Me".to_owned()),
+                    role: MlsRole::Owner,
+                    ai_flag: false,
+                    devices: 1,
+                    is_me: true,
+                },
+                MemberRow {
+                    anchor: "anc-peer".to_owned(),
+                    display: Some("Peer".to_owned()),
+                    role: MlsRole::Member,
+                    ai_flag: false,
+                    devices: 1,
+                    is_me: false,
+                },
+            ],
+            cursor: None,
+            failed: None,
+        },
+    );
+    let mut p1 = post(1, "p-1", "Original text");
+    p1.author = Some(Author {
+        anchor: "anc-peer".to_owned(),
+        display: Some("Peer".to_owned()),
+        ai_flag: false,
+        is_me: false,
+    });
+    history(&mut feed, HistoryDirection::Newest, vec![p1], 1, false);
+
+    // 1. Reaction add carrying Core's authoritative `reactions` summary (`mine: true`).
+    event(
+        &mut feed,
+        60,
+        Some(2),
+        GroupEventKind::Reaction {
+            post_id: "p-1".to_owned(),
+            token: "\u{1f44d}".to_owned(),
+            remove: false,
+            by: Some(OpaqueId::new("anc-me")),
+            is_me: true,
+            log_seq: Some(2),
+            reactions: Some(vec![MlsReaction {
+                token: "\u{1f44d}".to_owned(),
+                count: 2,
+                mine: true,
+                by: vec![OpaqueId::new("anc-peer"), OpaqueId::new("anc-me")],
+            }]),
+        },
+    );
+    let m1_id = MomentId::new(format!("mls:{G}:1"));
+    match &feed.store.moment(&m1_id).expect("m1").kind {
+        MomentKind::Message(p) => {
+            assert_eq!(
+                p.reactions,
+                vec![ReactionCount { token: "\u{1f44d}".to_owned(), count: 2, mine: true }],
+                "authoritative reactions summary must preserve count=2 and mine=true"
+            );
+        }
+        other => panic!("expected Message, got {other:?}"),
+    }
+
+    // Reaction remove carrying Core's post-removal `reactions` summary (`mine: false`, `count: 1`).
+    event(
+        &mut feed,
+        61,
+        Some(3),
+        GroupEventKind::Reaction {
+            post_id: "p-1".to_owned(),
+            token: "\u{1f44d}".to_owned(),
+            remove: true,
+            by: Some(OpaqueId::new("anc-me")),
+            is_me: false,
+            log_seq: Some(3),
+            reactions: Some(vec![MlsReaction {
+                token: "\u{1f44d}".to_owned(),
+                count: 1,
+                mine: false,
+                by: vec![OpaqueId::new("anc-peer")],
+            }]),
+        },
+    );
+    match &feed.store.moment(&m1_id).expect("m1").kind {
+        MomentKind::Message(p) => {
+            assert_eq!(
+                p.reactions,
+                vec![ReactionCount { token: "\u{1f44d}".to_owned(), count: 1, mine: false }],
+                "authoritative post-removal reactions summary must flip mine=false and count=1"
+            );
+        }
+        other => panic!("expected Message, got {other:?}"),
+    }
+
+    // 2. PostEdited at log_seq=4 updates text, revision, and timeline last_log_seq without gap.
+    event(
+        &mut feed,
+        62,
+        Some(4),
+        GroupEventKind::PostEdited {
+            post_id: "p-1".to_owned(),
+            text: "Edited v2".to_owned(),
+            revision: 2,
+            edited_at: Some(Timestamp(1_766_500_005_000)),
+            log_seq: Some(4),
+        },
+    );
+    assert_eq!(feed.store.body(&m1_id), Some("Edited v2"));
+    assert_eq!(
+        feed.store.mls_timeline(G).map(|tl| (tl.last_log_seq, tl.gap_pending)),
+        Some((4, false))
+    );
+
+    // 3. Real-time Membership & Settings service events without wire post_id (synthesized
+    // `membership-5` and `settings-6`) update roster/group state AND deduplicate cleanly
+    // when subsequent `group.history` delivers the same `log_seq` service rows!
+    let membership_row = Post {
+        log_seq: Some(5),
+        post_id: "membership-5".to_owned(),
+        author: None,
+        appended_at: Some(Timestamp(1_766_500_006_000)),
+        kind: PostKind::Membership,
+        body: PostBody::Membership {
+            changes: vec![MembershipChange {
+                kind: MembershipKind::RoleChanged,
+                anchor: "anc-peer".to_owned(),
+                display: Some("Peer".to_owned()),
+                ai_flag: false,
+                role: Some(MlsRole::Admin),
+                is_me: false,
+            }],
+            by: None,
+        },
+        reply_to: None,
+        mentions: Vec::new(),
+        state: PostState::Sent,
+        send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: Vec::new(),
+        surface_ref: None,
+        surface_id: None,
+    };
+    event(&mut feed, 63, Some(5), GroupEventKind::Membership(Box::new(membership_row.clone())));
+    assert_eq!(
+        feed.store.mls_members(G).and_then(|m| m.rows.get("anc-peer")).map(|r| &r.role),
+        Some(&MlsRole::Admin)
+    );
+
+    let settings_row = Post {
+        log_seq: Some(6),
+        post_id: "settings-6".to_owned(),
+        author: None,
+        appended_at: Some(Timestamp(1_766_500_007_000)),
+        kind: PostKind::Settings,
+        body: PostBody::Settings {
+            change: SettingsChange {
+                name: Some("Renamed Room".to_owned()),
+                approval: Some(true),
+                avatar: None,
+            },
+            by: None,
+        },
+        reply_to: None,
+        mentions: Vec::new(),
+        state: PostState::Sent,
+        send: None,
+        revision: 0,
+        edited_at: None,
+        reactions: Vec::new(),
+        surface_ref: None,
+        surface_id: None,
+    };
+    event(&mut feed, 64, Some(6), GroupEventKind::Settings(Box::new(settings_row.clone())));
+    let updated_group = feed.store.mls_group(G).expect("group");
+    assert_eq!(updated_group.name, "Renamed Room");
+    assert!(updated_group.approval);
+    assert_eq!(feed.store.context(&context_id(G)).map(|c| c.title.as_str()), Some("Renamed Room"));
+
+    let count_before_history = feed.store.context_moments(&context_id(G)).count();
+    let p1_latest = feed.store.mls_timeline(G).expect("tl").posted.get(&1).cloned().expect("p1");
+    history(
+        &mut feed,
+        HistoryDirection::Newest,
+        vec![p1_latest, membership_row, settings_row],
+        6,
+        false,
+    );
+    assert_eq!(
+        feed.store.context_moments(&context_id(G)).count(),
+        count_before_history,
+        "subsequent group.history with identical log_seq service rows must create zero duplicates"
+    );
 }

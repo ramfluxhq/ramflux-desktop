@@ -13,6 +13,8 @@ pub const SEND_MESSAGE: &str = "message.send";
 pub const MESSAGE_REPLY: &str = "message.reply";
 /// Replace the text of one of this account's messages.
 pub const MESSAGE_EDIT: &str = "message.edit";
+/// Add or remove a reaction on a direct conversation message.
+pub const MESSAGE_REACT: &str = "message.react";
 /// Delete a message for everyone in the conversation.
 pub const MESSAGE_DELETE: &str = "message.delete";
 /// Ask PRX again to erase its copy of a conversation after the daemon gave

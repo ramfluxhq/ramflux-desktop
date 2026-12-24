@@ -476,7 +476,8 @@ impl Task {
                     .sends
                     .get(&job.message)
                     .is_some_and(|run| run.job.operation == job.operation && run.issued());
-                let mut events = self.translator.media_sending(&job, now());
+                let send_at = self.next_outgoing_at();
+                let mut events = self.translator.media_sending(&job, send_at);
                 if issued {
                     // It may have been sent already: it never shows a
                     // plain (local) Cancel again, only Delete for everyone.
@@ -1667,10 +1668,12 @@ impl Task {
         let delivered = value.get("delivered").and_then(Value::as_bool);
         let cancelled = value.get("cancelled").and_then(Value::as_bool) == Some(true);
         let message_id = value.get("message_id").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let cmi = value.get("client_message_id").and_then(Value::as_str).filter(|s| !s.is_empty());
         let deliveries = value.get("deliveries").cloned().unwrap_or_else(|| json!([]));
         let synthetic = if phase == "completed" || delivered == Some(true) {
             json!({
                 "operation_id": operation_id,
+                "client_message_id": cmi,
                 "delivery_state": "submitted",
                 "message_id": message_id,
                 "deliveries": deliveries,
@@ -1690,6 +1693,7 @@ impl Task {
                 .or(cancelled.then_some("cancelled"));
             let mut body = json!({
                 "operation_id": operation_id,
+                "client_message_id": cmi,
                 "delivery_state": "failed",
                 "message_id": message_id,
                 "deliveries": deliveries,
@@ -1763,12 +1767,23 @@ impl Task {
         let state = body["delivery_state"].as_str().unwrap_or_default();
         if state == "pending" {
             // Intermediate parked state (e.g. `reason: "awaiting_device_add"`):
-            // keep the send cleanly in-flight; never fail.
-            if let Some(run) = self.media_jobs.sends.get_mut(&message)
-                && let Some(cmi) = body["client_message_id"].as_str().filter(|s| !s.is_empty())
-                && run.client_message_id.is_none()
-            {
-                run.client_message_id = Some(cmi.to_owned());
+            // keep the send cleanly in-flight; never fail. Reconcile wire
+            // `message_id` immediately if already allocated.
+            let mut pending_job = None;
+            if let Some(run) = self.media_jobs.sends.get_mut(&message) {
+                if let Some(cmi) = body["client_message_id"].as_str().filter(|s| !s.is_empty())
+                    && run.client_message_id.is_none()
+                {
+                    run.client_message_id = Some(cmi.to_owned());
+                }
+                if run.delete.is_none()
+                    && body["message_id"].as_str().is_some_and(|s| !s.is_empty())
+                {
+                    pending_job = Some(run.job.clone());
+                }
+            }
+            if let Some(job) = pending_job {
+                return self.translator.media_sent(&job, body, now());
             }
             return Vec::new();
         }

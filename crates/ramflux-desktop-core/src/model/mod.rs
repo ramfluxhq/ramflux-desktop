@@ -67,12 +67,12 @@ pub use account::{
 pub use account_code::{ACCOUNT_CODE_DIGITS, AccountCodeProblem, check_account_code};
 pub use actor::{Actor, ConfirmGesture, ConfirmationIssuer, HumanConfirmation};
 pub use agent::{
-    AgentAccess, AgentAccessMode, AgentApproval, AgentCatalog, AgentChange, AgentConfig,
-    AgentCreateRequest, AgentCreation, AgentCreationState, AgentCustodyProblem, AgentHostState,
-    AgentHostStatus, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle, AgentPersona,
-    AgentRecord, AgentRefusal, AgentRosterState, AgentRuntimeAction, AgentSettings, AgentTools,
-    AgentUnavailable, CatalogModel, CatalogTool, LimitsChange, Owed, PromptChange, RuntimeActions,
-    Submitted,
+    AGENT_PROGRESS_TTL_MS, AgentAccess, AgentAccessMode, AgentApproval, AgentCatalog, AgentChange,
+    AgentConfig, AgentCreateRequest, AgentCreation, AgentCreationState, AgentCustodyProblem,
+    AgentHostState, AgentHostStatus, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle,
+    AgentPersona, AgentProgress, AgentRecord, AgentRefusal, AgentRosterState, AgentRuntimeAction,
+    AgentSettings, AgentTools, AgentUnavailable, CatalogModel, CatalogTool, LimitsChange, Owed,
+    PromptChange, RuntimeActions, Submitted,
 };
 pub use avatar::{AvatarRevision, ContactAvatarState, OwnAvatarState, avatar_error_key};
 pub use backend::{

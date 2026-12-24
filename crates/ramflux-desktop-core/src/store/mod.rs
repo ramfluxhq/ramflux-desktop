@@ -56,8 +56,8 @@ use crate::ids::{
 };
 use crate::model::{
     Account, AccountRemovalReason, AgentApproval, AgentCreation, AgentHostStatus, AgentJob,
-    AgentRecord, AgentRosterState, AppLock, AppLockState, AuditEntry, BackupJob, Call,
-    Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo, Device,
+    AgentProgress, AgentRecord, AgentRosterState, AppLock, AppLockState, AuditEntry, BackupJob,
+    Call, Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo, Device,
     EffectFailure, Grant, Integrations, Listing, Moment, Node, Object, Participant,
     RecoveryCeremony, RequestDirection, RequestFloors, RequestPolicy, StandingApproval, SyncStatus,
     Task,
@@ -164,6 +164,8 @@ pub struct Store {
     agent_jobs: BTreeMap<String, Vec<AgentJob>>,
     /// Approvals of agents waiting for an answer.
     agent_approvals: Vec<AgentApproval>,
+    /// Transient live `agent.progress` per conversation (in memory only).
+    agent_progress: BTreeMap<ContextId, AgentProgress>,
     /// The journal cursor of the last agent read.
     agent_cursor: Option<String>,
     audit: Vec<AuditEntry>,
@@ -854,6 +856,20 @@ impl Store {
     /// The approvals of agents waiting for an answer.
     pub fn agent_approvals(&self) -> &[AgentApproval] {
         &self.agent_approvals
+    }
+
+    /// Transient live `agent.progress` recorded for `context_id`, if any.
+    pub fn agent_progress(&self, context_id: &ContextId) -> Option<&AgentProgress> {
+        self.agent_progress.get(context_id)
+    }
+
+    /// Transient live `agent.progress` for `context_id` that has not expired at `now`.
+    pub fn live_agent_progress(
+        &self,
+        context_id: &ContextId,
+        now: Timestamp,
+    ) -> Option<&AgentProgress> {
+        self.agent_progress.get(context_id).filter(|p| p.is_live_at(now))
     }
 
     /// The PRX catalog, once it was read.

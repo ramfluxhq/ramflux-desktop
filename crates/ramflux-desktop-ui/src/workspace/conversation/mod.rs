@@ -24,7 +24,7 @@ use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    WeakEntity, Window, div,
+    TestSupportExt as _, WeakEntity, Window, div,
 };
 use ramflux_desktop_core::{ContextId, Listing, MomentId, Scope, UiEvent, UiEventKind};
 
@@ -185,6 +185,9 @@ impl Conversation {
                 }
                 if changes.touches_context(store.read(cx).store(), &context_id) {
                     this.sync_rows(Some(changes), cx);
+                }
+                if changes.domain().agents {
+                    cx.notify();
                 }
             }),
             cx.observe(&root, |_, _, cx| cx.notify()),
@@ -1113,6 +1116,27 @@ impl Render for Conversation {
                     cx,
                 )
             });
+        let agent_progress = self
+            .context_id
+            .as_ref()
+            .and_then(|cid| self.store.read(cx).store().live_agent_progress(cid, now))
+            .map(|progress| {
+                let label = match progress.active_tool() {
+                    Some(tool) => crate::i18n::tr_args("agent.progress.tool", &[("tool", tool)]),
+                    None => tr("agent.progress.thinking"),
+                };
+                div()
+                    .id("agent-progress-banner")
+                    .role(gpui_kit::Role::Status)
+                    .aria_label(label.clone())
+                    .test_support()
+                    .w_full()
+                    .px(gpui_kit::rems(24.0 / 15.0))
+                    .py(space(1.))
+                    .text_size(text_secondary())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label)
+            });
         let composer = (!no_selection && mls_banner.is_none() && rate_tip.is_none())
             .then(|| self.composer.clone());
         let status = self.status.clone();
@@ -1131,6 +1155,7 @@ impl Render for Conversation {
             .children(mls_banner)
             .children(rate_tip)
             .children(mls_privacy_delay)
+            .children(agent_progress)
             // Board H01: the composer keeps 24 px gutters when the pane is
             // narrower than its reading column (a tool panel open).
             .children(

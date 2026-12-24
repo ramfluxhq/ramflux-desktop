@@ -151,7 +151,10 @@ impl Conversation {
             .unwrap_or_default();
         Self {
             kind,
-            last_activity: row.get("last_activity").and_then(crate::translate::seconds),
+            last_activity: row
+                .get("last_activity")
+                .and_then(crate::translate::seconds)
+                .filter(|ts| ts.0 > 0),
             title: field(row, "title"),
             group_id: field(row, "group_id"),
             direct_route,
@@ -275,6 +278,57 @@ impl Directory {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Resolves the canonical direct conversation id for `participant`:
+    /// 1. An existing direct conversation in `conversation.directory` naming
+    ///    `participant` (if already created by the daemon), OR
+    /// 2. `ramflux_protocol::message::dm_scope::derive(own_commitment, peer_commitment)`
+    ///    (`"dm:<base64url>"`) when both canonical 32-byte root commitments are known.
+    ///
+    /// Falls back to `fallback` only for non-43-char synthetic test identifiers.
+    pub fn resolve_direct_conversation_id(
+        &self,
+        participant: &str,
+        fallback: &ContextId,
+    ) -> Result<ContextId, String> {
+        if let Some((existing_id, _)) = self.conversations.iter().find(|(_, conv)| {
+            conv.kind == Some(ContextKind::Direct)
+                && conv.participants.iter().any(|p| p == participant)
+        }) {
+            return Ok(existing_id.clone());
+        }
+        let peer_commitment = self
+            .identities
+            .get(participant)
+            .and_then(|i| i.commitment.as_deref())
+            .unwrap_or(participant);
+        let own_commitment = self
+            .self_commitment
+            .as_deref()
+            .or_else(|| {
+                self.self_principal
+                    .as_deref()
+                    .and_then(|me| self.identities.get(me).and_then(|i| i.commitment.as_deref()))
+            })
+            .or_else(|| {
+                self.identities.values().find(|i| i.is_self).and_then(|i| i.commitment.as_deref())
+            })
+            .or(self.self_principal.as_deref())
+            .unwrap_or_default();
+        match ramflux_protocol::message::dm_scope::derive(own_commitment, peer_commitment) {
+            Ok(canonical) => Ok(ContextId::new(canonical)),
+            Err(ramflux_protocol::message::dm_scope::DmScopeError::EqualRoots) => {
+                Err("cannot start a direct conversation with self root".to_owned())
+            }
+            Err(_)
+                if !crate::plan::fetch::is_valid_commitment(own_commitment)
+                    || !crate::plan::fetch::is_valid_commitment(peer_commitment) =>
+            {
+                Ok(fallback.clone())
+            }
+            Err(err) => Err(err.to_string()),
+        }
     }
 }
 

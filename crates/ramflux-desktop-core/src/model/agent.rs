@@ -908,6 +908,72 @@ impl AgentApproval {
     }
 }
 
+/// Maximum staleness (120 seconds) before an unclosed `agent.progress` entry
+/// is treated as expired so a dropped terminal frame never leaves a ghost spinner.
+pub const AGENT_PROGRESS_TTL_MS: i64 = 120_000;
+
+/// Live transient progress of an AI agent turn (`agent.progress`), kept only in
+/// memory while the turn runs.
+///
+/// `task_id` (`<turn_id>.<tool>-<n>`) is strictly an opaque string used for
+/// equality and display only; `tool` is plain display text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProgress {
+    /// Conversation (`ContextId`) where the turn runs.
+    pub context_id: crate::ids::ContextId,
+    /// Agent anchor, runtime name, or participant id reported by the frame.
+    #[serde(default)]
+    pub agent: String,
+    /// Run identifier from `agent.progress`.
+    pub run_id: String,
+    /// Monotonic frame index within `run_id`.
+    pub idx: u64,
+    /// Frame kind (`typing`, `delta`, `tool`, `gap`, `final`, `attachment`).
+    pub kind: String,
+    /// Optional state (`thinking`, `provider_waiting`, `done`, `failed`, `cancelled`, `interrupted`, `refused`).
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Optional plain-text tool display name.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// Optional opaque task identifier (`<turn_id>.<tool>-<n>`). Never split or parsed.
+    #[serde(default)]
+    pub task_id: Option<String>,
+    /// Optional turn identifier.
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    /// Timestamp (ms) when this progress frame was observed.
+    pub updated_at: crate::ids::Timestamp,
+}
+
+impl AgentProgress {
+    /// Whether this frame marks the end of the agent run (`kind == "final"` or
+    /// `state` is `cancelled` / `interrupted`).
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        self.kind == "final" || matches!(self.state.as_deref(), Some("cancelled" | "interrupted"))
+    }
+
+    /// Active plain-text tool display name while a tool step is in progress.
+    #[must_use]
+    pub fn active_tool(&self) -> Option<&str> {
+        if self.kind == "tool" && !matches!(self.state.as_deref(), Some("done" | "failed")) {
+            self.tool.as_deref().filter(|t| !t.trim().is_empty())
+        } else {
+            None
+        }
+    }
+
+    /// Whether this progress indicator is still live at `now`.
+    #[must_use]
+    pub fn is_live_at(&self, now: crate::ids::Timestamp) -> bool {
+        !self.is_terminal()
+            && (now.0 <= 0
+                || self.updated_at.0 <= 0
+                || now.0.saturating_sub(self.updated_at.0) < AGENT_PROGRESS_TTL_MS)
+    }
+}
+
 /// Why an account cannot be the owner of an agent: the daemon accepts only
 /// an unlocked, connected person's account that exists on that daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

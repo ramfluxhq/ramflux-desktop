@@ -307,6 +307,9 @@ impl Store {
             DomainEvent::MomentUpdated { moment_id, lifecycle, kind } => {
                 self.update_moment(at, moment_id, *lifecycle, kind.as_ref(), changes)?;
             }
+            DomainEvent::MomentReactionToggled { moment_id, token, remove } => {
+                self.toggle_moment_reaction(moment_id, token, *remove, changes);
+            }
             DomainEvent::Surface(event) => self.surface_event(at, event, changes)?,
             DomainEvent::Card(event) => self.card_event(event, changes),
             DomainEvent::ObjectUpserted(object) => {
@@ -631,6 +634,30 @@ impl Store {
                     changes.agents = true;
                 }
             }
+            DomainEvent::AgentProgressUpdated(progress) => {
+                if self
+                    .agent_progress
+                    .get(&progress.context_id)
+                    .is_some_and(|cur| cur.run_id == progress.run_id && cur.idx > progress.idx)
+                {
+                    return Ok(());
+                }
+                if progress.is_terminal() {
+                    let matches_current =
+                        self.agent_progress.get(&progress.context_id).is_some_and(|cur| {
+                            cur.run_id == progress.run_id || progress.updated_at >= cur.updated_at
+                        });
+                    if matches_current && self.agent_progress.remove(&progress.context_id).is_some()
+                    {
+                        changes.contexts.insert(progress.context_id.clone());
+                        changes.agents = true;
+                    }
+                } else if self.agent_progress.get(&progress.context_id) != Some(progress) {
+                    self.agent_progress.insert(progress.context_id.clone(), progress.clone());
+                    changes.contexts.insert(progress.context_id.clone());
+                    changes.agents = true;
+                }
+            }
             DomainEvent::TaskStepChanged { task_id, version, step_id, state, needs_me } => {
                 let step = StepChange {
                     task_id,
@@ -677,6 +704,13 @@ impl Store {
                     // states the lock screen reads stay as they are.
                     self.app_lock_reports.clear();
                     self.pending_sends.clear();
+                    if !self.agent_progress.is_empty() {
+                        for ctx in self.agent_progress.keys() {
+                            changes.contexts.insert(ctx.clone());
+                        }
+                        self.agent_progress.clear();
+                        changes.agents = true;
+                    }
                 }
             }
             DomainEvent::OwnAvatarUpdated(state) => {
@@ -769,6 +803,13 @@ impl Store {
     fn drop_bodies(&mut self, changes: &mut Changes) {
         if self.bodies.clear() {
             changes.bodies_cleared = true;
+        }
+        if !self.agent_progress.is_empty() {
+            for ctx in self.agent_progress.keys() {
+                changes.contexts.insert(ctx.clone());
+            }
+            self.agent_progress.clear();
+            changes.agents = true;
         }
         if self.own_avatar != crate::model::OwnAvatarState::default()
             || !self.contact_avatars.is_empty()
@@ -919,6 +960,9 @@ impl Store {
             self.calls.remove(&call);
             changes.calls.insert(call);
         }
+        if self.agent_progress.remove(context_id).is_some() {
+            changes.agents = true;
+        }
         Ok(())
     }
 
@@ -930,6 +974,57 @@ impl Store {
             self.bodies.remove(id);
             self.forget_surface(id);
             changes.moments.insert(id.clone());
+        }
+    }
+
+    fn toggle_moment_reaction(
+        &mut self,
+        moment_id: &MomentId,
+        token: &str,
+        remove: bool,
+        changes: &mut Changes,
+    ) {
+        if token.is_empty() {
+            return;
+        }
+        let Some(moment) = self.moments.get_mut(moment_id) else {
+            return;
+        };
+        let MomentKind::Message(payload) = &mut moment.kind else {
+            return;
+        };
+        if payload.tombstone {
+            return;
+        }
+        let mut changed = false;
+        if remove {
+            if let Some(pos) = payload.reactions.iter().position(|r| r.token == token) {
+                if payload.reactions[pos].mine {
+                    payload.reactions[pos].mine = false;
+                    payload.reactions[pos].count = payload.reactions[pos].count.saturating_sub(1);
+                    changed = true;
+                }
+                if payload.reactions[pos].count == 0 {
+                    payload.reactions.remove(pos);
+                    changed = true;
+                }
+            }
+        } else if let Some(existing) = payload.reactions.iter_mut().find(|r| r.token == token) {
+            if !existing.mine {
+                existing.mine = true;
+                existing.count = existing.count.saturating_add(1);
+                changed = true;
+            }
+        } else {
+            payload.reactions.push(crate::ReactionCount {
+                token: token.to_owned(),
+                count: 1,
+                mine: true,
+            });
+            changed = true;
+        }
+        if changed {
+            changes.moments.insert(moment_id.clone());
         }
     }
 
@@ -1000,6 +1095,20 @@ impl Store {
         self.track_surface(&moment.id, &stored.kind);
         self.index.add_moment(&stored, since);
         changes.moments.insert(moment.id.clone());
+        if matches!(&stored.kind, MomentKind::Message(_) | MomentKind::AgentSurface(_))
+            && self
+                .participants
+                .get(&stored.origin)
+                .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent || p.ai_flag)
+            && self
+                .agent_progress
+                .get(&stored.context_id)
+                .is_some_and(|cur| cur.updated_at.0 <= 0 || stored.at >= cur.updated_at)
+            && self.agent_progress.remove(&stored.context_id).is_some()
+        {
+            changes.contexts.insert(stored.context_id.clone());
+            changes.agents = true;
+        }
         self.moments.insert(moment.id.clone(), stored);
         Ok(())
     }

@@ -177,6 +177,8 @@ pub struct Translator {
     group_rows: Vec<Value>,
     /// This account's role in each listed MLS group, by group id.
     group_roles: BTreeMap<String, String>,
+    /// Active MLS large group ids known to this account (`group.list`, `group.create`, `group.join`, `group.info`).
+    mls_groups: BTreeSet<String>,
     /// The delete for everyone that started a PRX history erase, per
     /// conversation (see `history_erase`).
     erase_requests: BTreeMap<ContextId, crate::plan::message::EraseRequest>,
@@ -191,6 +193,7 @@ pub struct Translator {
     resend: BTreeSet<MomentId>,
     plaintext: BodyCache,
     grants: BTreeMap<GrantId, GrantState>,
+    paged_approvals: BTreeSet<GrantId>,
     bindings: BTreeMap<GrantId, grant_failures::Binding>,
     daemon_grants: BTreeMap<String, String>,
     interventions: BTreeMap<GrantId, interventions::Placement>,
@@ -342,6 +345,7 @@ impl Translator {
             conversation_rows: None,
             group_rows: Vec::new(),
             group_roles: BTreeMap::new(),
+            mls_groups: BTreeSet::new(),
             erase_requests: BTreeMap::new(),
             contexts: BTreeMap::new(),
             pins: Vec::new(),
@@ -351,6 +355,7 @@ impl Translator {
             resend: BTreeSet::new(),
             plaintext: BodyCache::with_capacity(PLAINTEXT_CAPACITY),
             grants: BTreeMap::new(),
+            paged_approvals: BTreeSet::new(),
             bindings: BTreeMap::new(),
             daemon_grants: BTreeMap::new(),
             interventions: BTreeMap::new(),
@@ -696,7 +701,7 @@ impl Translator {
                 translated.events.extend(self.all_rename_moments());
                 translated
             }
-            Paged::Approvals => Translated::events(self.approval_list(rows, now)),
+            Paged::Approvals => Translated::events(self.paged_approval_list(rows, now)),
             Paged::McpServers => Translated::events(self.mcp_servers(rows)),
         }
     }
@@ -797,7 +802,16 @@ impl Translator {
 
 impl Known for Translator {
     fn context_kind(&self, context: &ContextId) -> Option<ContextKind> {
-        self.contexts.get(context).map(|c| c.kind)
+        if let Some(c) = self.contexts.get(context) {
+            return Some(c.kind);
+        }
+        if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context)
+            && !group_id.is_empty()
+            && (self.directory.groups.contains_key(group_id) || self.mls_groups.contains(group_id))
+        {
+            return Some(ContextKind::MlsGroup);
+        }
+        None
     }
 
     fn self_device(&self) -> Option<&str> {
@@ -874,6 +888,21 @@ impl Known for Translator {
 
     fn message_target(&self, moment: &MomentId) -> Option<&crate::plan::message::MessageTarget> {
         self.message_targets.get(moment)
+    }
+
+    fn is_started_context(&self, context: &ContextId) -> bool {
+        self.started.contains(context)
+    }
+
+    fn is_local_failed_moment(&self, moment: &MomentId) -> bool {
+        let Some(reported) = self.moments.get(moment).filter(|r| r.message) else {
+            return false;
+        };
+        let prefix = conversation::message_moment_id(&reported.context_id, "");
+        moment
+            .as_str()
+            .strip_prefix(prefix.as_str())
+            .is_some_and(|local_id| self.failed_ids.contains(local_id))
     }
 }
 

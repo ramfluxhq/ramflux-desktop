@@ -1068,7 +1068,7 @@ async fn out_of_order_read_model_before_send_changed_never_leaves_two_bubbles() 
             "hlc_ms": 2000,
             "journal_sequence": 21,
             "receipts": [{ "device_id": "dev-ana", "state": "delivered" }],
-            "author": { "device_id": "dev-self" }
+            "author": { "device_id": "device-me" }
         }]
     });
     let early_out = task.translator.fetched(
@@ -1150,7 +1150,7 @@ async fn out_of_order_read_model_before_send_changed_never_leaves_two_bubbles() 
                 "hlc_ms": 2500,
                 "journal_sequence": 25,
                 "receipts": [{ "device_id": "dev-ana", "state": "delivered" }],
-                "author": { "device_id": "dev-self" }
+                "author": { "device_id": "device-me" }
             },
             {
                 "id": "wire-race-a",
@@ -1161,7 +1161,7 @@ async fn out_of_order_read_model_before_send_changed_never_leaves_two_bubbles() 
                 "hlc_ms": 2000,
                 "journal_sequence": 21,
                 "receipts": [{ "device_id": "dev-ana", "state": "delivered" }],
-                "author": { "device_id": "dev-self" }
+                "author": { "device_id": "device-me" }
             }
         ]
     });

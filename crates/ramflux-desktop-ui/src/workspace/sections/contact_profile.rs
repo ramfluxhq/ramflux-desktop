@@ -218,7 +218,7 @@ impl Render for ContactProfile {
                 cx,
             );
         };
-        let (direct, call_reason, shared, block_reason, remove_reason) = {
+        let (direct, call_reason, shared, pending_outgoing, block_reason, remove_reason) = {
             let store = self.store.read(cx).store();
             let direct = direct_context(store, &id);
             let call_reason = match &direct {
@@ -248,6 +248,7 @@ impl Render for ContactProfile {
                 direct,
                 call_reason,
                 shared,
+                crate::workspace::docks::contacts::requests::outgoing(store, &contact),
                 crate::gate::reason(store, ContactAction::Block.method()),
                 crate::gate::reason(store, ContactAction::Remove.method()),
             )
@@ -255,6 +256,9 @@ impl Render for ContactProfile {
         let theme = palette(cx);
         let unreachable = (contact.reachable == Some(false))
             .then(|| tr_args("dock.contacts.unreachable_reason", &[("name", &contact.display)]));
+        let pending_note = pending_outgoing.as_ref().map(|r| r.note.clone());
+        let message_gate = pending_note.clone().or(unreachable);
+        let call_reason = pending_note.clone().or(call_reason);
         let message_id = id.clone();
         let message = crate::gate::gated(
             Button::new("contact-message")
@@ -265,7 +269,7 @@ impl Render for ContactProfile {
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(ContactProfileEvent::Message(message_id.clone()));
                 })),
-            unreachable,
+            message_gate,
             cx,
         );
         let call_sink = direct.map(|context| self.sink.scoped(Scope::Context(context)));
@@ -391,6 +395,15 @@ impl Render for ContactProfile {
                                     .text_size(text_caption())
                                     .text_color(cx.theme().muted_foreground)
                                     .child(line)
+                            }))
+                            .children(pending_outgoing.map(|request| {
+                                div()
+                                    .id("contact-request")
+                                    .aria_label(request.note.clone())
+                                    .test_support()
+                                    .text_size(text_caption())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(request.note)
                             })),
                     )
                     .child(encryption)

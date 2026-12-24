@@ -212,6 +212,32 @@ pub fn failure_key(method: &str, error: &BusError) -> Option<&'static str> {
     if !crate::plan::agents::is_agent_method(method) && method != RUNTIME_METHOD {
         return None;
     }
+    if method == methods::AGENT_APPROVAL_DECIDE
+        && let BusError::Daemon { code, reason_code, message, .. } = error
+    {
+        let token = reason_code.as_deref().unwrap_or(code.as_str());
+        let lower = message.to_ascii_lowercase();
+        if token == "approval_expired"
+            || lower.contains("approval_expired")
+            || lower.contains("approval expired")
+        {
+            return Some("backend.failure.approval_expired");
+        }
+        if matches!(token, "approval_not_found" | "approval_unknown")
+            || lower.contains("approval_not_found")
+            || lower.contains("approval_unknown")
+            || lower.contains("approval not found")
+        {
+            return Some("backend.failure.approval_not_found");
+        }
+        if matches!(token, "approval_already_decided" | "approval_decided" | "not_pending")
+            || lower.contains("approval_already_decided")
+            || lower.contains("approval_decided")
+            || lower.contains("already decided")
+        {
+            return Some("backend.failure.approval_already_decided");
+        }
+    }
     let refusal = refusal_of(error);
     if method == methods::AGENT_CREATE && runtime_refusal(&refusal) {
         return Some("backend.agent.create.runtime_not_applied");
@@ -420,6 +446,71 @@ fn plain_line(raw: &str, max: usize) -> String {
     let spaced: String =
         strip_format(raw).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+/// Translates a live `agent.progress` stream notification into a transient
+/// [`DomainEvent::AgentProgressUpdated`].
+///
+/// `task_id` (`<turn_id>.<tool>-<n>`) is preserved verbatim as an opaque
+/// string (validated free of control characters, never split or parsed), and
+/// `tool` is sanitized as plain display text.
+pub(super) fn progress_event(
+    known_contexts: &std::collections::BTreeMap<
+        ramflux_desktop_core::ContextId,
+        ramflux_desktop_core::Context,
+    >,
+    body: &Value,
+    frame: super::stream::Frame,
+    now: ramflux_desktop_core::Timestamp,
+) -> Option<DomainEvent> {
+    let raw_conv = text_of(body, &["conversation_id"]);
+    if raw_conv.is_empty() {
+        return None;
+    }
+    let direct_ctx = ramflux_desktop_core::ContextId::new(raw_conv.as_str());
+    let context_id = if known_contexts.contains_key(&direct_ctx) {
+        direct_ctx
+    } else if let Some(gid) = raw_conv.strip_prefix("group:").filter(|s| !s.is_empty()) {
+        ramflux_desktop_core::mls_group::context_id(gid)
+    } else {
+        direct_ctx
+    };
+    let run_id = text_of(body, &["run_id"]);
+    let kind = text_of(body, &["kind"]);
+    let idx = body.get("idx").and_then(Value::as_u64)?;
+    if run_id.is_empty() || kind.is_empty() {
+        return None;
+    }
+    let opaque_ref = |field: &str| {
+        body.get(field)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    let updated_at = if now.0 > 0 {
+        now
+    } else {
+        frame.at.filter(|&s| s > 0).map_or(ramflux_desktop_core::Timestamp(0), |s| {
+            ramflux_desktop_core::Timestamp(s.saturating_mul(1000))
+        })
+    };
+    Some(DomainEvent::AgentProgressUpdated(ramflux_desktop_core::AgentProgress {
+        context_id,
+        agent: plain_line(&text_of(body, &["agent"]), 256),
+        run_id,
+        idx,
+        kind,
+        state: Some(plain_line(&text_of(body, &["state", "phase", "cause"]), 64))
+            .filter(|s| !s.is_empty()),
+        tool: body
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(|t| plain_line(t, 128))
+            .filter(|s| !s.is_empty()),
+        task_id: opaque_ref("task_id"),
+        turn_id: opaque_ref("turn_id"),
+        updated_at,
+    }))
 }
 
 /// The runtime status the host answered, without any secret. `action` is the

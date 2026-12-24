@@ -58,6 +58,15 @@ impl Translator {
     }
 
     /// `GrantFailed` once per grant.
+    pub(super) fn fail_grant(&mut self, id: &GrantId, failure: GrantFailure) -> Vec<DomainEvent> {
+        self.fail(id, failure)
+    }
+
+    /// Whether `id` is past its bound expiry at `now`.
+    pub(super) fn is_grant_expired(&self, id: &GrantId, now: Timestamp) -> bool {
+        self.expired(id, now)
+    }
+
     fn fail(&mut self, id: &GrantId, failure: GrantFailure) -> Vec<DomainEvent> {
         let Some(binding) = self.bindings.get_mut(id) else { return Vec::new() };
         if binding.failed || !self.grants.contains_key(id) {
@@ -99,14 +108,14 @@ impl Translator {
             "GrantInvalidated" if self.expired(&id, now) => GrantFailure::Expired,
             "GrantInvalidated" => GrantFailure::Invalidated,
             "approval_expired" => GrantFailure::Expired,
-            "approval_already_decided" | "not_pending" | "StaleDecision" => {
+            "approval_already_decided" | "approval_decided" | "not_pending" | "StaleDecision" => {
                 if sent > 1 || decided {
                     GrantFailure::Replay
                 } else {
                     GrantFailure::AlreadyUsed
                 }
             }
-            "approval_not_found" => {
+            "approval_not_found" | "approval_unknown" => {
                 if sent > 1 || decided {
                     GrantFailure::Replay
                 } else if self.expired(&id, now) {
@@ -119,6 +128,7 @@ impl Translator {
                 GrantFailure::Expired
             }
             _ if lower.contains("approval_already_decided")
+                || lower.contains("approval_decided")
                 || lower.contains("already decided")
                 || lower.contains("not_pending")
                 || lower.contains("not pending")
@@ -131,7 +141,9 @@ impl Translator {
                 }
             }
             "ValidationFailed" | "NotFound"
-                if lower.contains("approval not found") || lower.contains("approval_not_found") =>
+                if lower.contains("approval not found")
+                    || lower.contains("approval_not_found")
+                    || lower.contains("approval_unknown") =>
             {
                 if sent > 1 || decided {
                     GrantFailure::Replay

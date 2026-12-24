@@ -67,6 +67,8 @@ impl Translator {
         self.index_conversations();
         let mut events = self.rebuild_contexts().events;
         let mls_rows: Vec<_> = rows.iter().filter_map(super::mls_group::summary).collect();
+        self.mls_groups =
+            mls_rows.iter().filter(|row| !row.dissolved).map(|row| row.group_id.clone()).collect();
         if !mls_rows.is_empty() {
             events.push(DomainEvent::MlsGroupsListed {
                 rows: mls_rows,

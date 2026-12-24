@@ -51,7 +51,7 @@ pub const TOPICS: [&str; 5] = [
     "contact.request.expired",
 ];
 
-fn state(name: &str) -> Option<RequestState> {
+pub(super) fn state(name: &str) -> Option<RequestState> {
     Some(match name {
         "pending" => RequestState::Pending,
         "accepted" => RequestState::Accepted,
@@ -168,6 +168,7 @@ impl Translator {
                     && !outgoing.iter().any(|listed| listed.peer == known.peer)
                     && self.links.get(&known.peer).is_some_and(|link| {
                         link.state == ramflux_desktop_core::ContactLink::Accepted
+                            && link.request_state != Some(RequestState::Pending)
                     })
             })
             .map(|known| ContactRequest { state: RequestState::Accepted, ..known.clone() })

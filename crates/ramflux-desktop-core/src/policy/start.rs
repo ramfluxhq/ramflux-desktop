@@ -70,6 +70,14 @@ pub fn check_start_conversation(
     if link != ContactLink::Accepted {
         return Err(IntentError::ContactLinkState { participant: participant.clone(), link });
     }
+    if crate::selectors::outgoing_contact_request(store, participant)
+        .is_some_and(|req| req.state != crate::model::RequestState::Accepted)
+    {
+        return Err(IntentError::ContactLinkState {
+            participant: participant.clone(),
+            link: ContactLink::Outgoing,
+        });
+    }
     if contact.reachable == Some(false) {
         return Err(IntentError::NotReachable(participant.clone()));
     }

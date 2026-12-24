@@ -50,15 +50,16 @@ pub(super) fn send(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan
 
 fn direct(acct: Option<&str>, context: &ContextId, message: &str, known: &impl Known) -> Plan {
     let Some(directory) = known.directory() else { return refuse(key::NO_ROUTE) };
-    let Some(conversation) = directory.conversations.get(context) else {
-        return refuse(key::NO_ROUTE);
-    };
-    let has_participants = !conversation.participants.is_empty();
-    let has_route = conversation
-        .direct_route
-        .as_ref()
-        .is_some_and(|route| !route.device_ids.is_empty() && route.target.is_some());
-    if !has_route && !has_participants {
+    if let Some(conversation) = directory.conversations.get(context) {
+        let has_participants = !conversation.participants.is_empty();
+        let has_route = conversation
+            .direct_route
+            .as_ref()
+            .is_some_and(|route| !route.device_ids.is_empty() && route.target.is_some());
+        if !has_route && !has_participants {
+            return refuse(key::NO_ROUTE);
+        }
+    } else if !known.is_started_context(context) {
         return refuse(key::NO_ROUTE);
     }
     if directory.self_principal.is_none() || known.self_device().is_none() {
@@ -176,7 +177,13 @@ pub(super) fn mutate(acct: Option<&str>, method: &str, body: &Value, known: &imp
         return refuse_invalid("unknown conversation");
     }
     let Some(target) = known.message_target(&moment) else {
-        return refuse_invalid("the message is not listed by the daemon yet");
+        if method == methods::MESSAGE_DELETE
+            && text(body, "scope") == "local"
+            && known.is_local_failed_moment(&moment)
+        {
+            return Plan::Local;
+        }
+        return refuse(key::MESSAGE_NOT_READY);
     };
     let (daemon, request) = match method {
         methods::MESSAGE_REPLY => (
@@ -194,6 +201,15 @@ pub(super) fn mutate(acct: Option<&str>, method: &str, body: &Value, known: &imp
                 "message_id": target.daemon_id,
                 "text": text(body, "text"),
                 "expected_revision": target.revision,
+            }),
+        ),
+        methods::MESSAGE_REACT => (
+            "conversation.react",
+            serde_json::json!({
+                "conversation_id": context,
+                "message_id": target.daemon_id,
+                "token": text(body, "token"),
+                "remove": body["remove"].as_bool().unwrap_or(false),
             }),
         ),
         _ => {

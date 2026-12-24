@@ -352,8 +352,8 @@ fn approval_card_unwraps_prx_tool_clamps_layout_and_retires_expired_decision(
             "next_cursor": null
         })),
         "mcp.approval.list" => {
-            let n = approval_list_cb.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
+            let _ = approval_list_cb.fetch_add(1, Ordering::SeqCst);
+            if approve_cb.load(Ordering::SeqCst) == 0 {
                 Reply::Ok(json!({
                     "approvals": [
                         {

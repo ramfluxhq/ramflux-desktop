@@ -121,6 +121,8 @@ pub struct RowRefs {
     pub reply_gated: bool,
     /// Editing this message is gated by the backend for its conversation kind.
     pub edit_gated: bool,
+    /// Reacting to this message is gated by the backend for its conversation kind.
+    pub react_gated: bool,
     /// Deleting this message is gated by the backend for its conversation kind.
     pub delete_gated: bool,
     /// Set when a downloaded sticker's on-disk bytes failed image header sniffing
@@ -923,6 +925,7 @@ fn populate_mutation_gates(store: &Store, moment: &Moment, refs: &mut RowRefs) {
     };
     refs.reply_gated = gated(ramflux_desktop_core::methods::MESSAGE_REPLY);
     refs.edit_gated = gated(ramflux_desktop_core::methods::MESSAGE_EDIT);
+    refs.react_gated = gated(ramflux_desktop_core::methods::MESSAGE_REACT);
     refs.delete_gated = gated(ramflux_desktop_core::methods::MESSAGE_DELETE);
 }
 

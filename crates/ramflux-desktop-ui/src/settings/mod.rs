@@ -394,6 +394,23 @@ impl SettingsPage {
     pub fn start_device_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = account::active_account(&self.context, cx) else { return };
         self.teardown_device_pairing(cx);
+        let secondary_device = {
+            let store = self.context.store.read(cx).store();
+            let has_local =
+                store.devices().any(|d| d.account_id == account.id && d.this_device && !d.revoked);
+            let local_primary = store
+                .devices()
+                .any(|d| d.account_id == account.id && d.this_device && !d.revoked && d.is_primary);
+            has_local && !local_primary
+        };
+        if secondary_device {
+            self.pairing = device_pairing::InviterPhase::Refused {
+                message_key: "pairing.error.primary_required",
+                allow_new_code: false,
+            };
+            cx.notify();
+            return;
+        }
         self.pairing = device_pairing::InviterPhase::Preparing;
         window.focus(&self.pairing_focus, cx);
         self.pairing_nonce = self.pairing_nonce.wrapping_add(1);

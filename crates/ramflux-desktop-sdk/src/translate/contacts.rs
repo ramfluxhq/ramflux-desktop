@@ -258,6 +258,7 @@ impl Translator {
         }
         let state = link_state(record, outgoing);
         let id = ParticipantId::new(other);
+        let request_state = super::contact_requests::state(text(record, "request_state"));
         self.links.insert(
             id.clone(),
             KnownLink {
@@ -265,6 +266,7 @@ impl Translator {
                 requester_id: requester.to_owned(),
                 target_id: target.to_owned(),
                 state,
+                request_state,
             },
         );
         let person = self.people.entry(id.clone()).or_default();
@@ -290,8 +292,10 @@ impl Translator {
         let person = self.people.entry(id.clone()).or_default();
         person.link = ContactLink::Accepted;
         person.resolution = Resolution::from_record(contact);
+        let request_state = super::contact_requests::state(text(contact, "request_state"));
         if let Some(link) = self.links.get_mut(&id) {
             link.state = ContactLink::Accepted;
+            link.request_state = request_state;
         }
         let mut events = self.report_person(&id);
         events.extend(self.own_request(contact, &id));
