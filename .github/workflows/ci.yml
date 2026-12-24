@@ -80,7 +80,7 @@ jobs:
         run: bash .github/scripts/install-system-libraries.sh
 
       - name: Cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         timeout-minutes: 5
         continue-on-error: true
 
@@ -202,7 +202,7 @@ jobs:
         run: bash .github/scripts/install-system-libraries.sh
 
       - name: Cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         timeout-minutes: 5
         continue-on-error: true
         with:
@@ -284,7 +284,7 @@ jobs:
           df -h /
 
       - name: Cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         timeout-minutes: 5
         continue-on-error: true
         with:

@@ -7,6 +7,10 @@ Versioning.
 
 ## [Unreleased]
 
+- Bump Desktop version to `0.2.8` (workspace manifest, AUR `PKGBUILD`/`.SRCINFO`, and Linux AppStream metainfo) and switch Privacy Policy, Terms of Use, and Support links in `settings::about` to canonical extensionless `ramflux.org` routes (`/privacy`, `/terms`, `/support`).
+
+- Update lockfile dependencies (`blake3 1.8.9`, `chrono 0.4.46`, `constant_time_eq 0.6.2`, `futures-lite 2.7.0`, `ron 0.12.3`, `tokio 1.54.2`, `zeroize 1.9.2`), bump `Swatinem/rust-cache` in `.github/workflows/ci.yml` to `df37377b3192c40600c03a34012e0a8131f55926`, and drain initial account-scope Unix-socket startup reads before sampling idle occluded repaint counts in `tests/background_launch_ui.rs`.
+
 - Bump core SDK pin to 446ad2948251 (cas-pin/446ad2948251) and sync card trust fixtures.
 
 - Widen the left navigation rail token from `68 px` to `80 px` (`design/tokens/rf-tokens.json`, `geometry.rs`, `generated/rf_geometry.rs`, and design manifests) so active semibold rail captions (`Messages`, `Groups`, `Agents`, `Contacts`, and localized labels) render inside the `72 px` rail buttons (`66 px` inner text box) with clear horizontal breathing room and zero edge clipping, backed by GPUI text-shaping and bounds regression tests with an overlong clamping negative control.

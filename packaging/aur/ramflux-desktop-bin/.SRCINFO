@@ -1,6 +1,6 @@
 pkgbase = ramflux-desktop-bin
 	pkgdesc = Desktop client of Ramflux: end-to-end encrypted messaging and agents
-	pkgver = 0.2.7
+	pkgver = 0.2.8
 	pkgrel = 1
 	url = https://github.com/ramfluxhq/ramflux-desktop
 	arch = x86_64
@@ -25,9 +25,9 @@ pkgbase = ramflux-desktop-bin
 	conflicts = ramflux-desktop
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/ramfluxhq/ramflux-desktop/releases/download/v0.2.7/ramflux-desktop-0.2.7-linux-x86_64.tar.gz
+	source_x86_64 = https://github.com/ramfluxhq/ramflux-desktop/releases/download/v0.2.8/ramflux-desktop-0.2.8-linux-x86_64.tar.gz
 	sha256sums_x86_64 = REPLACE_WITH_SHA256_OF_THE_X86_64_ARCHIVE
-	source_aarch64 = https://github.com/ramfluxhq/ramflux-desktop/releases/download/v0.2.7/ramflux-desktop-0.2.7-linux-aarch64.tar.gz
+	source_aarch64 = https://github.com/ramfluxhq/ramflux-desktop/releases/download/v0.2.8/ramflux-desktop-0.2.8-linux-aarch64.tar.gz
 	sha256sums_aarch64 = REPLACE_WITH_SHA256_OF_THE_AARCH64_ARCHIVE
 
 pkgname = ramflux-desktop-bin

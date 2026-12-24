@@ -71,6 +71,11 @@
   </content_rating>
 
   <releases>
+    <release version="0.2.8" date="2026-12-24">
+      <description>
+        <p>Inline @ mention autocomplete in MLS groups, end-to-end DM and MLS group video playback, widened 80px navigation rail, and Core 446ad2948251 stability and own-device sync self-healing.</p>
+      </description>
+    </release>
     <release version="0.2.7" date="2026-12-13">
       <description>
         <p>Hotfix release pinning Core f63c577c56cd to prevent offline 1:1 DM loss when a sender re-signs their device record before the recipient comes online.</p>

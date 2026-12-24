@@ -13,7 +13,7 @@
 
 pkgname=ramflux-desktop-bin
 _pkgname=ramflux-desktop
-pkgver=0.2.7
+pkgver=0.2.8
 pkgrel=1
 pkgdesc="Desktop client of Ramflux: end-to-end encrypted messaging and agents"
 arch=('x86_64' 'aarch64')
