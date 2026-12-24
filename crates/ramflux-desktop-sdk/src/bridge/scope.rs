@@ -245,6 +245,7 @@ pub(super) enum Link {
 
 pub(super) struct Task {
     pub(super) sends: BTreeMap<String, super::sends::PendingSend>,
+    pub(super) accepted_sends: BTreeMap<String, super::sends::AcceptedSend>,
     pub(super) config: SdkConfig,
     pub(super) scope: Scope,
     pub(super) client: BusClient,
@@ -527,6 +528,7 @@ pub(super) fn build(
         custody: super::custody::Custody::new(),
         media_jobs: super::media::MediaJobs::default(),
         sends: BTreeMap::new(),
+        accepted_sends: BTreeMap::new(),
         networking_revision: 0,
         transport_disconnected: false,
         ceremonies,
@@ -1288,6 +1290,7 @@ impl Task {
 
     pub(super) fn locked(&mut self) {
         self.sends.clear();
+        self.accepted_sends.clear();
         self.close_media();
         self.cancel_reads();
         self.cancel_username_claim();
@@ -1307,6 +1310,7 @@ impl Task {
     /// account's session terminates (deleted, remote_deleted, unlinked, removed).
     pub(super) fn end_session(&mut self) {
         self.sends.clear();
+        self.accepted_sends.clear();
         self.close_media();
         self.cancel_reads();
         self.cancel_username_claim();
@@ -1893,7 +1897,11 @@ impl Task {
                 self.spawn_fetches(translated.follow);
                 let emitted = self.emit(translated.events);
                 if let Fetch::SendStatus(operation_id) = fetch {
+                    self.text_send_status(operation_id, &value);
                     self.media_send_status(operation_id, &value);
+                }
+                if matches!(fetch, Fetch::PendingSends) {
+                    self.reconcile_accepted_sends(&value);
                 }
                 // A surface answer to a task step, now with its receipt.
                 for body in self.translator.take_task_resolutions() {

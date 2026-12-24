@@ -1642,6 +1642,7 @@ impl Task {
                 _ => {}
             }
         }
+        self.text_send_changed(body);
         self.media_send_changed(body);
     }
 

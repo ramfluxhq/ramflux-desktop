@@ -42,7 +42,7 @@ pub(super) struct PeerReadMark {
 impl Translator {
     /// Remembers the text of a message this device sent, shown until the
     /// read model lists it.
-    pub(super) fn remember_sent(&mut self, message_id: &str, body: &str) {
+    pub(crate) fn remember_sent(&mut self, message_id: &str, body: &str) {
         self.plaintext.insert(&MomentId::new(message_id), body.to_owned());
     }
 
@@ -216,8 +216,10 @@ impl Translator {
             // An own row the daemon lists before it answered the send is
             // that send: it is shown once its id is known (the send's
             // refresh reads it again), never as a second message.
+            let sending_in_context =
+                self.sending.values().any(|ctx| ctx == context || ctx.as_str().is_empty());
             if is_own
-                && !self.sending.is_empty()
+                && sending_in_context
                 && !self.local_ids.contains_key(id)
                 && !self.moments.contains_key(&message_moment_id(context, id))
             {
@@ -337,6 +339,10 @@ impl Translator {
             && !row_failed
             && matches!(text(row, "delivery_state"), "pending" | "submitting")
             && !matches!(receipt(row), Receipt::Delivered | Receipt::Read);
+        if own && !row_pending {
+            self.sending.remove(message);
+            self.sending.remove(&daemon_id);
+        }
         let kind = match text(row, "state") {
             "tombstone" => {
                 MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })

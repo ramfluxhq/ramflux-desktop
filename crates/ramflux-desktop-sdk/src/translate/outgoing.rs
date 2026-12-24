@@ -34,9 +34,13 @@ impl Translator {
         let target = self.local_id(message).to_owned();
         self.remember_sent(&target, text(body, "text"));
         if matches!(receipt, Receipt::Sending | Receipt::WaitingForNode { .. }) {
-            self.sending.insert(message.to_owned());
+            self.sending.insert(target.clone(), context.clone());
+            if message != target {
+                self.sending.insert(message.to_owned(), context.clone());
+            }
         } else {
             self.sending.remove(message);
+            self.sending.remove(&target);
         }
         if matches!(receipt, Receipt::Failed { .. }) {
             self.failed_ids.insert(target.clone());
@@ -87,7 +91,11 @@ impl Translator {
         if id.as_str().is_empty() || self.contexts.contains_key(&id) {
             return Vec::new();
         }
-        if let Some(message) = answer["message_id"].as_str() {
+        if let Some(message) = answer["message_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| answer["client_message_id"].as_str().filter(|s| !s.is_empty()))
+        {
             self.remember_sent(message, text(body, "text"));
         }
         // The participants the directory will list: this account and the
@@ -156,8 +164,67 @@ impl Translator {
         }
     }
 
+    /// Binds an asynchronously sealed `wire_id` onto an optimistic `local`
+    /// send in `context`. If an out-of-order read-model fetch already emitted
+    /// a separate moment under `msg:<context>:<wire_id>`, removes that
+    /// duplicate moment and migrates its daemon target onto the canonical
+    /// local moment so only one bubble exists.
+    pub(crate) fn reconcile_wire_message_id(
+        &mut self,
+        context: &ContextId,
+        local: &str,
+        wire_id: &str,
+        body_text: &str,
+    ) -> (Vec<DomainEvent>, bool) {
+        if local.is_empty() || wire_id.is_empty() {
+            return (Vec::new(), false);
+        }
+        let canonical = self.local_id(local).to_owned();
+        self.sent_as(&canonical, wire_id);
+        if !body_text.is_empty() {
+            self.remember_sent(wire_id, body_text);
+        }
+        let canonical_moment = message_moment_id(context, &canonical);
+        let wire_moment = message_moment_id(context, wire_id);
+        let mut events = Vec::new();
+        let mut removed_duplicate = false;
+        if !context.as_str().is_empty() && wire_moment != canonical_moment {
+            if let Some(target) = self.message_targets.remove(&wire_moment) {
+                self.message_targets.insert(canonical_moment.clone(), target);
+            }
+            self.moment_page_cursor.remove(&wire_moment);
+            self.resend.remove(&wire_moment);
+            if self.moments.remove(&wire_moment).is_some() {
+                removed_duplicate = true;
+                self.resend.insert(canonical_moment.clone());
+                events.push(DomainEvent::MomentRemoved { moment_id: wire_moment });
+            }
+        }
+        if !context.as_str().is_empty() {
+            self.message_targets.entry(canonical_moment).or_insert_with(|| {
+                crate::plan::message::MessageTarget { daemon_id: wire_id.to_owned(), revision: 0 }
+            });
+        }
+        (events, removed_duplicate)
+    }
+
+    /// Whether `wire_id` has already been projected from a stored own-message
+    /// read-model row onto its canonical moment in `context`.
+    pub(crate) fn has_projected_own_message(&self, context: &ContextId, wire_id: &str) -> bool {
+        let canonical_moment = message_moment_id(context, self.local_id(wire_id));
+        self.moments.contains_key(&canonical_moment)
+            && self.own_messages.get(context).is_some_and(|rows| rows.contains_key(wire_id))
+    }
+
+    /// Clears `local` (and its canonical local id) from the in-flight `sending` map.
+    pub(crate) fn clear_sending(&mut self, local: &str) {
+        let canonical = self.local_id(local).to_owned();
+        self.sending.remove(local);
+        self.sending.remove(&canonical);
+    }
+
     /// The id this device gave a message it sent, else `message` itself.
-    pub(super) fn local_id<'a>(&'a self, message: &'a str) -> &'a str {
+    pub(crate) fn local_id<'a>(&'a self, message: &'a str) -> &'a str {
         self.local_ids.get(message).map_or(message, String::as_str)
     }
 

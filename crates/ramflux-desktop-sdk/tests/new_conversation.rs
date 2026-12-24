@@ -302,3 +302,168 @@ fn a_refused_start_reports_the_reason_and_creates_nothing() {
     drop(account);
     fake.shutdown();
 }
+
+#[test]
+fn async_pending_start_and_followup_dms_render_single_bubbles_across_send_changed() {
+    use ramflux_desktop_core::{Intent, IntentKind, MomentKind, Receipt, Timestamp, handle_intent};
+    use std::sync::Mutex;
+
+    let path = socket_path("startdm-async-flight");
+    let rows: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seq_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rows_bus = rows.clone();
+    let seq_bus = seq_gen.clone();
+
+    let fake = FakeBus::start(&path, move |method, _, body| match method {
+        "conversation.send" => {
+            let n = seq_bus.fetch_add(1, Ordering::SeqCst) + 1;
+            Reply::Ok(json!({
+                "message_id": null,
+                "client_message_id": format!("cmi-{n}"),
+                "conversation_id": body["conversation_id"],
+                "delivery_state": "pending",
+                "reason": "submitting",
+                "deliveries": []
+            }))
+        }
+        "conversation.directory" => {
+            let started = !rows_bus.lock().expect("rows").is_empty();
+            Reply::Ok(conversations(started))
+        }
+        "message.read" if body["conversation_id"] == NEW => {
+            let stored = rows_bus.lock().expect("rows").clone();
+            Reply::Ok(ramflux_desktop_test::fake_read_model::page(NEW, &stored, "device-me"))
+        }
+        _ => fixture(method),
+    });
+    fake.enable_stream();
+    let hub = hub(&path);
+    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
+    account.until("identities & stream", |s, _| {
+        s.context(&ContextId::new("dm-ana")).is_some()
+            && s.participant(&"principal-ana".into()).is_some()
+            && fake.streaming("acct-main")
+    });
+
+    // 1. Async CONVERSATION_START (`message_id: null, delivery_state: "pending"` -> `send.changed`).
+    account.source.submit(Effect::Call {
+        method: methods::CONVERSATION_START.to_owned(),
+        body: start_body(NEW, "principal-ana"),
+    });
+    let conv_id = ContextId::new(NEW);
+    account.until("optimistic started context", |s, _| s.context(&conv_id).is_some());
+    account.source.focus(Some(&conv_id));
+
+    rows.lock().expect("rows").push(json!({
+        "conversation_id": NEW,
+        "message_id": "wire-first-1",
+        "sender_id": "device-me",
+        "encrypted_body": b"Hello Ana".to_vec(),
+        "deleted": false,
+        "created_at": 1_790_000_200,
+        "receipts": [{ "device_id": "device-ana", "state": "delivered" }],
+    }));
+    fake.publish(
+        "acct-main",
+        "conversation.send.changed",
+        json!({
+            "operation_id": "op-start-1",
+            "client_message_id": "cmi-1",
+            "message_id": "wire-first-1",
+            "conversation_id": NEW,
+            "delivery_state": "submitted",
+            "deliveries": []
+        }),
+    );
+    let first_moment = MomentId::new(format!("msg:{NEW}:wire-first-1"));
+    account.until("first message sealed", |s, _| s.body(&first_moment) == Some("Hello Ana"));
+
+    // 2. Two live follow-up text DMs matching the back-to-back async fast-accept repro.
+    for (idx, text_body, wire_id, cmi) in [
+        (2u64, "???", "wire-owner-2", "cmi-2"),
+        (3u64, "All clear, continue testing", "wire-owner-3", "cmi-3"),
+    ] {
+        let effects = handle_intent(
+            &account.store,
+            Intent::human(IntentKind::SendMessage {
+                context_id: conv_id.clone(),
+                text: text_body.to_owned(),
+            }),
+            Timestamp(1_000 + idx as i64),
+        )
+        .expect("send message");
+        for effect in effects {
+            account.source.submit(effect);
+        }
+        account.until("optimistic Sending bubble", |s, _| {
+            s.moments().any(|m| {
+                m.context_id == conv_id
+                    && s.body(&m.id) == Some(text_body)
+                    && matches!(&m.kind, MomentKind::Message(p) if p.receipt == Receipt::Sending)
+            })
+        });
+        assert_eq!(
+            account
+                .store
+                .moments()
+                .filter(|m| m.context_id == conv_id && account.store.body(&m.id) == Some(text_body))
+                .count(),
+            1,
+            "strictly 1 bubble while pending for {text_body}"
+        );
+
+        rows.lock().expect("rows").push(json!({
+            "conversation_id": NEW,
+            "message_id": wire_id,
+            "sender_id": "device-me",
+            "encrypted_body": text_body.as_bytes().to_vec(),
+            "deleted": false,
+            "created_at": 1_790_000_200 + idx,
+            "receipts": [{ "device_id": "device-ana", "state": "delivered" }],
+        }));
+        let send_op = fake
+            .seen()
+            .into_iter()
+            .rfind(|s| s.method == "conversation.send")
+            .and_then(|s| s.operation_id)
+            .expect("wire op");
+        fake.publish(
+            "acct-main",
+            "conversation.send.changed",
+            json!({
+                "operation_id": send_op,
+                "client_message_id": cmi,
+                "message_id": wire_id,
+                "conversation_id": NEW,
+                "delivery_state": "submitted",
+                "deliveries": []
+            }),
+        );
+        account.until("in-place upgrade to Delivered (✓✓)", |s, _| {
+            s.moments().any(|m| {
+                m.context_id == conv_id
+                    && s.body(&m.id) == Some(text_body)
+                    && matches!(&m.kind, MomentKind::Message(p) if p.receipt == Receipt::Delivered)
+            })
+        });
+        account.settle(80);
+        let matching: Vec<_> = account
+            .store
+            .moments()
+            .filter(|m| m.context_id == conv_id && account.store.body(&m.id) == Some(text_body))
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "must render strictly 1 bubble for {text_body}, got {matching:?}"
+        );
+    }
+
+    assert_eq!(
+        account.store.moments().filter(|m| m.context_id == conv_id).count(),
+        3,
+        "conversation holds exactly 3 unique messages with zero phantom duplicates"
+    );
+    drop(account);
+    fake.shutdown();
+}

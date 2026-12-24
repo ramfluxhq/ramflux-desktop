@@ -217,8 +217,9 @@ pub struct Translator {
     /// answered with (the read model lists the message under the daemon's
     /// id, the shown moment keeps this device's).
     local_ids: BTreeMap<String, String>,
-    /// Messages this device is sending whose daemon id is not known yet.
-    sending: BTreeSet<String>,
+    /// Messages this device is sending whose daemon id is not known yet,
+    /// mapped to the conversation they belong to.
+    sending: BTreeMap<String, ContextId>,
     /// Failed outgoing sends `(context, local_id, text)` whose daemon id was
     /// not returned on error: when the local DM journal lists the same own row,
     /// reconcile it onto `local_id` as failed instead of showing a duplicate `✓` bubble.
@@ -363,7 +364,7 @@ impl Translator {
             media_folder: None,
             upload_marks: BTreeMap::new(),
             local_ids: BTreeMap::new(),
-            sending: BTreeSet::new(),
+            sending: BTreeMap::new(),
             failed_sends: Vec::new(),
             failed_ids: BTreeSet::new(),
             superseded_ids: BTreeSet::new(),

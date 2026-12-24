@@ -404,6 +404,11 @@ impl Task {
         match result {
             Ok(answer) => {
                 let mut events = self.translator.effect_done(method, body, &answer, now());
+                if method == methods::CONVERSATION_START
+                    && answer["delivery_state"].as_str() == Some("pending")
+                {
+                    self.track_accepted_conversation_start(body, &answer, None, refresh.clone());
+                }
                 events.push(DomainEvent::EffectSucceeded { method: method.to_owned() });
                 if method == ramflux_desktop_core::methods::APP_LOCK_CONFIGURE {
                     let verified_code = self.app_lock_code.take_answer();

@@ -408,7 +408,7 @@ impl Translator {
     /// A send is starting (or restarting): its message (receipt "sending")
     /// with its files as media rows, and their objects, preparing.
     pub fn media_sending(&mut self, job: &SendJob, now: Timestamp) -> Vec<DomainEvent> {
-        self.sending.insert(job.message.clone());
+        self.sending.insert(job.message.clone(), job.context.clone());
         let mut events = Vec::new();
         for item in &job.items {
             self.media.insert(item.object.clone(), MediaRef::Outgoing(Box::new(job.clone())));
@@ -1600,7 +1600,7 @@ mod tests {
         });
         assert!(t.media_sent(&job, &pending, Timestamp(2)).is_empty());
         assert!(matches!(state(&t, object), TransferState::Transferring { .. }));
-        assert!(t.sending.contains(&job.message));
+        assert!(t.sending.contains_key(&job.message));
 
         // Intermediate parked state: still in-flight, never fails.
         let parked = serde_json::json!({
@@ -1630,7 +1630,7 @@ mod tests {
         assert!(!events.is_empty());
         assert_eq!(state(&t, object), TransferState::Complete);
         assert_eq!(t.local_id("n7TX9YtG"), job.message);
-        assert!(!t.sending.contains(&job.message));
+        assert!(!t.sending.contains_key(&job.message));
 
         // Terminal failures: top-level `error_code` (`expired`, `NetworkingPending`)
         // and per-target `deliveries[].error_code` fallback.

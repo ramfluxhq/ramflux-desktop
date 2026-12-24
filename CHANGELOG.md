@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Reconcile asynchronous `conversation.send` text and new-conversation sends end-to-end (`bridge::sends`, `bridge::scope`, `bridge::effects`, `bridge::media`, `translate::outgoing`, `translate::messages`): keep fast-accepted `delivery_state: "pending"` (`message_id: null` + `client_message_id`) bubbles in `Receipt::Sending` scoped per conversation, bind the sealed wire `message_id` onto the original optimistic moment on `conversation.send.changed` and reconnect `conversation.send.status` / `conversation.send.pending` reconciliation, remove any out-of-order read-model duplicate via `MomentRemoved` while migrating `MessageTarget`, and transition asynchronous `"failed"` deliveries in place to `Receipt::Failed` rather than leaving a stale `✓` optimistic bubble alongside a `✓✓` journal bubble.
+
 - Bump Desktop version to `0.2.8` (workspace manifest, AUR `PKGBUILD`/`.SRCINFO`, and Linux AppStream metainfo) and switch Privacy Policy, Terms of Use, and Support links in `settings::about` to canonical extensionless `ramflux.org` routes (`/privacy`, `/terms`, `/support`).
 
 - Update lockfile dependencies (`blake3 1.8.9`, `chrono 0.4.46`, `constant_time_eq 0.6.2`, `futures-lite 2.7.0`, `ron 0.12.3`, `tokio 1.54.2`, `zeroize 1.9.2`), bump `Swatinem/rust-cache` in `.github/workflows/ci.yml` to `df37377b3192c40600c03a34012e0a8131f55926`, and drain initial account-scope Unix-socket startup reads before sampling idle occluded repaint counts in `tests/background_launch_ui.rs`.
