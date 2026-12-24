@@ -3257,7 +3257,7 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
         Timestamp(110),
     );
     apply_all(&mut dm_store, &mut dm_seq, Timestamp(110), initial_read.events);
-    let mid = MomentId::new(&format!("msg:{DM_ANA}:m-react-1"));
+    let mid = MomentId::new(format!("msg:{DM_ANA}:m-react-1"));
     // Negative control: peer-only reaction has `mine == false`.
     assert!(matches!(
         &dm_store.moment(&mid).expect("moment").kind,
