@@ -20,13 +20,13 @@ use crate::launch::version;
 use crate::style::DesignButton as _;
 
 /// Public privacy policy URL.
-pub const PRIVACY_POLICY_URL: &str = "https://ramflux.org/privacy.html";
+pub const PRIVACY_POLICY_URL: &str = "https://ramflux.org/privacy";
 
 /// Public terms of use URL.
-pub const TERMS_OF_USE_URL: &str = "https://ramflux.org/terms.html";
+pub const TERMS_OF_USE_URL: &str = "https://ramflux.org/terms";
 
 /// Public support URL.
-pub const SUPPORT_URL: &str = "https://ramflux.org/support.html";
+pub const SUPPORT_URL: &str = "https://ramflux.org/support";
 
 /// Opens a verified `https` URL in the system browser.
 pub(crate) fn open_external_url(url: &str, cx: &mut App) {
@@ -115,7 +115,11 @@ mod tests {
 
     #[test]
     fn legal_and_support_urls_are_valid_https_ramflux_links() {
+        assert_eq!(PRIVACY_POLICY_URL, "https://ramflux.org/privacy");
+        assert_eq!(TERMS_OF_USE_URL, "https://ramflux.org/terms");
+        assert_eq!(SUPPORT_URL, "https://ramflux.org/support");
         for url in [PRIVACY_POLICY_URL, TERMS_OF_USE_URL, SUPPORT_URL] {
+            assert!(!url.ends_with(".html"), "canonical route must omit .html: {url}");
             assert_eq!(ramflux_desktop_core::https_host(url), Some("ramflux.org"));
         }
     }

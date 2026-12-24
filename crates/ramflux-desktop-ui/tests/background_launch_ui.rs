@@ -149,9 +149,49 @@ fn occluded_background_launch_with_auto_start_off_transitions_and_flushes_repain
     cx.run_until_parked();
     assert_eq!(cx.update(|cx| shell.read(cx).occluded_repaint_schedules()), 0);
 
-    // Release the daemon's account snapshot while the window remains occluded.
+    // Release the daemon's account snapshot while the window remains occluded,
+    // and wait for the unlocked account scope's initial directory listings and
+    // follow-up startup RPCs over the Unix socket to finish draining before
+    // sampling the idle repaint baseline (prevents false positives on 2-vCPU CI
+    // runners without masking any non-RPC repaint loop).
     release_accounts.store(true, Ordering::SeqCst);
-    wait(cx, "occluded window reaches Workspace", |cx| page(cx, &shell) == Page::Workspace);
+    wait(cx, "occluded window reaches Workspace and loads initial account listings", |cx| {
+        page(cx, &shell) == Page::Workspace
+            && cx.update(|cx| {
+                let handle = shell.read(cx).store().read(cx);
+                let active = handle.store();
+                [
+                    ramflux_desktop_core::Listing::Devices,
+                    ramflux_desktop_core::Listing::Contexts,
+                    ramflux_desktop_core::Listing::Contacts,
+                    ramflux_desktop_core::Listing::Approvals,
+                ]
+                .into_iter()
+                .all(|listing| active.is_listed(listing))
+            })
+    });
+    let mut last_rpc_count = fake.seen().len();
+    let mut quiet_ticks = 0usize;
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(20));
+        advance(cx, 100);
+        let now_rpc_count = fake.seen().len();
+        if now_rpc_count == last_rpc_count {
+            quiet_ticks += 1;
+            if quiet_ticks >= 3 {
+                break;
+            }
+        } else {
+            last_rpc_count = now_rpc_count;
+            quiet_ticks = 0;
+        }
+    }
+    assert!(
+        quiet_ticks >= 3,
+        "startup Unix-socket RPCs did not quiesce after reaching Workspace (seen={last_rpc_count})"
+    );
+    cx.run_until_parked();
+
     let visible_now =
         cx.update_window(handle.into(), |_, window, _| window.is_visible()).expect("window");
     assert!(!visible_now, "window must remain hidden after simulate_window_visibility_change");
