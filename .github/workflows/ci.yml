@@ -83,6 +83,8 @@ jobs:
         uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         timeout-minutes: 5
         continue-on-error: true
+        with:
+          cache-targets: "false"
 
       - name: Fetch dependencies
         timeout-minutes: 5
@@ -160,6 +162,7 @@ jobs:
     env:
       # Line tables keep backtraces with line numbers at a fraction of the
       # debuginfo size, so the test build fits on the hosted runner disk.
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     strategy:
@@ -175,7 +178,7 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /var/lib/docker /usr/local/aws-cli /usr/local/google-cloud-sdk /opt/microsoft /usr/lib/jvm "$AGENT_TOOLSDIRECTORY" || true
           df -h /
 
       - name: Prepare APT package cache
@@ -208,6 +211,7 @@ jobs:
         with:
           # One cache for all repeats; only repeat 1 writes it.
           shared-key: linux-test
+          cache-targets: "false"
           save-if: ${{ matrix.repeat == 1 }}
 
       - name: Fetch dependencies
@@ -237,6 +241,12 @@ jobs:
         if: matrix.repeat == 1
         timeout-minutes: 15
         run: python3 scripts/check-bus-align-tests.py
+
+      - name: Reclaim single-package test executables before workspace link
+        if: matrix.repeat == 1
+        run: |
+          find target/debug/deps -maxdepth 1 -type f -executable ! -name '*.so' -delete || true
+          df -h /
 
       # Compile all workspace test binaries outside the Test step's execution
       # budget so a cold cache on repeat 2 (which skips the bus-alignment
