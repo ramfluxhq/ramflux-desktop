@@ -506,12 +506,19 @@ impl Translator {
                     && matches!(&s.needs_me, Some(NeedsMe::Approval { grant_id }) if grant_id == grant)
             })?;
             let target = known.places.iter().find(|(s, _)| *s == step.id)?.1.clone();
+            let canonical_decision_id = if grant.as_str().starts_with("task_approval_") {
+                decision_id
+                    .filter(|d| d.starts_with("task_approval_"))
+                    .unwrap_or_else(|| grant.as_str())
+            } else {
+                decision_id.unwrap_or_else(|| grant.as_str())
+            };
             Some(json!({
                 "task_id": id,
                 "base_revision": known.shown.version,
                 "step_id": step.id,
                 "target": target,
-                "decision_id": decision_id.unwrap_or(grant.as_str()),
+                "decision_id": canonical_decision_id,
                 "decision": if approved { "resume" } else { "deny" },
             }))
         })

@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Preserve scoped `task_approval_<request_id>` identifiers as `decision_id` when resolving inline `TaskCard` approvals via `grant.approve` / `grant.deny` -> `task.resolve` (`translate::tasks::task_resolution`), aligning inline DM task card approvals with `agent.approval.decide` while keeping non-bridge MCP grant `decision_id` values intact.
+
 - Bump core SDK pin to 6c2ab79f1b45 (cas-pin/6c2ab79f1b45) and sync card trust fixtures.
 
 - Retire temporary staged MLS group attachment moments (`msg:mls:<group_id>:desk-msg-*`) and staged object rows (`DomainEvent::ObjectRemoved`) when canonical MLS posts arrive via `Fetch::GroupHistory`, `Fetch::GroupHistoryBefore`, or `MlsGroupEvent::Post` across both normal and out-of-order RPC/event sequences (preserving local cached file paths on canonical `mls:<group_id>:<post_id>#<idx>` objects while keeping unrelated in-flight group uploads intact), translate valid non-`backend.` locale keys in `i18n::failure` status-strip messages, and map `"generated inner validation"` / `"malformed message encoding"`, `InboundPending`, and `unknown_principal` / `target_not_found` in `i18n::known_code`.

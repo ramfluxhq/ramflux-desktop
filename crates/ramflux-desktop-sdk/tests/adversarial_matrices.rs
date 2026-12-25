@@ -3642,3 +3642,95 @@ fn round11_mls_attachment_sender_deduplicates_staged_bubble_and_object_across_bo
     assert_eq!(canonical_mp4_obj.local_path.as_deref(), Some(mp4_path.to_str().unwrap()));
     assert_eq!(store.objects().count(), 3, "Files drawer must also contain strictly 3 objects");
 }
+
+#[test]
+fn round12_inline_task_approval_preserves_scoped_task_approval_decision_id_while_plain_mcp_uses_reply()
+ {
+    let mut tr = Translator::new(Scope::Account(AccountId::new("acct-main")), "s");
+    for fetch in [
+        Fetch::NodeList,
+        Fetch::AccountStatus(AccountId::new("acct-main")),
+        Fetch::DeviceList,
+        Fetch::first(Paged::Identities),
+        Fetch::ContactList,
+        Fetch::first(Paged::Groups),
+        Fetch::first(Paged::Conversations),
+    ] {
+        let m = fetch.request(Some("acct-main")).method;
+        let _ = tr.fetched(&fetch, &frames()[&m], Timestamp(90));
+    }
+    let conv = ContextId::new(DM_ANA);
+
+    // 1. Seed a human-requested task waiting at `NeedsMe` on `task_approval_req123`.
+    let bridge_task = tr.fetched(
+        &Fetch::Task(conv.clone(), "prx-task-bridge-1".to_owned()),
+        &json!({
+            "task_id": "prx-task-bridge-1",
+            "conversation_id": conv.as_str(),
+            "version": 3,
+            "title": "shell",
+            "state": "needs_me",
+            "requester": null,
+            "assignee": "principal-bot",
+            "steps": [{
+                "id": "step-1",
+                "title": "Run shell command",
+                "state": "needs_me",
+                "needs_me": {
+                    "kind": "approval",
+                    "grant_id": "task_approval_req123"
+                }
+            }]
+        }),
+        Timestamp(100),
+    );
+    assert!(!bridge_task.events.is_empty());
+
+    // Positive control: `grant.approve` returns unprefixed `"approval_ramflux-prx-bridge_..."` in `decision_id`,
+    // and `task_resolution` MUST preserve `"task_approval_req123"` so `QA-Bot-R4` resolves the native receipt cleanly!
+    let resolved_bridge = tr
+        .task_resolution(
+            &ramflux_desktop_core::GrantId::new("task_approval_req123"),
+            true,
+            Some("approval_ramflux-prx-bridge_prx_pending_approval_raw999"),
+        )
+        .expect("bridge task resolution");
+    assert_eq!(
+        resolved_bridge["decision_id"], "task_approval_req123",
+        "scoped task_approval_* grants must preserve their task_approval_ prefix in task.resolve"
+    );
+    assert_eq!(resolved_bridge["decision"], "resume");
+
+    // Negative control: ordinary local MCP grants (`grant_local_1`) MUST continue using the MCP `decision_id` returned by `grant.approve`!
+    let _ = tr.fetched(
+        &Fetch::Task(conv.clone(), "mcp-task-local-2".to_owned()),
+        &json!({
+            "task_id": "mcp-task-local-2",
+            "conversation_id": conv.as_str(),
+            "version": 2,
+            "title": "local_fs",
+            "state": "needs_me",
+            "requester": null,
+            "assignee": "principal-bot",
+            "steps": [{
+                "id": "step-local",
+                "title": "Read file",
+                "state": "needs_me",
+                "needs_me": {
+                    "kind": "approval",
+                    "grant_id": "grant_local_1"
+                }
+            }]
+        }),
+        Timestamp(110),
+    );
+    let resolved_local = tr
+        .task_resolution(
+            &ramflux_desktop_core::GrantId::new("grant_local_1"),
+            false,
+            Some("mcp_decision_exact_77"),
+        )
+        .expect("local mcp task resolution");
+    assert_eq!(resolved_local["decision_id"], "mcp_decision_exact_77");
+    assert_eq!(resolved_local["decision"], "deny");
+}
