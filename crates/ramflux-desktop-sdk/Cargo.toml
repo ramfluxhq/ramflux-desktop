@@ -18,7 +18,7 @@ test-support = ["tokio/test-util"]
 
 [dependencies]
 # Canonical standard base64 for `profile.avatar.set` / `contact.avatar.get`.
-base64 = "0.22"
+base64 = "0.23"
 # `clock`: the local time in the generated name of a re-encoded picture.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # Re-encoding pictures and making thumbnails; every package is already in the
