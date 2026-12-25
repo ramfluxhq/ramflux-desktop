@@ -41,6 +41,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::Surface(_) => "Surface",
         DomainEvent::Card(_) => "Card",
         DomainEvent::ObjectUpserted(_) => "ObjectUpserted",
+        DomainEvent::ObjectRemoved { .. } => "ObjectRemoved",
         DomainEvent::GrantRequested(_) => "GrantRequested",
         DomainEvent::GrantResolved { .. } => "GrantResolved",
         DomainEvent::TaskUpserted(_) => "TaskUpserted",
@@ -139,7 +140,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 115;
+const DOMAIN_EVENT_VARIANTS: usize = 116;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -653,6 +654,7 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             saved_to: None,
             preview: Some("Quarterly report".to_owned()),
         }),
+        DomainEvent::ObjectRemoved { object_id: ObjectId::new("o-staged-0") },
         DomainEvent::GrantRequested(grant("g-1", Risk::Critical)),
         DomainEvent::GrantResolved { grant_id: GrantId::new("g-1"), state: GrantState::Approved },
         DomainEvent::TaskUpserted(Task {

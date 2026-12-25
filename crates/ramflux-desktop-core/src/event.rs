@@ -184,6 +184,11 @@ pub enum DomainEvent {
     Card(CardEvent),
     /// Object inserted or replaced.
     ObjectUpserted(Object),
+    /// Temporary staged object retired after canonical group post reconciliation.
+    ObjectRemoved {
+        /// Retired object id.
+        object_id: crate::ObjectId,
+    },
     /// New pending grant.
     GrantRequested(Grant),
     /// Pending grant decided.

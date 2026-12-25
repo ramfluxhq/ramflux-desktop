@@ -3408,3 +3408,237 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
         "Fetch::GroupHistory on mls:<gid> must emit DomainEvent::MlsHistoryPage"
     );
 }
+
+#[test]
+fn round11_mls_attachment_sender_deduplicates_staged_bubble_and_object_across_both_event_orders() {
+    use ramflux_desktop_core::mls_group;
+
+    let mut tr = Translator::new(Scope::Account(AccountId::new("acct-owner")), "s");
+    let mut store = Store::new();
+    let mut seq = 0_u64;
+    let gid = "g-mls-attach-dedup";
+    let ctx = mls_group::context_id(gid);
+
+    let tmp_dir = socket_path("r11-mls-files").with_extension("files");
+    std::fs::create_dir_all(&tmp_dir).expect("files dir");
+    let png_path = tmp_dir.join("group-shot.png");
+    let mp4_path = tmp_dir.join("group-clip.mp4");
+    let pdf_path = tmp_dir.join("group-doc.pdf");
+    std::fs::write(&png_path, minimal_valid_png()).expect("write png");
+    std::fs::write(&mp4_path, minimal_valid_mp4()).expect("write mp4");
+    std::fs::write(&pdf_path, minimal_valid_pdf()).expect("write pdf");
+
+    // Seed the MLS group summary in Store so `MlsHistoryPage` and `MlsGroupEvent::Post` project moments.
+    let list_out = tr.fetched(
+        &Fetch::first(Paged::Groups),
+        &json!({
+            "groups": [{
+                "group_id": gid,
+                "name": "QA Attachment Group",
+                "member_count": 3,
+                "my_role": "owner",
+                "epoch": 2,
+                "unread_count": 0,
+                "unread_mentions": 0,
+                "dissolved": false
+            }],
+            "next_cursor": null
+        }),
+        Timestamp(100),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(100), list_out.events);
+
+    // 1. Normal order (`media_sending` -> `media_sent` -> `Fetch::GroupHistory`) for PNG + PDF,
+    //    WITH an unrelated 3rd MP4 job still uploading concurrently (negative control: must NOT be removed!).
+    let png_job = SendJob {
+        message: "desk-mls-png-1".to_owned(),
+        context: ctx.clone(),
+        group: Some(gid.to_owned()),
+        items: vec![SendItem {
+            object: object_id("desk-mls-png-1", 0),
+            source: png_path.clone(),
+            name: "group-shot.png".to_owned(),
+            mime: "image/png".to_owned(),
+            size: std::fs::metadata(&png_path).expect("meta").len(),
+            kind: ramflux_desktop_core::MediaKind::Image,
+            prebaked: None,
+        }],
+        caption: "PNG in MLS".to_owned(),
+        mentions: Vec::new(),
+        as_media: true,
+        operation: "op-mls-png-1".to_owned(),
+    };
+    let pdf_job = SendJob {
+        message: "desk-mls-pdf-2".to_owned(),
+        context: ctx.clone(),
+        group: Some(gid.to_owned()),
+        items: vec![SendItem {
+            object: object_id("desk-mls-pdf-2", 0),
+            source: pdf_path.clone(),
+            name: "group-doc.pdf".to_owned(),
+            mime: "application/pdf".to_owned(),
+            size: std::fs::metadata(&pdf_path).expect("meta").len(),
+            kind: ramflux_desktop_core::MediaKind::Image,
+            prebaked: None,
+        }],
+        caption: String::new(),
+        mentions: Vec::new(),
+        as_media: false,
+        operation: "op-mls-pdf-2".to_owned(),
+    };
+    let inflight_mp4_job = SendJob {
+        message: "desk-mls-mp4-inflight".to_owned(),
+        context: ctx.clone(),
+        group: Some(gid.to_owned()),
+        items: vec![SendItem {
+            object: object_id("desk-mls-mp4-inflight", 0),
+            source: mp4_path.clone(),
+            name: "group-clip.mp4".to_owned(),
+            mime: "video/mp4".to_owned(),
+            size: std::fs::metadata(&mp4_path).expect("meta").len(),
+            kind: ramflux_desktop_core::MediaKind::Video,
+            prebaked: None,
+        }],
+        caption: "MP4 uploading".to_owned(),
+        mentions: Vec::new(),
+        as_media: true,
+        operation: "op-mls-mp4-3".to_owned(),
+    };
+
+    for (ts, job) in [(110, &png_job), (120, &pdf_job), (130, &inflight_mp4_job)] {
+        let evs = tr.media_sending(job, Timestamp(ts));
+        apply_all(&mut store, &mut seq, Timestamp(ts), evs);
+    }
+    assert_eq!(store.context_moments(&ctx).count(), 3, "3 staged bubbles while uploading");
+
+    let png_sent = tr.media_sent(
+        &png_job,
+        &json!({ "post_id": "p-mls-png-1", "state": "sent" }),
+        Timestamp(140),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(140), png_sent);
+    let pdf_sent = tr.media_sent(
+        &pdf_job,
+        &json!({ "post_id": "p-mls-pdf-2", "state": "committed" }),
+        Timestamp(145),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(145), pdf_sent);
+
+    // Now `Fetch::GroupHistory` arrives with canonical posts `p-mls-png-1` (seq 1) and `p-mls-pdf-2` (seq 2).
+    let hist = tr.fetched(
+        &Fetch::GroupHistory(ctx.clone()),
+        &json!({
+            "posts": [
+                {
+                    "post_id": "p-mls-png-1",
+                    "log_seq": 1,
+                    "kind": "attachment",
+                    "state": "visible",
+                    "body": "PNG in MLS",
+                    "author": { "anchor": "acct-owner", "display": "Me", "ai_flag": false, "is_me": true },
+                    "attachments": [{
+                        "attachment_id": "att-png-1",
+                        "name": "group-shot.png",
+                        "mime": "image/png",
+                        "size": std::fs::metadata(&png_path).expect("meta").len(),
+                        "state": "available"
+                    }]
+                },
+                {
+                    "post_id": "p-mls-pdf-2",
+                    "log_seq": 2,
+                    "kind": "attachment",
+                    "state": "visible",
+                    "body": "",
+                    "author": { "anchor": "acct-owner", "display": "Me", "ai_flag": false, "is_me": true },
+                    "attachments": [{
+                        "attachment_id": "att-pdf-2",
+                        "name": "group-doc.pdf",
+                        "mime": "application/pdf",
+                        "size": std::fs::metadata(&pdf_path).expect("meta").len(),
+                        "state": "available"
+                    }]
+                }
+            ],
+            "last_log_seq": 2,
+            "more": false
+        }),
+        Timestamp(150),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(150), hist.events);
+
+    // Verify strictly 1 bubble for PNG, 1 bubble for PDF, and 1 untouched in-flight bubble for MP4 (total = 3, NOT 5!).
+    let ids: Vec<String> = store.context_moments(&ctx).map(|m| m.id.as_str().to_owned()).collect();
+    assert_eq!(
+        ids.len(),
+        3,
+        "PNG + PDF must deduplicate staged desk-msg-* bubbles while keeping in-flight MP4 intact, got: {ids:?}"
+    );
+    assert!(store.moment(&MomentId::new(format!("msg:mls:{gid}:desk-mls-png-1"))).is_none());
+    assert!(store.moment(&MomentId::new(format!("msg:mls:{gid}:desk-mls-pdf-2"))).is_none());
+    assert!(
+        store.moment(&MomentId::new(format!("msg:mls:{gid}:desk-mls-mp4-inflight"))).is_some(),
+        "negative control: unrelated in-flight attachment bubble must NOT be retired"
+    );
+    // Verify Files drawer (`store.objects()`) also deduplicated temporary staged objects `desk-mls-png-1#0` & `desk-mls-pdf-2#0`!
+    assert!(store.object(&object_id("desk-mls-png-1", 0)).is_none());
+    assert!(store.object(&object_id("desk-mls-pdf-2", 0)).is_none());
+    assert!(store.object(&object_id("desk-mls-mp4-inflight", 0)).is_some());
+    let canonical_png_obj = store
+        .object(&mls_group::attachment_object_id(gid, "p-mls-png-1", 0))
+        .expect("canonical MLS PNG object");
+    assert_eq!(canonical_png_obj.transfer, TransferState::Complete);
+    assert_eq!(canonical_png_obj.local_path.as_deref(), Some(png_path.to_str().unwrap()));
+
+    // 2. Out-of-order race (`MlsGroupEvent::Post` arrives BEFORE `media_sent` RPC reply for MP4!):
+    let live_mp4_event = tr.streamed(
+        "group.event",
+        &json!({
+            "group_id": gid,
+            "seq": 3,
+            "kind": "post",
+            "post": {
+                "post_id": "p-mls-mp4-3",
+                "log_seq": 3,
+                "kind": "attachment",
+                "state": "visible",
+                "body": "MP4 uploading",
+                "author": { "anchor": "acct-owner", "display": "Me", "ai_flag": false, "is_me": true },
+                "attachments": [{
+                    "attachment_id": "att-mp4-3",
+                    "name": "group-clip.mp4",
+                    "mime": "video/mp4",
+                    "size": std::fs::metadata(&mp4_path).expect("meta").len(),
+                    "state": "available"
+                }]
+            }
+        }),
+        ramflux_desktop_sdk::translate::stream::Frame { seq: Some(3), at: Some(1_710_000_003) },
+        Timestamp(160),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(160), live_mp4_event.events);
+
+    // Now `media_sent` arrives AFTER the live `group.event`!
+    let mp4_sent = tr.media_sent(
+        &inflight_mp4_job,
+        &json!({ "post_id": "p-mls-mp4-3", "state": "sent" }),
+        Timestamp(165),
+    );
+    apply_all(&mut store, &mut seq, Timestamp(165), mp4_sent);
+
+    let final_ids: Vec<String> =
+        store.context_moments(&ctx).map(|m| m.id.as_str().to_owned()).collect();
+    assert_eq!(
+        final_ids.len(),
+        3,
+        "after PNG + PDF + out-of-order MP4 all commit, timeline must contain strictly 3 bubbles (1 each), got: {final_ids:?}"
+    );
+    assert!(store.moment(&MomentId::new(format!("msg:mls:{gid}:desk-mls-mp4-inflight"))).is_none());
+    assert!(store.object(&object_id("desk-mls-mp4-inflight", 0)).is_none());
+    let canonical_mp4_obj = store
+        .object(&mls_group::attachment_object_id(gid, "p-mls-mp4-3", 0))
+        .expect("canonical MLS MP4 object");
+    assert_eq!(canonical_mp4_obj.transfer, TransferState::Complete);
+    assert_eq!(canonical_mp4_obj.local_path.as_deref(), Some(mp4_path.to_str().unwrap()));
+    assert_eq!(store.objects().count(), 3, "Files drawer must also contain strictly 3 objects");
+}

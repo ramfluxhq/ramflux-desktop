@@ -179,6 +179,11 @@ pub struct Translator {
     group_roles: BTreeMap<String, String>,
     /// Active MLS large group ids known to this account (`group.list`, `group.create`, `group.join`, `group.info`).
     mls_groups: BTreeSet<String>,
+    /// MLS group `(group_id, post_id)` pairs already projected via `MlsHistoryPage` or `MlsGroupEvent::Post`.
+    seen_mls_posts: BTreeSet<(String, String)>,
+    /// Completed local MLS attachment staging jobs `(group_id, post_id) -> (context_id, local_message_id, staged_objects)`
+    /// awaiting canonical MLS post projection before retiring their temporary `msg:mls:...` bubble and staged object rows.
+    mls_staged_sends: BTreeMap<(String, String), (ContextId, String, Vec<ObjectId>)>,
     /// The delete for everyone that started a PRX history erase, per
     /// conversation (see `history_erase`).
     erase_requests: BTreeMap<ContextId, crate::plan::message::EraseRequest>,
@@ -352,6 +357,8 @@ impl Translator {
             group_rows: Vec::new(),
             group_roles: BTreeMap::new(),
             mls_groups: BTreeSet::new(),
+            seen_mls_posts: BTreeSet::new(),
+            mls_staged_sends: BTreeMap::new(),
             erase_requests: BTreeMap::new(),
             contexts: BTreeMap::new(),
             pins: Vec::new(),
@@ -581,22 +588,28 @@ impl Translator {
             Fetch::BackupJobs => self.backup_job_list(value),
             Fetch::GroupHistory(context) => {
                 if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context) {
-                    Translated::events(mls_group::outcome(
+                    let mut events = mls_group::outcome(
                         ramflux_desktop_core::methods::MLS_GROUP_HISTORY,
                         &serde_json::json!({ "group_id": group_id }),
                         &Ok(value.clone()),
-                    ))
+                    );
+                    let extra = self.register_mls_events(&events);
+                    events.extend(extra);
+                    Translated::events(events)
                 } else {
                     Translated::default()
                 }
             }
             Fetch::GroupHistoryBefore(context, before) => {
                 if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context) {
-                    Translated::events(mls_group::outcome(
+                    let mut events = mls_group::outcome(
                         ramflux_desktop_core::methods::MLS_GROUP_HISTORY,
                         &serde_json::json!({ "group_id": group_id, "before_log_seq": before }),
                         &Ok(value.clone()),
-                    ))
+                    );
+                    let extra = self.register_mls_events(&events);
+                    events.extend(extra);
+                    Translated::events(events)
                 } else {
                     Translated::default()
                 }

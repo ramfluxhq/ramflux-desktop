@@ -357,7 +357,11 @@ fn known_code(text: &str) -> Option<SharedString> {
         "approval_not_found" | "approval_unknown" => {
             return Some(tr("backend.failure.approval_not_found"));
         }
-        "approval_already_decided" | "approval_decided" | "not_pending" => {
+        "approval_already_decided"
+        | "approval_decided"
+        | "not_pending"
+        | "InboundPending"
+        | "inbound_pending" => {
             return Some(tr("backend.failure.approval_already_decided"));
         }
         "StaleDecision" | "presence_required" | "PresenceRequired" => {
@@ -376,7 +380,9 @@ fn known_code(text: &str) -> Option<SharedString> {
         "conversation absent"
         | "unknown conversation"
         | "ConversationAbsent"
-        | "UnknownConversation" => {
+        | "UnknownConversation"
+        | "unknown_principal"
+        | "target_not_found" => {
             return Some(tr("backend.gap.no_route"));
         }
         "account_command_backpressure" | "AccountCommandBackpressure" | "[redacted]" => {
@@ -402,8 +408,14 @@ fn known_code(text: &str) -> Option<SharedString> {
         || lower.contains("already decided")
         || lower.contains("not_pending")
         || lower.contains("not pending")
+        || lower.contains("inboundpending")
+        || lower.contains("inbound_pending")
     {
         return Some(tr("backend.failure.approval_already_decided"));
+    }
+    if lower.contains("generated inner validation") || lower.contains("malformed message encoding")
+    {
+        return Some(tr("backend.failure.unsupported"));
     }
     if lower.contains("staledecision") || lower.contains("stale decision") {
         return Some(tr("backend.failure.stale_decision"));
@@ -453,7 +465,11 @@ fn known_code(text: &str) -> Option<SharedString> {
     if lower.contains("presence_required") {
         return Some(tr("backend.failure.stale_decision"));
     }
-    if lower.contains("conversation absent") || lower.contains("unknown conversation") {
+    if lower.contains("conversation absent")
+        || lower.contains("unknown conversation")
+        || lower.contains("unknown_principal")
+        || lower.contains("target_not_found")
+    {
         return Some(tr("backend.gap.no_route"));
     }
     if lower.contains("account_command_backpressure") || lower == "[redacted]" {
@@ -479,6 +495,7 @@ pub(crate) fn action_family(method: &str) -> &'static str {
         "contact" => "contact",
         "device" => "device",
         "grant" => "grant",
+        "agent" if method.starts_with("agent.approval.") => "grant",
         "group" | "mls_group" => "group",
         "handoff" => "handoff",
         "node" => "node",
@@ -495,7 +512,8 @@ pub(crate) fn action_family(method: &str) -> &'static str {
 /// repeat it ("Contact: Contact requests can't be handled…"), so the reason
 /// stands alone.
 pub fn failure(failure: &EffectFailure) -> SharedString {
-    let reason = if failure.message.starts_with("backend.") {
+    let key_part = failure.message.split_once(' ').map_or(failure.message.as_str(), |(k, _)| k);
+    let reason = if failure.message.starts_with("backend.") || is_catalogue_key(key_part) {
         backend_text(&failure.message)
     } else if let Some(mapped) = known_code(&failure.message) {
         mapped
@@ -686,6 +704,21 @@ mod tests {
             failure(&by_code).contains(tr("backend.failure.approval_expired").as_ref()),
             "daemon code maps cleanly even with opaque message text"
         );
+        let non_backend_key = EffectFailure {
+            method: "device.pair.begin".to_owned(),
+            code: ramflux_desktop_core::FailureCode::Daemon("PrimaryRequired".to_owned()),
+            message: "pairing.error.primary_required".to_owned(),
+            context_id: None,
+        };
+        assert!(
+            failure(&non_backend_key).contains(tr("pairing.error.primary_required").as_ref()),
+            "non-backend catalogue keys must translate cleanly in EffectFailure status strip"
+        );
+        assert_eq!(
+            backend_text("local bus error: generated inner validation: malformed message encoding"),
+            tr("backend.failure.unsupported")
+        );
+        assert_eq!(backend_text("InboundPending"), tr("backend.failure.approval_already_decided"));
         assert_eq!(known_code("some unknown internal error"), None);
     }
 }

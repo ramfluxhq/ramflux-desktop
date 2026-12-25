@@ -675,20 +675,29 @@ impl Translator {
                 Some("sent" | "posted" | "queued" | "delayed_privacy" | "committed")
             );
         if answer["delivery_state"].as_str() == Some("submitted") || mls_submitted {
-            let mls_post =
-                job.group.as_deref().zip(answer["post_id"].as_str().filter(|id| !id.is_empty()));
+            let mls_group = job.group.as_deref().or_else(|| {
+                job.context.as_str().strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+            });
+            let mls_post = mls_group.zip(
+                answer["post_id"]
+                    .as_str()
+                    .or_else(|| answer["message_id"].as_str())
+                    .filter(|id| !id.is_empty()),
+            );
+            let already_projected = mls_post.is_some_and(|(group_id, post_id)| {
+                self.seen_mls_posts.contains(&(group_id.to_owned(), post_id.to_owned()))
+            });
             for (index, item) in job.items.iter().enumerate() {
                 self.upload_marks.remove(&item.object);
-                events.extend(self.set_transfer(&item.object, TransferState::Complete));
                 if let Some((group_id, post_id)) = mls_post
                     && let Some(path) = self.media_files.get(&item.object).cloned()
                 {
                     let mls_id = ramflux_desktop_core::mls_group::attachment_object_id(
                         group_id, post_id, index,
                     );
-                    self.media_files.insert(mls_id.clone(), path);
+                    self.media_files.insert(mls_id.clone(), path.clone());
                     self.media.insert(
-                        mls_id,
+                        mls_id.clone(),
                         MediaRef::MlsGroup {
                             group_id: group_id.to_owned(),
                             post_id: post_id.to_owned(),
@@ -696,7 +705,38 @@ impl Translator {
                             expires_at: None,
                         },
                     );
+                    if let Some(mut known) = self.objects.get(&mls_id).cloned() {
+                        known.transfer = TransferState::Complete;
+                        known.local_path = Some(path.display().to_string());
+                        known.playable = received::is_playable(&path);
+                        known.safe_open = received::is_safe_open(
+                            &path,
+                            known.name.as_deref(),
+                            known.mime.as_deref(),
+                        );
+                        events.extend(self.put_object(known));
+                    }
                 }
+                if !already_projected {
+                    events.extend(self.set_transfer(&item.object, TransferState::Complete));
+                }
+            }
+            if let Some((group_id, post_id)) = mls_post {
+                let staged_objects: Vec<ObjectId> =
+                    job.items.iter().map(|i| i.object.clone()).collect();
+                if already_projected {
+                    events.extend(self.retire_mls_staged_send(
+                        &job.context,
+                        &job.message,
+                        &staged_objects,
+                    ));
+                    self.local_ids.remove(post_id);
+                    return events;
+                }
+                self.mls_staged_sends.insert(
+                    (group_id.to_owned(), post_id.to_owned()),
+                    (job.context.clone(), job.message.clone(), staged_objects),
+                );
             }
             events.extend(self.media_message(job, Receipt::Sent, now));
             return events;
@@ -1046,6 +1086,8 @@ impl Translator {
                     ..
                 } => {
                     self.mls_groups.remove(group_id);
+                    self.seen_mls_posts.retain(|(g, _)| g != group_id);
+                    self.mls_staged_sends.retain(|(g, _), _| g != group_id);
                 }
                 DomainEvent::MlsGroupEvent { group_id, .. } if !group_id.is_empty() => {
                     self.mls_groups.insert(group_id.clone());
@@ -1056,25 +1098,81 @@ impl Translator {
         out
     }
 
+    fn retire_mls_staged_send(
+        &mut self,
+        context: &ContextId,
+        local_message: &str,
+        staged_objects: &[ObjectId],
+    ) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        for obj_id in staged_objects {
+            self.upload_marks.remove(obj_id);
+            self.media.remove(obj_id);
+            self.media_files.remove(obj_id);
+            if self.objects.remove(obj_id).is_some() {
+                events.push(DomainEvent::ObjectRemoved { object_id: obj_id.clone() });
+            }
+        }
+        let moment_id = message_moment_id(context, local_message);
+        self.plaintext.remove(&moment_id);
+        if self.moments.remove(&moment_id).is_some() {
+            events.push(DomainEvent::MomentRemoved { moment_id });
+        }
+        events
+    }
+
     fn register_mls_post(
         &mut self,
         group_id: &str,
         post: &ramflux_desktop_core::mls_group::Post,
     ) -> Vec<DomainEvent> {
         use ramflux_desktop_core::mls_group::{PostBody, PostState};
+        let mut events = Vec::new();
+        if !group_id.is_empty() && !post.post_id.is_empty() {
+            if self.seen_mls_posts.len() >= 4_096
+                && let Some(oldest) = self.seen_mls_posts.iter().next().cloned()
+            {
+                self.seen_mls_posts.remove(&oldest);
+            }
+            let key = (group_id.to_owned(), post.post_id.clone());
+            self.seen_mls_posts.insert(key.clone());
+            if let Some((ctx, local_msg, staged_objs)) = self.mls_staged_sends.remove(&key) {
+                if let PostBody::Attachment { attachments, .. } = &post.body {
+                    for (index, _) in attachments.iter().enumerate() {
+                        if let Some(staged_obj) = staged_objs.get(index)
+                            && let Some(path) = self.media_files.get(staged_obj).cloned()
+                        {
+                            let mls_id = ramflux_desktop_core::mls_group::attachment_object_id(
+                                group_id,
+                                &post.post_id,
+                                index,
+                            );
+                            self.media_files.entry(mls_id).or_insert(path);
+                        }
+                    }
+                }
+                events.extend(self.retire_mls_staged_send(&ctx, &local_msg, &staged_objs));
+                self.local_ids.remove(&post.post_id);
+            } else if let Some(local_msg) = self.local_ids.remove(&post.post_id)
+                && local_msg != post.post_id
+            {
+                let ctx = ramflux_desktop_core::mls_group::context_id(group_id);
+                events.extend(self.retire_mls_staged_send(&ctx, &local_msg, &[]));
+            }
+        }
         if post.state == PostState::Deleted {
             let prefix = format!(
                 "{}{group_id}:{}",
                 ramflux_desktop_core::mls_group::CONTEXT_PREFIX,
                 post.post_id
             );
-            return self.purge_message_media(&prefix);
+            events.extend(self.purge_message_media(&prefix));
+            return events;
         }
         let PostBody::Attachment { attachments, .. } = &post.body else {
-            return Vec::new();
+            return events;
         };
         let own = post.author.as_ref().is_some_and(|a| a.is_me);
-        let mut events = Vec::new();
         for (index, att) in attachments.iter().enumerate() {
             let id = ramflux_desktop_core::mls_group::attachment_object_id(
                 group_id,

@@ -371,7 +371,7 @@ fn post_kind(token: &str) -> PostKind {
 
 fn post_state(token: &str) -> PostState {
     match token {
-        "sent" | "visible" => PostState::Sent,
+        "sent" | "visible" | "committed" => PostState::Sent,
         "pending" | "uploading" => PostState::Pending,
         "queued" => PostState::Queued,
         "delayed_privacy" => PostState::DelayedPrivacy,

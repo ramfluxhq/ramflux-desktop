@@ -415,6 +415,7 @@ pub fn event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::Surface(SurfaceEvent::UpdatedAt { .. }) => "Surface.UpdatedAt",
         DomainEvent::Surface(SurfaceEvent::Removed { .. }) => "Surface.Removed",
         DomainEvent::ObjectUpserted(_) => "ObjectUpserted",
+        DomainEvent::ObjectRemoved { .. } => "ObjectRemoved",
         DomainEvent::GrantRequested(_) => "GrantRequested",
         DomainEvent::GrantResolved { .. } => "GrantResolved",
         DomainEvent::GrantRevoked { .. } => "GrantRevoked",

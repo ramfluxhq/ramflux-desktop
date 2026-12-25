@@ -316,6 +316,11 @@ impl Store {
                 changes.objects.insert(object.id.clone());
                 self.objects.insert(object.id.clone(), object.clone());
             }
+            DomainEvent::ObjectRemoved { object_id } => {
+                if self.objects.remove(object_id).is_some() {
+                    changes.objects.insert(object_id.clone());
+                }
+            }
             DomainEvent::GrantRequested(grant) => {
                 if self.grants.contains_key(&grant.id) {
                     return Err(ApplyError::DuplicateGrant(grant.id.clone()));
