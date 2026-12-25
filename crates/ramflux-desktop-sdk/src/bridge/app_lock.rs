@@ -157,6 +157,11 @@ impl AppLockWatch {
         self.plans.clear();
     }
 
+    #[cfg(test)]
+    pub(super) fn planned_count(&self) -> usize {
+        self.plans.len()
+    }
+
     /// When the earliest read is due; while a lock counts down, at most
     /// [`PROBE`] from `now` (a sleep does not advance `now`, so this bounds
     /// the read after a wake).

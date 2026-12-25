@@ -224,7 +224,7 @@ async fn every_account_keeps_its_own_read() {
         method: methods::APP_LOCK_LIFECYCLE.to_owned(),
         body: json!({"account_id": "acct-other", "state": "foreground"}),
     });
-    pump(&mut task, &mut inbox, |t| t.app_lock_watch.next_due(Instant::now()).is_some()).await;
+    pump(&mut task, &mut inbox, |t| t.app_lock_watch.planned_count() == 2).await;
     assert_eq!(
         task.app_lock_watch.take_due(Instant::now() + Duration::from_secs(2), None).len(),
         2

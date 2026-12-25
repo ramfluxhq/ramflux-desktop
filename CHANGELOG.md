@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Bump core SDK pin to 8b0e719e68fd (cas-pin/8b0e719e68fd), sync card trust fixtures, and wait deterministically for both account plans in `app_lock_tests::every_account_keeps_its_own_read`.
+
 - Preserve scoped `task_approval_<request_id>` identifiers as `decision_id` when resolving inline `TaskCard` approvals via `grant.approve` / `grant.deny` -> `task.resolve` (`translate::tasks::task_resolution`), aligning inline DM task card approvals with `agent.approval.decide` while keeping non-bridge MCP grant `decision_id` values intact.
 
 - Bump core SDK pin to 6c2ab79f1b45 (cas-pin/6c2ab79f1b45) and sync card trust fixtures.
