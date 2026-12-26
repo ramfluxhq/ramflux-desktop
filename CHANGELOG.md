@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Bump core SDK pin to 1dc275a213e5 (cas-pin/1dc275a213e5), sync card trust fixtures, and record focused direct-chat peer read marks across incoming `"service"` rows alongside `"call"`, `"task"`, and `"surface"` rows (`translate::messages`).
+
 - Bump core SDK pin to 9519c6d397c2 (cas-pin/9519c6d397c2) and sync card trust fixtures.
 
 - Reclaim single-package bus-alignment test executables before workspace test linking, disable target-binary caching in `Swatinem/rust-cache`, disable incremental artifacts, and prune unused hosted-runner toolchains in `.github/workflows/ci.yml` so `test linux (repeat 1)` stays well within runner disk limits.

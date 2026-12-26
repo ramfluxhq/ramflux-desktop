@@ -209,9 +209,9 @@ impl Translator {
             let is_own = row["is_own"].as_bool().unwrap_or(false);
             if state == "content" {
                 let kind = text(row, "kind");
-                if matches!(kind, "call" | "task" | "surface") {
+                if matches!(kind, "call" | "task" | "surface" | "service") {
                     // Incoming call summaries (rendered via `call.list`) and
-                    // peer task/surface rows (rendered via `task.list` /
+                    // peer task/surface/service rows (rendered via `task.list` /
                     // `surface.list`) still increment Core's DM `unread_count`
                     // and must advance the read mark when focused.
                     if !is_own {
