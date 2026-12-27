@@ -952,6 +952,7 @@ fn decode_m4a_via_afconvert(
     decode_wav_mono_48k(&wav_bytes)
 }
 
+#[cfg(target_os = "macos")]
 fn private_decode_scratch_dir() -> PathBuf {
     let mut base = std::env::temp_dir();
     base.push(format!("ramflux-vn-{}", std::process::id()));
@@ -2332,6 +2333,12 @@ impl Drop for VoiceRecorder {
 mod tests {
     use super::*;
 
+    fn test_scratch_dir(tag: &str) -> PathBuf {
+        let mut base = std::env::temp_dir();
+        base.push(format!("ramflux-vn-test-{}-{tag}", std::process::id()));
+        base
+    }
+
     fn synthetic_speech_like_signal(duration_ms: u64) -> Vec<i16> {
         let total = ((VOICE_SAMPLE_RATE as u64 * duration_ms) / 1000) as usize;
         (0..total)
@@ -2419,7 +2426,7 @@ mod tests {
         if !has_afconvert() {
             return;
         }
-        let dir = private_decode_scratch_dir().join("test-m4a-rt");
+        let dir = test_scratch_dir("test-m4a-rt");
         let _ = fs::remove_dir_all(&dir);
         let original = synthetic_speech_like_signal(1100);
 
@@ -2477,7 +2484,7 @@ mod tests {
     #[test]
     fn recorder_sub_500ms_discard_leaves_zero_temp_files() {
         let backend = Arc::new(MemoryVoiceBackend::new());
-        let dir = private_decode_scratch_dir().join("test-sub-500ms");
+        let dir = test_scratch_dir("test-sub-500ms");
         let _ = fs::remove_dir_all(&dir);
 
         let recorder = VoiceRecorder::start(backend.clone(), dir.clone()).expect("start capture");
@@ -2494,7 +2501,7 @@ mod tests {
     #[test]
     fn recorder_pause_resume_preview_and_player_rates_work_end_to_end() {
         let backend = Arc::new(MemoryVoiceBackend::new());
-        let dir = private_decode_scratch_dir().join("test-rec-lifecycle");
+        let dir = test_scratch_dir("test-rec-lifecycle");
         let _ = fs::remove_dir_all(&dir);
 
         let mut recorder = VoiceRecorder::start(backend.clone(), dir.clone()).expect("start");
@@ -2549,7 +2556,7 @@ mod tests {
     fn backend_device_error_surfaces_without_silent_fallback() {
         let backend = Arc::new(MemoryVoiceBackend::new());
         backend.set_capture_error(Some(VoiceNoteError::NoMicrophone));
-        let dir = private_decode_scratch_dir().join("test-no-mic");
+        let dir = test_scratch_dir("test-no-mic");
         let err =
             VoiceRecorder::start(backend, dir.clone()).expect_err("must surface NoMicrophone");
         assert_eq!(err, VoiceNoteError::NoMicrophone);

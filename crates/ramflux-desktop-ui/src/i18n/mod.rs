@@ -465,6 +465,9 @@ fn known_code(text: &str) -> Option<SharedString> {
     if lower.contains("voice call: account busy") || lower.contains("account busy") {
         return Some(tr("backend.call.account_busy"));
     }
+    if lower.contains("voice transport is not open") {
+        return Some(tr("backend.call.media"));
+    }
     if lower.contains("send_cost_required") || lower.contains("send_cost_rejected") {
         return Some(tr("backend.open.send_cost"));
     }
@@ -749,6 +752,10 @@ mod tests {
             tr("backend.failure.unsupported")
         );
         assert_eq!(backend_text("InboundPending"), tr("backend.failure.approval_already_decided"));
+        assert_eq!(
+            backend_text("local bus error: voice call: voice transport is not open"),
+            tr("backend.call.media")
+        );
         assert_eq!(known_code("some unknown internal error"), None);
     }
 }
