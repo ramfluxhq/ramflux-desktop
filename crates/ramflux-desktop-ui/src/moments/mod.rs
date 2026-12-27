@@ -34,6 +34,7 @@ mod privacy;
 mod task_event;
 mod task_progress;
 mod task_status;
+pub mod voice_note;
 
 use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style, text_caption};
 use std::collections::BTreeMap;
@@ -128,6 +129,8 @@ pub struct RowRefs {
     /// Set when a downloaded sticker's on-disk bytes failed image header sniffing
     /// (anti-spoofing guard: falls back to standard image/file rendering).
     pub sticker_bytes_rejected: bool,
+    /// Set when an active or connecting 1:1 voice/video call is running.
+    pub in_active_call: bool,
 }
 
 /// The task step an intervention belongs to.
@@ -377,8 +380,12 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
                 .unsupported_reason(ramflux_desktop_core::methods::OBJECT_PAUSE_DOWNLOAD)
                 .is_none();
             populate_mutation_gates(store, moment, &mut refs);
+            refs.in_active_call = voice_note::store_has_live_call(store);
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
+            }
+            if let Some(vn) = &p.voice_note {
+                object(&vn.object_id, &mut refs);
             }
             for media in &p.media {
                 object(&media.object_id, &mut refs);
@@ -971,6 +978,25 @@ fn resolve_reply_refs(
                 };
                 Some(message_text::excerpt(&text))
             }
+            MomentKind::Message(p) => match store.bodies().get(&reply.message_id) {
+                Some(text) if !text.is_empty() => Some(message_text::excerpt(text)),
+                _ if p.voice_note.is_some() => p.voice_note.as_ref().map(|vn| {
+                    if vn.duration_ms > 0 {
+                        i18n::tr_args(
+                            "moment.voice_note.with_duration",
+                            &[(
+                                "duration",
+                                &ramflux_desktop_core::format_voice_duration(vn.duration_ms),
+                            )],
+                        )
+                        .to_string()
+                    } else {
+                        i18n::tr("moment.voice_note.label").to_string()
+                    }
+                }),
+                Some(text) => Some(message_text::excerpt(text)),
+                None => None,
+            },
             _ => store.bodies().get(&reply.message_id).map(|text| message_text::excerpt(text)),
         }
     });

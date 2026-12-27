@@ -28,6 +28,7 @@ pub mod attachment;
 mod drafts;
 pub mod expression;
 pub mod mention;
+pub mod voice;
 
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
@@ -110,6 +111,7 @@ pub struct Composer {
     action: Option<MessageAction>,
     expression: ExpressionState,
     mention: mention::MentionState,
+    voice: voice::ComposerVoice,
     /// Inline refusal notice when a non-admin non-owner types `@agent /new`
     /// in an MLS group.
     reset_notice: Option<SharedString>,
@@ -142,6 +144,7 @@ impl Composer {
                 // The send button turns primary once there is text.
                 if matches!(event, InputEvent::Change) {
                     this.reset_notice = None;
+                    this.clear_voice_notice();
                     this.on_input_changed(window, cx);
                     cx.notify();
                 }
@@ -173,6 +176,8 @@ impl Composer {
                             store.read(cx).store(),
                         ))
                 {
+                    this.cancel_voice_recording(cx);
+                    this.clear_voice_notice();
                     this.drafts.clear();
                     this.input.update(cx, |input, cx| input.set_value("", window, cx));
                     this.staged = None;
@@ -213,6 +218,7 @@ impl Composer {
             action: None,
             expression: ExpressionState::default(),
             mention: mention::MentionState::default(),
+            voice: voice::ComposerVoice::default(),
             reset_notice: None,
             _subscriptions: subscriptions,
         }
@@ -229,6 +235,8 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         if self.context != context || self.draft.is_some() {
+            self.cancel_voice_recording(cx);
+            self.clear_voice_notice();
             if let Some(prev_group) =
                 self.context.as_ref().and_then(ramflux_desktop_core::mls_group::group_of)
             {
@@ -262,8 +270,11 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let previous = self.draft.as_ref().map(|draft| &draft.context_id).or(self.context.as_ref());
-        if previous != Some(&draft.context_id) {
+        let changed = self.draft.as_ref().map(|draft| &draft.context_id).or(self.context.as_ref())
+            != Some(&draft.context_id);
+        self.cancel_voice_recording(cx);
+        self.clear_voice_notice();
+        if changed {
             if let Some(prev_group) =
                 self.context.as_ref().and_then(ramflux_desktop_core::mls_group::group_of)
             {
@@ -975,56 +986,84 @@ impl Render for Composer {
                         cx,
                     )
                 });
-        let row = h_flex()
-            .items_center()
-            .w_full()
-            .gap(space(2.))
-            .child(
-                Button::new("composer-attach")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::Paperclip)
-                    .accessibility_label(tr("composer.attach.label"))
-                    .tooltip(attach_reason.clone().unwrap_or_else(|| tr("composer.attach.label")))
-                    .disabled(
-                        !enabled || attach_reason.is_some() || self.mode == ComposerMode::Task,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
-            )
-            .child(expression_popover)
-            .children(mode_icon)
-            .child(
-                div().id("composer-input").test_support().flex_1().min_w_0().child(
-                    // The design's composer is one bordered field: the editor
-                    // itself draws no second box.
-                    Textarea::new(&self.input)
-                        .aria_label(tr("composer.label"))
-                        .appearance(false)
-                        .bordered(false)
-                        .text_size(gpui_kit::rems(palette.size_body / 15.0))
-                        .disabled(!enabled),
-                ),
-            )
-            .child(
-                Button::new("composer-send")
-                    .design_primary(cx)
-                    // Design: a quiet surface button with a visible muted arrow until there is text.
-                    .when(!has_text, |button| {
-                        button.ghost().bg(palette.surface).text_color(palette.secondary)
-                    })
-                    .small()
-                    .icon(
-                        gpui_kit::component::Icon::new(IconName::ArrowUp).small().text_color(
-                            if has_text { palette.on_primary } else { palette.secondary },
-                        ),
-                    )
-                    .when(ask_name.is_some(), |button| button.design_label(send_label.clone()))
-                    .rounded(gpui_kit::px(palette.radius_xl))
-                    .accessibility_label(send_label.clone())
-                    .tooltip(send_label)
-                    .disabled(!can_send)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-            );
+        let show_mic = !has_text
+            && self.mode == ComposerMode::Message
+            && !matches!(self.action, Some(MessageAction::Edit { .. }))
+            && if in_draft { can_send } else { attach_reason.is_none() };
+        let right_action = if show_mic {
+            Button::new("composer-voice-record")
+                .ghost()
+                .bg(palette.surface)
+                .text_color(palette.secondary)
+                .small()
+                .icon(
+                    gpui_kit::component::Icon::new(IconName::Mic)
+                        .small()
+                        .text_color(palette.secondary),
+                )
+                .rounded(gpui_kit::px(palette.radius_xl))
+                .accessibility_label(tr("composer.voice.record"))
+                .tooltip(tr("composer.voice.record"))
+                .disabled(!can_send)
+                .on_click(cx.listener(|this, _, window, cx| this.start_voice_recording(window, cx)))
+        } else {
+            Button::new("composer-send")
+                .design_primary(cx)
+                // Design: a quiet surface button with a visible muted arrow until there is text.
+                .when(!has_text, |button| {
+                    button.ghost().bg(palette.surface).text_color(palette.secondary)
+                })
+                .small()
+                .icon(
+                    gpui_kit::component::Icon::new(IconName::ArrowUp)
+                        .small()
+                        .text_color(if has_text { palette.on_primary } else { palette.secondary }),
+                )
+                .when(ask_name.is_some(), |button| button.design_label(send_label.clone()))
+                .rounded(gpui_kit::px(palette.radius_xl))
+                .accessibility_label(send_label.clone())
+                .tooltip(send_label)
+                .disabled(!can_send)
+                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+        };
+        let row = if self.is_recording_voice() {
+            self.render_voice_recording_bar(can_send, cx).into_any_element()
+        } else {
+            h_flex()
+                .items_center()
+                .w_full()
+                .gap(space(2.))
+                .child(
+                    Button::new("composer-attach")
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::assets::IconName::Paperclip)
+                        .accessibility_label(tr("composer.attach.label"))
+                        .tooltip(
+                            attach_reason.clone().unwrap_or_else(|| tr("composer.attach.label")),
+                        )
+                        .disabled(
+                            !enabled || attach_reason.is_some() || self.mode == ComposerMode::Task,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
+                )
+                .child(expression_popover)
+                .children(mode_icon)
+                .child(
+                    div().id("composer-input").test_support().flex_1().min_w_0().child(
+                        // The design's composer is one bordered field: the editor
+                        // itself draws no second box.
+                        Textarea::new(&self.input)
+                            .aria_label(tr("composer.label"))
+                            .appearance(false)
+                            .bordered(false)
+                            .text_size(gpui_kit::rems(palette.size_body / 15.0))
+                            .disabled(!enabled),
+                    ),
+                )
+                .child(right_action)
+                .into_any_element()
+        };
         // A reply quotes its message with the design's quote excerpt (the
         // same component as in the bubble); an edit names itself.
         let action_line = self.action.as_ref().map(|action| {
@@ -1134,8 +1173,15 @@ impl Render for Composer {
                 }
             }))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
-                if !action.shift && !action.secondary && this.accept_active_mention(window, cx) {
-                    cx.stop_propagation();
+                if !action.shift && !action.secondary {
+                    if this.is_recording_voice() {
+                        this.submit_voice_recording(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this.accept_active_mention(window, cx) {
+                        cx.stop_propagation();
+                    }
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
@@ -1144,18 +1190,40 @@ impl Render for Composer {
                 }
             }))
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.is_recording_voice() {
+                    this.cancel_voice_recording(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.dismiss_active_mention(cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if this.is_recording_voice() {
+                    let mods = event.keystroke.modifiers;
+                    let plain = !mods.control && !mods.alt && !mods.platform && !mods.function;
+                    if plain && event.keystroke.key == "escape" {
+                        this.cancel_voice_recording(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if plain && !mods.shift && event.keystroke.key == "enter" {
+                        this.submit_voice_recording(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if this.handle_mention_key(event, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.dismiss_active_mention(cx) {
+                    if this.is_recording_voice() {
+                        this.cancel_voice_recording(cx);
+                        cx.stop_propagation();
+                    } else if this.dismiss_active_mention(cx) {
                         cx.stop_propagation();
                     } else if this.expression.open {
                         this.set_expression_open(false, cx);
@@ -1199,6 +1267,24 @@ impl Render for Composer {
                         .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
                         .text_color(crate::tone::text(cx.theme().danger, cx))
                         .child(notice),
+                )
+            })
+            .when_some(self.voice_notice().cloned(), |col, notice| {
+                let is_err = notice.is_error();
+                let label = notice.text();
+                col.child(
+                    div()
+                        .id("composer-voice-notice")
+                        .role(if is_err { gpui_kit::Role::Alert } else { gpui_kit::Role::Status })
+                        .aria_label(label.clone())
+                        .test_support()
+                        .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                        .text_color(if is_err {
+                            crate::tone::text(cx.theme().danger, cx)
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(label),
                 )
             })
             .children(receiver)

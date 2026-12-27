@@ -185,6 +185,8 @@ pub fn media_ref(
         height: None,
         duration_ms: None,
         animated: None,
+        voice_note: None,
+        waveform: None,
     }
 }
 

@@ -149,6 +149,8 @@ pub enum Fetch {
     /// `agent.get` of one agent, by its anchor: its configuration with the
     /// revision a change must be sent with.
     AgentGet(String),
+    /// `aura.host.manage {action: "status"}`: local Aura voice runtime status.
+    AuraRuntimeStatus,
     /// `contact.verification.status` of one contact: the participant it
     /// answers for and the identifier the SDK knows the contact by.
     IdentityStatus {
@@ -248,6 +250,9 @@ impl Fetch {
             Self::AgentCatalog => BusRequest::new(account, "agent", "agent.catalog", json!({})),
             Self::AgentGet(anchor) => {
                 BusRequest::new(account, "agent", "agent.get", json!({ "agent_anchor": anchor }))
+            }
+            Self::AuraRuntimeStatus => {
+                BusRequest::new(None, "aura", "aura.host.manage", json!({ "action": "status" }))
             }
             Self::AgentOperation(request_id) => BusRequest::new(
                 account,

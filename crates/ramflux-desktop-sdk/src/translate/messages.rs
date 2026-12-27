@@ -333,7 +333,7 @@ impl Translator {
         let own = row["is_own"].as_bool().unwrap_or(false);
         let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
         let thumbnails = self.thumbnails_from(&origin, own);
-        let (media, objects) = match text(row, "state") {
+        let (media, mut objects) = match text(row, "state") {
             "content" => self.row_media(&message, &daemon_id, (own, thumbnails), row),
             // Deleted: the private copies of its files are erased at once.
             "tombstone" => (Vec::new(), self.purge_message_media(&message)),
@@ -380,7 +380,18 @@ impl Translator {
                     .unwrap_or_default();
                 let authoritative = self.row_reactions(row);
                 let reactions = self.reconcile_dm_reactions(&moment_id, authoritative);
-                let attachment = super::objects::single_file_attachment(&media);
+                let (voice_note, extra_voice_events) =
+                    self.extract_dm_voice_note(row, message, &daemon_id, own, &media);
+                objects.extend(extra_voice_events);
+                let voice_played = own
+                    || row["voice_played"].as_bool().unwrap_or(false)
+                    || row["voicePlayed"].as_bool().unwrap_or(false)
+                    || self.voice_played.contains(&moment_id);
+                let (attachment, shown_media) = if voice_note.is_some() && media.len() <= 1 {
+                    (None, Vec::new())
+                } else {
+                    (super::objects::single_file_attachment(&media), media)
+                };
                 MomentKind::Message(MessagePayload {
                     text: body,
                     receipt: if own {
@@ -395,7 +406,9 @@ impl Translator {
                         Receipt::default()
                     },
                     attachment,
-                    media,
+                    media: shown_media,
+                    voice_note,
+                    voice_played,
                     revision: row["revision"].as_u64().unwrap_or(0),
                     reply_to,
                     reactions,
@@ -433,6 +446,166 @@ impl Translator {
             },
         };
         (moment, objects)
+    }
+
+    pub(crate) fn optimistic_voice_played(&mut self, body: &Value) -> Vec<DomainEvent> {
+        let context_id = ContextId::new(text(body, "context_id"));
+        let moment_id = MomentId::new(text(body, "moment_id"));
+        if context_id.as_str().is_empty() || moment_id.as_str().is_empty() {
+            return Vec::new();
+        }
+        self.voice_played.insert(moment_id.clone());
+        if let Some(reported) = self.moments.get_mut(&moment_id) {
+            reported.digest = 0;
+        }
+        vec![DomainEvent::VoiceNotePlayed { context_id, moment_id }]
+    }
+
+    fn extract_dm_voice_note(
+        &mut self,
+        row: &Value,
+        local_message: &str,
+        daemon_id: &str,
+        own: bool,
+        media: &[ramflux_desktop_core::MediaView],
+    ) -> (Option<Box<ramflux_desktop_core::VoiceNoteView>>, Vec<DomainEvent>) {
+        let parse_u64 =
+            |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()));
+        let parse_wf = |v: &Value| -> Vec<u8> {
+            let raw: Vec<u8> = v
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(parse_u64)
+                        .map(|n| u8::try_from(n.min(100)).unwrap_or(100))
+                        .collect()
+                })
+                .unwrap_or_default();
+            ramflux_desktop_core::normalize_waveform_bars(&raw)
+        };
+
+        let top_vn = row
+            .get("voice_note")
+            .filter(|v| v.is_object())
+            .or_else(|| row.get("voiceNote").filter(|v| v.is_object()));
+
+        // Fallback: check `row["media"]` or `row["content"]["message"]["media"]` for `voice_note == true`.
+        let fallback_media_item = || -> Option<(usize, &Value)> {
+            if let Some(arr) = row.get("media").and_then(Value::as_array)
+                && let Some(found) = arr.iter().enumerate().find(|(_, item)| {
+                    item["voice_note"].as_bool() == Some(true)
+                        || item["voiceNote"].as_bool() == Some(true)
+                })
+            {
+                return Some(found);
+            }
+            if let Some(arr) = row["content"]["message"]["media"].as_array() {
+                return arr.iter().enumerate().find(|(_, item)| {
+                    item["voice_note"].as_bool() == Some(true)
+                        || item["voiceNote"].as_bool() == Some(true)
+                });
+            }
+            None
+        };
+
+        let (idx, src, fallback_mime, fallback_size) = if let Some(vn) = top_vn {
+            let m0 = media.first();
+            (0_usize, vn, m0.map_or("audio/mp4", |m| m.mime.as_str()), m0.map_or(0, |m| m.size))
+        } else if let Some((i, item)) = fallback_media_item() {
+            let mv = media.get(i);
+            (i, item, mv.map_or("audio/mp4", |m| m.mime.as_str()), mv.map_or(0, |m| m.size))
+        } else {
+            return (None, Vec::new());
+        };
+
+        let mime_type = src
+            .get("mime_type")
+            .or_else(|| src.get("mimeType"))
+            .or_else(|| src.get("mime"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_mime)
+            .to_ascii_lowercase();
+        let size = src.get("size").and_then(parse_u64).unwrap_or(fallback_size);
+        let duration_text = src
+            .get("duration_text")
+            .or_else(|| src.get("durationText"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let duration_ms = src
+            .get("duration_ms")
+            .or_else(|| src.get("durationMs"))
+            .and_then(parse_u64)
+            .or_else(|| media.get(idx).and_then(|m| m.facts.duration_ms))
+            .or_else(|| {
+                duration_text.as_deref().and_then(ramflux_desktop_core::parse_duration_text_ms)
+            })
+            .unwrap_or(0);
+        let waveform = parse_wf(&src["waveform"]);
+
+        let mut extra_events = Vec::new();
+        let object_id = if let Some(mv) = media.get(idx) {
+            mv.object_id.clone()
+        } else {
+            let oid = crate::plan::media::object_id(local_message, idx as u64);
+            if !daemon_id.is_empty()
+                && !matches!(self.media.get(&oid), Some(crate::plan::media::MediaRef::Outgoing(_)))
+            {
+                self.media.insert(
+                    oid.clone(),
+                    crate::plan::media::MediaRef::Listed {
+                        message_id: daemon_id.to_owned(),
+                        index: idx as u64,
+                        expires_at: None,
+                    },
+                );
+            }
+            if !self.objects.contains_key(&oid) {
+                let local = self.media_files.get(&oid).map(|p| p.display().to_string());
+                let transfer = if local.is_some() || own {
+                    ramflux_desktop_core::TransferState::Complete
+                } else {
+                    ramflux_desktop_core::TransferState::Queued
+                };
+                let ext = if mime_type.contains("ogg") || mime_type.contains("opus") {
+                    "ogg"
+                } else {
+                    "m4a"
+                };
+                let obj = ramflux_desktop_core::Object {
+                    id: oid.clone(),
+                    name: Some(format!("voice.{ext}")),
+                    size: Some(size),
+                    direction: if own {
+                        ramflux_desktop_core::Direction::Outbound
+                    } else {
+                        ramflux_desktop_core::Direction::Inbound
+                    },
+                    transfer,
+                    saved_to: None,
+                    preview: None,
+                    mime: Some(mime_type.clone()),
+                    local_path: local,
+                    playable: false,
+                    safe_open: false,
+                };
+                extra_events.extend(self.put_object(obj));
+            }
+            oid
+        };
+
+        (
+            Some(Box::new(ramflux_desktop_core::VoiceNoteView {
+                object_id,
+                mime_type,
+                size,
+                duration_ms,
+                duration_text,
+                waveform,
+            })),
+            extra_events,
+        )
     }
 
     pub(super) fn optimistic_dm_reaction(

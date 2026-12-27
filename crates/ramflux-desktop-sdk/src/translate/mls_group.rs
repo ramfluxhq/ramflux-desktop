@@ -264,12 +264,26 @@ pub fn summary(value: &Value) -> Option<MlsGroupSummary> {
         unread: small(value, "unread"),
         unread_mentions: small(value, "unread_mentions"),
         read_log_seq: number(value, "read_log_seq"),
-        last_post: value.get("last_post").filter(|p| p.is_object()).map(|p| LastPost {
-            log_seq: number(p, "log_seq"),
-            kind: string(p, "kind"),
-            author: p.get("author").and_then(author),
-            snippet: opt_string(p, "snippet"),
-            appended_at: time(p, "appended_at"),
+        last_post: value.get("last_post").filter(|p| p.is_object()).map(|p| {
+            let kind = string(p, "kind");
+            let voice_note = flag(p, "voice_note") || kind.eq_ignore_ascii_case("voice_note");
+            let duration_ms = p
+                .get("duration_ms")
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .or_else(|| {
+                    opt_string(p, "duration_text")
+                        .as_deref()
+                        .and_then(ramflux_desktop_core::parse_duration_text_ms)
+                });
+            LastPost {
+                log_seq: number(p, "log_seq"),
+                kind,
+                author: p.get("author").and_then(author),
+                snippet: opt_string(p, "snippet"),
+                appended_at: time(p, "appended_at"),
+                voice_note,
+                duration_ms,
+            }
         }),
         dissolved: str_of(value, "state") == Some("dissolved") || flag(value, "dissolved"),
         dissolved_at_log_seq: value.get("dissolved_at_log_seq").and_then(Value::as_u64),
@@ -356,7 +370,7 @@ pub fn send_state(state: &str, params: &Value, log_seq: Option<u64>) -> SendStat
 fn post_kind(token: &str) -> PostKind {
     match token {
         "text" => PostKind::Text,
-        "attachment" => PostKind::Attachment,
+        "attachment" | "voice_note" => PostKind::Attachment,
         "card" => PostKind::Card,
         "membership" => PostKind::Membership,
         "settings" => PostKind::Settings,
@@ -415,12 +429,43 @@ fn attachment_row(value: &Value) -> Option<MlsAttachment> {
     let size = number(value, "size");
     let state = opt_string(value, "state").unwrap_or_else(|| "available".to_owned());
     let thumbnail = value.get("thumb").and_then(super::objects::thumbnail_from_wire);
-    Some(MlsAttachment { attachment_id, name, mime, size, state, thumbnail })
+    let voice_note = flag(value, "voice_note");
+    let voice_played = flag(value, "voice_played");
+    let duration_text = opt_string(value, "duration_text");
+    let duration_ms = value
+        .get("duration_ms")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .or_else(|| {
+            duration_text.as_deref().and_then(ramflux_desktop_core::parse_duration_text_ms)
+        });
+    let waveform: Vec<u8> = array(value, "waveform")
+        .iter()
+        .filter_map(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .map(|n| u8::try_from(n.min(100)).unwrap_or(100))
+        .collect();
+    Some(MlsAttachment {
+        attachment_id,
+        name,
+        mime,
+        size,
+        state,
+        thumbnail,
+        duration_ms,
+        duration_text,
+        voice_note,
+        voice_played,
+        waveform,
+    })
 }
 
 /// A history row (also the body of a `post`, `membership` or `settings` event).
 pub fn post(value: &Value) -> Option<Post> {
-    let kind = post_kind(str_of(value, "kind").unwrap_or("text"));
+    let parsed_attachments: Vec<MlsAttachment> =
+        array(value, "attachments").iter().filter_map(attachment_row).collect();
+    let kind = match post_kind(str_of(value, "kind").unwrap_or("text")) {
+        PostKind::Text if !parsed_attachments.is_empty() => PostKind::Attachment,
+        other => other,
+    };
     let raw = value.get("body").cloned().unwrap_or(Value::Null);
     let service_raw = value.get("body").filter(|b| b.is_object()).unwrap_or(value);
     let log_seq = value
@@ -441,14 +486,12 @@ pub fn post(value: &Value) -> Option<Post> {
     let body = match &kind {
         PostKind::Text => PostBody::Text(raw.as_str().map(str::to_owned).unwrap_or_default()),
         PostKind::Attachment => {
-            let attachments: Vec<MlsAttachment> =
-                array(value, "attachments").iter().filter_map(attachment_row).collect();
-            if attachments.is_empty() {
+            if parsed_attachments.is_empty() {
                 PostBody::Opaque
             } else {
                 PostBody::Attachment {
                     text: raw.as_str().map(str::to_owned).unwrap_or_default(),
-                    attachments,
+                    attachments: parsed_attachments,
                 }
             }
         }

@@ -38,6 +38,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::MomentAdded(_) => "MomentAdded",
         DomainEvent::MomentUpdated { .. } => "MomentUpdated",
         DomainEvent::MomentReactionToggled { .. } => "MomentReactionToggled",
+        DomainEvent::VoiceNotePlayed { .. } => "VoiceNotePlayed",
         DomainEvent::Surface(_) => "Surface",
         DomainEvent::Card(_) => "Card",
         DomainEvent::ObjectUpserted(_) => "ObjectUpserted",
@@ -97,6 +98,8 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentCatalogLoaded(_) => "AgentCatalogLoaded",
         DomainEvent::AgentSettingsChanged { .. } => "AgentSettingsChanged",
         DomainEvent::AgentHostUpdated(_) => "AgentHostUpdated",
+        DomainEvent::AuraHostUpdated(_) => "AuraHostUpdated",
+        DomainEvent::AuraModelsChecked(_) => "AuraModelsChecked",
         DomainEvent::AgentCursorReset => "AgentCursorReset",
         DomainEvent::AgentJobsUpdated { .. } => "AgentJobsUpdated",
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
@@ -138,9 +141,11 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::ContactAvatarEvicted { .. } => "ContactAvatarEvicted",
         DomainEvent::AccountReachUpdated(_) => "AccountReachUpdated",
         DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
+        DomainEvent::CallTranslationUpdated(_) => "CallTranslationUpdated",
+        DomainEvent::CallTranslationSubtitleReceived(_) => "CallTranslationSubtitleReceived",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 116;
+const DOMAIN_EVENT_VARIANTS: usize = 121;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -181,6 +186,8 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AttachObject { .. } => "AttachObject",
         IntentKind::AttachMedia { .. } => "AttachMedia",
         IntentKind::SendSticker { .. } => "SendSticker",
+        IntentKind::SendVoiceNote { .. } => "SendVoiceNote",
+        IntentKind::MarkVoiceNotePlayed { .. } => "MarkVoiceNotePlayed",
         IntentKind::SurfaceAction { .. } => "SurfaceAction",
         IntentKind::RequestSurfaceUpdate { .. } => "RequestSurfaceUpdate",
         IntentKind::CardOpen { .. } => "CardOpen",
@@ -253,6 +260,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::RejectCall { .. } => "RejectCall",
         IntentKind::HangUpCall { .. } => "HangUpCall",
         IntentKind::SetCallVideo { .. } => "SetCallVideo",
+        IntentKind::SetCallTranslation { .. } => "SetCallTranslation",
         IntentKind::CancelBackupJob { .. } => "CancelBackupJob",
         IntentKind::BeginCeremony { .. } => "BeginCeremony",
         IntentKind::ShowRecoveryPhrase => "ShowRecoveryPhrase",
@@ -266,6 +274,9 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::AgentJob { .. } => "AgentJob",
         IntentKind::AgentJobsRefresh { .. } => "AgentJobsRefresh",
         IntentKind::AgentWatchRefresh => "AgentWatchRefresh",
+        IntentKind::AuraRuntimeStatus => "AuraRuntimeStatus",
+        IntentKind::AuraRuntimeManage { .. } => "AuraRuntimeManage",
+        IntentKind::AuraRuntimeCheckModels { .. } => "AuraRuntimeCheckModels",
         IntentKind::AgentCatalogRefresh => "AgentCatalogRefresh",
         IntentKind::AgentApprovalsRefresh => "AgentApprovalsRefresh",
         IntentKind::AgentRead { .. } => "AgentRead",
@@ -333,7 +344,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 152;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 158;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -355,6 +366,8 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::AttachFile { .. } => "AttachFile",
         UiEventKind::AttachMedia { .. } => "AttachMedia",
         UiEventKind::SendSticker { .. } => "SendSticker",
+        UiEventKind::SendVoiceNote { .. } => "SendVoiceNote",
+        UiEventKind::VoiceNotePlayed => "VoiceNotePlayed",
         UiEventKind::ActionInvoked { .. } => "ActionInvoked",
         UiEventKind::SurfaceUpdateRequested => "SurfaceUpdateRequested",
         UiEventKind::CardInteracted { .. } => "CardInteracted",
@@ -403,6 +416,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::CallAnswered { .. } => "CallAnswered",
         UiEventKind::CallHangUpPressed { .. } => "CallHangUpPressed",
         UiEventKind::CallVideoToggled { .. } => "CallVideoToggled",
+        UiEventKind::CallTranslationToggled { .. } => "CallTranslationToggled",
         UiEventKind::MlsListRequested { .. } => "MlsListRequested",
         UiEventKind::MlsInfoRequested { .. } => "MlsInfoRequested",
         UiEventKind::MlsMembersRequested { .. } => "MlsMembersRequested",
@@ -453,7 +467,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::RemoveLocalAccountPressed { .. } => "RemoveLocalAccountPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 114;
+const UI_EVENT_KIND_VARIANTS: usize = 117;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -954,7 +968,36 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
         DomainEvent::AgentSettingsChanged {
             agent_anchor: "agent-anchor".into(),
             settings: AgentSettings::default(),
+            voice_call_capable: Some(true),
         },
+        DomainEvent::AuraHostUpdated(AuraHostStatus {
+            state: AuraHostState::Running,
+            protocol_version: AURA_PROTOCOL_VERSION.to_owned(),
+            baseline_context_tokens: AURA_BASELINE_CONTEXT_TOKENS,
+            ready: true,
+            socket_path: Some("/tmp/aura.sock".to_owned()),
+            pid: Some(4242),
+            active_sessions: 1,
+            live_engines: AuraLiveEngines { vad: 1, asr: 1, tts: 1, mt: 0, refine: 0 },
+            problems: Vec::new(),
+            refusal: None,
+        }),
+        DomainEvent::AuraModelsChecked(AuraModelsReport {
+            ready: false,
+            mode: AuraHostMode::CallTranslation,
+            near_lang: Some("zh".to_owned()),
+            far_lang: Some("en".to_owned()),
+            voice_id: Some("default".to_owned()),
+            problems: vec![AuraModelProblem {
+                role: "mt".to_owned(),
+                slot: "primary".to_owned(),
+                kind: "model_not_installed".to_owned(),
+                message: "Translation model missing".to_owned(),
+                model_id: "aura-mt-0.6b".to_owned(),
+                size_bytes: Some(629_145_600),
+            }],
+            refusal: None,
+        }),
         DomainEvent::AgentHostUpdated(AgentHostStatus {
             state: AgentHostState::Running,
             prx_version: Some("0.1.0".into()),
@@ -1063,6 +1106,35 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             revision: 2,
         })),
         DomainEvent::CallAlwaysRelayUpdated(Some(true)),
+        DomainEvent::CallTranslationUpdated(CallTranslationState {
+            call_id: CallId::new("k-1"),
+            enabled: true,
+            session_id: Some("sess-1".to_owned()),
+            near_lang: Some("zh".to_owned()),
+            far_lang: Some("en".to_owned()),
+            near_mix_policy: CallTranslationMixPolicy::DuckOriginal,
+            far_mix_policy: CallTranslationMixPolicy::TranslationOnly,
+            voice_id: Some("default".to_owned()),
+            peer_voice_cloning: false,
+            last_error: None,
+        }),
+        DomainEvent::CallTranslationSubtitleReceived(CallTranslationSubtitle {
+            call_id: CallId::new("k-1"),
+            session_id: "sess-1".to_owned(),
+            source_lane: CallTranslationLane::Near,
+            target_lane: CallTranslationLane::Far,
+            near_lang: "zh".to_owned(),
+            far_lang: "en".to_owned(),
+            segment_id: 1,
+            clause_index: 0,
+            src_text: "hello".to_owned(),
+            dst_text: "bonjour".to_owned(),
+            provisional: false,
+        }),
+        DomainEvent::VoiceNotePlayed {
+            context_id: ContextId::new("c-1"),
+            moment_id: MomentId::new("m-1"),
+        },
         DomainEvent::ContactRequestFloorsUpdated(ramflux_desktop_core::RequestFloors {
             retained: 4096,
             clearable: 12,
@@ -1153,6 +1225,8 @@ fn sample_request() -> AgentCreateRequest {
             prompt: None,
             max_concurrent_turns: 1,
             max_cost_per_day_cents: 100,
+            voice_enabled: true,
+            voice_preset: Some("alloy".into()),
         },
         access: AgentAccess::owner_only(),
     }
@@ -1178,7 +1252,10 @@ fn sample_agent() -> AgentRecord {
             max_concurrent_turns: Some(2),
             max_cost_per_day_cents: None,
             revision: Some("r-1".into()),
+            voice_enabled: true,
+            voice_preset: Some("alloy".into()),
         }),
+        voice_call_capable: true,
     }
 }
 
@@ -1364,6 +1441,20 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             thumb_width: 192,
             thumb_height: 192,
         },
+        IntentKind::SendVoiceNote {
+            context_id: ContextId::new("c-1"),
+            path: "/tmp/voice.m4a".into(),
+            mime_type: "audio/mp4".into(),
+            duration_ms: 12_340,
+            waveform: vec![20; 64],
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        },
+        IntentKind::MarkVoiceNotePlayed {
+            context: ContextId::new("c-1"),
+            message_id: MomentId::new("m-1"),
+        },
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
@@ -1400,6 +1491,16 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::RejectCall { call_id: "k-1".into() },
         IntentKind::HangUpCall { call_id: "k-1".into() },
         IntentKind::SetCallVideo { call_id: "k-1".into(), enabled: true },
+        IntentKind::SetCallTranslation {
+            call_id: "k-1".into(),
+            enabled: true,
+            near_lang: Some("zh".into()),
+            far_lang: Some("en".into()),
+            near_mix_policy: Some(CallTranslationMixPolicy::DuckOriginal),
+            far_mix_policy: Some(CallTranslationMixPolicy::TranslationOnly),
+            voice_id: Some("default".into()),
+            peer_voice_cloning: Some(false),
+        },
         IntentKind::CancelBackupJob { job_id: "j-1".into() },
         IntentKind::BeginCeremony { label: "Alex".into() },
         IntentKind::ShowRecoveryPhrase,
@@ -1409,6 +1510,14 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::AgentOperationRefresh { request_id: "req-1".into() },
         IntentKind::AgentJobsRefresh { agent: "agent-anchor".into() },
         IntentKind::AgentWatchRefresh,
+        IntentKind::AuraRuntimeStatus,
+        IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Start },
+        IntentKind::AuraRuntimeCheckModels {
+            mode: AuraHostMode::AgentWork,
+            near_lang: Some("zh".into()),
+            far_lang: Some("en".into()),
+            voice_id: Some("default".into()),
+        },
         IntentKind::AgentCatalogRefresh,
         IntentKind::AgentApprovalsRefresh,
         IntentKind::AgentRead { agent: "agent-anchor".into() },
@@ -1426,6 +1535,8 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
                     max_concurrent_turns: Some(2),
                     max_cost_per_day_cents: None,
                 },
+                voice_enabled: Some(true),
+                voice_preset: VoicePresetChange::Set("nova".into()),
             },
             confirm_high_risk: false,
         },
@@ -1527,6 +1638,15 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
             thumb_width: 192,
             thumb_height: 192,
         },
+        UiEventKind::SendVoiceNote {
+            path: "/tmp/voice.m4a".into(),
+            mime_type: "audio/mp4".into(),
+            duration_ms: 12_340,
+            waveform: vec![20; 64],
+            caption: String::new(),
+            reply_to: None,
+        },
+        UiEventKind::VoiceNotePlayed,
         UiEventKind::ActionInvoked {
             action_id: "run".into(),
             values: json!(null),
@@ -1638,6 +1758,16 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::CallAnswered { call_id: "k-1".into(), accept: false, video: false },
         UiEventKind::CallHangUpPressed { call_id: "k-1".into() },
         UiEventKind::CallVideoToggled { call_id: "k-1".into(), enabled: true },
+        UiEventKind::CallTranslationToggled {
+            call_id: "k-1".into(),
+            enabled: true,
+            near_lang: Some("zh".into()),
+            far_lang: Some("en".into()),
+            near_mix_policy: Some(CallTranslationMixPolicy::DuckOriginal),
+            far_mix_policy: Some(CallTranslationMixPolicy::DuckOriginal),
+            voice_id: Some("default".into()),
+            peer_voice_cloning: Some(false),
+        },
     ]
 }
 

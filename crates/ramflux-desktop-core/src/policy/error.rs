@@ -271,6 +271,12 @@ pub enum IntentError {
     /// declining a call that no longer rings, hanging up an ended one).
     #[error("call {0} cannot do this in its current state")]
     CallState(CallId),
+    /// The AI participant does not have realtime voice calls enabled and ready.
+    #[error("{0} is not configured for voice calls")]
+    AgentVoiceCallUnsupported(ParticipantId),
+    /// Video calls are not offered for AI participants.
+    #[error("video calls are not offered for AI participant {0}")]
+    AgentVideoCallUnsupported(ParticipantId),
     /// Backup or restore job not in the store.
     #[error("unknown backup job {0}")]
     UnknownBackupJob(BackupJobId),

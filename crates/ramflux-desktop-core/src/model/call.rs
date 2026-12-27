@@ -421,6 +421,148 @@ impl std::fmt::Debug for CallVideoTransport {
     }
 }
 
+/// Bounded sliding window of live `"call.translation"` clauses retained per call.
+pub const MAX_CALL_TRANSLATION_CLAUSES: usize = 6;
+
+/// Audio mix policy for bidirectional 1:1 call translation (`call.media.set_translation`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallTranslationMixPolicy {
+    /// Play only synthesized translated speech.
+    TranslationOnly,
+    /// Duck original voice underneath synthesized translated speech.
+    #[default]
+    DuckOriginal,
+    /// Pass original voice through alongside subtitles.
+    PassthroughOriginal,
+}
+
+impl CallTranslationMixPolicy {
+    /// All supported mix policies in UI selector order.
+    pub const ALL: [Self; 3] =
+        [Self::TranslationOnly, Self::DuckOriginal, Self::PassthroughOriginal];
+
+    /// Canonical wire string.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::TranslationOnly => "translation_only",
+            Self::DuckOriginal => "duck_original",
+            Self::PassthroughOriginal => "passthrough_original",
+        }
+    }
+
+    /// Parses a wire mix-policy token.
+    #[must_use]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "translation_only" => Some(Self::TranslationOnly),
+            "duck_original" => Some(Self::DuckOriginal),
+            "passthrough_original" => Some(Self::PassthroughOriginal),
+            _ => None,
+        }
+    }
+}
+
+/// Audio lane direction in `"call.translation"` subtitle events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallTranslationLane {
+    /// Local microphone / near-end speaker.
+    Near,
+    /// Remote peer / far-end speaker.
+    Far,
+}
+
+impl CallTranslationLane {
+    /// Canonical wire string.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::Near => "near",
+            Self::Far => "far",
+        }
+    }
+
+    /// Parses a wire lane string.
+    #[must_use]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "near" => Some(Self::Near),
+            "far" => Some(Self::Far),
+            _ => None,
+        }
+    }
+}
+
+/// Live translation state for an active 1:1 call (`call.media.set_translation`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallTranslationState {
+    /// Target active call id.
+    pub call_id: CallId,
+    /// True only after a positive `{"enabled": true}` daemon response (fail-closed).
+    pub enabled: bool,
+    /// Active translation session id when enabled.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Near-end language code (e.g. `"zh"`).
+    #[serde(default)]
+    pub near_lang: Option<String>,
+    /// Far-end language code (e.g. `"en"`).
+    #[serde(default)]
+    pub far_lang: Option<String>,
+    /// Near-end mix policy.
+    #[serde(default)]
+    pub near_mix_policy: CallTranslationMixPolicy,
+    /// Far-end mix policy.
+    #[serde(default)]
+    pub far_mix_policy: CallTranslationMixPolicy,
+    /// Optional synthesis voice preset id.
+    #[serde(default)]
+    pub voice_id: Option<String>,
+    /// Optional peer voice cloning opt-in.
+    #[serde(default)]
+    pub peer_voice_cloning: bool,
+    /// User-visible error message when `call.media.set_translation` is refused.
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// One bilingual subtitle clause emitted on stream topic `"call.translation"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallTranslationSubtitle {
+    /// Active call id.
+    pub call_id: CallId,
+    /// Translation session id.
+    pub session_id: String,
+    /// Speaker lane (`"near"` or `"far"`).
+    pub source_lane: CallTranslationLane,
+    /// Target listener lane (`"far"` or `"near"`).
+    pub target_lane: CallTranslationLane,
+    /// Near-end language code.
+    pub near_lang: String,
+    /// Far-end language code.
+    pub far_lang: String,
+    /// Monotonic utterance segment id within the lane.
+    pub segment_id: u64,
+    /// Clause index within `segment_id`.
+    pub clause_index: u32,
+    /// Source-language transcript text.
+    pub src_text: String,
+    /// Target-language translated text.
+    pub dst_text: String,
+    /// True while streaming provisional ASR/MT hypothesis; false once sealed.
+    pub provisional: bool,
+}
+
+impl CallTranslationSubtitle {
+    /// In-place deduplication key within `call_id`: `(source_lane, segment_id, clause_index)`.
+    #[must_use]
+    pub const fn clause_key(&self) -> (CallTranslationLane, u64, u32) {
+        (self.source_lane, self.segment_id, self.clause_index)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

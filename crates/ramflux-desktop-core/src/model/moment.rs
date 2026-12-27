@@ -93,9 +93,20 @@ pub struct MessagePayload {
     /// Media rows.
     #[serde(default)]
     pub media: Vec<MediaView>,
+    /// Voice message metadata, when this message is a voice note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_note: Option<Box<super::voice_note::VoiceNoteView>>,
+    /// Monotonic played flag for voice messages (`true` once played on any device).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub voice_played: bool,
     /// Scope of the delete that produced the tombstone.
     #[serde(default)]
     pub delete_scope: Option<DeleteScope>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 /// An unfinished `conversation.send` operation reported by

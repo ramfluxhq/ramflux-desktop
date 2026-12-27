@@ -44,9 +44,15 @@ impl Translator {
         match method {
             methods::AGENT_CREATE
             | methods::AGENT_OPERATION_GET
+            | methods::AGENT_CATALOG
+            | methods::AGENT_GET
+            | methods::AGENT_UPDATE
+            | methods::AGENT_PAUSE
+            | methods::AGENT_RESUME
             | methods::AGENT_PERSONA_EDIT
             | methods::AGENT_ACCESS_SET
             | methods::AGENT_DELETE => agents::effect_events(method, answer),
+            methods::AURA_HOST_MANAGE => agents::aura_effect_events(body, answer),
             RUNTIME_METHOD => {
                 let nonce = body["nonce"].as_u64().unwrap_or_default();
                 vec![DomainEvent::AgentHostUpdated(agents::host_status_of(
@@ -188,6 +194,7 @@ impl Translator {
             | methods::CALL_REJECT
             | methods::CALL_HANGUP
             | methods::CALL_SET_VIDEO => self.call_row(answer).events,
+            methods::CALL_SET_TRANSLATION => super::calls::call_translation_answer(body, answer),
             methods::PROFILE_AVATAR_GET
             | methods::PROFILE_AVATAR_SET
             | methods::PROFILE_AVATAR_REMOVE => self.own_avatar_answer(answer).events,
@@ -282,6 +289,9 @@ impl Translator {
             methods::MESSAGE_DELETE if text(body, "scope") == "local" => {
                 let moment_id = ramflux_desktop_core::MomentId::new(text(body, "moment_id"));
                 self.remove_local_failed_moment(&context(), &moment_id)
+            }
+            methods::MESSAGE_VOICE_PLAYED | methods::GROUP_VOICE_PLAYED => {
+                self.optimistic_voice_played(body)
             }
             methods::SURFACE_ACTION | methods::SURFACE_REQUEST_RESYNC => {
                 self.surface_effect_done(method, body, answer)

@@ -93,7 +93,7 @@ use crate::bus::{BusError, BusRequest};
 use crate::importer::{self, Prepared};
 use crate::plan::fetch::Fetch;
 use crate::plan::media::{CHUNK, ImportJob, Job, MediaRef, SendJob};
-use crate::translate::objects::{media_code, media_reason};
+use crate::translate::objects::media_code;
 use crate::translate::reason::key;
 
 /// Downloads that run at once per account; more wait their turn.
@@ -115,7 +115,7 @@ const RECONCILE_WAITS: [Duration; 9] = [
 
 /// How long a send refused for a missing attachment authority waits before
 /// its one automatic retry while the account is connected.
-const AUTHORITY_RETRY: Duration = Duration::from_secs(5);
+const AUTHORITY_RETRY: Duration = Duration::from_millis(1_500);
 
 /// The waits the engine uses (tests shorten them).
 #[derive(Debug, Clone)]
@@ -330,7 +330,7 @@ pub(super) struct MediaJobs {
     /// account.
     aux: Vec<tokio::task::AbortHandle>,
     /// The account's node connection is live.
-    node_live: bool,
+    pub(super) node_live: bool,
     /// The waits the engine uses.
     pub(super) timing: Timing,
     /// Removals waiting for their media to be erased first.
@@ -484,6 +484,18 @@ impl Task {
                     events.extend(self.translator.media_waiting(&job));
                 }
                 self.emit(events);
+                if self.gated(&account).is_none()
+                    && self.media_jobs.told_elsewhere
+                    && self.link == Link::Live
+                {
+                    self.resume_media();
+                }
+                if self.gated(&account).is_none() && self.media_jobs.told_elsewhere {
+                    let failed =
+                        self.translator.media_send_failed(&job, key::MEDIA_OPEN_ELSEWHERE, now());
+                    self.emit(failed);
+                    return;
+                }
                 let mut run = self
                     .media_jobs
                     .sends
@@ -1938,7 +1950,8 @@ impl Task {
                     self.spawn_stop(account, message, kind);
                     return Vec::new();
                 }
-                let events = self.translator.media_send_failed(&job, &media_reason(&error), now());
+                let reason = self.translator.media_error_reason(&error);
+                let events = self.translator.media_send_failed(&job, &reason, now());
                 self.media_jobs.sends.insert(message.to_owned(), run);
                 self.refresh_send(&job);
                 events
@@ -1969,18 +1982,23 @@ impl Task {
         }
         let job = run.job.clone();
         self.media_jobs.sends.insert(job.message.clone(), run);
-        let mut events = self.translator.media_send_failed(&job, &media_reason(error), now());
+        let reason = self.translator.media_error_reason(error);
+        let mut events = self.translator.media_send_failed(&job, &reason, now());
         events.extend(blocked);
         self.spawn_fetches(follow);
         events
     }
 
-    /// A send refused for a missing attachment authority: it waits for the
-    /// connection and goes once more; refused again while connected, it
-    /// says to exchange contact cards.
+    /// A send refused for a missing attachment authority: if the target 1:1 DM
+    /// peer is already known to lack an accepted contact link or route while
+    /// connected, fail immediately; otherwise wait for the connection and try
+    /// once more before telling the user to exchange contact cards.
     fn authority_refused(&mut self, message: &str, mut run: SendRun) -> Vec<DomainEvent> {
         let job = run.job.clone();
-        if run.authority == Authority::Retried && self.connected() {
+        if self.connected()
+            && (run.authority == Authority::Retried
+                || self.translator.dm_peer_authority_blocked(&job.context))
+        {
             run.authority = Authority::Untried;
             self.media_jobs.sends.insert(message.to_owned(), run);
             return self.translator.media_send_failed(&job, key::MEDIA_NO_HOME, now());
@@ -2394,7 +2412,8 @@ async fn erase_account_media(client: &BusClient, account: &str, folder: &Path) {
 /// Whether a send that failed with `error` waits for the daemon or the
 /// account (and goes again on its own) instead of being shown as not sent.
 fn waits_for_daemon(error: &BusError, code: Option<&str>) -> bool {
-    transient(error) || matches!(code, Some("stream_closed" | "not_ready"))
+    (!matches!(error, BusError::Timeout) && transient(error))
+        || matches!(code, Some("stream_closed" | "not_ready"))
 }
 
 /// The exact body of the message send of `job` with `prepares`.
@@ -2654,6 +2673,9 @@ async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
             if !job.mentions.is_empty() {
                 wire["mentions"] = json!(job.mentions);
             }
+            if let Some(reply_to) = job.voice_note.as_ref().and_then(|vn| vn.reply_to.as_deref()) {
+                wire["reply_to"] = json!(reply_to);
+            }
             BusRequest::new(Some(&gated.account), "group", "group.send", wire)
         } else {
             BusRequest::new(Some(&gated.account), "conversation", "conversation.send", body.clone())
@@ -2698,7 +2720,8 @@ async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prep
     let stem = importer::generated_stem();
     let (items, outbox, cancel) =
         (job.items.clone(), context.outbox.clone(), context.cancel.clone());
-    let (as_media, caption) = (job.as_media, job.caption.clone());
+    let (as_media, caption, voice_note) =
+        (job.as_media, job.caption.clone(), job.voice_note.clone());
     if media_gate::erasing(&outbox) {
         return Err(closed());
     }
@@ -2709,6 +2732,15 @@ async fn prepared_items(context: &SendContext, job: &SendJob) -> Result<Vec<Prep
             let target = importer::Target { outbox: &outbox, index, stem: &stem };
             let prepared_item = if let Some(sticker) = &item.prebaked {
                 importer::prepare_sticker(sticker, &item.name, target, &cancel)?
+            } else if let Some(vn) = &voice_note {
+                importer::prepare_voice_note(
+                    &item.source,
+                    &vn.mime_type,
+                    vn.duration_ms,
+                    &item.name,
+                    target,
+                    &cancel,
+                )?
             } else {
                 importer::prepare(&item.source, &item.name, as_media, target, &cancel)?
             };
@@ -2842,23 +2874,29 @@ async fn stage(
         "plaintext_length": offset,
         "plaintext_digest": hex(&digest.finalize()),
     });
-    if let (Some(width), Some(height)) = (item.facts.width, item.facts.height) {
-        finish["width"] = json!(width);
-        finish["height"] = json!(height);
-    }
-    if let Some(duration) = item.facts.duration_ms {
-        finish["duration_ms"] = json!(duration.to_string());
-    }
-    if let Some(animated) = item.facts.animated {
-        finish["animated"] = json!(animated);
-    }
-    if let Some(thumbnail) = &item.thumbnail {
-        finish["thumbnail"] = json!({
-            "mime_type": thumbnail.mime,
-            "width": thumbnail.width,
-            "height": thumbnail.height,
-            "encoded_image_base64": ramflux_protocol::encode_base64url(&thumbnail.bytes),
-        });
+    if let Some(vn) = &job.voice_note {
+        finish["duration_ms"] = json!(vn.duration_ms);
+        finish["voice_note"] = json!(true);
+        finish["waveform"] = json!(vn.waveform);
+    } else {
+        if let (Some(width), Some(height)) = (item.facts.width, item.facts.height) {
+            finish["width"] = json!(width);
+            finish["height"] = json!(height);
+        }
+        if let Some(duration) = item.facts.duration_ms {
+            finish["duration_ms"] = json!(duration.to_string());
+        }
+        if let Some(animated) = item.facts.animated {
+            finish["animated"] = json!(animated);
+        }
+        if let Some(thumbnail) = &item.thumbnail {
+            finish["thumbnail"] = json!({
+                "mime_type": thumbnail.mime,
+                "width": thumbnail.width,
+                "height": thumbnail.height,
+                "encoded_image_base64": ramflux_protocol::encode_base64url(&thumbnail.bytes),
+            });
+        }
     }
     gated.call(&gated.request("attachment.prepare.finish", finish)).await?;
     Ok(prepare)

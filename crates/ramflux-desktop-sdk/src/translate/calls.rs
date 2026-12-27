@@ -21,7 +21,8 @@
 //! naming an unknown state, is dropped (nothing is guessed).
 
 use ramflux_desktop_core::{
-    Call, CallDirection, CallEndReason, CallFailureReason, CallId, CallState, ContextId,
+    Call, CallDirection, CallEndReason, CallFailureReason, CallId, CallState, CallTranslationLane,
+    CallTranslationMixPolicy, CallTranslationState, CallTranslationSubtitle, ContextId,
     DomainEvent, ParticipantId,
 };
 use serde_json::Value;
@@ -266,6 +267,146 @@ pub fn call_settings(value: &Value) -> Vec<DomainEvent> {
         return Vec::new();
     };
     vec![DomainEvent::CallAlwaysRelayUpdated(Some(always_relay))]
+}
+
+fn opt_str(primary: &Value, fallback: &Value, key: &str) -> Option<String> {
+    let first = text(primary, key);
+    if !first.is_empty() {
+        return Some(super::agents::strip_format(first));
+    }
+    let second = text(fallback, key);
+    (!second.is_empty()).then(|| super::agents::strip_format(second))
+}
+
+fn mix_policy(primary: &Value, fallback: &Value, key: &str) -> CallTranslationMixPolicy {
+    CallTranslationMixPolicy::from_wire(text(primary, key))
+        .or_else(|| CallTranslationMixPolicy::from_wire(text(fallback, key)))
+        .unwrap_or_default()
+}
+
+/// Translates a `call.media.set_translation` answer fail-closed: `enabled` is
+/// set `true` only when the daemon explicitly returns `{"enabled": true}`.
+pub fn call_translation_answer(body: &Value, answer: &Value) -> Vec<DomainEvent> {
+    let call_id = {
+        let from_answer = text(answer, "call_id");
+        if from_answer.is_empty() { text(body, "call_id") } else { from_answer }
+    };
+    if call_id.is_empty() {
+        return Vec::new();
+    }
+    let enabled = answer.get("enabled").and_then(Value::as_bool) == Some(true);
+    let session_id = enabled
+        .then(|| text(answer, "session_id"))
+        .filter(|s| !s.is_empty())
+        .map(super::agents::strip_format);
+    let peer_voice_cloning = answer
+        .get("peer_voice_cloning")
+        .and_then(Value::as_bool)
+        .or_else(|| body.get("peer_voice_cloning").and_then(Value::as_bool))
+        .unwrap_or(false);
+    vec![DomainEvent::CallTranslationUpdated(CallTranslationState {
+        call_id: CallId::new(call_id),
+        enabled,
+        session_id,
+        near_lang: opt_str(answer, body, "near_lang"),
+        far_lang: opt_str(answer, body, "far_lang"),
+        near_mix_policy: mix_policy(answer, body, "near_mix_policy"),
+        far_mix_policy: mix_policy(answer, body, "far_mix_policy"),
+        voice_id: opt_str(answer, body, "voice_id"),
+        peer_voice_cloning,
+        last_error: None,
+    })]
+}
+
+fn is_unknown_bus_method(error: &crate::bus::BusError) -> bool {
+    error.is_unknown_method()
+        || matches!(
+            error,
+            crate::bus::BusError::Daemon { code, reason_code, message, .. }
+                if code == "UnknownMethod"
+                    || code == "unknown_method"
+                    || reason_code.as_deref() == Some("unknown_method")
+                    || message.contains("unknown method")
+                    || message.contains("unknown_method")
+        )
+}
+
+/// Builds a fail-closed `CallTranslationUpdated` (`enabled: false`) carrying a
+/// user-visible error reason when `call.media.set_translation` is refused.
+pub fn call_translation_refused(body: &Value, error: &crate::bus::BusError) -> Vec<DomainEvent> {
+    let call_id = text(body, "call_id");
+    if call_id.is_empty() {
+        return Vec::new();
+    }
+    let reason = if is_unknown_bus_method(error) {
+        "backend.call.translation_unsupported".to_owned()
+    } else {
+        match error {
+            crate::bus::BusError::Timeout => "backend.agent.timeout".to_owned(),
+            crate::bus::BusError::Transport(_) => "backend.agent.transport".to_owned(),
+            crate::bus::BusError::Daemon { code, reason_code, message, .. } => {
+                let cleaned = super::agents::strip_format(message);
+                let trimmed = cleaned.trim();
+                if !trimmed.is_empty() {
+                    trimmed.chars().take(256).collect()
+                } else {
+                    let token = reason_code.as_deref().filter(|r| !r.is_empty()).unwrap_or(code);
+                    super::agents::strip_format(token).chars().take(128).collect()
+                }
+            }
+        }
+    };
+    vec![DomainEvent::CallTranslationUpdated(CallTranslationState {
+        call_id: CallId::new(call_id),
+        enabled: false,
+        session_id: None,
+        near_lang: opt_str(body, body, "near_lang"),
+        far_lang: opt_str(body, body, "far_lang"),
+        near_mix_policy: mix_policy(body, body, "near_mix_policy"),
+        far_mix_policy: mix_policy(body, body, "far_mix_policy"),
+        voice_id: opt_str(body, body, "voice_id"),
+        peer_voice_cloning: body
+            .get("peer_voice_cloning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        last_error: Some(reason),
+    })]
+}
+
+/// Decodes a `"call.translation"` stream event into [`DomainEvent::CallTranslationSubtitleReceived`].
+pub fn call_translation_subtitle(body: &Value) -> Option<DomainEvent> {
+    let call_id = text(body, "call_id");
+    if call_id.is_empty() {
+        return None;
+    }
+    let source_lane = CallTranslationLane::from_wire(text(body, "source_lane"))?;
+    let target_lane =
+        CallTranslationLane::from_wire(text(body, "target_lane")).unwrap_or(match source_lane {
+            CallTranslationLane::Near => CallTranslationLane::Far,
+            CallTranslationLane::Far => CallTranslationLane::Near,
+        });
+    let segment_id = body
+        .get("segment_id")
+        .and_then(Value::as_u64)
+        .or_else(|| text(body, "segment_id").parse().ok())?;
+    let clause_index = body
+        .get("clause_index")
+        .and_then(Value::as_u64)
+        .or_else(|| text(body, "clause_index").parse().ok())
+        .and_then(|v| u32::try_from(v).ok())?;
+    Some(DomainEvent::CallTranslationSubtitleReceived(CallTranslationSubtitle {
+        call_id: CallId::new(call_id),
+        session_id: super::agents::strip_format(text(body, "session_id")),
+        source_lane,
+        target_lane,
+        near_lang: super::agents::strip_format(text(body, "near_lang")),
+        far_lang: super::agents::strip_format(text(body, "far_lang")),
+        segment_id,
+        clause_index,
+        src_text: super::agents::strip_format(text(body, "src_text")),
+        dst_text: super::agents::strip_format(text(body, "dst_text")),
+        provisional: body.get("provisional").and_then(Value::as_bool).unwrap_or(false),
+    }))
 }
 
 #[cfg(test)]

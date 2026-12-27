@@ -102,6 +102,7 @@ impl Task {
             && let Some(method) = effect.method().filter(|m| {
                 capabilities::CALL_METHODS.contains(m)
                     || *m == ramflux_desktop_core::methods::CALL_SET_VIDEO
+                    || *m == ramflux_desktop_core::methods::CALL_SET_TRANSLATION
             })
         {
             let context_id =
@@ -193,6 +194,14 @@ impl Task {
         }
         if method == ramflux_desktop_core::methods::USERNAME_RESOLVE {
             let events = crate::translate::username::lookup_started(self.scope.account());
+            self.emit(events);
+        }
+        if matches!(
+            method.as_str(),
+            ramflux_desktop_core::methods::MESSAGE_VOICE_PLAYED
+                | ramflux_desktop_core::methods::GROUP_VOICE_PLAYED
+        ) {
+            let events = self.translator.optimistic_voice_played(&body);
             self.emit(events);
         }
         let operation = match planned.plan {
@@ -738,6 +747,14 @@ impl Task {
                 let mut events = if method == ramflux_desktop_core::methods::SURFACE_REQUEST_RESYNC
                     || (method == ramflux_desktop_core::methods::AGENT_CATALOG
                         && is_account_backpressure(&error))
+                    || (method == ramflux_desktop_core::methods::AURA_HOST_MANAGE
+                        && crate::translate::text(body, "action") == "status"
+                        && is_unknown_method(&error))
+                    || (matches!(
+                        method,
+                        ramflux_desktop_core::methods::MESSAGE_VOICE_PLAYED
+                            | ramflux_desktop_core::methods::GROUP_VOICE_PLAYED
+                    ) && is_unknown_method(&error))
                 {
                     Vec::new()
                 } else if on_task.is_empty() {
@@ -748,6 +765,20 @@ impl Task {
                 } else {
                     on_task
                 };
+                if method == ramflux_desktop_core::methods::AURA_HOST_MANAGE {
+                    if crate::translate::text(body, "action") == "models" {
+                        events.push(DomainEvent::AuraModelsChecked(
+                            crate::translate::agents::aura_models_refusal(body, &error),
+                        ));
+                    } else {
+                        events.push(DomainEvent::AuraHostUpdated(
+                            crate::translate::agents::aura_host_refusal(&error),
+                        ));
+                    }
+                }
+                if method == ramflux_desktop_core::methods::CALL_SET_TRANSLATION {
+                    events.extend(crate::translate::calls::call_translation_refused(body, &error));
+                }
                 // A failed runtime action ends in the status the panel
                 // follows: the refusal, carrying the action's number.
                 if method == crate::plan::agents::RUNTIME_METHOD {
@@ -916,6 +947,18 @@ fn is_account_backpressure(error: &BusError) -> bool {
             if code == "AccountCommandBackpressure"
                 || code == "account_command_backpressure"
                 || reason_code.as_deref() == Some("account_command_backpressure")
+    )
+}
+
+fn is_unknown_method(error: &BusError) -> bool {
+    matches!(
+        error,
+        BusError::Daemon { code, reason_code, message, .. }
+            if code == "UnknownMethod"
+                || code == "unknown_method"
+                || reason_code.as_deref() == Some("unknown_method")
+                || message.contains("unknown method")
+                || message.contains("unknown_method")
     )
 }
 

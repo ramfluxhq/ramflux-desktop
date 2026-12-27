@@ -17,6 +17,10 @@ pub const MESSAGE_EDIT: &str = "message.edit";
 pub const MESSAGE_REACT: &str = "message.react";
 /// Delete a message for everyone in the conversation.
 pub const MESSAGE_DELETE: &str = "message.delete";
+/// Mark an incoming direct/agent voice message as played (`message.voice_played`).
+pub const MESSAGE_VOICE_PLAYED: &str = "message.voice_played";
+/// Mark an incoming MLS group voice message as played (`group.voice_played`).
+pub const GROUP_VOICE_PLAYED: &str = "group.voice_played";
 /// Ask PRX again to erase its copy of a conversation after the daemon gave
 /// up (`prx.history.erase.changed` `failed_final`): the delete for everyone
 /// that started the erase is sent again under its own retry key, which
@@ -243,6 +247,8 @@ pub const CALL_HANGUP: &str = "call.hangup";
 /// Enable or disable the local camera on an active call (including mid-call
 /// voice-to-video upgrades when video was not explicitly declined).
 pub const CALL_SET_VIDEO: &str = "call.set_video";
+/// Enable or disable live bidirectional 1:1 call translation (`call.media.set_translation`).
+pub const CALL_SET_TRANSLATION: &str = "call.media.set_translation";
 /// Read this account's call relay policy (`always_relay`).
 pub const CALL_SETTINGS_GET: &str = "call.settings.get";
 /// Update this account's call relay policy (`always_relay`).
@@ -335,6 +341,8 @@ pub const AGENT_APPROVAL_LIST: &str = "agent.approval.list";
 pub const AGENT_APPROVAL_DECIDE: &str = "agent.approval.decide";
 /// Ask the agent host to stop a running turn in a conversation.
 pub const AGENT_TURN_STOP: &str = "agent.turn.stop";
+/// Manage or query the local Aura voice runtime (`aura.host.manage`).
+pub const AURA_HOST_MANAGE: &str = "aura.host.manage";
 /// Begin recovering an account from its phrase (user-started only).
 pub const RECOVER_BEGIN: &str = "account.recover.begin";
 /// Check the fingerprint, the phrase and the passphrase and recover (carries

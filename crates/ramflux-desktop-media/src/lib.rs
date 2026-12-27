@@ -45,6 +45,7 @@ pub mod relay;
 pub mod rtp;
 pub mod session;
 pub mod sframe;
+pub mod voice_note;
 
 pub use engine::{Capture, Engine, EngineError, EngineStats, Playback, Quality};
 pub use rebind::Rebind;

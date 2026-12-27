@@ -34,14 +34,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Bounds, Context, Corners, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, Render,
-    RenderImage, Role, SharedString, Subscription, Task, Window, canvas, div, ease_in_out,
+    Animation, AnimationExt as _, App, Bounds, Context, Corners, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, ObjectFit, Pixels, Point,
+    Render, RenderImage, Role, SharedString, Subscription, Task, Window, canvas, div, ease_in_out,
     linear_color_stop, linear_gradient, px,
 };
 use ramflux_desktop_core::{
-    AccountId, Call, CallEndReason, CallFailureReason, CallId, CallState, ContextId, IntentError,
-    Store, UiEventKind, check_start_call, methods, selectors,
+    AccountId, Call, CallEndReason, CallFailureReason, CallId, CallState, CallTranslationLane,
+    CallTranslationMixPolicy, CallTranslationSubtitle, ContextId, IntentError, Store, Timestamp,
+    UiEventKind, check_start_call, methods, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex, is_rtl};
 use ramflux_desktop_navigation::scale::{
@@ -286,8 +287,443 @@ pub fn call_blocked(store: &Store, context: &ContextId) -> Option<SharedString> 
         IntentError::IdentityUnresolved(_) => return None,
         IntentError::CallInProgress => "call.blocked.in_progress",
         IntentError::NotReachable(_) => "call.blocked.unreachable",
+        IntentError::AgentVoiceCallUnsupported(_) => "call.blocked.agent_voice",
         _ => "call.blocked.unavailable",
     }))
+}
+
+const TRANSLATION_PAIRS: [(&str, &str, &str); 4] = [
+    ("zh", "en", "call.translation.pair.zh_en"),
+    ("ja", "en", "call.translation.pair.ja_en"),
+    ("ko", "en", "call.translation.pair.ko_en"),
+    ("es", "en", "call.translation.pair.es_en"),
+];
+
+fn translation_mix_key(policy: CallTranslationMixPolicy) -> &'static str {
+    match policy {
+        CallTranslationMixPolicy::TranslationOnly => "call.translation.mix.translation_only",
+        CallTranslationMixPolicy::DuckOriginal => "call.translation.mix.duck_original",
+        CallTranslationMixPolicy::PassthroughOriginal => {
+            "call.translation.mix.passthrough_original"
+        }
+    }
+}
+
+fn format_translation_error(reason: &str) -> SharedString {
+    let generic = tr("backend.failure.generic");
+    let mapped = i18n::backend_text(reason);
+    if reason.starts_with("backend.") || mapped != generic {
+        mapped
+    } else {
+        SharedString::from(reason.to_owned())
+    }
+}
+
+/// Live conversational phase shown on an Agent 1:1 voice call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentCallPhase {
+    Dialing,
+    Connecting,
+    Listening,
+    Thinking,
+    Speaking,
+}
+
+impl AgentCallPhase {
+    const fn label_key(self) -> &'static str {
+        match self {
+            Self::Dialing => "call.agent.phase.dialing",
+            Self::Connecting => "call.agent.phase.connecting",
+            Self::Listening => "call.agent.phase.listening",
+            Self::Thinking => "call.agent.phase.thinking",
+            Self::Speaking => "call.agent.phase.speaking",
+        }
+    }
+}
+
+fn derive_agent_call_phase(store: &Store, call: &Call, now: Timestamp) -> AgentCallPhase {
+    match call.state {
+        CallState::OutgoingRinging | CallState::IncomingRinging => AgentCallPhase::Dialing,
+        CallState::Connecting => AgentCallPhase::Connecting,
+        CallState::Ended(_) => AgentCallPhase::Listening,
+        CallState::Active => {
+            let progress = store.live_agent_progress(&call.context_id, now);
+            let streaming_moment = store
+                .in_progress()
+                .any(|m| m.context_id == call.context_id && store.participant_is_agent(&m.origin));
+            let speaking_subtitle = store
+                .call_translation_subtitles(&call.id)
+                .last()
+                .is_some_and(|s| s.source_lane == CallTranslationLane::Far && s.provisional);
+            if progress.is_some_and(|p| p.kind == "delta" || p.state.as_deref() == Some("speaking"))
+                || streaming_moment
+                || speaking_subtitle
+            {
+                AgentCallPhase::Speaking
+            } else if progress.is_some()
+                || selectors::active_agent_turn(store, &call.context_id).is_some()
+            {
+                AgentCallPhase::Thinking
+            } else {
+                AgentCallPhase::Listening
+            }
+        }
+    }
+}
+
+fn resolve_agent_interrupt_target(
+    store: &Store,
+    call: &Call,
+    phase: AgentCallPhase,
+) -> Option<(String, Option<String>)> {
+    if call.state != CallState::Active {
+        return None;
+    }
+    if let Some(target) = selectors::active_agent_turn(store, &call.context_id) {
+        return Some(target);
+    }
+    if matches!(phase, AgentCallPhase::Thinking | AgentCallPhase::Speaking) {
+        let agent_id = store
+            .agent_for_participant(&call.peer)
+            .map_or_else(|| call.peer.as_str().to_owned(), |rec| rec.agent_anchor.clone());
+        return Some((agent_id, None));
+    }
+    None
+}
+
+fn active_agent_streaming_caption(store: &Store, context_id: &ContextId) -> Option<SharedString> {
+    store
+        .in_progress()
+        .filter(|m| m.context_id == *context_id && store.participant_is_agent(&m.origin))
+        .find_map(|m| store.body(&m.id))
+        .map(ramflux_desktop_navigation::row::list_text)
+        .filter(|s| !s.trim().is_empty())
+}
+
+#[derive(Clone)]
+struct TranslationUiSnapshot {
+    call_id: CallId,
+    can_toggle: bool,
+    unsupported: Option<SharedString>,
+    enabled: bool,
+    options_open: bool,
+    pair_ix: usize,
+    mix: CallTranslationMixPolicy,
+    voice_id: Option<String>,
+    last_error: Option<String>,
+    subtitles: Vec<CallTranslationSubtitle>,
+    peer_name: SharedString,
+    agent_caption: Option<SharedString>,
+}
+
+impl TranslationUiSnapshot {
+    fn toggle_event(&self, next_enabled: bool) -> UiEventKind {
+        if next_enabled {
+            let (near, far, _) = TRANSLATION_PAIRS[self.pair_ix.min(TRANSLATION_PAIRS.len() - 1)];
+            UiEventKind::CallTranslationToggled {
+                call_id: self.call_id.clone(),
+                enabled: true,
+                near_lang: Some(near.to_owned()),
+                far_lang: Some(far.to_owned()),
+                near_mix_policy: Some(self.mix),
+                far_mix_policy: Some(self.mix),
+                voice_id: self.voice_id.clone(),
+                peer_voice_cloning: None,
+            }
+        } else {
+            UiEventKind::CallTranslationToggled {
+                call_id: self.call_id.clone(),
+                enabled: false,
+                near_lang: None,
+                far_lang: None,
+                near_mix_policy: None,
+                far_mix_policy: None,
+                voice_id: None,
+                peer_voice_cloning: None,
+            }
+        }
+    }
+}
+
+fn render_translation_strip(
+    snap: &TranslationUiSnapshot,
+    state_entity: &Entity<CallUiState>,
+    sink: &EventSink,
+    dark_stage: bool,
+    cx: &App,
+) -> Option<gpui_kit::AnyElement> {
+    let show_controls = snap.can_toggle && (snap.enabled || snap.options_open);
+    let has_error = snap.last_error.is_some();
+    let has_subtitles = !snap.subtitles.is_empty();
+    let has_agent_caption = !has_subtitles && snap.agent_caption.is_some();
+    if !show_controls && !has_error && !has_subtitles && !has_agent_caption {
+        return None;
+    }
+
+    let chip_btn = |id: ElementId, label: SharedString, selected: bool, cx: &App| {
+        let (fill, hover, fg, border) = if selected {
+            (glass_active_fill(), glass_active_hover(), glass_active_fg(), glass_active_fill())
+        } else if dark_stage {
+            (glass_idle_fill(), glass_idle_hover(), ink_white(), glass_idle_border())
+        } else {
+            (
+                cx.theme().secondary,
+                cx.theme().secondary.opacity(0.85),
+                cx.theme().foreground,
+                cx.theme().border,
+            )
+        };
+        let variant =
+            ButtonCustomVariant::new(cx).color(fill).hover(hover).active(hover).foreground(fg);
+        Button::new(id)
+            .xsmall()
+            .custom(variant)
+            .px(space(2.5))
+            .py(space(0.5))
+            .rounded(ButtonRounded::Size(px(12.0)))
+            .bg(fill)
+            .text_color(fg)
+            .border_1()
+            .border_color(border)
+            .selected(selected)
+            .toggled(selected)
+            .accessibility_label(label.clone())
+            .label(label)
+    };
+
+    let controls_row = show_controls.then(|| {
+        let pair_buttons = TRANSLATION_PAIRS.iter().enumerate().map(|(ix, (near, far, key))| {
+            let selected = snap.pair_ix == ix;
+            let state_pair = state_entity.clone();
+            let sink_pair = sink.clone();
+            let call_id = snap.call_id.clone();
+            let enabled = snap.enabled;
+            let mix = snap.mix;
+            let voice_id = snap.voice_id.clone();
+            let near_code = (*near).to_owned();
+            let far_code = (*far).to_owned();
+            chip_btn(
+                ElementId::from(format!("call-translation-pair-{near}-{far}")),
+                tr(key),
+                selected,
+                cx,
+            )
+            .on_click(move |_, window, cx| {
+                state_pair.update(cx, |s, cx| {
+                    s.translation_pair_ix = ix;
+                    s.bump_hud(cx);
+                });
+                if enabled {
+                    sink_pair.emit(
+                        UiEventKind::CallTranslationToggled {
+                            call_id: call_id.clone(),
+                            enabled: true,
+                            near_lang: Some(near_code.clone()),
+                            far_lang: Some(far_code.clone()),
+                            near_mix_policy: Some(mix),
+                            far_mix_policy: Some(mix),
+                            voice_id: voice_id.clone(),
+                            peer_voice_cloning: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            })
+        });
+        let mix_buttons = CallTranslationMixPolicy::ALL.into_iter().map(|policy| {
+            let selected = snap.mix == policy;
+            let state_mix = state_entity.clone();
+            let sink_mix = sink.clone();
+            let call_id = snap.call_id.clone();
+            let enabled = snap.enabled;
+            let (near, far, _) = TRANSLATION_PAIRS[snap.pair_ix.min(TRANSLATION_PAIRS.len() - 1)];
+            let near_code = near.to_owned();
+            let far_code = far.to_owned();
+            let voice_id = snap.voice_id.clone();
+            chip_btn(
+                ElementId::from(format!("call-translation-mix-{}", policy.wire())),
+                tr(translation_mix_key(policy)),
+                selected,
+                cx,
+            )
+            .on_click(move |_, window, cx| {
+                state_mix.update(cx, |s, cx| {
+                    s.translation_mix = policy;
+                    s.bump_hud(cx);
+                });
+                if enabled {
+                    sink_mix.emit(
+                        UiEventKind::CallTranslationToggled {
+                            call_id: call_id.clone(),
+                            enabled: true,
+                            near_lang: Some(near_code.clone()),
+                            far_lang: Some(far_code.clone()),
+                            near_mix_policy: Some(policy),
+                            far_mix_policy: Some(policy),
+                            voice_id: voice_id.clone(),
+                            peer_voice_cloning: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            })
+        });
+        h_flex()
+            .id("call-translation-controls")
+            .test_support()
+            .w_full()
+            .gap(space(1.5))
+            .flex_wrap()
+            .items_center()
+            .children(pair_buttons)
+            .children(mix_buttons)
+    });
+
+    let error_banner = snap.last_error.as_deref().map(|err| {
+        let rendered = format_translation_error(err);
+        let text = tr_args("call.translation.error", &[("reason", &rendered)]);
+        if dark_stage {
+            glass_warning_banner("call-translation-error", text, None)
+        } else {
+            light_warning_banner("call-translation-error", text, None, cx)
+        }
+    });
+
+    let subtitles_panel = has_subtitles.then(|| {
+        let card_bg = if dark_stage { hud_capsule_bg() } else { cx.theme().secondary.opacity(0.6) };
+        let card_border = if dark_stage { hud_capsule_border() } else { cx.theme().border };
+        let primary_fg = if dark_stage { ink_white() } else { cx.theme().foreground };
+        let secondary_fg = if dark_stage { ink_secondary() } else { cx.theme().muted_foreground };
+        v_flex()
+            .id("call-translation-subtitles")
+            .role(Role::Log)
+            .aria_label(tr("call.translation.toggle"))
+            .test_support()
+            .w_full()
+            .gap(space(1.5))
+            .px(space(3.))
+            .py(space(2.))
+            .rounded(design_px(12.0))
+            .bg(card_bg)
+            .border_1()
+            .border_color(card_border)
+            .children(snap.subtitles.iter().map(|clause| {
+                let speaker = match clause.source_lane {
+                    CallTranslationLane::Near => tr("call.translation.lane.near"),
+                    CallTranslationLane::Far => snap.peer_name.clone(),
+                };
+                let mut a11y_parts: Vec<&str> = vec![speaker.as_ref()];
+                if !clause.src_text.is_empty() {
+                    a11y_parts.push(clause.src_text.as_str());
+                }
+                if !clause.dst_text.is_empty() {
+                    a11y_parts.push(clause.dst_text.as_str());
+                }
+                let spoken = i18n::join_all(&a11y_parts);
+                let row_opacity = if clause.provisional { 0.80 } else { 1.0 };
+                v_flex()
+                    .id(ElementId::from(format!(
+                        "call-subtitle-{}-{}-{}",
+                        clause.source_lane.wire(),
+                        clause.segment_id,
+                        clause.clause_index
+                    )))
+                    .role(Role::Status)
+                    .aria_label(spoken)
+                    .test_support()
+                    .opacity(row_opacity)
+                    .gap(space(0.5))
+                    .child(
+                        h_flex()
+                            .gap(space(1.5))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(secondary_fg)
+                                    .child(speaker),
+                            )
+                            .when(clause.provisional, |hdr| {
+                                hdr.child(
+                                    div()
+                                        .px(space(1.5))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(card_border)
+                                        .text_size(text_meta())
+                                        .text_color(secondary_fg)
+                                        .child(tr("call.translation.provisional")),
+                                )
+                            }),
+                    )
+                    .when(!clause.src_text.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(text_caption())
+                                .text_color(secondary_fg)
+                                .whitespace_normal()
+                                .child(clause.src_text.clone()),
+                        )
+                    })
+                    .when(!clause.dst_text.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(text_secondary())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(primary_fg)
+                                .whitespace_normal()
+                                .child(clause.dst_text.clone()),
+                        )
+                    })
+            }))
+    });
+
+    let live_agent_caption =
+        snap.agent_caption.as_ref().filter(|_| !has_subtitles).map(|caption| {
+            let card_bg =
+                if dark_stage { hud_capsule_bg() } else { cx.theme().secondary.opacity(0.6) };
+            let card_border = if dark_stage { hud_capsule_border() } else { cx.theme().border };
+            let primary_fg = if dark_stage { ink_white() } else { cx.theme().foreground };
+            div()
+                .id("agent-call-live-caption")
+                .role(Role::Status)
+                .aria_label(caption.clone())
+                .test_support()
+                .w_full()
+                .px(space(3.))
+                .py(space(1.5))
+                .rounded(design_px(10.0))
+                .bg(card_bg)
+                .border_1()
+                .border_color(card_border)
+                .text_size(text_secondary())
+                .text_color(primary_fg)
+                .whitespace_normal()
+                .child(caption.clone())
+        });
+
+    let mut container = v_flex().w_full().gap(space(2.));
+    if dark_stage {
+        container = container.max_w(design_px(600.0)).px(space(4.));
+    } else {
+        container = container
+            .px(space(4.))
+            .py(space(2.))
+            .bg(cx.theme().background)
+            .border_b_1()
+            .border_color(cx.theme().border);
+    }
+    Some(
+        container
+            .children(controls_row)
+            .children(error_banner)
+            .children(subtitles_panel)
+            .children(live_agent_caption)
+            .into_any_element(),
+    )
 }
 
 fn peer_name(store: &Store, call: &Call) -> SharedString {
@@ -820,6 +1256,9 @@ pub struct CallUiState {
     pip_drag_delta: Option<Point<Pixels>>,
     stage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     headset_tip_open: bool,
+    translation_pair_ix: usize,
+    translation_mix: CallTranslationMixPolicy,
+    translation_options_open: bool,
     remote_video: VideoFrameSlot,
     local_video: VideoFrameSlot,
     stage_focus: FocusHandle,
@@ -879,6 +1318,9 @@ impl CallUiState {
             pip_drag_delta: None,
             stage_bounds: Rc::new(Cell::new(None)),
             headset_tip_open: false,
+            translation_pair_ix: 0,
+            translation_mix: CallTranslationMixPolicy::DuckOriginal,
+            translation_options_open: false,
             remote_video: VideoFrameSlot::default(),
             local_video: VideoFrameSlot::default(),
             stage_focus: cx.focus_handle(),
@@ -1028,6 +1470,42 @@ impl CallUiState {
         }));
     }
 
+    fn translation_snapshot(&self, store: &Store, call: &Call) -> TranslationUiSnapshot {
+        let state = store.call_translation(&call.id);
+        let enabled = state.is_some_and(|s| s.enabled);
+        let pair_ix = state
+            .and_then(|s| s.near_lang.as_deref().zip(s.far_lang.as_deref()))
+            .and_then(|(near, far)| {
+                TRANSLATION_PAIRS.iter().position(|(n, f, _)| *n == near && *f == far)
+            })
+            .unwrap_or(self.translation_pair_ix)
+            .min(TRANSLATION_PAIRS.len() - 1);
+        let mix = state.filter(|s| s.enabled).map_or(self.translation_mix, |s| s.near_mix_policy);
+        let voice_id = store
+            .agent_for_participant(&call.peer)
+            .and_then(|rec| rec.settings.as_ref())
+            .and_then(|cfg| cfg.voice_preset.clone());
+        let unsupported = i18n::unsupported(store, methods::CALL_SET_TRANSLATION);
+        let can_toggle = call.state == CallState::Active && unsupported.is_none();
+        let is_agent = store.participant_is_agent(&call.peer);
+        TranslationUiSnapshot {
+            call_id: call.id.clone(),
+            can_toggle,
+            unsupported,
+            enabled,
+            options_open: self.translation_options_open,
+            pair_ix,
+            mix,
+            voice_id,
+            last_error: state.and_then(|s| s.last_error.clone()),
+            subtitles: store.call_translation_subtitles(&call.id).to_vec(),
+            peer_name: peer_name(store, call),
+            agent_caption: is_agent
+                .then(|| active_agent_streaming_caption(store, &call.context_id))
+                .flatten(),
+        }
+    }
+
     fn sync_from_store(
         &mut self,
         store_entity: &Entity<StoreHandle>,
@@ -1044,12 +1522,13 @@ impl CallUiState {
             self.hud_timer = None;
             self.expanded = false;
             self.headset_tip_open = false;
+            self.translation_options_open = false;
             self.remote_video.clear();
             self.local_video.clear();
             self.flush_video_drops(window, cx);
         }
 
-        let (current, incoming, has_warning, now) = {
+        let (current, incoming, has_warning, is_agent_audio_call, active_translation, now) = {
             let handle = store_entity.read(cx);
             let store = handle.store();
             let current = selectors::current_call(store).cloned();
@@ -1061,8 +1540,15 @@ impl CallUiState {
                         || a.live.is_some_and(|l| l.microphone_blocked)
                 })
             });
+            let is_agent_audio_call = current.as_ref().is_some_and(|call| {
+                store.participant_is_agent(&call.peer)
+                    && !call.video_offered
+                    && !call.video_negotiated
+            });
+            let active_translation =
+                current.as_ref().and_then(|call| store.call_translation(&call.id).cloned());
             let now = handle.session().map_or_else(wall_clock_now, |s| s.now());
-            (current, incoming, has_warning, now)
+            (current, incoming, has_warning, is_agent_audio_call, active_translation, now)
         };
 
         if let Some(call) = current {
@@ -1078,12 +1564,26 @@ impl CallUiState {
             self.ended_timer = None;
             self.active_call_id = Some(call.id.clone());
             self.last_live_call = Some(call.clone());
+            if let Some(trans) = active_translation.as_ref().filter(|t| t.enabled) {
+                if let Some((near, far)) = trans.near_lang.as_deref().zip(trans.far_lang.as_deref())
+                    && let Some(ix) =
+                        TRANSLATION_PAIRS.iter().position(|(n, f, _)| *n == near && *f == far)
+                {
+                    self.translation_pair_ix = ix;
+                }
+                self.translation_mix = trans.near_mix_policy;
+            }
             if is_new_call {
-                self.expanded = true;
+                // Agent 1:1 audio calls stay inline by default so the underlying
+                // Agent DM stream and live tool approval cards remain visible and clickable.
+                self.expanded = !is_agent_audio_call;
                 self.hud_visible = true;
                 self.headset_tip_open = false;
+                self.translation_options_open = false;
                 self.dismissed = None;
-                window.focus(&self.stage_focus, cx);
+                if self.expanded {
+                    window.focus(&self.stage_focus, cx);
+                }
             }
             if has_warning {
                 self.hud_visible = true;
@@ -1809,6 +2309,11 @@ impl Render for CallStageOverlay {
         let peer_avatar = store.contact_avatar_path(&call.peer).map(str::to_owned);
         let now = handle.session().map_or_else(wall_clock_now, |session| session.now());
         let status = call_status(&call, now);
+        let is_agent_peer = store.participant_is_agent(&call.peer);
+        let agent_phase = is_agent_peer.then(|| derive_agent_call_phase(store, &call, now));
+        let agent_interrupt =
+            agent_phase.and_then(|p| resolve_agent_interrupt_target(store, &call, p));
+        let translation_snap = state_read.translation_snapshot(store, &call);
         let muted = audio.as_ref().is_some_and(|a| a.muted);
         let ringing = call.state == CallState::OutgoingRinging;
         let blocked = audio.as_ref().and_then(|a| a.live).is_some_and(|l| l.microphone_blocked);
@@ -1887,10 +2392,15 @@ impl Render for CallStageOverlay {
         let call_id_hangup = call.id.clone();
         let call_id_video = call.id.clone();
         let sink_hangup = sink.clone();
+        let sink_translation = sink.clone();
+        let sink_interrupt =
+            sink.scoped(ramflux_desktop_core::Scope::Context(call.context_id.clone()));
         let sink_video = sink;
         let state_mute = self.state.clone();
         let state_video = self.state.clone();
         let state_audio = self.state.clone();
+        let state_translation = self.state.clone();
+        let state_interrupt = self.state.clone();
 
         let make_audio_btn = |btn_px: f32, icon_px: f32| {
             let state_audio = state_audio.clone();
@@ -1988,6 +2498,64 @@ impl Render for CallStageOverlay {
                 );
             })
         };
+        let make_translation_btn = |btn_px: f32, icon_px: f32| {
+            let state_tr = state_translation.clone();
+            let sink_tr = sink_translation.clone();
+            let snap = translation_snap.clone();
+            call_circle_button(
+                "call-translation-toggle",
+                Icon::new(IconName::Globe),
+                CircleButtonSpec {
+                    diameter_px: btn_px,
+                    icon_px,
+                    tone: CallButtonTone::Glass { active: snap.enabled },
+                    disabled: !snap.can_toggle,
+                },
+                tr("call.translation.toggle"),
+                cx,
+            )
+            .when_some(snap.unsupported.clone(), |b, reason| b.tooltip(reason))
+            .when(snap.unsupported.is_none(), |b| b.tooltip(tr("call.translation.toggle")))
+            .on_click(move |_, window, cx| {
+                let next = !snap.enabled;
+                state_tr.update(cx, |s, cx| {
+                    s.translation_options_open = next;
+                    s.bump_hud(cx);
+                });
+                sink_tr.emit(snap.toggle_event(next), window, cx);
+            })
+        };
+        let make_interrupt_btn = |btn_px: f32, icon_px: f32| {
+            let target = agent_interrupt.clone();
+            let sink_int = sink_interrupt.clone();
+            let state_int = state_interrupt.clone();
+            call_circle_button(
+                "call-agent-interrupt",
+                Icon::new(IconName::Square),
+                CircleButtonSpec {
+                    diameter_px: btn_px,
+                    icon_px,
+                    tone: CallButtonTone::Glass { active: false },
+                    disabled: target.is_none(),
+                },
+                tr("call.agent.interrupt_a11y"),
+                cx,
+            )
+            .tooltip(tr("call.agent.interrupt_a11y"))
+            .on_click(move |_, window, cx| {
+                if let Some((agent_account_id, turn_id)) = target.clone() {
+                    sink_int.emit(
+                        UiEventKind::AgentTurnStopRequested { agent_account_id, turn_id },
+                        window,
+                        cx,
+                    );
+                    state_int.update(cx, |s, cx| s.bump_hud(cx));
+                }
+            })
+        };
+
+        let translation_stage_strip =
+            render_translation_strip(&translation_snap, &self.state, &sink_translation, true, cx);
 
         let headset_popover = headset_tip_open.then(|| {
             h_flex()
@@ -2204,6 +2772,7 @@ impl Render for CallStageOverlay {
                     .pb(space(4.))
                     .items_center()
                     .gap(space(2.5))
+                    .children(translation_stage_strip)
                     .children(headset_popover)
                     .child(
                         h_flex()
@@ -2220,6 +2789,7 @@ impl Render for CallStageOverlay {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(make_video_btn(VIDEO_BTN_PX, VIDEO_ICON_PX))
                             .child(make_mute_btn(VIDEO_BTN_PX, VIDEO_ICON_PX))
+                            .child(make_translation_btn(VIDEO_BTN_PX, VIDEO_ICON_PX))
                             .child(make_audio_btn(VIDEO_BTN_PX, VIDEO_ICON_PX))
                             .child(make_hangup_btn(VIDEO_BTN_PX, VIDEO_ICON_PX))
                             .test_support(),
@@ -2518,6 +3088,31 @@ impl Render for CallStageOverlay {
                             .child(status)
                             .test_support(),
                     )
+                    .when_some(agent_phase, |hero, phase| {
+                        let phase_label = tr(phase.label_key());
+                        hero.child(
+                            h_flex()
+                                .id("agent-call-phase")
+                                .role(Role::Status)
+                                .aria_label(phase_label.clone())
+                                .test_support()
+                                .px(space(3.))
+                                .py(space(1.))
+                                .rounded_full()
+                                .bg(glass_pill_fill())
+                                .border_1()
+                                .border_color(glass_idle_border())
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(text_meta())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ink_white())
+                                        .child(phase_label),
+                                ),
+                        )
+                    })
+                    .children(translation_stage_strip)
                     .when(reconnecting, |hero| {
                         hero.child(
                             h_flex()
@@ -2557,10 +3152,24 @@ impl Render for CallStageOverlay {
                                 tr("call.audio"),
                                 false,
                             ))
+                            .when(!is_agent_peer, |dock| {
+                                dock.child(call_dock_item(
+                                    make_video_btn(DOCK_BTN_PX, DOCK_ICON_PX),
+                                    tr("call.video.short"),
+                                    video_toggle_disabled,
+                                ))
+                            })
+                            .when(is_agent_peer, |dock| {
+                                dock.child(call_dock_item(
+                                    make_interrupt_btn(DOCK_BTN_PX, DOCK_ICON_PX),
+                                    tr("call.agent.interrupt"),
+                                    agent_interrupt.is_none(),
+                                ))
+                            })
                             .child(call_dock_item(
-                                make_video_btn(DOCK_BTN_PX, DOCK_ICON_PX),
-                                tr("call.video.short"),
-                                video_toggle_disabled,
+                                make_translation_btn(DOCK_BTN_PX, DOCK_ICON_PX),
+                                tr("call.translation.short"),
+                                !translation_snap.can_toggle,
                             ))
                             .child(call_dock_item(
                                 make_mute_btn(DOCK_BTN_PX, DOCK_ICON_PX),
@@ -2738,6 +3347,11 @@ impl Render for CallBar {
         let palette = ramflux_desktop_navigation::generated::rf_tokens::RFTheme::dark();
         let now = handle.session().map_or_else(wall_clock_now, |session| session.now());
         let status = call_status(&call, now);
+        let is_agent_peer = store.participant_is_agent(&call.peer);
+        let agent_phase = is_agent_peer.then(|| derive_agent_call_phase(store, &call, now));
+        let agent_interrupt =
+            agent_phase.and_then(|p| resolve_agent_interrupt_target(store, &call, p));
+        let translation_snap = state.translation_snapshot(store, &call);
         let muted = audio.as_ref().is_some_and(|a| a.muted);
         let ringing = call.state == CallState::OutgoingRinging;
         let blocked = audio.as_ref().and_then(|a| a.live).is_some_and(|l| l.microphone_blocked);
@@ -2766,12 +3380,19 @@ impl Render for CallBar {
         let store_entity = state.store.clone();
         let hang_up = state.sink.clone();
         let video_toggle_sink = state.sink.clone();
+        let translation_sink = state.sink.clone();
+        let interrupt_sink =
+            state.sink.scoped(ramflux_desktop_core::Scope::Context(call.context_id.clone()));
         let call_id = call.id.clone();
         let video_call_id = call.id.clone();
         let state_expand_bar = self.state.clone();
         let state_expand_btn = self.state.clone();
+        let state_translation_bar = self.state.clone();
+        let state_options_bar = self.state.clone();
 
         let warnings = call_warnings(blocked, camera_blocked, error, video_unavailable, false, cx);
+        let translation_bar_strip =
+            render_translation_strip(&translation_snap, &self.state, &translation_sink, false, cx);
 
         let pulse_dot =
             div().size(design_px(PULSE_DOT_PX)).rounded_full().bg(ink_white()).with_animation(
@@ -2815,7 +3436,11 @@ impl Render for CallBar {
                     .child(pulse_dot)
                     .child(crate::avatar::avatar_sized_with_image(
                         ramflux_desktop_navigation::row::initial(&name),
-                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Person,
+                        if is_agent_peer {
+                            ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent
+                        } else {
+                            ramflux_desktop_navigation::generated::catalog::AvatarKind::Person
+                        },
                         peer_avatar.as_deref(),
                         BAR_AVATAR_PX,
                         palette,
@@ -2838,6 +3463,30 @@ impl Render for CallBar {
                             .child(name.clone())
                             .test_support(),
                     )
+                    .when_some(agent_phase, |area, phase| {
+                        let phase_label = tr(phase.label_key());
+                        area.child(
+                            h_flex()
+                                .id("agent-call-phase")
+                                .role(Role::Status)
+                                .aria_label(phase_label.clone())
+                                .test_support()
+                                .px(space(2.5))
+                                .py(space(0.5))
+                                .rounded_full()
+                                .bg(glass_pill_fill())
+                                .border_1()
+                                .border_color(glass_idle_border())
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(text_meta())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ink_white())
+                                        .child(phase_label),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("call-bar-status")
@@ -2873,6 +3522,91 @@ impl Render for CallBar {
                             state_expand_btn.update(cx, |s, cx| s.expand(window, cx));
                         }),
                     )
+                    .when(is_agent_peer, |controls| {
+                        let target = agent_interrupt.clone();
+                        let sink_int = interrupt_sink.clone();
+                        controls.child(
+                            call_circle_button(
+                                "call-agent-interrupt",
+                                Icon::new(IconName::Square),
+                                CircleButtonSpec {
+                                    diameter_px: BAR_BTN_PX,
+                                    icon_px: BAR_ICON_PX,
+                                    tone: CallButtonTone::Glass { active: false },
+                                    disabled: target.is_none(),
+                                },
+                                tr("call.agent.interrupt_a11y"),
+                                cx,
+                            )
+                            .tooltip(tr("call.agent.interrupt_a11y"))
+                            .on_click(move |_, window, cx| {
+                                if let Some((agent_account_id, turn_id)) = target.clone() {
+                                    sink_int.emit(
+                                        UiEventKind::AgentTurnStopRequested {
+                                            agent_account_id,
+                                            turn_id,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
+                    })
+                    .child({
+                        let snap = translation_snap.clone();
+                        let sink_tr = translation_sink.clone();
+                        let state_tr = state_translation_bar.clone();
+                        call_circle_button(
+                            "call-translation-toggle",
+                            Icon::new(IconName::Globe),
+                            CircleButtonSpec {
+                                diameter_px: BAR_BTN_PX,
+                                icon_px: BAR_ICON_PX,
+                                tone: CallButtonTone::Glass { active: snap.enabled },
+                                disabled: !snap.can_toggle,
+                            },
+                            tr("call.translation.toggle"),
+                            cx,
+                        )
+                        .when_some(snap.unsupported.clone(), |b, reason| b.tooltip(reason))
+                        .when(snap.unsupported.is_none(), |b| {
+                            b.tooltip(tr("call.translation.toggle"))
+                        })
+                        .on_click(move |_, window, cx| {
+                            let next = !snap.enabled;
+                            state_tr.update(cx, |s, cx| {
+                                s.translation_options_open = next;
+                                cx.notify();
+                            });
+                            sink_tr.emit(snap.toggle_event(next), window, cx);
+                        })
+                    })
+                    .when(translation_snap.can_toggle, |controls| {
+                        let open = translation_snap.options_open;
+                        let state_opts = state_options_bar.clone();
+                        controls.child(
+                            call_circle_button(
+                                "call-translation-options",
+                                Icon::new(IconName::ChevronDown),
+                                CircleButtonSpec {
+                                    diameter_px: BAR_BTN_PX,
+                                    icon_px: BAR_ICON_PX,
+                                    tone: CallButtonTone::Glass { active: open },
+                                    disabled: false,
+                                },
+                                tr("call.translation.options"),
+                                cx,
+                            )
+                            .tooltip(tr("call.translation.options"))
+                            .on_click(move |_, _, cx| {
+                                state_opts.update(cx, |s, cx| {
+                                    s.translation_options_open = !s.translation_options_open;
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                    })
                     .child(
                         call_circle_button(
                             "call-mute",
@@ -2891,35 +3625,39 @@ impl Render for CallBar {
                             store_entity.update(cx, |store, cx| store.set_call_muted(!muted, cx));
                         }),
                     )
-                    .child(
-                        call_circle_button(
-                            "call-video-toggle",
-                            Icon::new(if local_video {
-                                IconName::Video
-                            } else {
-                                IconName::VideoOff
-                            }),
-                            CircleButtonSpec {
-                                diameter_px: BAR_BTN_PX,
-                                icon_px: BAR_ICON_PX,
-                                tone: CallButtonTone::Glass { active: local_video },
-                                disabled: video_toggle_disabled,
-                            },
-                            tr(if local_video { "call.video.off" } else { "call.video.on" }),
-                            cx,
-                        )
-                        .when_some(video_tooltip.clone(), |button, reason| button.tooltip(reason))
-                        .on_click(move |_, window, cx| {
-                            video_toggle_sink.emit(
-                                UiEventKind::CallVideoToggled {
-                                    call_id: video_call_id.clone(),
-                                    enabled: !local_video,
+                    .when(!is_agent_peer, |controls| {
+                        controls.child(
+                            call_circle_button(
+                                "call-video-toggle",
+                                Icon::new(if local_video {
+                                    IconName::Video
+                                } else {
+                                    IconName::VideoOff
+                                }),
+                                CircleButtonSpec {
+                                    diameter_px: BAR_BTN_PX,
+                                    icon_px: BAR_ICON_PX,
+                                    tone: CallButtonTone::Glass { active: local_video },
+                                    disabled: video_toggle_disabled,
                                 },
-                                window,
+                                tr(if local_video { "call.video.off" } else { "call.video.on" }),
                                 cx,
-                            );
-                        }),
-                    )
+                            )
+                            .when_some(video_tooltip.clone(), |button, reason| {
+                                button.tooltip(reason)
+                            })
+                            .on_click(move |_, window, cx| {
+                                video_toggle_sink.emit(
+                                    UiEventKind::CallVideoToggled {
+                                        call_id: video_call_id.clone(),
+                                        enabled: !local_video,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                    })
                     .child(
                         call_circle_button(
                             "call-hang-up",
@@ -2951,6 +3689,7 @@ impl Render for CallBar {
             .w_full()
             .child(bar_row)
             .children(warnings)
+            .children(translation_bar_strip)
             .test_support()
             .into_any_element()
     }

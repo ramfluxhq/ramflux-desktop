@@ -339,6 +339,8 @@ impl Render for ContactProfile {
                     &gate_palette,
                 )
             };
+        let is_agent = self.store.read(cx).store().participant_is_agent(&contact.id);
+        let voice_capable = self.store.read(cx).store().participant_voice_call_capable(&contact.id);
         let encryption = self.encryption_block(&contact, cx);
         v_flex()
             .id("contact-profile")
@@ -365,10 +367,12 @@ impl Render for ContactProfile {
                             )
                             .into_any_element(),
                         ),
-                        h_flex().gap(space(2.)).flex_wrap().child(message).when(
-                            contact.kind != ramflux_desktop_core::ParticipantKind::Agent,
-                            |row| row.child(call).child(video_call),
-                        ),
+                        h_flex()
+                            .gap(space(2.))
+                            .flex_wrap()
+                            .child(message)
+                            .when(!is_agent || voice_capable, |row| row.child(call))
+                            .when(!is_agent, |row| row.child(video_call)),
                         theme,
                     ),
                 ),

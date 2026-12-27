@@ -42,7 +42,7 @@ const MAX_ENTRIES: usize = 256;
 /// The largest entry read.
 const MAX_ENTRY: u64 = 256 * 1024;
 /// The extensions an outbox copy may have.
-const COPY_EXTENSIONS: [&str; 6] = ["jpg", "png", "gif", "webp", "mp4", "mov"];
+const COPY_EXTENSIONS: [&str; 8] = ["jpg", "png", "gif", "webp", "mp4", "mov", "m4a", "ogg"];
 
 /// The outbox folder of the send under `operation`.
 pub(super) fn folder(media: &Path, operation: &str) -> PathBuf {
@@ -127,7 +127,8 @@ impl Entry {
                     facts: MediaFacts::default(),
                     prepare: None,
                     copy_ext: None,
-                    source: (item.kind == MediaKind::File).then(|| item.source.clone()),
+                    source: (item.kind == MediaKind::File && job.voice_note.is_none())
+                        .then(|| item.source.clone()),
                 })
                 .collect(),
         };
@@ -532,6 +533,8 @@ pub(super) mod tests {
             mentions: Vec::new(),
             as_media: true,
             operation: "desk-media-1".to_owned(),
+            voice_note: None,
+            started_direct: None,
         }
     }
 

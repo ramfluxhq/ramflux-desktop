@@ -24,6 +24,7 @@ use crate::directory::{Identity, field};
 
 impl Translator {
     pub(super) fn identities(&mut self, rows: &[Value]) -> Vec<DomainEvent> {
+        let had_self = self.directory.self_principal.is_some();
         let mut events = Vec::new();
         let mut listed = std::collections::BTreeMap::new();
         for row in rows {
@@ -45,11 +46,19 @@ impl Translator {
                 claim: kind_claim(row, "kind"),
                 warnings: name_warnings(row),
                 root_source: super::contacts::root_source(row),
+                root_commitment: identity.commitment.clone(),
+                voice_call_capable: row
+                    .get("voice_call_capable")
+                    .or_else(|| row.get("voiceCallCapable"))
+                    .and_then(Value::as_bool),
             };
             events.extend(self.set_facts(&ParticipantId::new(principal.as_str()), facts));
             listed.insert(principal, identity);
         }
         self.directory.identities = listed;
+        if !had_self && self.directory.self_principal.is_some() {
+            events.extend(self.sync_deferred_conversation_voice_capabilities());
+        }
         events
     }
 }

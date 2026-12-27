@@ -207,7 +207,7 @@ pub struct CatchUp {
     pub total: u64,
 }
 
-/// The last post of a group, for the list row (text only).
+/// The last post of a group, for the list row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastPost {
     /// Its position.
@@ -220,6 +220,12 @@ pub struct LastPost {
     pub snippet: Option<String>,
     /// When it was appended.
     pub appended_at: Option<Timestamp>,
+    /// Whether this last post is a voice message (`kind == "voice_note"` or `voice_note == true`).
+    #[serde(default)]
+    pub voice_note: bool,
+    /// Voice message duration in milliseconds, when reported on `last_post`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// The avatar metadata of a group.
@@ -682,6 +688,21 @@ pub struct MlsAttachment {
     /// Verified inline thumbnail, when present and valid.
     #[serde(default)]
     pub thumbnail: Option<crate::model::Thumbnail>,
+    /// Media/voice duration in milliseconds, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Server-formatted duration string (`"0:12"`), when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_text: Option<String>,
+    /// True when this attachment is a voice message (`voice_note == true`).
+    #[serde(default)]
+    pub voice_note: bool,
+    /// Monotonic played state of this voice message.
+    #[serde(default)]
+    pub voice_played: bool,
+    /// Normalized waveform bars (`0..=100`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waveform: Vec<u8>,
 }
 
 /// The body of a post.

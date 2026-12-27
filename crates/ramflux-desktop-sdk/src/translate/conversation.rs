@@ -119,6 +119,15 @@ impl Translator {
                 out.events.extend(self.named(&name));
             }
             let kind = context.kind;
+            if kind == ContextKind::Direct
+                && let Some(capable) = row
+                    .get("voice_call_capable")
+                    .or_else(|| row.get("voiceCallCapable"))
+                    .and_then(Value::as_bool)
+                && let Some(peer) = self.direct_row_peer(row, &context.participants)
+            {
+                out.events.extend(self.set_conversation_voice_capable(&peer, capable, true));
+            }
             out.events.extend(self.put_context(context));
             if kind != ContextKind::Group
                 && (self.pins.contains(&id) || self.focus.as_ref() == Some(&id))
@@ -195,12 +204,27 @@ impl Translator {
             }
         }
         let known = self.contexts.get(id);
-        let preview = match row["preview"]["kind"].as_str() {
-            Some("text") => Some(ContextPreview::Text(text(&row["preview"], "text").to_owned())),
-            Some("attachment") => Some(ContextPreview::Attachment),
-            Some("system") => Some(ContextPreview::Activity),
-            Some(_) => Some(ContextPreview::Unsupported),
-            None => None,
+        let preview_obj = &row["preview"];
+        let is_voice_preview = preview_obj["voice_note"].as_bool() == Some(true)
+            || preview_obj["kind"].as_str() == Some("voice_note");
+        let preview = if is_voice_preview {
+            let duration_ms = preview_obj["duration_ms"]
+                .as_u64()
+                .or_else(|| preview_obj["duration_ms"].as_str().and_then(|s| s.parse().ok()))
+                .or_else(|| {
+                    preview_obj["duration_text"]
+                        .as_str()
+                        .and_then(ramflux_desktop_core::parse_duration_text_ms)
+                });
+            Some(ContextPreview::VoiceNote { duration_ms })
+        } else {
+            match preview_obj["kind"].as_str() {
+                Some("text") => Some(ContextPreview::Text(text(preview_obj, "text").to_owned())),
+                Some("attachment") => Some(ContextPreview::Attachment),
+                Some("system") => Some(ContextPreview::Activity),
+                Some(_) => Some(ContextPreview::Unsupported),
+                None => None,
+            }
         };
         let context = Context {
             preview,
@@ -302,6 +326,75 @@ impl Translator {
             disappearing,
         }]
     }
+
+    /// Resolves the remote peer `ParticipantId` of a direct conversation row,
+    /// returning `None` when the peer cannot yet be distinguished from self.
+    fn direct_row_peer(
+        &self,
+        row: &Value,
+        participants: &[ParticipantId],
+    ) -> Option<ParticipantId> {
+        let row_self = field(row, "self_principal_id");
+        let self_known = row_self.is_some()
+            || self.directory.self_principal.is_some()
+            || self.directory.self_commitment.is_some();
+        let is_self = |id: &str| {
+            row_self.as_deref() == Some(id)
+                || self.directory.self_principal.as_deref() == Some(id)
+                || self.directory.self_commitment.as_deref() == Some(id)
+        };
+        if let Some(peer) = field(row, "peer_principal_id").filter(|p| !is_self(p)) {
+            return Some(ParticipantId::new(peer));
+        }
+        if self_known {
+            let mut non_self = participants.iter().filter(|p| !is_self(p.as_str()));
+            let first = non_self.next()?;
+            if non_self.next().is_none() {
+                return Some(first.clone());
+            }
+        }
+        None
+    }
+
+    /// Applies any direct-chat `voice_call_capable` flags from buffered
+    /// `conversation_rows` once `self_principal` becomes known after an
+    /// out-of-order initial snapshot.
+    pub(super) fn sync_deferred_conversation_voice_capabilities(&mut self) -> Vec<DomainEvent> {
+        let Some(rows) = self.conversation_rows.clone() else { return Vec::new() };
+        let mut events = Vec::new();
+        for row in &rows {
+            if row["archived"].as_bool().unwrap_or(false)
+                || row["hidden"].as_bool().unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(capable) = row
+                .get("voice_call_capable")
+                .or_else(|| row.get("voiceCallCapable"))
+                .and_then(Value::as_bool)
+            else {
+                continue;
+            };
+            let Some(id) = field(row, "id").map(ContextId::new) else { continue };
+            let Some(participants) =
+                self.contexts.get(&id).map(|c| (c.kind, c.participants.clone()))
+            else {
+                continue;
+            };
+            if participants.0 != ContextKind::Direct {
+                continue;
+            }
+            if let Some(peer) = self.direct_row_peer(row, &participants.1)
+                && self
+                    .people
+                    .get(&peer)
+                    .is_none_or(|p| p.conversation_voice_call_capable.is_none())
+            {
+                events.extend(self.set_conversation_voice_capable(&peer, capable, false));
+            }
+        }
+        events
+    }
 }
 
 #[cfg(test)]
@@ -336,5 +429,262 @@ mod tests {
             "unloaded source activity must not acquire a fabricated preview"
         );
         assert_eq!(row.receipt, None, "unloaded source activity has no outgoing receipt fact");
+    }
+
+    #[test]
+    fn direct_conversation_row_voice_call_capable_updates_peer_participant_positively_and_negatively()
+     {
+        use ramflux_desktop_core::{Intent, IntentError, IntentKind, handle_intent};
+        use serde_json::json;
+
+        fn apply_all(store: &mut Store, seq: &mut u64, events: Vec<DomainEvent>) {
+            for event in events {
+                *seq += 1;
+                store.apply(&EventEnvelope::new(*seq, Timestamp(100), event)).expect("apply event");
+            }
+        }
+
+        let mut translator = Translator::new(Scope::Account(AccountId::new("secondary")), "unused");
+        let mut store = Store::new();
+        let mut seq = 0_u64;
+        apply_all(
+            &mut store,
+            &mut seq,
+            vec![DomainEvent::CapabilitiesUpdated(ramflux_desktop_core::Capabilities {
+                call_video_transport: true,
+                ..Default::default()
+            })],
+        );
+        let status_fetched = translator.fetched(
+            &Fetch::AccountStatus(AccountId::new("secondary")),
+            &json!({
+                "local_account_id": "secondary",
+                "state": "unlocked",
+                "principal_id": "principal-me"
+            }),
+            Timestamp(95),
+        );
+        apply_all(&mut store, &mut seq, status_fetched.events);
+
+        // Paired secondary Desktop device: no local `AgentRecord` in `store.agents()`,
+        // and `identity.directory` / `contact.list` omit `voice_call_capable` (or report false).
+        let id_fetched = translator.fetched(
+            &Fetch::first(Paged::Identities),
+            &json!({
+                "identities": [
+                    {
+                        "principal_id": "principal-me",
+                        "display_name": "Alex",
+                        "kind": "human",
+                        "kind_verified": true,
+                        "is_self": true,
+                        "devices": [{
+                            "device_id": "dev-me-sec",
+                            "signing_public_key": "pk-me",
+                            "target_delivery_id": "del-me"
+                        }]
+                    },
+                    {
+                        "principal_id": "principal-remote-agent",
+                        "display_name": "Orbit",
+                        "kind": "headless_ai",
+                        "kind_verified": true,
+                        "verified_classification": "ai_agent",
+                        "is_self": false,
+                        "devices": [{
+                            "device_id": "dev-orbit-1",
+                            "signing_public_key": "pk-orbit",
+                            "target_delivery_id": "del-orbit"
+                        }]
+                    }
+                ]
+            }),
+            Timestamp(100),
+        );
+        apply_all(&mut store, &mut seq, id_fetched.events);
+        let contact_fetched = translator.fetched(
+            &Fetch::ContactList,
+            &json!({
+                "contacts": [{
+                    "link_id": "lnk-orbit",
+                    "requester_id": "principal-me",
+                    "target_id": "principal-remote-agent",
+                    "principal_id": "principal-remote-agent",
+                    "state": "accepted",
+                    "display_name": "Orbit",
+                    "reachable": true,
+                    "kind_asserted": "headless_ai",
+                    "kind_verified": true,
+                    "verified_classification": "ai_agent",
+                    "root_source": "card"
+                }]
+            }),
+            Timestamp(100),
+        );
+        apply_all(&mut store, &mut seq, contact_fetched.events);
+
+        let me = ParticipantId::new("principal-me");
+        let peer = ParticipantId::new("principal-remote-agent");
+        let ctx = ContextId::new("dm:remote-agent");
+
+        // 1. POSITIVE CONTROL: `conversation.directory` projects `"voice_call_capable": true`
+        // onto the direct conversation row -> unlocks `peer` audio call (never touching `me`,
+        // and keeping video call strictly refused for AI agents!).
+        let conv_true = translator.fetched(
+            &Fetch::first(Paged::Conversations),
+            &json!({
+                "conversations": [{
+                    "id": "dm:remote-agent",
+                    "kind": "direct",
+                    "title": "Orbit",
+                    "participants": ["principal-remote-agent", "principal-me"],
+                    "self_principal_id": "principal-me",
+                    "voice_call_capable": true,
+                    "last_activity": 25
+                }],
+                "next_cursor": null
+            }),
+            Timestamp(110),
+        );
+        apply_all(&mut store, &mut seq, conv_true.events);
+
+        assert_eq!(store.agents().count(), 0, "secondary device holds zero owned AgentRecords");
+        assert!(
+            store.participant_voice_call_capable(&peer),
+            "conversation.directory voice_call_capable=true must project onto direct peer"
+        );
+        assert!(
+            !store.participant(&me).is_some_and(|p| p.voice_call_capable),
+            "self participant must never inherit peer voice_call_capable"
+        );
+        assert!(
+            handle_intent(
+                &store,
+                Intent::human(IntentKind::StartCall { context_id: ctx.clone(), video: false }),
+                Timestamp(120),
+            )
+            .is_ok(),
+            "secondary device audio call to voice-capable remote agent must be allowed"
+        );
+        assert_eq!(
+            handle_intent(
+                &store,
+                Intent::human(IntentKind::StartCall { context_id: ctx.clone(), video: true }),
+                Timestamp(120),
+            )
+            .err(),
+            Some(IntentError::AgentVideoCallUnsupported(peer.clone())),
+            "video call to AI agent must still be refused"
+        );
+
+        // 2. NEGATIVE CONTROL: `conversation.directory` refreshes with `"voice_call_capable": false`
+        // -> immediately clears `peer` `voice_call_capable` and refuses audio call!
+        let conv_false = translator.fetched(
+            &Fetch::first(Paged::Conversations),
+            &json!({
+                "conversations": [{
+                    "id": "dm:remote-agent",
+                    "kind": "direct",
+                    "title": "Orbit",
+                    "participants": ["principal-remote-agent", "principal-me"],
+                    "self_principal_id": "principal-me",
+                    "voice_call_capable": false,
+                    "last_activity": 30
+                }],
+                "next_cursor": null
+            }),
+            Timestamp(130),
+        );
+        apply_all(&mut store, &mut seq, conv_false.events);
+
+        assert!(
+            !store.participant_voice_call_capable(&peer),
+            "conversation.directory voice_call_capable=false must immediately revoke capability"
+        );
+        assert_eq!(
+            handle_intent(
+                &store,
+                Intent::human(IntentKind::StartCall { context_id: ctx, video: false }),
+                Timestamp(140),
+            )
+            .err(),
+            Some(IntentError::AgentVoiceCallUnsupported(peer)),
+            "audio call must be refused once conversation.directory reports voice_call_capable=false"
+        );
+    }
+
+    #[test]
+    fn deferred_self_principal_resolution_applies_conversation_voice_call_capable_to_peer_only() {
+        use serde_json::json;
+
+        // Out-of-order snapshot: `conversation.directory` arrives BEFORE `identity.directory`
+        // (and omits both `self_principal_id` and `peer_principal_id`).
+        fn apply_all(store: &mut Store, seq: &mut u64, events: Vec<DomainEvent>) {
+            for event in events {
+                *seq += 1;
+                store.apply(&EventEnvelope::new(*seq, Timestamp(100), event)).expect("apply event");
+            }
+        }
+
+        let mut translator = Translator::new(Scope::Account(AccountId::new("secondary")), "unused");
+        let mut store = Store::new();
+        let mut seq = 0_u64;
+
+        let conv_first = translator.fetched(
+            &Fetch::first(Paged::Conversations),
+            &json!({
+                "conversations": [{
+                    "id": "dm:early-agent",
+                    "kind": "direct",
+                    "title": "Orbit",
+                    "participants": ["principal-me", "principal-early-agent"],
+                    "voice_call_capable": true
+                }],
+                "next_cursor": null
+            }),
+            Timestamp(100),
+        );
+        apply_all(&mut store, &mut seq, conv_first.events);
+        assert!(
+            !store.participant_voice_call_capable(&ParticipantId::new("principal-early-agent")),
+            "before self_principal is known, ambiguous 2-party direct row must not guess which principal is self"
+        );
+
+        let id_second = translator.fetched(
+            &Fetch::first(Paged::Identities),
+            &json!({
+                "identities": [
+                    {
+                        "principal_id": "principal-me",
+                        "display_name": "Alex",
+                        "kind": "human",
+                        "kind_verified": true,
+                        "is_self": true,
+                        "devices": []
+                    },
+                    {
+                        "principal_id": "principal-early-agent",
+                        "display_name": "Orbit",
+                        "kind": "headless_ai",
+                        "kind_verified": true,
+                        "is_self": false,
+                        "devices": []
+                    }
+                ]
+            }),
+            Timestamp(105),
+        );
+        apply_all(&mut store, &mut seq, id_second.events);
+
+        assert!(
+            store.participant_voice_call_capable(&ParticipantId::new("principal-early-agent")),
+            "deferred self-principal resolution must apply voice_call_capable=true to the peer"
+        );
+        assert!(
+            !store
+                .participant(&ParticipantId::new("principal-me"))
+                .is_some_and(|p| p.voice_call_capable),
+            "self must never be marked voice_call_capable"
+        );
     }
 }

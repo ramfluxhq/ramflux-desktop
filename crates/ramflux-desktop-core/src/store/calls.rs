@@ -76,6 +76,11 @@ impl Store {
             normalized.peer_video_enabled = false;
             normalized.local_receive_enabled = false;
             normalized.peer_receive_enabled = false;
+            if self.call_translations.remove(&normalized.id).is_some()
+                | self.call_translation_subtitles.remove(&normalized.id).is_some()
+            {
+                changes.call_translation.insert(normalized.id.clone());
+            }
         }
         changes.calls.insert(normalized.id.clone());
         self.calls.insert(normalized.id.clone(), normalized);

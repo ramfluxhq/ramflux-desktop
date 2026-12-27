@@ -43,6 +43,8 @@ pub fn summary() -> MlsGroupSummary {
             author: Some(author()),
             snippet: Some("hi".to_owned()),
             appended_at: Some(Timestamp(7)),
+            voice_note: false,
+            duration_ms: None,
         }),
         dissolved: false,
         dissolved_at_log_seq: None,

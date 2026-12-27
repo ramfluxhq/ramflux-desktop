@@ -6,8 +6,8 @@
 
 use gpui_kit::SharedString;
 use ramflux_desktop_core::{
-    Actor, AgentRuntimeAction, ContactAction, DeleteScope, Intent, IntentKind, MomentKind,
-    ParticipantId, RequestAnswer, Risk, Store,
+    Actor, AgentRuntimeAction, AuraRuntimeManageAction, ContactAction, DeleteScope, Intent,
+    IntentKind, MomentKind, ParticipantId, RequestAnswer, Risk, Store,
 };
 
 use crate::i18n::{tr, tr_args};
@@ -66,6 +66,7 @@ impl ConfirmRequest {
                 | IntentKind::AgentApprovalDecide { approved: true, .. }
                 | IntentKind::AgentCreate { .. }
                 | IntentKind::AgentRuntime { action: AgentRuntimeAction::Install, .. }
+                | IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Start }
         );
         // An affirmative grant is never red; taking away is, and so is
         // trusting a node's changed key or removing a member.
@@ -94,6 +95,12 @@ impl ConfirmRequest {
             }
             IntentKind::AgentRuntime { action: AgentRuntimeAction::Uninstall, .. } => {
                 Some(tr("confirm.agent_runtime.uninstall_accept"))
+            }
+            IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Start } => {
+                Some(tr("confirm.aura_runtime.start_accept"))
+            }
+            IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Stop } => {
+                Some(tr("confirm.aura_runtime.stop_accept"))
             }
             IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
             IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
@@ -501,6 +508,12 @@ fn describe_other(
         IntentKind::AgentRuntime { action: AgentRuntimeAction::Uninstall, .. } => {
             (tr("confirm.agent_runtime.uninstall"), None, Risk::High)
         }
+        IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Start } => {
+            (tr("confirm.aura_runtime.start"), None, Risk::High)
+        }
+        IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Stop } => {
+            (tr("confirm.aura_runtime.stop"), None, Risk::High)
+        }
         _ => (tr("confirm.generic"), None, Risk::High),
     }
 }
@@ -533,6 +546,7 @@ mod tests {
                 base: serde_json::json!({ "id": "base-orbit" }),
                 runtime_name: "orbit".into(),
                 settings: None,
+                voice_call_capable: false,
             }],
             journal_cursor: String::new(),
         };
@@ -663,6 +677,8 @@ mod tests {
                         prompt: None,
                         max_concurrent_turns: 2,
                         max_cost_per_day_cents: 500,
+                        voice_enabled: false,
+                        voice_preset: None,
                     },
                     access: AgentAccess::owner_only(),
                 },

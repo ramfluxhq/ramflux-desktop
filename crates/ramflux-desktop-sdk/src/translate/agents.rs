@@ -12,9 +12,11 @@
 //! that refusal's locale key, never the daemon's English.
 
 use ramflux_desktop_core::{
-    AgentAccess, AgentAccessMode, AgentApproval, AgentCatalog, AgentCreation, AgentCreationState,
-    AgentHostState, AgentHostStatus, AgentJob, AgentJobKind, AgentLifecycle, AgentPersona,
-    AgentRecord, AgentRefusal, AgentSettings, CatalogModel, CatalogTool, DomainEvent, methods,
+    AURA_BASELINE_CONTEXT_TOKENS, AURA_PROTOCOL_VERSION, AgentAccess, AgentAccessMode,
+    AgentApproval, AgentCatalog, AgentCreation, AgentCreationState, AgentHostState,
+    AgentHostStatus, AgentJob, AgentJobKind, AgentLifecycle, AgentPersona, AgentRecord,
+    AgentRefusal, AgentSettings, AuraHostMode, AuraHostState, AuraHostStatus, AuraLiveEngines,
+    AuraModelProblem, AuraModelsReport, CatalogModel, CatalogTool, DomainEvent, methods,
 };
 use serde_json::Value;
 
@@ -361,6 +363,8 @@ pub fn record_of(value: &Value) -> Option<AgentRecord> {
     }
     let persona = pick(value, &["persona"]);
     let runtime_name = prx_name(&agent_anchor).unwrap_or_default();
+    let voice_call_capable =
+        pick(value, &["voice_call_capable", "voiceCallCapable"]).as_bool().unwrap_or(false);
     Some(AgentRecord {
         agent_anchor,
         custodian_anchor: text_of(value, &["custodianAnchor", "custodian_anchor"]),
@@ -375,6 +379,7 @@ pub fn record_of(value: &Value) -> Option<AgentRecord> {
         base: pick(value, &["base"]).clone(),
         runtime_name,
         settings: settings_of(value),
+        voice_call_capable,
     })
 }
 
@@ -610,7 +615,187 @@ fn settings_of(record: &Value) -> Option<AgentSettings> {
             &["max_cost_per_day_cents", "maxCostPerDayCents"],
         ),
         revision: Some(text_of(record, &["revision"])).filter(|text| !text.is_empty()),
+        voice_enabled: pick(config, &["voice_enabled", "voiceEnabled"]).as_bool().unwrap_or(false),
+        voice_preset: Some(text_of(config, &["voice_preset", "voicePreset"]))
+            .filter(|text| !text.is_empty()),
     })
+}
+
+/// Decodes one structured problem item from `aura.host.manage`.
+pub fn aura_problem_of(value: &Value) -> AuraModelProblem {
+    AuraModelProblem {
+        role: plain_line(&text_of(value, &["role"]), 64),
+        slot: plain_line(&text_of(value, &["slot"]), 64),
+        kind: plain_line(&text_of(value, &["kind"]), 128),
+        message: plain_line(&text_of(value, &["message"]), 512),
+        model_id: plain_line(&text_of(value, &["model_id", "modelId"]), 256),
+        size_bytes: number_of(value, &["size_bytes", "sizeBytes"]),
+    }
+}
+
+/// Decodes an `aura.host.manage` `status` / `start` / `stop` answer, failing
+/// closed to [`AuraHostState::Unready`] whenever `ready` is false, `problems`
+/// is non-empty, or `baseline_context_tokens` is below `1_048_576`.
+pub fn aura_host_status_of(answer: &Value) -> AuraHostStatus {
+    let mut state = AuraHostState::from_wire(&text_of(answer, &["state"]));
+    let protocol_version = {
+        let v = plain_line(&text_of(answer, &["protocol_version", "protocolVersion"]), 128);
+        if v.is_empty() { AURA_PROTOCOL_VERSION.to_owned() } else { v }
+    };
+    let raw_baseline =
+        number_of(answer, &["baseline_context_tokens", "baselineContextTokens"]).unwrap_or(0);
+    let baseline_context_tokens = if raw_baseline == 0
+        && matches!(state, AuraHostState::Absent | AuraHostState::Stopped | AuraHostState::Starting)
+    {
+        AURA_BASELINE_CONTEXT_TOKENS
+    } else {
+        raw_baseline
+    };
+    let problems: Vec<AuraModelProblem> = pick(answer, &["problems"])
+        .as_array()
+        .map(|rows| rows.iter().map(aura_problem_of).collect())
+        .unwrap_or_default();
+    let raw_ready = pick(answer, &["ready"]).as_bool().unwrap_or(false);
+    let ready = raw_ready
+        && state == AuraHostState::Running
+        && raw_baseline >= AURA_BASELINE_CONTEXT_TOKENS
+        && problems.is_empty();
+    if state == AuraHostState::Running && !ready {
+        state = AuraHostState::Unready;
+    }
+    let engines = pick(answer, &["live_engines", "liveEngines"]);
+    let engine_u32 =
+        |key: &str| number_of(engines, &[key]).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+    AuraHostStatus {
+        state,
+        protocol_version,
+        baseline_context_tokens,
+        ready,
+        socket_path: Some(plain_line(&text_of(answer, &["socket_path", "socketPath"]), 512))
+            .filter(|s| !s.is_empty()),
+        pid: number_of(answer, &["pid"]).and_then(|v| u32::try_from(v).ok()).filter(|&p| p > 0),
+        active_sessions: number_of(answer, &["active_sessions", "activeSessions"])
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0),
+        live_engines: AuraLiveEngines {
+            tts: engine_u32("tts"),
+            mt: engine_u32("mt"),
+            asr: engine_u32("asr"),
+            refine: engine_u32("refine"),
+            vad: engine_u32("vad"),
+        },
+        problems,
+        refusal: None,
+    }
+}
+
+/// Decodes an `aura.host.manage` `models` answer (fail-closed if `problems` is non-empty).
+pub fn aura_models_report_of(answer: &Value) -> AuraModelsReport {
+    let problems: Vec<AuraModelProblem> = pick(answer, &["problems"])
+        .as_array()
+        .map(|rows| rows.iter().map(aura_problem_of).collect())
+        .unwrap_or_default();
+    let ready = pick(answer, &["ready"]).as_bool().unwrap_or(false) && problems.is_empty();
+    AuraModelsReport {
+        ready,
+        mode: AuraHostMode::from_wire(&text_of(answer, &["mode"])),
+        near_lang: Some(plain_line(&text_of(answer, &["near_lang", "nearLang"]), 32))
+            .filter(|s| !s.is_empty()),
+        far_lang: Some(plain_line(&text_of(answer, &["far_lang", "farLang"]), 32))
+            .filter(|s| !s.is_empty()),
+        voice_id: Some(plain_line(&text_of(answer, &["voice_id", "voiceId"]), 128))
+            .filter(|s| !s.is_empty()),
+        problems,
+        refusal: None,
+    }
+}
+
+fn is_unknown_bus_method(error: &BusError) -> bool {
+    error.is_unknown_method()
+        || matches!(
+            error,
+            BusError::Daemon { code, reason_code, message, .. }
+                if code == "UnknownMethod"
+                    || code == "unknown_method"
+                    || reason_code.as_deref() == Some("unknown_method")
+                    || message.contains("unknown method")
+                    || message.contains("unknown_method")
+        )
+}
+
+fn aura_error_reason(error: &BusError) -> String {
+    if is_unknown_bus_method(error) {
+        return "backend.aura.unsupported".to_owned();
+    }
+    match error {
+        BusError::Timeout => "backend.agent.timeout".to_owned(),
+        BusError::Transport(_) => "backend.agent.transport".to_owned(),
+        BusError::Daemon { code, reason_code, message, .. } => {
+            let token = reason_code.as_deref().filter(|r| !r.is_empty()).unwrap_or(code.as_str());
+            match token {
+                "aura_offline"
+                | "host_not_running"
+                | "aura_unready"
+                | "models_unready"
+                | "models_not_ready"
+                | "aura_unavailable"
+                | "voice_host_unavailable"
+                | "aura_startup_failed"
+                | "aura_startup_timeout"
+                | "aura_timeout"
+                | "aura_protocol_error"
+                | "aura_session_closed"
+                | "socket_untrusted" => return "backend.aura.unready".to_owned(),
+                "aura_missing" | "unsupported_platform" => {
+                    return "backend.aura.unsupported".to_owned();
+                }
+                _ => {}
+            }
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("rfa-voice-host")
+                || lower.contains("aura_offline")
+                || lower.contains("host_not_running")
+                || lower.contains("models_not_ready")
+                || lower.contains("models_unready")
+                || lower.contains("voice_host_unavailable")
+            {
+                return "backend.aura.unready".to_owned();
+            }
+            let cleaned = plain_line(message, 256);
+            if !cleaned.is_empty() { cleaned } else { plain_line(token, 128) }
+        }
+    }
+}
+
+/// Maps a local-bus error or unknown-method refusal on `aura.host.manage` into
+/// an explicit fail-closed [`AuraHostStatus`].
+pub fn aura_host_refusal(error: &BusError) -> AuraHostStatus {
+    AuraHostStatus::refused(aura_error_reason(error))
+}
+
+/// Maps a local-bus error or unknown-method refusal on `aura.host.manage`
+/// `{"action": "models"}` into an explicit fail-closed [`AuraModelsReport`].
+pub fn aura_models_refusal(body: &Value, error: &BusError) -> AuraModelsReport {
+    AuraModelsReport {
+        ready: false,
+        mode: AuraHostMode::from_wire(&text_of(body, &["mode"])),
+        near_lang: Some(plain_line(&text_of(body, &["near_lang"]), 32)).filter(|s| !s.is_empty()),
+        far_lang: Some(plain_line(&text_of(body, &["far_lang"]), 32)).filter(|s| !s.is_empty()),
+        voice_id: Some(plain_line(&text_of(body, &["voice_id"]), 128)).filter(|s| !s.is_empty()),
+        problems: Vec::new(),
+        refusal: Some(aura_error_reason(error)),
+    }
+}
+
+/// Translates a successful `aura.host.manage` response into domain events.
+pub fn aura_effect_events(body: &Value, answer: &Value) -> Vec<DomainEvent> {
+    let is_models = text_of(body, &["action"]) == "models"
+        || (answer.get("mode").is_some() && answer.get("state").is_none());
+    if is_models {
+        vec![DomainEvent::AuraModelsChecked(aura_models_report_of(answer))]
+    } else {
+        vec![DomainEvent::AuraHostUpdated(aura_host_status_of(answer))]
+    }
 }
 
 /// The events of a performed agent request.
@@ -633,12 +818,15 @@ pub fn effect_events(method: &str, answer: &Value) -> Vec<DomainEvent> {
         }
         // The answer names the agent, its revision and its configuration now.
         methods::AGENT_UPDATE | methods::AGENT_PAUSE | methods::AGENT_RESUME => {
-            let anchor = text_of(answer, &["agent_anchor"]);
+            let anchor = text_of(answer, &["agent_anchor", "agentAnchor"]);
+            let voice_call_capable =
+                pick(answer, &["voice_call_capable", "voiceCallCapable"]).as_bool();
             settings_of(answer)
                 .filter(|_| !anchor.is_empty())
                 .map(|settings| DomainEvent::AgentSettingsChanged {
                     agent_anchor: anchor,
                     settings,
+                    voice_call_capable,
                 })
                 .into_iter()
                 .collect()
@@ -686,13 +874,22 @@ pub fn read_events(fetch: &Fetch, value: &Value) -> Vec<DomainEvent> {
             vec![DomainEvent::AgentJobsUpdated { agent: anchor.clone(), jobs }]
         }
         Fetch::AgentCatalog => vec![DomainEvent::AgentCatalogLoaded(catalog_of(value))],
-        Fetch::AgentGet(anchor) => settings_of(pick(value, &["record"]))
-            .map(|settings| DomainEvent::AgentSettingsChanged {
-                agent_anchor: anchor.clone(),
-                settings,
-            })
-            .into_iter()
-            .collect(),
+        Fetch::AuraRuntimeStatus => {
+            vec![DomainEvent::AuraHostUpdated(aura_host_status_of(value))]
+        }
+        Fetch::AgentGet(anchor) => {
+            let record = pick(value, &["record"]);
+            let voice_call_capable =
+                pick(record, &["voice_call_capable", "voiceCallCapable"]).as_bool();
+            settings_of(record)
+                .map(|settings| DomainEvent::AgentSettingsChanged {
+                    agent_anchor: anchor.clone(),
+                    settings,
+                    voice_call_capable,
+                })
+                .into_iter()
+                .collect()
+        }
         Fetch::AgentOperation(_) => creation_of(pick(value, &["custody"]))
             .map(DomainEvent::AgentCreationUpdated)
             .into_iter()

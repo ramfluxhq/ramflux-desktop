@@ -220,10 +220,16 @@ fn sniff_bytes(header: &[u8], path: &Path) -> Sniffed {
         return Sniffed { mime: "video/mp2t", kind: MediaKind::Video };
     }
     if header.starts_with(b"OggS") {
+        if header.get(28..36) == Some(b"OpusHead".as_slice()) {
+            return Sniffed { mime: "audio/ogg", kind: MediaKind::File };
+        }
         return Sniffed { mime: "video/ogg", kind: MediaKind::Video };
     }
     if header.get(4..8) == Some(b"ftyp".as_slice()) {
         let brand = header.get(8..12).unwrap_or_default();
+        if matches!(brand, b"M4A " | b"M4B ") {
+            return Sniffed { mime: "audio/mp4", kind: MediaKind::File };
+        }
         let mime = if brand == b"qt  " { "video/quicktime" } else { "video/mp4" };
         // HEIF/AVIF stills share the box layout; they go as files.
         if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1" | b"avif" | b"avis") {
@@ -417,6 +423,65 @@ pub fn prepare_sticker(
             height: sticker.thumb_height,
             bytes: sticker.thumb_bytes.clone(),
         }),
+    })
+}
+
+/// Copies a recorded voice message (`.m4a` or `.ogg`) into an owner-only outbox
+/// slot without photo/video re-encoding.
+///
+/// # Errors
+///
+/// The source file cannot be read, the outbox cannot be written, or `cancel`
+/// was set.
+pub fn prepare_voice_note(
+    source: &Path,
+    mime_type: &str,
+    duration_ms: u64,
+    name: &str,
+    target: Target<'_>,
+    cancel: &AtomicBool,
+) -> Result<Prepared, ImportError> {
+    check_target(target.outbox, cancel)?;
+    private_folder(target.outbox)?;
+    let lower = mime_type.trim().to_ascii_lowercase();
+    let ext = if lower.contains("ogg") || lower.contains("opus") { "ogg" } else { "m4a" };
+    let path = target.outbox.join(format!("{}.{ext}", target.index));
+    let bytes = std::fs::read(source)?;
+    std::fs::write(&path, &bytes)?;
+    restrict(&path, 0o600);
+    // Once the voice recording is safely stored in the private `0600` outbox,
+    // immediately unlink the temporary staging clip (and remove its empty
+    // `ramflux-voice-rec-*` staging directory) so plaintext audio never lingers
+    // in the OS temp folder.
+    let _ = std::fs::remove_file(source);
+    if let Some(parent) = source.parent()
+        && parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("ramflux-voice-rec-"))
+    {
+        let _ = std::fs::remove_dir(parent);
+    }
+    if let Err(ImportError::Cancelled) = check_target(target.outbox, cancel) {
+        let _ = std::fs::remove_file(&path);
+        if crate::bridge::media_gate::erasing(target.outbox) {
+            let _ = std::fs::remove_dir_all(target.outbox);
+        }
+        return Err(ImportError::Cancelled);
+    }
+    Ok(Prepared {
+        path,
+        name: name.to_owned(),
+        mime: mime_type.to_owned(),
+        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        kind: MediaKind::File,
+        facts: MediaFacts {
+            width: None,
+            height: None,
+            duration_ms: Some(duration_ms),
+            animated: None,
+        },
+        thumbnail: None,
     })
 }
 

@@ -475,6 +475,7 @@ fn host_scenes(out: &std::path::Path) -> Result<(), Box<dyn Error>> {
             base: serde_json::json!({"id": "base-1"}),
             runtime_name: "a_agent-research".into(),
             settings: None,
+            voice_call_capable: false,
         }],
         journal_cursor: "cursor-1".into(),
     };

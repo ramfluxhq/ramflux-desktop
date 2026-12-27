@@ -129,6 +129,9 @@ pub struct AgentRecord {
     /// read.
     #[serde(default)]
     pub settings: Option<AgentSettings>,
+    /// Whether the daemon projects this agent as capable of 1:1 realtime voice calls.
+    #[serde(default)]
+    pub voice_call_capable: bool,
 }
 
 /// An agent's configuration as `agent.get` and `agent.update` show it. The
@@ -155,6 +158,12 @@ pub struct AgentSettings {
     pub max_cost_per_day_cents: Option<u64>,
     /// The per-agent revision.
     pub revision: Option<String>,
+    /// Whether realtime 1:1 voice calls are enabled for this agent.
+    #[serde(default)]
+    pub voice_enabled: bool,
+    /// Optional synthesis voice preset identifier (`[A-Za-z0-9._-]{1,128}`).
+    #[serde(default)]
+    pub voice_preset: Option<String>,
 }
 
 /// What a change of the prompt does.
@@ -186,6 +195,18 @@ pub enum LimitsChange {
     },
 }
 
+/// What a change of the voice preset does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoicePresetChange {
+    /// The voice preset stays as it is.
+    #[default]
+    Keep,
+    /// Clear the voice preset back to the default preset.
+    Clear,
+    /// Set a validated voice preset identifier (`[A-Za-z0-9._-]{1,128}`).
+    Set(String),
+}
+
 /// The fields an `agent.update` changes; a field left out stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentChange {
@@ -201,6 +222,12 @@ pub struct AgentChange {
     pub tools: Option<Vec<String>>,
     /// The limits.
     pub limits: LimitsChange,
+    /// Whether realtime 1:1 voice calls are enabled for this agent.
+    #[serde(default)]
+    pub voice_enabled: Option<bool>,
+    /// Optional change to the synthesis voice preset.
+    #[serde(default)]
+    pub voice_preset: VoicePresetChange,
 }
 
 /// One model the PRX catalog offers.
@@ -831,6 +858,12 @@ pub struct AgentConfig {
     pub max_concurrent_turns: u32,
     /// Cost allowed per day, in cents.
     pub max_cost_per_day_cents: u64,
+    /// Whether realtime 1:1 voice calls are enabled for this agent.
+    #[serde(default)]
+    pub voice_enabled: bool,
+    /// Optional synthesis voice preset identifier (`[A-Za-z0-9._-]{1,128}`).
+    #[serde(default)]
+    pub voice_preset: Option<String>,
 }
 
 /// A request to create a named agent, as the wizard collects it.
@@ -1022,7 +1055,7 @@ pub enum AgentUnavailable {
     PerAgentKey,
     /// Retiring an agent: the primary's action only.
     Retire,
-    /// Signed PRX updates (RFGUI-79).
+    /// Signed PRX updates.
     RuntimeUpdate,
     /// Creating an agent from a phone (not offered by design).
     CreateOnPhone,
@@ -1043,5 +1076,295 @@ impl AgentUnavailable {
             Self::RuntimeUpdate => "agents.unavailable.runtime_update",
             Self::CreateOnPhone => "agents.unavailable.create_on_phone",
         }
+    }
+}
+
+/// Enforced 1M-token context baseline reported by the Aura voice runtime.
+pub const AURA_BASELINE_CONTEXT_TOKENS: u64 = 1_048_576;
+
+/// Expected Aura voice runtime protocol identifier.
+pub const AURA_PROTOCOL_VERSION: &str = "aura-voice-rpc/v1";
+
+/// Maximum length in bytes of a validated voice preset identifier.
+pub const VOICE_PRESET_MAX_LEN: usize = 128;
+
+/// Curated synthesis voice presets offered in the agent voice configuration UI.
+pub const CURATED_VOICE_PRESETS: [&str; 5] = ["default", "alloy", "nova", "echo", "serene"];
+
+/// Checks whether `preset` matches `[A-Za-z0-9._-]{1,128}`.
+#[must_use]
+pub fn is_valid_voice_preset(preset: &str) -> bool {
+    !preset.is_empty()
+        && preset.len() <= VOICE_PRESET_MAX_LEN
+        && preset.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Lifecycle state reported by `aura.host.manage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuraHostState {
+    /// Host process is running and reachable.
+    Running,
+    /// Host process or required speech models are not ready.
+    #[default]
+    Unready,
+    /// Host process is starting up.
+    Starting,
+    /// Host process is stopped.
+    Stopped,
+    /// Host binary is not installed on this computer.
+    Absent,
+}
+
+impl AuraHostState {
+    /// Parses a wire `state` string, failing closed to [`Self::Unready`] on
+    /// unknown values so an unexpected token never renders as healthy.
+    #[must_use]
+    pub fn from_wire(code: &str) -> Self {
+        match code {
+            "running" => Self::Running,
+            "unready" => Self::Unready,
+            "starting" => Self::Starting,
+            "stopped" => Self::Stopped,
+            "absent" => Self::Absent,
+            _ => Self::Unready,
+        }
+    }
+
+    /// Canonical wire string.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Unready => "unready",
+            Self::Starting => "starting",
+            Self::Stopped => "stopped",
+            Self::Absent => "absent",
+        }
+    }
+}
+
+/// Loaded live engine counts reported by `aura.host.manage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuraLiveEngines {
+    /// Text-to-speech engine count.
+    #[serde(default)]
+    pub tts: u32,
+    /// Machine translation engine count.
+    #[serde(default)]
+    pub mt: u32,
+    /// Automatic speech recognition engine count.
+    #[serde(default)]
+    pub asr: u32,
+    /// Transcript refinement engine count.
+    #[serde(default)]
+    pub refine: u32,
+    /// Voice activity detection engine count.
+    #[serde(default)]
+    pub vad: u32,
+}
+
+/// Structured model or host diagnostic item reported by `aura.host.manage`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuraModelProblem {
+    /// Engine role (`asr`, `tts`, `mt`, `vad`, `refine`, or `host`).
+    #[serde(default)]
+    pub role: String,
+    /// Slot name (`primary`, `secondary`, ...).
+    #[serde(default)]
+    pub slot: String,
+    /// Typed diagnostic code (`model_not_installed`, `checksum_mismatch`, ...).
+    #[serde(default)]
+    pub kind: String,
+    /// Human-readable problem summary.
+    #[serde(default)]
+    pub message: String,
+    /// Model identifier when applicable.
+    #[serde(default)]
+    pub model_id: String,
+    /// Expected download or artifact size in bytes, when reported.
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+}
+
+/// Workload mode checked by `aura.host.manage` `{"action": "models", ...}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuraHostMode {
+    /// Realtime 1:1 agent voice call pipeline.
+    #[default]
+    AgentWork,
+    /// Bidirectional 1:1 call translation pipeline.
+    CallTranslation,
+    /// Combined call translation and agent voice pipeline.
+    HybridCallAndAgent,
+}
+
+impl AuraHostMode {
+    /// Canonical wire token.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::AgentWork => "agent_work",
+            Self::CallTranslation => "call_translation",
+            Self::HybridCallAndAgent => "hybrid_call_and_agent",
+        }
+    }
+
+    /// Parses a wire mode token, defaulting to [`Self::AgentWork`].
+    #[must_use]
+    pub fn from_wire(code: &str) -> Self {
+        match code {
+            "call_translation" => Self::CallTranslation,
+            "hybrid_call_and_agent" => Self::HybridCallAndAgent,
+            _ => Self::AgentWork,
+        }
+    }
+}
+
+/// Confirmed start/stop action for `aura.host.manage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuraRuntimeManageAction {
+    /// Start `rfa-voice-host`.
+    Start,
+    /// Stop `rfa-voice-host`.
+    Stop,
+}
+
+impl AuraRuntimeManageAction {
+    /// Canonical wire action token.
+    #[must_use]
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+/// Local Aura voice runtime supervisor status (`aura.host.manage` `status`/`start`/`stop`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuraHostStatus {
+    /// Reported process lifecycle state.
+    pub state: AuraHostState,
+    /// Wire protocol version (e.g. `"aura-voice-rpc/v1"`).
+    pub protocol_version: String,
+    /// Enforced baseline context window in tokens (`1_048_576`).
+    pub baseline_context_tokens: u64,
+    /// Whether the host reports ready for speech workloads.
+    pub ready: bool,
+    /// Local Unix socket path when reported.
+    #[serde(default)]
+    pub socket_path: Option<String>,
+    /// Host process PID when running.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// Active realtime voice/translation sessions.
+    #[serde(default)]
+    pub active_sessions: u32,
+    /// Loaded engine counts per speech role.
+    #[serde(default)]
+    pub live_engines: AuraLiveEngines,
+    /// Structured readiness problems (non-empty forces unready presentation).
+    #[serde(default)]
+    pub problems: Vec<AuraModelProblem>,
+    /// Explicit local-bus refusal or unsupported-method notice, if the last
+    /// supervisor call could not complete.
+    #[serde(default)]
+    pub refusal: Option<String>,
+}
+
+impl AuraHostStatus {
+    /// Fail-closed readiness check: true iff the host is running, `ready` is
+    /// true, `baseline_context_tokens >= AURA_BASELINE_CONTEXT_TOKENS`, no
+    /// problems are reported, and no refusal is present.
+    #[must_use]
+    pub fn effective_ready(&self) -> bool {
+        self.state == AuraHostState::Running
+            && self.ready
+            && self.baseline_context_tokens >= AURA_BASELINE_CONTEXT_TOKENS
+            && self.problems.is_empty()
+            && self.refusal.is_none()
+    }
+
+    /// Effective state presented to the UI: any `Running` report that fails
+    /// [`Self::effective_ready`] downgrades to [`AuraHostState::Unready`] so
+    /// missing models or refusals never render a fake-green `Running` badge.
+    #[must_use]
+    pub fn display_state(&self) -> AuraHostState {
+        if self.state == AuraHostState::Running && !self.effective_ready() {
+            AuraHostState::Unready
+        } else {
+            self.state
+        }
+    }
+
+    /// Context baseline token count to display on the runtime badge: when the
+    /// host process is not running (`Absent`, `Stopped`, or `Starting`) and
+    /// reports `0`, show the enforced `1,048,576` baseline target; when a
+    /// running or unready host reports a non-zero or degraded count, preserve
+    /// the exact reported count so degraded configurations remain visible.
+    #[must_use]
+    pub const fn display_baseline_context_tokens(&self) -> u64 {
+        if matches!(
+            self.state,
+            AuraHostState::Absent | AuraHostState::Stopped | AuraHostState::Starting
+        ) && self.baseline_context_tokens == 0
+        {
+            AURA_BASELINE_CONTEXT_TOKENS
+        } else {
+            self.baseline_context_tokens
+        }
+    }
+
+    /// Builds a fail-closed unready status carrying a daemon refusal or
+    /// unknown-method error.
+    #[must_use]
+    pub fn refused(message: impl Into<String>) -> Self {
+        Self {
+            state: AuraHostState::Unready,
+            protocol_version: AURA_PROTOCOL_VERSION.to_owned(),
+            baseline_context_tokens: AURA_BASELINE_CONTEXT_TOKENS,
+            ready: false,
+            socket_path: None,
+            pid: None,
+            active_sessions: 0,
+            live_engines: AuraLiveEngines::default(),
+            problems: Vec::new(),
+            refusal: Some(message.into()),
+        }
+    }
+}
+
+/// Model verification report returned by `aura.host.manage` `{"action": "models", ...}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuraModelsReport {
+    /// Whether all required models for `mode` are installed and ready.
+    pub ready: bool,
+    /// Checked workload mode.
+    pub mode: AuraHostMode,
+    /// Near-end language code checked, if any.
+    #[serde(default)]
+    pub near_lang: Option<String>,
+    /// Far-end language code checked, if any.
+    #[serde(default)]
+    pub far_lang: Option<String>,
+    /// Voice preset id checked, if any.
+    #[serde(default)]
+    pub voice_id: Option<String>,
+    /// Missing or invalid model problems.
+    #[serde(default)]
+    pub problems: Vec<AuraModelProblem>,
+    /// Explicit refusal reason if the model check was rejected.
+    #[serde(default)]
+    pub refusal: Option<String>,
+}
+
+impl AuraModelsReport {
+    /// Fail-closed model readiness check.
+    #[must_use]
+    pub fn effective_ready(&self) -> bool {
+        self.ready && self.problems.is_empty() && self.refusal.is_none()
     }
 }

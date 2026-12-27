@@ -126,24 +126,23 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 json!({"context_id":moment.context_id,"moment_id":moment_id,"scope":scope}),
             ))
         })(),
-        IntentKind::AttachObject { context_id, path } => p.context(context_id).and_then(|_| {
-            non_empty(path, "path")?;
-            supported_in(p, context_id, methods::ATTACH_OBJECT)?;
-            Ok(Decision::Call(
-                methods::ATTACH_OBJECT,
-                json!({ "context_id": context_id, "path": path }),
-            ))
-        }),
+        IntentKind::AttachObject { context_id, path } => resolve_attach_target(p, context_id)
+            .and_then(|peer| {
+                non_empty(path, "path")?;
+                let mut body = json!({ "context_id": context_id, "path": path });
+                attach_peer_fields(&mut body, peer);
+                Ok(Decision::Call(methods::ATTACH_OBJECT, body))
+            }),
         IntentKind::AttachMedia { context_id, paths, caption, mentions } => {
-            p.context(context_id).and_then(|_| {
+            resolve_attach_target(p, context_id).and_then(|peer| {
                 if paths.is_empty() || paths.iter().any(|path| path.trim().is_empty()) {
                     return Err(IntentError::Empty("path"));
                 }
                 if mentions.len() > crate::model::mls_group::MAX_MENTIONS {
                     return Err(IntentError::MlsPostInvalid);
                 }
-                supported_in(p, context_id, methods::ATTACH_OBJECT)?;
                 let mut body = json!({ "context_id": context_id, "paths": paths, "text": caption });
+                attach_peer_fields(&mut body, peer);
                 if !mentions.is_empty() {
                     body["mentions"] = json!(mentions);
                 }
@@ -186,6 +185,80 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 }),
             ))
         }),
+        IntentKind::SendVoiceNote {
+            context_id,
+            path,
+            mime_type,
+            duration_ms,
+            waveform,
+            caption,
+            reply_to,
+            mentions,
+        } => resolve_attach_target(p, context_id).and_then(|peer| {
+            non_empty(path, "voice note path")?;
+            if !crate::is_voice_note_mime(mime_type) {
+                return Err(IntentError::Empty("voice note mime_type"));
+            }
+            if *duration_ms < crate::VOICE_NOTE_MIN_DURATION_MS
+                || *duration_ms > crate::VOICE_NOTE_MAX_DURATION_MS
+            {
+                return Err(IntentError::Empty("voice note duration_ms"));
+            }
+            if waveform.is_empty()
+                || waveform.len() > crate::MAX_WAVEFORM_SAMPLES
+                || waveform.iter().any(|&b| b > 100)
+            {
+                return Err(IntentError::Empty("voice note waveform"));
+            }
+            if mentions.len() > crate::model::mls_group::MAX_MENTIONS {
+                return Err(IntentError::MlsPostInvalid);
+            }
+            let resolved_reply =
+                reply_to.as_ref().map(|mid| resolve_reply_or_post_id(p, context_id, mid));
+            let mut body = json!({
+                "context_id": context_id,
+                "text": caption,
+                "voice_note": {
+                    "path": path,
+                    "mime_type": mime_type,
+                    "duration_ms": duration_ms,
+                    "waveform": waveform,
+                },
+            });
+            attach_peer_fields(&mut body, peer);
+            if let Some(reply_id) = resolved_reply {
+                body["reply_to"] = json!(reply_id);
+            }
+            if !mentions.is_empty() {
+                body["mentions"] = json!(mentions);
+            }
+            Ok(Decision::Call(methods::ATTACH_OBJECT, body))
+        }),
+        IntentKind::MarkVoiceNotePlayed { context, message_id } => {
+            p.context(context).and_then(|_| {
+                non_empty(message_id.as_str(), "message_id")?;
+                if let Some(group_id) = crate::model::mls_group::group_of(context) {
+                    let post_id = resolve_mls_post_id(p, group_id, message_id);
+                    Ok(Decision::Call(
+                        methods::GROUP_VOICE_PLAYED,
+                        json!({
+                            "context_id": context,
+                            "group_id": group_id,
+                            "moment_id": message_id,
+                            "post_id": post_id,
+                        }),
+                    ))
+                } else {
+                    Ok(Decision::Call(
+                        methods::MESSAGE_VOICE_PLAYED,
+                        json!({
+                            "context_id": context,
+                            "moment_id": message_id,
+                        }),
+                    ))
+                }
+            })
+        }
         IntentKind::PinContext { context_id } | IntentKind::UnpinContext { context_id } => {
             let pin = matches!(kind, IntentKind::PinContext { .. });
             p.context(context_id).and_then(|context| {
@@ -379,6 +452,103 @@ fn own(p: &Policy<'_>, moment: &crate::Moment) -> bool {
 
 fn non_empty(value: &str, what: &'static str) -> Result<(), IntentError> {
     if value.trim().is_empty() { Err(IntentError::Empty(what)) } else { Ok(()) }
+}
+
+type AttachPeer = (crate::ids::ParticipantId, Option<String>);
+
+fn attach_peer_fields(body: &mut serde_json::Value, peer: Option<AttachPeer>) {
+    if let Some((participant_id, title)) = peer {
+        body["participant_id"] = json!(participant_id);
+        if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+            body["title"] = json!(title);
+        }
+    }
+}
+
+/// Validates `context_id` for attachment / voice-note sends: either a known
+/// context in `Store`, or an unstarted 1:1 `dm:<peer>` target whose first
+/// message creates/resolves the direct conversation.
+fn resolve_attach_target(
+    p: &Policy<'_>,
+    context_id: &crate::ids::ContextId,
+) -> Result<Option<AttachPeer>, IntentError> {
+    if let Some(ctx) = p.store.context(context_id) {
+        supported_in(p, context_id, methods::ATTACH_OBJECT)?;
+        if ctx.kind == crate::model::ContextKind::Direct {
+            let me = crate::selectors::self_participant(p.store);
+            let peer =
+                ctx.participants.iter().find(|id| me.as_ref() != Some(*id)).cloned().or_else(
+                    || {
+                        context_id
+                            .as_str()
+                            .strip_prefix("dm:")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(crate::ids::ParticipantId::new)
+                    },
+                );
+            if let Some(peer_id) = peer {
+                let title = p
+                    .store
+                    .participant(&peer_id)
+                    .map(|c| c.display.clone())
+                    .or_else(|| Some(ctx.title.clone()))
+                    .filter(|t| !t.trim().is_empty() && t != context_id.as_str());
+                return Ok(Some((peer_id, title)));
+            }
+        }
+        return Ok(None);
+    }
+    let Some(peer_raw) =
+        context_id.as_str().strip_prefix("dm:").map(str::trim).filter(|s| !s.is_empty())
+    else {
+        return Err(IntentError::UnknownContext(context_id.clone()));
+    };
+    p.human_only("start a conversation")?;
+    if let Some(reason) = p.store.unsupported_reason(&methods::in_context(
+        methods::ATTACH_OBJECT,
+        crate::ContextKind::Direct,
+    )) {
+        return Err(IntentError::UnsupportedByBackend {
+            method: methods::ATTACH_OBJECT,
+            reason: reason.to_owned(),
+        });
+    }
+    let peer_id = crate::ids::ParticipantId::new(peer_raw);
+    if crate::selectors::self_participant(p.store).as_ref() == Some(&peer_id) {
+        return Err(IntentError::SelfParticipant(peer_id));
+    }
+    let title = p.store.participant(&peer_id).map(|c| c.display.clone());
+    Ok(Some((peer_id, title)))
+}
+
+fn resolve_mls_post_id(p: &Policy<'_>, group_id: &str, moment_id: &crate::ids::MomentId) -> String {
+    let raw = moment_id.as_str();
+    let prefix = format!("mls:{group_id}:");
+    if let Some(rest) = raw.strip_prefix(&prefix) {
+        if let Some(pid) = rest.strip_prefix("p:") {
+            return pid.to_owned();
+        }
+        if let Ok(ls) = rest.parse::<u64>()
+            && let Some(tl) = p.store.mls_timeline(group_id)
+            && let Some(post) = tl.posted.get(&ls)
+        {
+            return post.post_id.clone();
+        }
+    }
+    raw.to_owned()
+}
+
+fn resolve_reply_or_post_id(
+    p: &Policy<'_>,
+    context_id: &crate::ids::ContextId,
+    moment_id: &crate::ids::MomentId,
+) -> String {
+    if let Some(group_id) = crate::model::mls_group::group_of(context_id) {
+        resolve_mls_post_id(p, group_id, moment_id)
+    } else {
+        moment_id.as_str().to_owned()
+    }
 }
 
 fn object<'a>(p: &Policy<'a>, id: &ObjectId) -> Result<&'a Object, IntentError> {

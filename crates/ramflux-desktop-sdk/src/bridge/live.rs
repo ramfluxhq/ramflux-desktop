@@ -174,6 +174,7 @@ impl Task {
         }
         if self.config.call_api {
             topics.push(crate::translate::stream::CALL_TOPIC);
+            topics.push(crate::translate::stream::CALL_TRANSLATION_TOPIC);
         }
         if self.config.backup_api {
             topics.push(crate::translate::backup::RESTORED_TOPIC);
@@ -348,6 +349,11 @@ impl Task {
                 let translated = self.translator.call_row(body);
                 self.request_reads(translated.follow);
                 self.emit(translated.events);
+            }
+            crate::translate::stream::CALL_TRANSLATION_TOPIC => {
+                if let Some(event) = crate::translate::calls::call_translation_subtitle(body) {
+                    self.emit(vec![event]);
+                }
             }
             crate::translate::backup::RESTORED_TOPIC => {
                 // A restore installed into this account: whether its secure

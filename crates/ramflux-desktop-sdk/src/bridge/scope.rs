@@ -95,6 +95,9 @@ pub(crate) enum ScopeCommand {
     RefreshDaemon,
     RefreshDaemonWithNodes,
     ConnectionStatus(SourceStatus),
+    /// Account scope only: initial or daemon-observed networking state from
+    /// `account.list` (`account_details[*].networking`).
+    SeedNetworking(bool),
     /// The host woke from sleep: reset backoff timers and probe live links.
     SystemWoke,
 }
@@ -474,6 +477,7 @@ pub(super) fn build(
     if let Some(renames) = &renames {
         translator.restore_renames(renames.records());
     }
+    let reconnect_backoff = config.reconnect_backoff;
     let gate = Gate::new(scope.account().is_some(), config.schema_support);
     if gate.enabled() {
         // Fail closed from the start: before any connection has been checked
@@ -537,7 +541,13 @@ pub(super) fn build(
         jobs_open_at: None,
         accounts_live: false,
         custody: super::custody::Custody::new(),
-        media_jobs: super::media::MediaJobs::default(),
+        media_jobs: {
+            let mut jobs = super::media::MediaJobs::default();
+            if reconnect_backoff < jobs.timing.authority {
+                jobs.timing.authority = reconnect_backoff;
+            }
+            jobs
+        },
         sends: BTreeMap::new(),
         accepted_sends: BTreeMap::new(),
         networking_revision: 0,
@@ -666,11 +676,26 @@ impl Task {
         if let Some(id) = self.scope.account() {
             events.extend(Self::networking_failures(&events, id));
         }
+        let mut own_networking_live: Option<bool> = None;
         for event in &events {
             if let DomainEvent::CallUpserted(call) = event
                 && call.state.is_ended()
             {
                 self.stop_call_transport(&call.id);
+            }
+            if let DomainEvent::AccountUpdated(account) = event
+                && let Some(live) = crate::translate::account::explicit_networking(account)
+            {
+                if self.scope.account().is_some_and(|own| *own == account.id) {
+                    own_networking_live = Some(live);
+                } else if self.scope == Scope::Daemon
+                    && let Some(tx) = &self.daemon_refresh
+                {
+                    let _ = tx.send(super::DaemonNotice::AccountNetworking {
+                        account: account.id.clone(),
+                        live,
+                    });
+                }
             }
         }
         self.persist_creations(&events);
@@ -681,6 +706,11 @@ impl Task {
                 self.alive = false;
                 break;
             }
+        }
+        if let Some(live) = own_networking_live
+            && self.media_jobs.node_live != live
+        {
+            self.media_networking(live);
         }
         any
     }
@@ -1784,6 +1814,16 @@ impl Task {
             self.read_recovery.succeeded(fetch);
             return self.emit(vec![DomainEvent::CallAlwaysRelayUpdated(None)]);
         }
+        // A daemon that does not expose `aura.host.manage` or refuses status
+        // reports an explicit fail-closed `Unready` state without read-recovery spin.
+        if let (Fetch::AuraRuntimeStatus, Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            return self.emit(vec![DomainEvent::AuraHostUpdated(
+                crate::translate::agents::aura_host_refusal(error),
+            )]);
+        }
         // The daemon refuses an account's reads while its app lock holds the
         // account closed: the lock screen takes over, and nothing is retried
         // or reported as a failure.
@@ -1936,6 +1976,13 @@ impl Task {
                 let translated = self.translator.fetched(fetch, &value, now());
                 self.spawn_fetches(translated.follow);
                 let emitted = self.emit(translated.events);
+                if let Fetch::AccountStatus(id) = fetch
+                    && self.scope.account() == Some(id)
+                    && self.translator.own_explicit_networking().is_none()
+                    && value.get("local_account_id").is_some()
+                {
+                    self.spawn_fetches(vec![Fetch::AccountName(id.clone())]);
+                }
                 if let Fetch::SendStatus(operation_id) = fetch {
                     self.text_send_status(operation_id, &value);
                     self.media_send_status(operation_id, &value);
@@ -2126,6 +2173,12 @@ impl Task {
             ScopeCommand::RefreshDaemon => self.refresh_daemon(),
             ScopeCommand::RefreshDaemonWithNodes => self.refresh_daemon_with_nodes(),
             ScopeCommand::ConnectionStatus(status) => self.connection_status(status),
+            ScopeCommand::SeedNetworking(live) => {
+                let effective = live && !self.translator.own_networking_pending();
+                if self.media_jobs.node_live != effective {
+                    self.media_networking(effective);
+                }
+            }
             ScopeCommand::SystemWoke => self.system_woke(),
         }
     }

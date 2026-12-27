@@ -522,6 +522,8 @@ impl World {
             mentions: Vec::new(),
             as_media: false,
             operation: "op".to_owned(),
+            voice_note: None,
+            started_direct: None,
         }
     }
 
@@ -3116,6 +3118,8 @@ async fn direct_sticker_staging_preserves_webp_filename_and_thumbnail_without_re
         mentions: Vec::new(),
         as_media: true,
         operation: "op-sticker".to_owned(),
+        voice_note: None,
+        started_direct: None,
     };
     w.core().modes.push_back(Mode::Answer(Reply::Ok(json!({
         "message_id": "m-sticker-1",

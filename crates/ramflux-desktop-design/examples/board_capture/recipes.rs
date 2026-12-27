@@ -84,6 +84,8 @@ fn participant(id: &str, display: &str, identity: IdentityState) -> DomainEvent 
         kind_claim: ramflux_desktop_core::KindClaim::None,
         name_warnings: ramflux_desktop_core::NameWarnings::default(),
         root_source: None,
+        root_commitment: None,
+        voice_call_capable: false,
     })
 }
 

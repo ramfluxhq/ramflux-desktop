@@ -310,6 +310,9 @@ impl Store {
             DomainEvent::MomentReactionToggled { moment_id, token, remove } => {
                 self.toggle_moment_reaction(moment_id, token, *remove, changes);
             }
+            DomainEvent::VoiceNotePlayed { context_id, moment_id } => {
+                self.mark_voice_note_played(context_id, moment_id, changes);
+            }
             DomainEvent::Surface(event) => self.surface_event(at, event, changes)?,
             DomainEvent::Card(event) => self.card_event(event, changes),
             DomainEvent::ObjectUpserted(object) => {
@@ -498,6 +501,46 @@ impl Store {
             }
             DomainEvent::TaskUpserted(task) => self.upsert_task(at, task, changes)?,
             DomainEvent::CallUpserted(call) => self.upsert_call(at, call, changes)?,
+            DomainEvent::CallTranslationUpdated(state) => {
+                if self.calls.get(&state.call_id).is_none_or(|c| c.state.is_ended()) {
+                    if self.call_translations.remove(&state.call_id).is_some() {
+                        changes.call_translation.insert(state.call_id.clone());
+                    }
+                } else {
+                    let mut normalized = state.clone();
+                    if !normalized.enabled {
+                        normalized.session_id = None;
+                    }
+                    if self.call_translations.get(&normalized.call_id) != Some(&normalized) {
+                        changes.call_translation.insert(normalized.call_id.clone());
+                        self.call_translations.insert(normalized.call_id.clone(), normalized);
+                    }
+                }
+            }
+            DomainEvent::CallTranslationSubtitleReceived(subtitle) => {
+                if self.calls.get(&subtitle.call_id).is_some_and(|c| !c.state.is_ended()) {
+                    let clauses = self
+                        .call_translation_subtitles
+                        .entry(subtitle.call_id.clone())
+                        .or_default();
+                    let key = subtitle.clause_key();
+                    if let Some(existing) = clauses.iter_mut().find(|c| c.clause_key() == key) {
+                        // Never downgrade an already-sealed final clause back to provisional.
+                        if (existing.provisional || !subtitle.provisional) && existing != subtitle {
+                            *existing = subtitle.clone();
+                            changes.call_translation.insert(subtitle.call_id.clone());
+                        }
+                    } else {
+                        clauses.push(subtitle.clone());
+                        if clauses.len() > crate::model::MAX_CALL_TRANSLATION_CLAUSES {
+                            let overflow =
+                                clauses.len() - crate::model::MAX_CALL_TRANSLATION_CLAUSES;
+                            clauses.drain(0..overflow);
+                        }
+                        changes.call_translation.insert(subtitle.call_id.clone());
+                    }
+                }
+            }
             DomainEvent::ContactRequestsListed(requests) => {
                 self.list_contact_requests(requests, changes);
             }
@@ -574,11 +617,33 @@ impl Store {
                     changes.agents = true;
                 }
             }
-            DomainEvent::AgentSettingsChanged { agent_anchor, settings } => {
-                if let Some(record) = self.agents.get_mut(agent_anchor)
-                    && record.settings.as_ref() != Some(settings)
-                {
-                    record.settings = Some(settings.clone());
+            DomainEvent::AgentSettingsChanged { agent_anchor, settings, voice_call_capable } => {
+                if let Some(record) = self.agents.get_mut(agent_anchor) {
+                    let settings_allow_voice = settings.enabled
+                        && settings.voice_enabled
+                        && record.lifecycle == crate::model::AgentLifecycle::Active;
+                    let next_capable = match voice_call_capable {
+                        Some(capable) => *capable && settings_allow_voice,
+                        None => settings_allow_voice,
+                    };
+                    if record.settings.as_ref() != Some(settings)
+                        || record.voice_call_capable != next_capable
+                    {
+                        record.settings = Some(settings.clone());
+                        record.voice_call_capable = next_capable;
+                        changes.agents = true;
+                    }
+                }
+            }
+            DomainEvent::AuraHostUpdated(status) => {
+                if self.aura_host.as_ref() != Some(status) {
+                    self.aura_host = Some(status.clone());
+                    changes.agents = true;
+                }
+            }
+            DomainEvent::AuraModelsChecked(report) => {
+                if self.aura_models_report.as_ref() != Some(report) {
+                    self.aura_models_report = Some(report.clone());
                     changes.agents = true;
                 }
             }
@@ -716,6 +781,7 @@ impl Store {
                         self.agent_progress.clear();
                         changes.agents = true;
                     }
+                    self.clear_call_translations(changes);
                 }
             }
             DomainEvent::OwnAvatarUpdated(state) => {
@@ -801,6 +867,21 @@ impl Store {
                 changes.calls.insert(id.clone());
             }
         }
+        self.clear_call_translations(changes);
+    }
+
+    fn clear_call_translations(&mut self, changes: &mut Changes) {
+        for id in self
+            .call_translations
+            .keys()
+            .chain(self.call_translation_subtitles.keys())
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            changes.call_translation.insert(id);
+        }
+        self.call_translations.clear();
+        self.call_translation_subtitles.clear();
     }
 
     /// Message bodies (and what contact requesters wrote) never outlive
@@ -823,6 +904,8 @@ impl Store {
             self.contact_avatars.clear();
             changes.avatars = true;
         }
+        self.voice_played.clear();
+        self.clear_call_translations(changes);
         self.drop_request_content(changes);
     }
 
@@ -963,6 +1046,11 @@ impl Store {
             .collect();
         for call in calls {
             self.calls.remove(&call);
+            if self.call_translations.remove(&call).is_some()
+                | self.call_translation_subtitles.remove(&call).is_some()
+            {
+                changes.call_translation.insert(call.clone());
+            }
             changes.calls.insert(call);
         }
         if self.agent_progress.remove(context_id).is_some() {
@@ -1033,6 +1121,26 @@ impl Store {
         }
     }
 
+    fn mark_voice_note_played(
+        &mut self,
+        context_id: &ContextId,
+        moment_id: &MomentId,
+        changes: &mut Changes,
+    ) {
+        self.voice_played.insert(moment_id.clone());
+        if let Some(moment) = self.moments.get_mut(moment_id)
+            && let MomentKind::Message(payload) = &mut moment.kind
+            && !payload.voice_played
+        {
+            payload.voice_played = true;
+            changes.moments.insert(moment_id.clone());
+            changes.contexts.insert(context_id.clone());
+        }
+        if let Some(group_id) = crate::model::mls_group::group_of(context_id) {
+            self.mls_mark_voice_played(group_id, moment_id, changes);
+        }
+    }
+
     /// Bounded sliding-window eviction for inactive direct-message timelines:
     /// trims every non-MLS conversation other than `active` down to its newest
     /// `keep` moments (preserving `NeedsMe` and `InProgress` items).
@@ -1095,6 +1203,11 @@ impl Store {
         let since = (stored.lifecycle == Lifecycle::NeedsMe).then_some(at);
         if let Some(since) = since {
             self.needs_me_since.insert(moment.id.clone(), since);
+        }
+        if let MomentKind::Message(payload) = &mut stored.kind
+            && self.voice_played.contains(&stored.id)
+        {
+            payload.voice_played = true;
         }
         keep_body(&mut self.bodies, &stored.id, &mut stored.kind);
         self.track_surface(&moment.id, &stored.kind);
@@ -1174,6 +1287,11 @@ impl Store {
         }
         if let Some(kind) = kind {
             let mut kind = kind.clone();
+            if let MomentKind::Message(payload) = &mut kind
+                && self.voice_played.contains(moment_id)
+            {
+                payload.voice_played = true;
+            }
             keep_body(&mut self.bodies, moment_id, &mut kind);
             self.track_surface(moment_id, &kind);
             let moment = self

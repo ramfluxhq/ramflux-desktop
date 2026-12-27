@@ -27,8 +27,13 @@ fn account_kind(detail: &Value) -> Option<ramflux_desktop_core::AccountKind> {
 /// (`networking`: `live` or `networking_pending`); `None` when it says
 /// nothing, so a row of an older daemon keeps what is known.
 pub(crate) fn networking(row: &Value) -> Option<ramflux_desktop_core::Networking> {
-    match row["networking"].as_str() {
-        Some("networking_pending") => Some(ramflux_desktop_core::Networking::Pending),
+    let raw = row["networking"]
+        .as_str()
+        .or_else(|| row.get("networking").and_then(|v| v.get("state")).and_then(Value::as_str));
+    match raw {
+        Some("networking_pending" | "offline" | "suspended") => {
+            Some(ramflux_desktop_core::Networking::Pending)
+        }
         Some("live") => Some(ramflux_desktop_core::Networking::Live),
         _ => None,
     }
@@ -320,22 +325,35 @@ impl Translator {
         out
     }
 
-    /// `account.list` asked as `id`: only that account's display name is
-    /// read from it. Everything else in it is the plain list's to report.
+    /// `account.list` asked as `id`: reads that account's display name and
+    /// custody networking state when `account_details` includes a row for `id`.
     pub(super) fn account_name(&mut self, id: &AccountId, value: &Value) -> Vec<DomainEvent> {
+        let detail = list(value, "account_details")
+            .iter()
+            .find(|row| field(row, "id").as_deref() == Some(id.as_str()));
         let named = |rows: &[Value]| {
             rows.iter()
                 .find(|row| field(row, "id").as_deref() == Some(id.as_str()))
                 .and_then(|row| field(row, "display_name"))
                 .filter(|name| !name.trim().is_empty())
         };
-        let Some(name) =
-            named(list(value, "account_details")).or_else(|| named(list(value, "accounts")))
-        else {
+        let name = detail
+            .and_then(|row| field(row, "display_name"))
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| named(list(value, "accounts")));
+        if name.is_none() && detail.is_none() {
             return Vec::new();
-        };
-        let Some(mut account) = self.accounts.get(id).cloned() else { return Vec::new() };
-        account.label = name;
+        }
+        let mut account = self.account_record(id);
+        if let Some(detail) = detail {
+            if detail["state"].as_str() == Some("unlocked") {
+                account.lock_state = LockState::Unlocked;
+            }
+            apply_networking(&mut account, detail);
+        }
+        if let Some(name) = name {
+            account.label = name;
+        }
         self.put_account(account)
     }
 

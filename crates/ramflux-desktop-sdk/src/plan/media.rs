@@ -116,6 +116,28 @@ pub struct SendItem {
     pub prebaked: Option<importer::PrebakedSticker>,
 }
 
+/// Recorded voice message metadata attached to a [`SendJob`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceNoteSend {
+    /// Canonical voice note MIME type (`"audio/mp4"` or `"audio/ogg"`).
+    pub mime_type: String,
+    /// Duration in milliseconds (`500..=86_400_000`).
+    pub duration_ms: u64,
+    /// Normalized amplitude waveform (`1..=100` bars in `0..=100`, canonically 64).
+    pub waveform: Vec<u8>,
+    /// Optional wire message/post id replied to.
+    pub reply_to: Option<String>,
+}
+
+/// Metadata for an attachment or voice message that starts a brand-new 1:1 DM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedDirect {
+    /// Resolved peer principal id.
+    pub participant_id: String,
+    /// Optional contact display name for the new conversation row.
+    pub title: Option<String>,
+}
+
 /// A send of one message with one or more files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendJob {
@@ -136,6 +158,10 @@ pub struct SendJob {
     /// The operation id of the send; item `i`'s prepare is
     /// `<operation>:<i>` and the message send `<operation>:send`.
     pub operation: String,
+    /// Voice message metadata when this job sends a voice note.
+    pub voice_note: Option<VoiceNoteSend>,
+    /// Present when this send creates/starts an unstarted 1:1 DM.
+    pub started_direct: Option<StartedDirect>,
 }
 
 impl SendJob {
@@ -241,27 +267,65 @@ pub fn object_id(message: &str, index: u64) -> ObjectId {
 
 /// Plans `object.send`.
 pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
-    let context = ContextId::new(text(body, "context_id"));
-    let group = match known.context_kind(&context) {
-        Some(ContextKind::Direct) => None,
-        Some(ContextKind::Group) => match known.directory().and_then(|d| d.group_of(&context)) {
-            Some(group) => Some(group.to_owned()),
-            None => return refuse(key::NO_GROUP_LINK),
-        },
-        Some(ContextKind::MlsGroup) => match ramflux_desktop_core::mls_group::group_of(&context) {
-            Some(group) => Some(group.to_owned()),
-            None => return refuse(key::NO_GROUP_LINK),
-        },
+    let raw_context = ContextId::new(text(body, "context_id"));
+    let (context, group, started_direct) = match known.context_kind(&raw_context) {
+        Some(ContextKind::Direct) => {
+            if let Some(directory) = known.directory()
+                && !directory.conversations.contains_key(&raw_context)
+                && !known.is_started_context(&raw_context)
+            {
+                let hint = Some(text(body, "participant_id"))
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| raw_context.as_str().strip_prefix("dm:").filter(|s| !s.is_empty()));
+                if let Some(peer) = hint {
+                    match resolve_unstarted_direct(&raw_context, peer, body, known) {
+                        Ok((wire_ctx, started)) => (wire_ctx, None, Some(started)),
+                        Err(plan) => return *plan,
+                    }
+                } else {
+                    (raw_context, None, None)
+                }
+            } else {
+                (raw_context, None, None)
+            }
+        }
+        Some(ContextKind::Group) => {
+            match known.directory().and_then(|d| d.group_of(&raw_context)) {
+                Some(group) => (raw_context, Some(group.to_owned()), None),
+                None => return refuse(key::NO_GROUP_LINK),
+            }
+        }
+        Some(ContextKind::MlsGroup) => {
+            let group = match ramflux_desktop_core::mls_group::group_of(&raw_context) {
+                Some(group) => group.to_owned(),
+                None => return refuse(key::NO_GROUP_LINK),
+            };
+            (raw_context, Some(group), None)
+        }
         Some(kind) => {
             return refuse(
                 capabilities::reason_for(&methods::in_context(methods::ATTACH_OBJECT, kind))
                     .unwrap_or(key::NO_ROUTE),
             );
         }
-        None => return refuse_invalid("unknown conversation"),
+        None => {
+            let hint = Some(text(body, "participant_id"))
+                .filter(|s| !s.is_empty())
+                .or_else(|| raw_context.as_str().strip_prefix("dm:").filter(|s| !s.is_empty()));
+            let Some(peer) = hint else {
+                return refuse_invalid("unknown conversation");
+            };
+            match resolve_unstarted_direct(&raw_context, peer, body, known) {
+                Ok((wire_ctx, started)) => (wire_ctx, None, Some(started)),
+                Err(plan) => return *plan,
+            }
+        }
     };
     if let Some(sticker) = body.get("sticker").and_then(Value::as_object) {
-        return plan_sticker(context, group, sticker);
+        return plan_sticker(context, group, started_direct, sticker);
+    }
+    if let Some(voice_note) = body.get("voice_note").and_then(Value::as_object) {
+        return plan_voice_note(context, group, started_direct, body, voice_note, known);
     }
     let (paths, as_media): (Vec<PathBuf>, bool) = match body["paths"].as_array() {
         Some(paths) => (paths.iter().filter_map(Value::as_str).map(PathBuf::from).collect(), true),
@@ -306,7 +370,51 @@ pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
         mentions,
         as_media,
         operation,
+        voice_note: None,
+        started_direct,
     })))
+}
+
+/// Resolves an unstarted 1:1 `dm:<peer>` / `participant_id` target against
+/// `identity.directory` and `conversation.directory`, matching `plan::conversation::start`
+/// so first-message attachments and voice notes target the canonical
+/// `dm:<scope>` conversation id without `"conversation absent"`.
+fn resolve_unstarted_direct(
+    context: &ContextId,
+    peer_hint: &str,
+    body: &Value,
+    known: &impl Known,
+) -> Result<(ContextId, StartedDirect), Box<Plan>> {
+    if context.as_str().is_empty() || peer_hint.is_empty() {
+        return Err(Box::new(refuse_invalid("no conversation or contact named")));
+    }
+    let Some(directory) = known.directory() else {
+        return Err(Box::new(refuse(key::NO_SELF)));
+    };
+    let (principal, identity) = match directory.identities.get_key_value(peer_hint) {
+        Some((k, id)) => (k.as_str(), Some(id)),
+        None => directory
+            .identities
+            .iter()
+            .find(|(_, id)| !id.is_self && id.commitment.as_deref() == Some(peer_hint))
+            .map_or((peer_hint, None), |(k, id)| (k.as_str(), Some(id))),
+    };
+    let title = body["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    let name = title.as_deref().unwrap_or(principal);
+    if let Err(reason) = super::conversation::check_direct_route(identity, name) {
+        return Err(Box::new(refuse(&reason)));
+    }
+    if identity.and_then(|i| i.commitment.as_ref()).is_none() {
+        return Err(Box::new(refuse(key::NO_COMMITMENT)));
+    }
+    if directory.self_principal.is_none() || known.self_device().is_none() {
+        return Err(Box::new(refuse(key::NO_SELF)));
+    }
+    let wire_context = match directory.resolve_direct_conversation_id(principal, context) {
+        Ok(id) => id,
+        Err(reason) => return Err(Box::new(refuse_invalid(&reason))),
+    };
+    Ok((wire_context, StartedDirect { participant_id: principal.to_owned(), title }))
 }
 
 /// Checks one chosen file: a readable file within the 2 GiB limit; in an
@@ -349,6 +457,7 @@ fn item(path: &Path, object: ObjectId, as_media: bool) -> Result<SendItem, Strin
 fn plan_sticker(
     context: ContextId,
     group: Option<String>,
+    started_direct: Option<StartedDirect>,
     sticker: &serde_json::Map<String, Value>,
 ) -> Plan {
     let file_name = sticker.get("file_name").and_then(Value::as_str).unwrap_or_default();
@@ -427,6 +536,126 @@ fn plan_sticker(
         mentions: Vec::new(),
         as_media: true,
         operation,
+        voice_note: None,
+        started_direct,
+    })))
+}
+
+/// Validates and plans a recorded voice message send.
+fn plan_voice_note(
+    context: ContextId,
+    group: Option<String>,
+    started_direct: Option<StartedDirect>,
+    body: &Value,
+    vn: &serde_json::Map<String, Value>,
+    known: &impl Known,
+) -> Plan {
+    let raw_path = vn.get("path").and_then(Value::as_str).unwrap_or_default().trim();
+    if raw_path.is_empty() {
+        return refuse_invalid("missing voice note path");
+    }
+    let path = PathBuf::from(raw_path);
+    let size = match std::fs::metadata(&path) {
+        Ok(meta) if !meta.is_file() => {
+            return refuse(&keyed(key::FILE, &[("reason", "not a file")]));
+        }
+        Ok(meta) if meta.len() == 0 => {
+            return refuse_invalid("empty voice note file");
+        }
+        Ok(meta) if meta.len() > SEND_LIMIT => {
+            let limit = SEND_LIMIT.to_string();
+            return refuse(&keyed(key::ATTACHMENT_TOO_LARGE, &[("limit", &limit)]));
+        }
+        Ok(meta) => meta.len(),
+        Err(error) => return refuse(&keyed(key::FILE, &[("reason", &error.to_string())])),
+    };
+    let mime_type = vn.get("mime_type").and_then(Value::as_str).unwrap_or_default().trim();
+    if !ramflux_desktop_core::is_voice_note_mime(mime_type) {
+        return refuse_invalid("unsupported voice note mime_type");
+    }
+    let Some(duration_ms) = vn.get("duration_ms").and_then(Value::as_u64) else {
+        return refuse_invalid("missing voice note duration_ms");
+    };
+    if !(ramflux_desktop_core::VOICE_NOTE_MIN_DURATION_MS
+        ..=ramflux_desktop_core::VOICE_NOTE_MAX_DURATION_MS)
+        .contains(&duration_ms)
+    {
+        return refuse_invalid("voice note duration_ms out of range");
+    }
+    let Some(raw_waveform) = vn.get("waveform").and_then(Value::as_array) else {
+        return refuse_invalid("missing voice note waveform");
+    };
+    if raw_waveform.is_empty() || raw_waveform.len() > ramflux_desktop_core::MAX_WAVEFORM_SAMPLES {
+        return refuse_invalid("invalid voice note waveform length");
+    }
+    let mut waveform = Vec::with_capacity(raw_waveform.len());
+    for entry in raw_waveform {
+        let Some(v) = entry.as_u64() else {
+            return refuse_invalid("non-integer voice note waveform sample");
+        };
+        if v > 100 {
+            return refuse_invalid("voice note waveform sample exceeds 100");
+        }
+        waveform.push(v as u8);
+    }
+    let lower_mime = mime_type.to_ascii_lowercase();
+    let ext = if lower_mime.contains("ogg") || lower_mime.contains("opus") { "ogg" } else { "m4a" };
+    let unix_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let wire_name = format!("voice-{unix_ts}.{ext}");
+
+    let message = match super::message::fresh_id("desk-msg-") {
+        Ok(id) => id,
+        Err(error) => return refuse_invalid(&error),
+    };
+    let operation = match super::message::fresh_id("desk-media-") {
+        Ok(id) => id,
+        Err(error) => return refuse_invalid(&error),
+    };
+    let caption = text(body, "text").to_owned();
+    let mentions: Vec<String> = body
+        .get("mentions")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    let reply_to =
+        body.get("reply_to").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|raw| {
+            if group.is_some() {
+                raw.to_owned()
+            } else {
+                let mid = ramflux_desktop_core::MomentId::new(raw);
+                known.message_target(&mid).map(|t| t.daemon_id.clone()).unwrap_or_else(|| {
+                    let prefix = format!("msg:{}:", context.as_str());
+                    raw.strip_prefix(&prefix).unwrap_or(raw).to_owned()
+                })
+            }
+        });
+
+    Plan::Media(Job::Send(Box::new(SendJob {
+        items: vec![SendItem {
+            object: object_id(&message, 0),
+            source: path,
+            name: wire_name,
+            mime: mime_type.to_owned(),
+            size,
+            kind: MediaKind::File,
+            prebaked: None,
+        }],
+        message,
+        context,
+        group,
+        caption,
+        mentions,
+        as_media: true,
+        operation,
+        voice_note: Some(VoiceNoteSend {
+            mime_type: mime_type.to_owned(),
+            duration_ms,
+            waveform,
+            reply_to,
+        }),
+        started_direct,
     })))
 }
 
@@ -595,6 +824,8 @@ mod tests {
                 mentions: Vec::new(),
                 as_media: false,
                 operation: "op".to_owned(),
+                voice_note: None,
+                started_direct: None,
             }))
         };
         fake.media.insert(object.clone(), reference);

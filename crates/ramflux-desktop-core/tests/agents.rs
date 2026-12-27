@@ -79,6 +79,7 @@ fn record(anchor: &str, lifecycle: AgentLifecycle, owner: &str) -> AgentRecord {
         base: json!({"id": "base-1"}),
         runtime_name: format!("a_{anchor}"),
         settings: None,
+        voice_call_capable: false,
     }
 }
 
@@ -110,6 +111,8 @@ fn request() -> AgentCreateRequest {
             prompt: None,
             max_concurrent_turns: 2,
             max_cost_per_day_cents: 500,
+            voice_enabled: false,
+            voice_preset: None,
         },
         access: AgentAccess::owner_only(),
     }
@@ -1368,6 +1371,8 @@ fn agent_create_and_update_policies_reject_out_of_range_limits() {
             prompt: None,
             max_concurrent_turns: turns,
             max_cost_per_day_cents: cost,
+            voice_enabled: false,
+            voice_preset: None,
         },
         access: AgentAccess::owner_only(),
     };

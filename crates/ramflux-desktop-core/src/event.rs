@@ -9,11 +9,12 @@ use crate::ids::{AccountId, ContextId, GrantId, MomentId, NodeId, StepId, TaskId
 use crate::model::{
     Account, AccountRemovalReason, AgentApproval, AgentCatalog, AgentCreation, AgentHostStatus,
     AgentJob, AgentProgress, AgentRecord, AgentRosterState, AgentSettings, AppLock, AuditEntry,
-    BackupJob, Call, Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo,
-    Device, Disappearing, EffectFailure, Grant, GrantFailure, GrantState, Integrations, Lifecycle,
-    Listing, LockState, Moment, MomentKind, NeedsMe, Node, NodeHealth, NodeProbe, Object,
-    Participant, RecoveryCeremony, RequestFloors, RequestPolicy, StandingApproval, StepState,
-    SyncStatus, Task, TaskAnswer, TaskState,
+    AuraHostStatus, AuraModelsReport, BackupJob, Call, CallTranslationState,
+    CallTranslationSubtitle, Capabilities, Ceremony, ContactCard, ContactRequest, Context,
+    DaemonInfo, Device, Disappearing, EffectFailure, Grant, GrantFailure, GrantState, Integrations,
+    Lifecycle, Listing, LockState, Moment, MomentKind, NeedsMe, Node, NodeHealth, NodeProbe,
+    Object, Participant, RecoveryCeremony, RequestFloors, RequestPolicy, StandingApproval,
+    StepState, SyncStatus, Task, TaskAnswer, TaskState,
 };
 
 use crate::card_event::CardEvent;
@@ -177,6 +178,13 @@ pub enum DomainEvent {
         token: String,
         /// Whether this account removed (`true`) or added (`false`) the reaction.
         remove: bool,
+    },
+    /// Monotonic played state recorded for a voice message.
+    VoiceNotePlayed {
+        /// Context containing the voice message.
+        context_id: ContextId,
+        /// Moment of the voice message.
+        moment_id: MomentId,
     },
     /// An agent surface fact (its snapshot and the authority's answers).
     Surface(SurfaceEvent),
@@ -476,6 +484,10 @@ pub enum DomainEvent {
     /// the conversation, peer, caller and direction stay. The store keeps
     /// the call's timeline record with it.
     CallUpserted(Call),
+    /// Live bidirectional translation state updated for an active 1:1 call.
+    CallTranslationUpdated(CallTranslationState),
+    /// Live bilingual subtitle clause emitted on stream topic `"call.translation"`.
+    CallTranslationSubtitleReceived(CallTranslationSubtitle),
     /// The incoming contact requests the daemon lists now (pending ones):
     /// they replace every incoming request the store holds.
     ContactRequestsListed(Vec<ContactRequest>),
@@ -554,9 +566,16 @@ pub enum DomainEvent {
         agent_anchor: String,
         /// The configuration now.
         settings: AgentSettings,
+        /// Live voice call capability reported by the daemon, when present.
+        #[serde(default)]
+        voice_call_capable: Option<bool>,
     },
     /// The PRX runtime status on this computer.
     AgentHostUpdated(AgentHostStatus),
+    /// Local Aura voice runtime supervisor status (`aura.host.manage`).
+    AuraHostUpdated(AuraHostStatus),
+    /// Local Aura voice runtime model readiness report (`aura.host.manage` `models`).
+    AuraModelsChecked(AuraModelsReport),
     /// The PRX jobs of one agent, as the runtime lists them (the whole list).
     AgentJobsUpdated {
         /// The agent's anchor.

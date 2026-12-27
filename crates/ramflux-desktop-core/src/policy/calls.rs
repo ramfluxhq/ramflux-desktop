@@ -28,6 +28,9 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }
         IntentKind::AnswerCall { call_id, video } => p.human_only("answer a call").and_then(|()| {
             let call = ringing(p.store, call_id)?;
+            if *video && p.store.participant_is_agent(&call.peer) {
+                return Err(IntentError::AgentVideoCallUnsupported(call.peer.clone()));
+            }
             if selectors::current_call(p.store).is_some() {
                 return Err(IntentError::CallInProgress);
             }
@@ -55,9 +58,13 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 // Iron camera rule: local camera can only be enabled on an active
                 // call that was not explicitly video-declined (`!(video_offered &&
                 // !video_negotiated)`) by explicit human action, allowing mid-call
-                // voice-to-video upgrade on voice-initiated calls. Disabling is
-                // permitted on any non-ended call (fail-closed).
+                // voice-to-video upgrade on voice-initiated calls. Video is never
+                // offered or upgraded on AI agent calls. Disabling is permitted on
+                // any non-ended call (fail-closed).
                 if *enabled {
+                    if p.store.participant_is_agent(&call.peer) {
+                        return Err(IntentError::AgentVideoCallUnsupported(call.peer.clone()));
+                    }
                     if !call.allows_video_toggle() {
                         return Err(IntentError::CallState(call_id.clone()));
                     }
@@ -70,6 +77,54 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
+        IntentKind::SetCallTranslation {
+            call_id,
+            enabled,
+            near_lang,
+            far_lang,
+            near_mix_policy,
+            far_mix_policy,
+            voice_id,
+            peer_voice_cloning,
+        } => p.human_only("change call translation").and_then(|()| {
+            let call = known(p.store, call_id)?;
+            if *enabled {
+                if call.state != CallState::Active {
+                    return Err(IntentError::CallState(call_id.clone()));
+                }
+                let mut body = json!({ "call_id": call.id, "enabled": true });
+                if let Some(near) = near_lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    body["near_lang"] = json!(near);
+                }
+                if let Some(far) = far_lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    body["far_lang"] = json!(far);
+                }
+                if let Some(policy) = near_mix_policy {
+                    body["near_mix_policy"] = json!(policy.wire());
+                }
+                if let Some(policy) = far_mix_policy {
+                    body["far_mix_policy"] = json!(policy.wire());
+                }
+                if let Some(preset) = voice_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !crate::model::is_valid_voice_preset(preset) {
+                        return Err(IntentError::AgentFieldMissing("voice_preset"));
+                    }
+                    body["voice_id"] = json!(preset);
+                }
+                if let Some(cloning) = peer_voice_cloning {
+                    body["peer_voice_cloning"] = json!(*cloning);
+                }
+                Ok(Decision::Call(methods::CALL_SET_TRANSLATION, body))
+            } else {
+                if call.state.is_ended() {
+                    return Err(IntentError::CallState(call_id.clone()));
+                }
+                Ok(Decision::Call(
+                    methods::CALL_SET_TRANSLATION,
+                    json!({ "call_id": call.id, "enabled": false }),
+                ))
+            }
+        }),
         IntentKind::SetCallAlwaysRelay { always_relay } => {
             p.human_only("change call relay setting").map(|()| {
                 Decision::Call(methods::CALL_SETTINGS_SET, json!({ "always_relay": *always_relay }))
@@ -81,7 +136,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
 }
 
 fn start(store: &Store, context_id: &ContextId, video: bool) -> Result<Decision, IntentError> {
-    let peer = check_start_call(store, context_id)?;
+    let peer = check_start_call_with_media(store, context_id, video)?;
     let body = if video {
         json!({ "context_id": context_id, "peer": peer, "video": true })
     } else {
@@ -114,19 +169,39 @@ pub fn call_peer(store: &Store, context_id: &ContextId) -> Option<ParticipantId>
     }
 }
 
-/// Checks that a call can be placed in `context_id` now and returns the
-/// participant it would ring. The call button runs the same check to show
-/// why it is disabled.
+/// Checks that an audio call can be placed in `context_id` now and returns the
+/// participant it would ring. The call button runs the same check to show why
+/// it is disabled.
 ///
 /// # Errors
 ///
 /// [`IntentError::UnknownContext`], [`IntentError::CallNeedsDirect`] (not
 /// a direct conversation, or no single other participant),
-/// [`IntentError::IdentityUnresolved`], [`IntentError::NotReachable`] or
-/// [`IntentError::CallInProgress`].
+/// [`IntentError::IdentityUnresolved`], [`IntentError::NotReachable`],
+/// [`IntentError::AgentVoiceCallUnsupported`] or [`IntentError::CallInProgress`].
 pub fn check_start_call(
     store: &Store,
     context_id: &ContextId,
+) -> Result<ParticipantId, IntentError> {
+    check_start_call_with_media(store, context_id, false)
+}
+
+/// Checks that an audio (`video == false`) or video (`video == true`) call can
+/// be placed in `context_id` now and returns the target peer.
+///
+/// AI participants permit audio calls iff [`Store::participant_voice_call_capable`]
+/// is `true` and always refuse video calls.
+///
+/// # Errors
+///
+/// [`IntentError::UnknownContext`], [`IntentError::CallNeedsDirect`],
+/// [`IntentError::IdentityUnresolved`], [`IntentError::NotReachable`],
+/// [`IntentError::AgentVideoCallUnsupported`],
+/// [`IntentError::AgentVoiceCallUnsupported`], or [`IntentError::CallInProgress`].
+pub fn check_start_call_with_media(
+    store: &Store,
+    context_id: &ContextId,
+    video: bool,
 ) -> Result<ParticipantId, IntentError> {
     let context =
         store.context(context_id).ok_or_else(|| IntentError::UnknownContext(context_id.clone()))?;
@@ -141,6 +216,14 @@ pub fn check_start_call(
         }
         if participant.reachable == Some(false) {
             return Err(IntentError::NotReachable(peer));
+        }
+    }
+    if store.participant_is_agent(&peer) {
+        if video {
+            return Err(IntentError::AgentVideoCallUnsupported(peer));
+        }
+        if !store.participant_voice_call_capable(&peer) {
+            return Err(IntentError::AgentVoiceCallUnsupported(peer));
         }
     }
     if selectors::call_under_way(store) {

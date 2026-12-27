@@ -244,6 +244,8 @@ pub struct Translator {
     /// In-flight or recently toggled optimistic DM reactions held briefly so
     /// an immediate pre-commit `Fetch::Messages` snapshot cannot wipe them.
     pending_dm_reactions: BTreeMap<(MomentId, String), messages::PendingDmReaction>,
+    /// Voice note moments marked played monotonically in this session.
+    voice_played: BTreeSet<MomentId>,
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
@@ -388,6 +390,7 @@ impl Translator {
             superseded_ids: BTreeSet::new(),
             last_dm_reactions: BTreeMap::new(),
             pending_dm_reactions: BTreeMap::new(),
+            voice_played: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
             own_messages: BTreeMap::new(),
@@ -629,7 +632,8 @@ impl Translator {
             | Fetch::AgentJobs(_)
             | Fetch::AgentOperation(_)
             | Fetch::AgentCatalog
-            | Fetch::AgentGet(_) => Translated::events(agents::read_events(fetch, value)),
+            | Fetch::AgentGet(_)
+            | Fetch::AuraRuntimeStatus => Translated::events(agents::read_events(fetch, value)),
             Fetch::Messages(context) | Fetch::MessagesBefore(context, _) => {
                 self.messages(context, fetch, value, now)
             }

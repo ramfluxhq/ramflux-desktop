@@ -185,6 +185,25 @@ pub enum UiEventKind {
         /// Thumbnail height in pixels.
         thumb_height: u32,
     },
+    /// Send a recorded voice message from the composer recording bar.
+    SendVoiceNote {
+        /// Local path to the encoded `.m4a` or `.ogg` file.
+        path: String,
+        /// Canonical voice note MIME type (`"audio/mp4"` or `"audio/ogg"`).
+        mime_type: String,
+        /// Duration in milliseconds (`>= 500`).
+        duration_ms: u64,
+        /// 64 normalized waveform bars (`0..=100`).
+        waveform: Vec<u8>,
+        /// Optional caption.
+        #[serde(default)]
+        caption: String,
+        /// Optional replied-to moment id.
+        #[serde(default)]
+        reply_to: Option<MomentId>,
+    },
+    /// Playback started on an unplayed incoming voice message.
+    VoiceNotePlayed,
     /// A surface action was invoked. The moment level fills `values` from
     /// the surface's view-local form state (rule B3).
     ActionInvoked {
@@ -629,6 +648,31 @@ pub enum UiEventKind {
         call_id: CallId,
         /// Desired local camera state.
         enabled: bool,
+    },
+    /// Live bidirectional translation toggled or reconfigured during an active 1:1 call.
+    CallTranslationToggled {
+        /// The call.
+        call_id: CallId,
+        /// Desired translation enabled state.
+        enabled: bool,
+        /// Near-end language code.
+        #[serde(default)]
+        near_lang: Option<String>,
+        /// Far-end language code.
+        #[serde(default)]
+        far_lang: Option<String>,
+        /// Near-end audio mix policy.
+        #[serde(default)]
+        near_mix_policy: Option<crate::model::CallTranslationMixPolicy>,
+        /// Far-end audio mix policy.
+        #[serde(default)]
+        far_mix_policy: Option<crate::model::CallTranslationMixPolicy>,
+        /// Optional synthesis voice preset identifier.
+        #[serde(default)]
+        voice_id: Option<String>,
+        /// Optional peer voice cloning opt-in.
+        #[serde(default)]
+        peer_voice_cloning: Option<bool>,
     },
     /// An incoming contact request was answered.
     ContactRequestAnswered {

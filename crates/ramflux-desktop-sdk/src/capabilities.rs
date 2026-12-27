@@ -122,6 +122,7 @@ pub fn capabilities(found: Found) -> Capabilities {
             unsupported.insert(method.to_owned(), reason::CALLS.to_owned());
         }
         unsupported.insert(methods::CALL_SET_VIDEO.to_owned(), reason::CALLS.to_owned());
+        unsupported.insert(methods::CALL_SET_TRANSLATION.to_owned(), reason::CALLS.to_owned());
     } else if !found.call_video_transport {
         unsupported
             .insert(methods::CALL_SET_VIDEO.to_owned(), reason::CALL_VIDEO_TRANSPORT.to_owned());

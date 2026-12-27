@@ -48,6 +48,8 @@ fn full_message() -> MessagePayload {
                 animated: Some(false),
             },
         }],
+        voice_note: None,
+        voice_played: false,
         delete_scope: Some(DeleteScope::Everyone),
     }
 }

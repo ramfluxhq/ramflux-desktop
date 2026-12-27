@@ -388,6 +388,27 @@ fn known_code(text: &str) -> Option<SharedString> {
         "account_command_backpressure" | "AccountCommandBackpressure" | "[redacted]" => {
             return Some(tr("group.error.rate_limited"));
         }
+        "aura_unready"
+        | "aura_offline"
+        | "host_not_running"
+        | "models_unready"
+        | "models_not_ready"
+        | "aura_unavailable"
+        | "voice_host_unavailable"
+        | "aura_startup_failed"
+        | "aura_startup_timeout"
+        | "aura_timeout"
+        | "aura_protocol_error"
+        | "aura_session_closed"
+        | "socket_untrusted" => {
+            return Some(tr("backend.aura.unready"));
+        }
+        "aura_missing" => {
+            return Some(tr("backend.aura.unsupported"));
+        }
+        "translation_unavailable" | "translation_refused" => {
+            return Some(tr("backend.call.translation_refused"));
+        }
         _ => {}
     }
     let lower = text.to_ascii_lowercase();
@@ -474,6 +495,15 @@ fn known_code(text: &str) -> Option<SharedString> {
     }
     if lower.contains("account_command_backpressure") || lower == "[redacted]" {
         return Some(tr("group.error.rate_limited"));
+    }
+    if lower.contains("rfa-voice-host")
+        || lower.contains("aura_offline")
+        || lower.contains("host_not_running")
+        || lower.contains("models_not_ready")
+        || lower.contains("models_unready")
+        || lower.contains("voice_host_unavailable")
+    {
+        return Some(tr("backend.aura.unready"));
     }
     None
 }

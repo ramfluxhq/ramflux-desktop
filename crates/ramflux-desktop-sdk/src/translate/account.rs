@@ -19,6 +19,26 @@ use crate::directory::field;
 /// body: `local_account_id`, `secure_sessions`.
 pub const SECURE_SESSIONS_TOPIC: &str = "account.secure_sessions.changed";
 
+/// Whether `account` carries an explicit live (`Some(true)`) or
+/// pending/blocked/locked (`Some(false)`) networking report. Returns `None`
+/// when no `networking`, `state`, `session`, or `networking_snapshot` field
+/// has been observed for the account yet.
+pub(crate) fn explicit_networking(account: &ramflux_desktop_core::Account) -> Option<bool> {
+    if account.lock_state != LockState::Unlocked {
+        return Some(false);
+    }
+    if account.authority_blocked || account.networking == ramflux_desktop_core::Networking::Pending
+    {
+        return Some(false);
+    }
+    if account.networking_custody == Some(ramflux_desktop_core::Networking::Live)
+        || account.networking_session == Some(ramflux_desktop_core::Networking::Live)
+    {
+        return Some(true);
+    }
+    None
+}
+
 /// Reads a `secure_sessions` field: `reestablishing`, or ready; `None`
 /// when the body has no such field (nothing is said about them).
 fn secure_sessions(value: &Value) -> Option<SecureSessions> {
@@ -67,6 +87,14 @@ impl Translator {
         })
     }
 
+    /// Explicit live (`Some(true)`) or non-live (`Some(false)`) networking
+    /// reported for this scope's own account, or `None` if unreported.
+    pub(crate) fn own_explicit_networking(&self) -> Option<bool> {
+        let id = self.scope.account()?;
+        let account = self.accounts.get(id)?;
+        explicit_networking(account)
+    }
+
     /// Home `node_id` reported for `id`, if known.
     pub(crate) fn home_node_id(&self, id: &AccountId) -> Option<String> {
         self.accounts
@@ -89,6 +117,7 @@ impl Translator {
         if anchor.is_some() {
             account.account_anchor.clone_from(&anchor);
         }
+        let had_self = self.directory.self_principal.is_some();
         if self.scope == Scope::Account(id.clone()) {
             let principal = field(value, "principal_id").or(anchor);
             if principal.is_some() {
@@ -115,7 +144,11 @@ impl Translator {
             self.directory.relay_endpoint =
                 account.node_id.as_ref().and_then(|node| self.node_relays.get(node)).cloned();
         }
-        self.put_account(account)
+        let mut events = self.put_account(account);
+        if !had_self && self.directory.self_principal.is_some() {
+            events.extend(self.sync_deferred_conversation_voice_capabilities());
+        }
+        events
     }
 
     /// Applies a body naming an account (`local_account_id`) and its

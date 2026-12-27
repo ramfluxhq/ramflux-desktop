@@ -52,6 +52,49 @@ pub fn runtime_action_name(action: AgentRuntimeAction) -> &'static str {
     }
 }
 
+/// The `sdk_api` label of the Aura voice runtime supervisor requests.
+pub const AURA_API: &str = "aura";
+
+/// Plans a local-bus `aura.host.manage` supervisor request.
+pub fn aura_effect(body: &Value, account: Option<&AccountId>) -> Plan {
+    let action = text(body, "action");
+    let built = match action {
+        "status" => Ok((json!({ "action": "status" }), Vec::new())),
+        "start" | "stop" => {
+            if !body["confirmed"].as_bool().unwrap_or(false) {
+                Err("the runtime action needs the owner's confirmation".to_owned())
+            } else {
+                let refresh = if account.is_some() { vec![Fetch::AgentList] } else { Vec::new() };
+                Ok((json!({ "action": action, "confirmed": true }), refresh))
+            }
+        }
+        "models" => {
+            let mode = match text(body, "mode") {
+                mode @ ("agent_work" | "call_translation" | "hybrid_call_and_agent") => mode,
+                _ => return refuse_invalid("the model check names a valid mode"),
+            };
+            let mut out = Map::new();
+            out.insert("action".into(), json!("models"));
+            out.insert("mode".into(), json!(mode));
+            for key in ["near_lang", "far_lang", "voice_id"] {
+                let val = text(body, key);
+                if !val.is_empty() {
+                    out.insert(key.into(), json!(val));
+                }
+            }
+            Ok((Value::Object(out), Vec::new()))
+        }
+        _ => Err("unknown aura.host.manage action".to_owned()),
+    };
+    match built {
+        Ok((out, refresh)) => Plan::Call {
+            request: BusRequest::new(None, AURA_API, methods::AURA_HOST_MANAGE, out),
+            refresh,
+        },
+        Err(message) => refuse_invalid(&message),
+    }
+}
+
 /// Whether `method` is an agent request this module plans.
 pub fn is_agent_method(method: &str) -> bool {
     matches!(
@@ -127,7 +170,12 @@ pub fn agent_effect(method: &str, body: &Value, account: Option<&AccountId>) -> 
             if text(body, "agent_anchor").is_empty() {
                 Err("the change names the agent".to_owned())
             } else {
-                Ok((body.clone(), vec![]))
+                let mut clean = body.clone();
+                if let Some(map) = clean.as_object_mut() {
+                    map.remove("proposed_by");
+                    map.remove("confirmed_by");
+                }
+                Ok((clean, vec![Fetch::AgentList]))
             }
         }
         methods::AGENT_PERSONA_EDIT => anchored(body).map(|(anchor, mut out)| {
@@ -212,19 +260,24 @@ fn create(body: &Value) -> Result<(Value, Vec<Fetch>), String> {
         return Err("the creation needs the owner's confirmation".to_owned());
     }
     let config = &body["config"];
+    let mut cfg = Map::new();
+    cfg.insert("provider".into(), config["provider"].clone());
+    cfg.insert("model".into(), config["model"].clone());
+    cfg.insert("autonomy".into(), config["autonomy"].clone());
+    cfg.insert("tools".into(), config["tools"].clone());
+    cfg.insert("prompt".into(), config.get("prompt").cloned().unwrap_or(Value::Null));
+    cfg.insert("limits".into(), config["limits"].clone());
+    if config.get("voice_enabled").and_then(Value::as_bool) == Some(true) {
+        cfg.insert("voice_enabled".into(), json!(true));
+    }
+    if let Some(preset) =
+        config.get("voice_preset").and_then(Value::as_str).filter(|s| !s.is_empty())
+    {
+        cfg.insert("voice_preset".into(), json!(preset));
+    }
     let mut out = Map::new();
     out.insert("persona".into(), body["persona"].clone());
-    out.insert(
-        "config".into(),
-        json!({
-            "provider": config["provider"],
-            "model": config["model"],
-            "autonomy": config["autonomy"],
-            "tools": config["tools"],
-            "prompt": config.get("prompt").cloned().unwrap_or(Value::Null),
-            "limits": config["limits"],
-        }),
-    );
+    out.insert("config".into(), Value::Object(cfg));
     out.insert("access".into(), body["access"].clone());
     out.insert("role".into(), json!("named"));
     out.insert("confirmed".into(), json!(true));

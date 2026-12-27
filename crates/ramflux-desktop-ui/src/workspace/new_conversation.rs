@@ -152,7 +152,10 @@ impl NewConversation {
     pub fn sink(this: &Entity<Self>, root: &EventSink) -> EventSink {
         let weak = this.downgrade();
         root.scoped_map(Scope::Panel(SCOPE.to_owned()), move |event, _, cx| {
-            if matches!(event.kind, UiEventKind::StartConversationRequested { .. }) {
+            if matches!(
+                event.kind,
+                UiEventKind::StartConversationRequested { .. } | UiEventKind::SendVoiceNote { .. }
+            ) {
                 weak.update(cx, |draft, cx| draft.submitted(cx)).ok();
             }
             Some(event)
@@ -188,12 +191,9 @@ impl NewConversation {
             cx.notify();
             return;
         };
-        if let Some(failure) = store
-            .failures_since(since)
-            .iter()
-            .rev()
-            .find(|f| f.method == methods::CONVERSATION_START)
-        {
+        if let Some(failure) = store.failures_since(since).iter().rev().find(|f| {
+            matches!(f.method.as_str(), methods::CONVERSATION_START | methods::ATTACH_OBJECT)
+        }) {
             let reason = i18n::backend_text(&failure.message);
             if let Some(draft) = &mut self.draft {
                 draft.phase = Phase::Failed(reason);

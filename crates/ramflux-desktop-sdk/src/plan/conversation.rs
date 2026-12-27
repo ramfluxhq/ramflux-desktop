@@ -46,7 +46,10 @@ pub fn fresh_conversation_id() -> Result<ContextId, String> {
 }
 
 /// Why no route to a contact can be chosen, if none can; else the device.
-fn route<'a>(identity: Option<&'a Identity>, name: &str) -> Result<&'a IdentityDevice, String> {
+pub(super) fn check_direct_route<'a>(
+    identity: Option<&'a Identity>,
+    name: &str,
+) -> Result<&'a IdentityDevice, String> {
     let named = |reason: &str| keyed(reason, &[("name", name)]);
     let Some(identity) = identity else { return Err(named(key::START_NO_IDENTITY)) };
     if let Some(device) = identity.devices.iter().find(|d| d.routable()) {
@@ -74,7 +77,7 @@ pub(super) fn start(acct: Option<&str>, body: &Value, known: &impl Known) -> Pla
     let name = title.unwrap_or(participant);
     let Some(directory) = known.directory() else { return refuse(key::NO_SELF) };
     let identity = directory.identities.get(participant);
-    let _device = match route(identity, name) {
+    let _device = match check_direct_route(identity, name) {
         Ok(device) => device,
         Err(reason) => return refuse(&reason),
     };
@@ -135,12 +138,18 @@ mod tests {
         };
         let identity = |devices| Identity { commitment: Some("c".into()), is_self: false, devices };
         let reason = |r: Result<&IdentityDevice, String>| r.err().unwrap_or_default();
-        assert!(reason(route(None, "Bob")).starts_with(key::START_NO_IDENTITY));
+        assert!(reason(check_direct_route(None, "Bob")).starts_with(key::START_NO_IDENTITY));
         let none = identity(vec![device(Some("k"), None)]);
-        assert!(reason(route(Some(&none), "Bob")).starts_with(key::START_NO_TARGET));
+        assert!(reason(check_direct_route(Some(&none), "Bob")).starts_with(key::START_NO_TARGET));
         let unverified = identity(vec![device(None, Some("t"))]);
-        assert!(reason(route(Some(&unverified), "Bob")).starts_with(key::START_UNVERIFIED_KEY));
+        assert!(
+            reason(check_direct_route(Some(&unverified), "Bob"))
+                .starts_with(key::START_UNVERIFIED_KEY)
+        );
         let ok = identity(vec![device(None, Some("t")), device(Some("k"), Some("t2"))]);
-        assert_eq!(route(Some(&ok), "Bob").map(|d| d.target.clone()), Ok(Some("t2".into())));
+        assert_eq!(
+            check_direct_route(Some(&ok), "Bob").map(|d| d.target.clone()),
+            Ok(Some("t2".into()))
+        );
     }
 }

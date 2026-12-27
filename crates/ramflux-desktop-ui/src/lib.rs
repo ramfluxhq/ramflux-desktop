@@ -77,6 +77,7 @@ pub mod status;
 pub mod stickers;
 pub mod style;
 pub mod tone;
+pub mod voice_playback;
 pub mod workspace;
 
 pub use assets::AppAssets;

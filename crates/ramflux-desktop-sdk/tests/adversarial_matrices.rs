@@ -1142,6 +1142,8 @@ fn matrix2_media_sent_reconciles_out_of_order_wire_id_and_seeds_target_plus_mult
         mentions: Vec::new(),
         as_media: true,
         operation: "desk-media-op-1".to_owned(),
+        voice_note: None,
+        started_direct: None,
     };
 
     let mut store = Store::new();
@@ -3125,6 +3127,7 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
             base: json!({"id": "b1"}),
             runtime_name: String::new(),
             settings: None,
+            voice_call_capable: false,
         })),
         DomainEvent::ContextUpserted(Context {
             id: ContextId::new("dm:owned-agent-conv"),
@@ -3467,6 +3470,8 @@ fn round11_mls_attachment_sender_deduplicates_staged_bubble_and_object_across_bo
         mentions: Vec::new(),
         as_media: true,
         operation: "op-mls-png-1".to_owned(),
+        voice_note: None,
+        started_direct: None,
     };
     let pdf_job = SendJob {
         message: "desk-mls-pdf-2".to_owned(),
@@ -3485,6 +3490,8 @@ fn round11_mls_attachment_sender_deduplicates_staged_bubble_and_object_across_bo
         mentions: Vec::new(),
         as_media: false,
         operation: "op-mls-pdf-2".to_owned(),
+        voice_note: None,
+        started_direct: None,
     };
     let inflight_mp4_job = SendJob {
         message: "desk-mls-mp4-inflight".to_owned(),
@@ -3503,6 +3510,8 @@ fn round11_mls_attachment_sender_deduplicates_staged_bubble_and_object_across_bo
         mentions: Vec::new(),
         as_media: true,
         operation: "op-mls-mp4-3".to_owned(),
+        voice_note: None,
+        started_direct: None,
     };
 
     for (ts, job) in [(110, &png_job), (120, &pdf_job), (130, &inflight_mp4_job)] {

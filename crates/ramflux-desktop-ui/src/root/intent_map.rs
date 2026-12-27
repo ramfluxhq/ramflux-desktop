@@ -64,6 +64,30 @@ fn context_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
             thumb_width: *thumb_width,
             thumb_height: *thumb_height,
         },
+        UiEventKind::SendVoiceNote {
+            path,
+            mime_type,
+            duration_ms,
+            waveform,
+            caption,
+            reply_to,
+        } => {
+            let mentions = ramflux_desktop_core::mls_group::group_of(&context_id)
+                .map(|group_id| {
+                    store.mls_mentions(group_id).into_iter().map(|(anchor, _)| anchor).collect()
+                })
+                .unwrap_or_default();
+            IntentKind::SendVoiceNote {
+                context_id,
+                path: path.clone(),
+                mime_type: mime_type.clone(),
+                duration_ms: *duration_ms,
+                waveform: waveform.clone(),
+                caption: caption.clone(),
+                reply_to: reply_to.clone(),
+                mentions,
+            }
+        }
         UiEventKind::TaskRequested { assignee, text } => {
             IntentKind::StartTask { context_id, assignee: assignee.clone(), text: text.clone() }
         }
@@ -116,6 +140,14 @@ fn moment_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::RetryHistoryErasePressed => IntentKind::RetryHistoryErase { moment_id },
         UiEventKind::MessageReactPressed { token, remove } => {
             IntentKind::ReactMessage { moment_id, token: token.clone(), remove: *remove }
+        }
+        UiEventKind::VoiceNotePlayed => {
+            let MomentKind::Message(payload) = &moment.kind else { return None };
+            payload.voice_note.as_ref()?;
+            IntentKind::MarkVoiceNotePlayed {
+                context: moment.context_id.clone(),
+                message_id: moment_id,
+            }
         }
         UiEventKind::DeleteForMePressed => {
             IntentKind::DeleteMessage { moment_id, scope: DeleteScope::Local }
@@ -276,6 +308,25 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::CallVideoToggled { call_id, enabled } => {
             IntentKind::SetCallVideo { call_id: call_id.clone(), enabled: *enabled }
         }
+        UiEventKind::CallTranslationToggled {
+            call_id,
+            enabled,
+            near_lang,
+            far_lang,
+            near_mix_policy,
+            far_mix_policy,
+            voice_id,
+            peer_voice_cloning,
+        } => IntentKind::SetCallTranslation {
+            call_id: call_id.clone(),
+            enabled: *enabled,
+            near_lang: near_lang.clone(),
+            far_lang: far_lang.clone(),
+            near_mix_policy: *near_mix_policy,
+            far_mix_policy: *far_mix_policy,
+            voice_id: voice_id.clone(),
+            peer_voice_cloning: *peer_voice_cloning,
+        },
         UiEventKind::ContactActionPressed { participant_id, action } => {
             IntentKind::Contact { participant_id: participant_id.clone(), action: *action }
         }

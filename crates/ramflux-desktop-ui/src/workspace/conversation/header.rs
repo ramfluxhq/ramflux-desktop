@@ -116,8 +116,9 @@ pub fn render(
     let mute_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_MUTE);
     let timer_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING);
     let palette = ramflux_desktop_navigation::palette(cx);
-    let peer_agent =
-        peer.as_ref().is_some_and(|p| p.kind == ramflux_desktop_core::ParticipantKind::Agent);
+    let peer_agent = peer.as_ref().is_some_and(|p| store.participant_is_agent(&p.id));
+    let peer_voice_call_capable =
+        peer.as_ref().is_some_and(|p| store.participant_voice_call_capable(&p.id));
     let resolved_title: SharedString = {
         let raw = selectors::context_title(store, context);
         if matches!(context.kind, ContextKind::Group | ContextKind::MlsGroup)
@@ -225,9 +226,12 @@ pub fn render(
         .when_some(selectors::active_agent_turn(store, &context.id), |row, (agent_id, turn_id)| {
             row.child(stop_agent_turn_button(agent_id, turn_id, &sink))
         })
+        .when(
+            context.kind == ContextKind::Direct && (!peer_agent || peer_voice_call_capable),
+            |row| row.child(call_button(store, context, &sink, cx)),
+        )
         .when(context.kind == ContextKind::Direct && !peer_agent, |row| {
-            row.child(call_button(store, context, &sink, cx))
-                .child(video_call_button(store, context, &sink, cx))
+            row.child(video_call_button(store, context, &sink, cx))
         })
         .children(tools)
         .child(

@@ -116,7 +116,7 @@ pub fn read_plan(area: Area, account: &AccountId) -> ReadPlan {
             vec![],
         ),
         Area::Agents => (
-            vec![Fetch::AgentList, Fetch::AgentApprovals],
+            vec![Fetch::AgentList, Fetch::AgentApprovals, Fetch::AuraRuntimeStatus],
             AGENT_GAPS.iter().map(|reason| ContractGap::Agent(*reason)).collect(),
         ),
         Area::Devices => (vec![Fetch::DeviceList], vec![ContractGap::WebDeviceFacts]),

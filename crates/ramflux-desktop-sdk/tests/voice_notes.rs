@@ -1,0 +1,1652 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Sylvode LLC
+
+//! Adversarial FakeBus contract tests for Voice Note send, inbound translation,
+//! single-bubble convergence, localized preview projection, and monotonic played
+//! markers across 1:1 Human DM, Agent DM, and MLS Group.
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use common::*;
+use parking_lot::Mutex;
+use ramflux_desktop_core::mls_group as mls;
+use ramflux_desktop_core::{
+    AccountId, ContextId, ContextPreview, Intent, IntentKind, MomentId, MomentKind, ParticipantId,
+    Source as _, Timestamp, TransferState, format_voice_duration, handle_intent,
+};
+use serde_json::{Value, json};
+
+fn temp_voice_dir(tag: &str) -> PathBuf {
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("ramflux-sdk-vn-{tag}-{pid}-{nanos}"));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn sample_ogg_voice_note(
+    dir: &std::path::Path,
+    stem: &str,
+    _duration_ms: u64,
+) -> (PathBuf, Vec<u8>) {
+    // Valid Ogg Opus BOS page (`OggS` + `OpusHead` magic) so `importer::sniff_bytes`
+    // deterministically classifies the clip as `audio/ogg` without synthetic fallbacks.
+    let mut ogg_bytes = Vec::from(
+        &b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x13OpusHead\x01\x01\x38\x01\x80\xbb\x00\x00\x00\x00\x00"[..],
+    );
+    ogg_bytes.resize(1024, 0x5a);
+    let waveform: Vec<u8> = (0_u16..64).map(|i| (15 + ((i * 13) % 85)) as u8).collect();
+    let path = dir.join(format!("{stem}.ogg"));
+    std::fs::write(&path, &ogg_bytes).expect("write ogg opus fixture");
+    (path, waveform)
+}
+
+#[test]
+fn dm_agent_and_mls_voice_note_send_contract_negative_control_and_single_bubble_convergence() {
+    let scratch = temp_voice_dir("send-contract");
+    let (dm_ogg, waveform) = sample_ogg_voice_note(&scratch, "vn-dm", 1_200);
+    let (agent_ogg, _) = sample_ogg_voice_note(&scratch, "vn-agent", 1_200);
+    let (mls_ogg, _) = sample_ogg_voice_note(&scratch, "vn-mls", 1_200);
+
+    // Negative control regular document attachment: MUST NOT emit `voice_note` in finish.
+    let pdf_path = scratch.join("report.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\nregular attachment negative control\n")
+        .expect("write pdf");
+
+    assert_eq!(waveform.len(), 64);
+    assert!(waveform.iter().any(|&b| b > 20), "non-silent 64-bar waveform");
+
+    let committed_dm_rows: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let dm_rows_bus = Arc::clone(&committed_dm_rows);
+
+    let bus_path = socket_path("vn-send-3way");
+    let fake = FakeBus::start(&bus_path, move |method, _, body| match method {
+        "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [] })),
+        "attachment.prepare.begin" => Reply::Ok(json!({
+            "prepare_id": format!(
+                "prep-{}-{}",
+                body["operation_id"].as_str().unwrap_or("op"),
+                body["file_name"].as_str().unwrap_or("f")
+            ),
+            "generation": 1,
+            "state": "accepting",
+            "accepted_through": 0,
+            "max_chunk": 65_536
+        })),
+        "attachment.prepare.chunk" => Reply::Ok(json!({ "accepted": true })),
+        "attachment.prepare.finish" => Reply::Ok(json!({ "ready": true, "state": "finished" })),
+        "attachment.prepare.cancel" => Reply::Ok(json!({ "cancelled": true })),
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "conversation.directory" => {
+            let mut dir = frames()["conversation.directory"].clone();
+            dir["conversations"].as_array_mut().expect("conversations").push(json!({
+                "id": "dm-agent",
+                "kind": "direct",
+                "title": "PRX Helper",
+                "participants": ["principal-agent", "principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": false,
+                "disappearing": null,
+                "direct_route": {
+                    "recipient_principal_commitment": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+                    "recipient_device_ids": ["device-agent"],
+                    "target_delivery_id": "target-agent",
+                    "federation": null
+                }
+            }));
+            Reply::Ok(dir)
+        }
+        "identity.directory" => {
+            let mut idents = frames()["identity.directory"].clone();
+            idents["identities"].as_array_mut().expect("identities").push(json!({
+                "principal_id": "principal-agent",
+                "display_name": "PRX Helper",
+                "peer_kind": "agent",
+                "ai_flag": true,
+                "trust_state": "verified",
+                "devices": [{
+                    "device_id": "device-agent",
+                    "target_delivery_id": "target-agent",
+                    "federation": null
+                }]
+            }));
+            Reply::Ok(idents)
+        }
+        "group.list" => Reply::Ok(json!({
+            "groups": [{
+                "group_id": "g-design",
+                "name": "Design Guild",
+                "tier": 1000,
+                "members": 4,
+                "leaves": 0,
+                "agents": 1,
+                "approval": false,
+                "my_role": "owner",
+                "host_node": "vd2-rf.sylvode.org:8443",
+                "push": "all",
+                "catch_up": null,
+                "privacy_delay": { "send_after": null },
+                "quota": null,
+                "last_log_seq": 5,
+                "warnings": [],
+                "last_activity_at": 1_790_000_100_000_u64,
+                "unread": 0,
+                "unread_mentions": 0,
+                "read_log_seq": 5,
+                "last_post": null
+            }],
+            "next_cursor": null
+        })),
+        "group.history" => Reply::Ok(json!({
+            "group_id": "g-design",
+            "posts": [],
+            "has_more": false,
+            "floor_log_seq": 0
+        })),
+        "conversation.send" => {
+            let conv = body["conversation_id"].as_str().unwrap_or_default().to_owned();
+            let op_id = body["operation_id"]
+                .as_str()
+                .or_else(|| body["client_message_id"].as_str())
+                .unwrap_or("cmi-1")
+                .to_owned();
+            let is_vn = body["prepares"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|p| p["prepare_id"].as_str())
+                .is_some_and(|id| id.contains(".ogg"));
+            let wire_id = format!("wire-{conv}-{}", if is_vn { "vn" } else { "doc" });
+            if conv == "dm-ana" && is_vn {
+                let mut row = frames()["message.read"]["messages"][0].clone();
+                row["id"] = json!(wire_id);
+                row["client_message_id"] = json!(op_id);
+                row["operation_id"] = json!(op_id);
+                row["conversation_id"] = json!("dm-ana");
+                row["is_own"] = json!(true);
+                row["state"] = json!("content");
+                row["kind"] = json!("message");
+                row["text"] = json!("");
+                row["hlc_ms"] = json!(1_790_000_900_000_u64);
+                row["voice_played"] = json!(true);
+                row["voice_note"] = json!({
+                    "object_id": "obj-vn-dm-1",
+                    "mime_type": "audio/ogg",
+                    "size": 2048,
+                    "duration_ms": 1200,
+                    "duration_text": "0:01",
+                    "waveform": [30, 60, 90, 45]
+                });
+                dm_rows_bus.lock().push(row);
+            }
+            Reply::Ok(json!({
+                "message_id": wire_id,
+                "client_message_id": op_id,
+                "conversation_id": conv,
+                "delivery_state": "submitted",
+                "deliveries": []
+            }))
+        }
+        "group.send" => Reply::Ok(json!({
+            "group_id": body["group_id"],
+            "post_id": "post-vn-mls-1",
+            "state": "sent",
+            "log_seq": 6
+        })),
+        "message.read" if body["conversation_id"] == "dm-ana" => {
+            let mut page = frames()["message.read"].clone();
+            let extra = dm_rows_bus.lock().clone();
+            if body.get("after_sequence").is_some() {
+                Reply::Ok(json!({
+                    "schema": page["schema"],
+                    "conversation_id": "dm-ana",
+                    "changes": extra,
+                    "next_after": 10,
+                    "more": false,
+                    "snapshot_sequence": 10
+                }))
+            } else {
+                let arr = page["messages"].as_array_mut().expect("messages");
+                for row in extra {
+                    arr.insert(0, row);
+                }
+                page["snapshot_sequence"] = json!(10);
+                Reply::Ok(page)
+            }
+        }
+        "message.read" if body["conversation_id"] == "dm-agent" => {
+            let mut page = frames()["message.read"].clone();
+            page["conversation_id"] = json!("dm-agent");
+            page["messages"] = json!([]);
+            Reply::Ok(page)
+        }
+        _ => fixture(method),
+    });
+    fake.enable_stream();
+
+    let hub = hub(&bus_path);
+    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
+    let dm_ctx = ContextId::new("dm-ana");
+    let agent_ctx = ContextId::new("dm-agent");
+    let mls_ctx = mls::context_id("g-design");
+
+    account.until("dm and agent contexts ready", |s, _| {
+        s.context(&dm_ctx).is_some()
+            && s.context(&agent_ctx).is_some()
+            && s.participant(&ParticipantId::new("principal-ana")).is_some()
+            && s.devices().next().is_some()
+    });
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MlsGroupList { cursor: None }),
+        Timestamp(900),
+    )
+    .expect("list mls groups")
+    {
+        account.source.submit(effect);
+    }
+    account.until("mls context ready", |s, _| s.context(&mls_ctx).is_some());
+    account.source.focus(Some(&dm_ctx));
+    account.until("stream ready", |_, _| fake.streaming("acct-main"));
+
+    // 1. Send Voice Note in 1:1 Human DM (`dm-ana`) with reply_to.
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: dm_ctx.clone(),
+            path: dm_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_200,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: Some(MomentId::new("msg:dm-ana:m1")),
+            mentions: Vec::new(),
+        }),
+        Timestamp(1_000),
+    )
+    .expect("plan dm voice note")
+    {
+        account.source.submit(effect);
+    }
+
+    // 2. Send Voice Note in 1:1 Agent DM (`dm-agent`).
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: agent_ctx.clone(),
+            path: agent_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_200,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(1_100),
+    )
+    .expect("plan agent voice note")
+    {
+        account.source.submit(effect);
+    }
+
+    // 3. Send Voice Note in MLS Group (`mls:g-design`).
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: mls_ctx.clone(),
+            path: mls_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_200,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(1_200),
+    )
+    .expect("plan mls voice note")
+    {
+        account.source.submit(effect);
+    }
+
+    // 4. Negative control: send regular non-voice file attachment (`report.pdf`).
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::AttachObject {
+            context_id: dm_ctx.clone(),
+            path: pdf_path.to_string_lossy().into_owned(),
+        }),
+        Timestamp(1_300),
+    )
+    .expect("plan regular file")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until("all 4 prepares finished and sent", |_, _| {
+        let seen = fake.seen();
+        seen.iter().filter(|s| s.method == "attachment.prepare.finish").count() == 4
+            && seen.iter().filter(|s| s.method == "conversation.send").count() == 3
+            && seen.iter().filter(|s| s.method == "group.send").count() == 1
+    });
+
+    // Trigger message.received so `dm-ana` reconciles daemon wire message with optimistic outbox row.
+    fake.publish("acct-main", "message.received", json!({ "conversation_id": "dm-ana" }));
+    account.until("wire voice note converged in dm-ana", |s, _| {
+        fake.seen()
+            .iter()
+            .filter(|r| r.method == "message.read" && r.body["conversation_id"] == "dm-ana")
+            .count()
+            >= 2
+            && s.context_moments(&dm_ctx).any(|m| {
+                matches!(
+                    &m.kind,
+                    MomentKind::Message(p)
+                        if p.voice_note.is_some()
+                            && !matches!(p.receipt, ramflux_desktop_core::Receipt::Sending)
+                )
+            })
+    });
+    account.settle(60);
+
+    let seen = fake.seen();
+    let finishes: Vec<&ramflux_desktop_test::fake_bus::Seen> =
+        seen.iter().filter(|s| s.method == "attachment.prepare.finish").collect();
+    assert_eq!(finishes.len(), 4);
+
+    let mut voice_finish_count = 0;
+    let mut doc_finish_count = 0;
+    for req in finishes {
+        let prep_id = req.body["prepare_id"].as_str().unwrap_or_default();
+        if prep_id.contains(".ogg") {
+            voice_finish_count += 1;
+            assert_eq!(req.body["voice_note"], json!(true), "voice_note flag must be true");
+            assert_eq!(req.body["duration_ms"], json!(1200), "duration_ms must be JSON integer");
+            let wf = req.body["waveform"].as_array().expect("waveform array");
+            assert_eq!(wf.len(), 64);
+            assert!(wf.iter().all(|v| v.as_u64().is_some_and(|n| n <= 100)));
+            assert!(req.body.get("width").is_none(), "width must be omitted on voice note");
+            assert!(req.body.get("height").is_none(), "height must be omitted on voice note");
+            assert!(req.body.get("animated").is_none(), "animated must be omitted on voice note");
+            assert!(req.body.get("thumbnail").is_none(), "thumbnail must be omitted on voice note");
+        } else {
+            doc_finish_count += 1;
+            assert!(
+                req.body.get("voice_note").is_none(),
+                "NEGATIVE CONTROL: regular attachment MUST NOT emit voice_note field: {}",
+                req.body
+            );
+        }
+    }
+    assert_eq!(voice_finish_count, 3, "DM + Agent DM + MLS Group voice finishes");
+    assert_eq!(doc_finish_count, 1, "regular PDF negative control finish");
+
+    // Verify DM conversation.send carries strictly Core's `#[serde(deny_unknown_fields)]` schema
+    // (`conversation_id`, `text`, `prepares` — zero `reply_to` or unknown fields on DM wire)
+    // while MLS `group.send` carries `group_id` + `prepares`.
+    let dm_vn_send = seen
+        .iter()
+        .find(|s| {
+            s.method == "conversation.send"
+                && s.body["conversation_id"] == "dm-ana"
+                && s.body["prepares"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|p| p["prepare_id"].as_str())
+                    .is_some_and(|id| id.contains(".ogg"))
+        })
+        .expect("dm voice conversation.send");
+    assert!(
+        dm_vn_send.body.get("reply_to").is_none()
+            && dm_vn_send.body.get("participant_id").is_none(),
+        "DM conversation.send must respect Core #[serde(deny_unknown_fields)]: {}",
+        dm_vn_send.body
+    );
+
+    let mls_send = seen.iter().find(|s| s.method == "group.send").expect("mls group.send");
+    assert_eq!(mls_send.body["group_id"], json!("g-design"));
+    assert_eq!(mls_send.body["prepares"].as_array().map(Vec::len), Some(1));
+
+    // Verify temp staging voice files were unlinked once copied into the private outbox,
+    // while the user's regular PDF file was NOT deleted!
+    assert!(!dm_ogg.exists(), "staging voice note file unlinked after outbox copy");
+    assert!(!agent_ogg.exists(), "staging agent voice note file unlinked after outbox copy");
+    assert!(!mls_ogg.exists(), "staging mls voice note file unlinked after outbox copy");
+    assert!(pdf_path.exists(), "user document path untouched");
+
+    // Single-bubble convergence in `dm-ana`: strictly 1 voice note moment (zero optimistic+wire duplicate!).
+    let dm_voice_moments: Vec<&ramflux_desktop_core::Moment> = account
+        .store
+        .context_moments(&dm_ctx)
+        .filter(|m| matches!(&m.kind, MomentKind::Message(p) if p.voice_note.is_some()))
+        .collect();
+    assert_eq!(
+        dm_voice_moments.len(),
+        1,
+        "SINGLE-BUBBLE CONVERGENCE: optimistic voice bubble must converge into wire bubble without duplicates: {:?}",
+        dm_voice_moments.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+    fake.shutdown();
+}
+
+#[test]
+fn inbound_dm_fallback_mls_attachments_played_markers_and_legacy_unknown_method_tolerance() {
+    let older_daemon_mode = Arc::new(AtomicBool::new(false));
+    let older_daemon_bus = Arc::clone(&older_daemon_mode);
+
+    let bus_path = socket_path("vn-inbound-played");
+    let fake = FakeBus::start(&bus_path, move |method, _, body| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "conversation.directory" => {
+            let mut dir = frames()["conversation.directory"].clone();
+            if let Some(ana) = dir["conversations"]
+                .as_array_mut()
+                .and_then(|a| a.iter_mut().find(|c| c["id"] == "dm-ana"))
+            {
+                ana["preview"] = json!({
+                    "kind": "voice_note",
+                    "duration_ms": 12_340
+                });
+            }
+            Reply::Ok(dir)
+        }
+        "message.read" if body["conversation_id"] == "dm-ana" => {
+            let mut page = frames()["message.read"].clone();
+            let base = page["messages"][1].clone();
+            let mut fallback = base.clone();
+            fallback["id"] = json!("m-vn-fallback");
+            fallback["text"] = json!("");
+            fallback["hlc_ms"] = json!(1_790_000_600_000_u64);
+            fallback["voice_played"] = json!(false);
+            fallback["content"] = json!({
+                "kind": "message",
+                "message": {
+                    "media": [{
+                        "object_id": "obj-vn-fallback",
+                        "mime_type": "audio/ogg",
+                        "file_name": "voice.ogg",
+                        "size": 1536,
+                        "duration_ms": 420,
+                        "voice_note": true,
+                        "waveform": [15, 45, 75, 30]
+                    }]
+                }
+            });
+
+            let mut primary = base;
+            primary["id"] = json!("m-vn-primary");
+            primary["text"] = json!("");
+            primary["hlc_ms"] = json!(1_790_000_500_000_u64);
+            primary["voice_played"] = json!(false);
+            primary["voice_note"] = json!({
+                "object_id": "obj-vn-primary",
+                "mime_type": "audio/mp4",
+                "size": 4096,
+                "duration_ms": 12_340,
+                "duration_text": "0:12",
+                "waveform": [10, 50, 90, 20]
+            });
+
+            page["messages"] = json!([fallback, primary]);
+            page["snapshot_sequence"] = json!(5);
+            Reply::Ok(page)
+        }
+        "group.list" => Reply::Ok(json!({
+            "groups": [{
+                "group_id": "g-voice",
+                "name": "Voice Room",
+                "tier": 1000,
+                "members": 3,
+                "leaves": 0,
+                "agents": 0,
+                "approval": false,
+                "my_role": "member",
+                "host_node": "vd2-rf.sylvode.org:8443",
+                "push": "all",
+                "catch_up": null,
+                "privacy_delay": { "send_after": null },
+                "quota": null,
+                "last_log_seq": 2,
+                "warnings": [],
+                "last_activity_at": 1_790_000_700_000_u64,
+                "unread": 1,
+                "unread_mentions": 0,
+                "read_log_seq": 1,
+                "last_post": {
+                    "log_seq": 2,
+                    "kind": "voice_note",
+                    "voice_note": true,
+                    "duration_ms": 750,
+                    "author": { "anchor": "a-bo", "display": "Bo", "ai_flag": false, "is_me": false },
+                    "snippet": "",
+                    "appended_at": 1_790_000_700_000_u64
+                }
+            }],
+            "next_cursor": null
+        })),
+        "group.history" => Reply::Ok(json!({
+            "group_id": "g-voice",
+            "posts": [{
+                "log_seq": 2,
+                "post_id": "p-mls-vn-1",
+                "author": { "anchor": "a-bo", "display": "Bo", "ai_flag": false, "is_me": false },
+                "kind": "text",
+                "body": "",
+                "mentions": [],
+                "state": "sent",
+                "appended_at": 1_790_000_700_000_u64,
+                "attachments": [{
+                    "attachment_id": "att-mls-vn-1",
+                    "name": "voice-mls.ogg",
+                    "mime": "audio/ogg",
+                    "size": 3072,
+                    "duration_ms": 750,
+                    "duration_text": "0:01",
+                    "voice_note": true,
+                    "voice_played": false,
+                    "waveform": [25, 80, 40]
+                }]
+            }],
+            "floor_log_seq": 1,
+            "last_log_seq": 2,
+            "more": false
+        })),
+        "message.voice_played" => {
+            if older_daemon_bus.load(Ordering::SeqCst) {
+                Reply::Error("UnknownMethod", "unknown method: message.voice_played".to_owned())
+            } else {
+                Reply::Ok(json!({ "updated": true }))
+            }
+        }
+        "group.voice_played" => Reply::Ok(json!({ "updated": true })),
+        _ => fixture(method),
+    });
+    fake.enable_stream();
+
+    let hub = hub(&bus_path);
+    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
+    let dm_ctx = ContextId::new("dm-ana");
+    let mls_ctx = mls::context_id("g-voice");
+
+    account.source.focus(Some(&dm_ctx));
+    account.until("dm voice notes loaded", |s, _| {
+        s.moment(&MomentId::new("msg:dm-ana:m-vn-primary")).is_some()
+            && s.moment(&MomentId::new("msg:dm-ana:m-vn-fallback")).is_some()
+    });
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MlsGroupList { cursor: None }),
+        Timestamp(1_950),
+    )
+    .expect("list mls groups")
+    {
+        account.source.submit(effect);
+    }
+    account.until("mls voice group listed", |s, _| s.context(&mls_ctx).is_some());
+
+    // Verify sub-second rounding (`1..=999 ms` -> `"0:01"`) and standard formatting (`12_340 ms` -> `"0:12"`).
+    assert_eq!(format_voice_duration(0), "0:00");
+    assert_eq!(format_voice_duration(420), "0:01");
+    assert_eq!(format_voice_duration(999), "0:01");
+    assert_eq!(format_voice_duration(12_340), "0:12");
+
+    // Verify primary `row["voice_note"]` (with empty `media: []`) synthesized a pullable `Object`!
+    let primary_moment =
+        account.store.moment(&MomentId::new("msg:dm-ana:m-vn-primary")).expect("primary moment");
+    let MomentKind::Message(primary_payload) = &primary_moment.kind else {
+        panic!("expected Message");
+    };
+    let primary_vn = primary_payload.voice_note.as_ref().expect("primary voice_note");
+    assert_eq!(primary_vn.mime_type, "audio/mp4");
+    assert_eq!(primary_vn.duration_ms, 12_340);
+    assert!(!primary_payload.voice_played);
+    let synth_obj =
+        account.store.object(&primary_vn.object_id).expect("synthesized pullable Object");
+    assert!(matches!(synth_obj.transfer, TransferState::Queued));
+
+    // Verify fallback `media[0]["voice_note"] == true` parsed into `MessagePayload.voice_note`
+    // and projected as `ContextPreview::VoiceNote { duration_ms: Some(420) }`!
+    let fallback_moment =
+        account.store.moment(&MomentId::new("msg:dm-ana:m-vn-fallback")).expect("fallback moment");
+    let MomentKind::Message(fallback_payload) = &fallback_moment.kind else {
+        panic!("expected Message");
+    };
+    let fallback_vn = fallback_payload.voice_note.as_ref().expect("fallback voice_note");
+    assert_eq!(fallback_vn.duration_ms, 420);
+    assert_eq!(fallback_vn.waveform.len(), 64);
+
+    let dm_preview = &account.store.context(&dm_ctx).expect("dm-ana").preview;
+    assert_eq!(
+        dm_preview,
+        &Some(ContextPreview::VoiceNote { duration_ms: Some(12_340) }),
+        "conversation.directory voice_note preview parsed into ContextPreview::VoiceNote"
+    );
+    let projected_page =
+        ramflux_desktop_core::projection::conversations::conversations(&account.store, "", 0, 20)
+            .expect("conversations page");
+    let projected_row = projected_page
+        .rows
+        .into_iter()
+        .find(|r| r.context.id == dm_ctx)
+        .expect("dm-ana projected row");
+    assert_eq!(
+        projected_row.preview,
+        ramflux_desktop_core::projection::conversations::Preview::VoiceNote {
+            duration_ms: Some(420),
+        },
+        "newest loaded voice note moment drives live ConversationRow::preview"
+    );
+
+    // Load MLS group timeline and verify MLS voice attachment + last_post preview.
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MlsGroupHistory {
+            group_id: "g-voice".to_owned(),
+            direction: mls::HistoryDirection::Newest,
+        }),
+        Timestamp(2_000),
+    )
+    .expect("open mls timeline")
+    {
+        account.source.submit(effect);
+    }
+    let mls_moment_id = MomentId::new("mls:g-voice:2");
+    account.until("mls voice post loaded", |s, _| s.moment(&mls_moment_id).is_some());
+
+    let mls_summary = account.store.mls_group("g-voice").expect("mls summary");
+    let last_post = mls_summary.last_post.as_ref().expect("mls last_post");
+    assert!(last_post.voice_note);
+    assert_eq!(last_post.duration_ms, Some(750));
+
+    let mls_moment = account.store.moment(&mls_moment_id).expect("mls moment");
+    let MomentKind::Message(mls_payload) = &mls_moment.kind else {
+        panic!("expected MLS Message");
+    };
+    assert_eq!(mls_payload.voice_note.as_ref().map(|v| v.duration_ms), Some(750));
+    assert!(!mls_payload.voice_played);
+
+    // 1. Dispatch `MarkVoiceNotePlayed` on DM (`m-vn-primary`) -> sends `message.voice_played`.
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MarkVoiceNotePlayed {
+            context: dm_ctx.clone(),
+            message_id: MomentId::new("msg:dm-ana:m-vn-primary"),
+        }),
+        Timestamp(2_100),
+    )
+    .expect("mark dm voice played")
+    {
+        account.source.submit(effect);
+    }
+
+    // 2. Dispatch `MarkVoiceNotePlayed` on MLS (`mls:g-voice:post:p-mls-vn-1`) -> sends `group.voice_played`.
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MarkVoiceNotePlayed {
+            context: mls_ctx,
+            message_id: mls_moment_id.clone(),
+        }),
+        Timestamp(2_200),
+    )
+    .expect("mark mls voice played")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until("both dm and mls voice_played sent and store updated", |s, _| {
+        let dm_played = s
+            .moment(&MomentId::new("msg:dm-ana:m-vn-primary"))
+            .is_some_and(|m| matches!(&m.kind, MomentKind::Message(p) if p.voice_played));
+        let mls_played = s
+            .moment(&mls_moment_id)
+            .is_some_and(|m| matches!(&m.kind, MomentKind::Message(p) if p.voice_played));
+        let seen = fake.seen();
+        dm_played
+            && mls_played
+            && seen.iter().any(|r| r.method == "message.voice_played")
+            && seen.iter().any(|r| r.method == "group.voice_played")
+    });
+
+    let seen = fake.seen();
+    let dm_vp = seen.iter().find(|r| r.method == "message.voice_played").expect("dm voice_played");
+    assert_eq!(
+        dm_vp.body,
+        json!({
+            "conversation_id": "dm-ana",
+            "message_id": "m-vn-primary",
+        })
+    );
+    let mls_vp = seen.iter().find(|r| r.method == "group.voice_played").expect("mls voice_played");
+    assert_eq!(
+        mls_vp.body,
+        json!({
+            "group_id": "g-voice",
+            "post_id": "p-mls-vn-1",
+        })
+    );
+
+    // 3. Older daemon compatibility negative control: `UnknownMethod` on `message.voice_played`
+    // MUST still flip local optimistic `voice_played = true` and emit ZERO failure toasts!
+    older_daemon_mode.store(true, Ordering::SeqCst);
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MarkVoiceNotePlayed {
+            context: dm_ctx,
+            message_id: MomentId::new("msg:dm-ana:m-vn-fallback"),
+        }),
+        Timestamp(2_300),
+    )
+    .expect("mark fallback voice played on older daemon")
+    {
+        account.source.submit(effect);
+    }
+    account.until("legacy voice_played request observed", |s, _| {
+        fake.seen().iter().filter(|r| r.method == "message.voice_played").count() == 2
+            && s.moment(&MomentId::new("msg:dm-ana:m-vn-fallback"))
+                .is_some_and(|m| matches!(&m.kind, MomentKind::Message(p) if p.voice_played))
+    });
+    account.settle(40);
+    assert!(
+        account.store.failures().is_empty(),
+        "unknown_method on voice_played must degrade gracefully without error toast: {:?}",
+        account.store.failures()
+    );
+
+    fake.shutdown();
+}
+
+#[test]
+fn unstarted_dm_voice_note_first_message_positive_and_refusal_negative_controls() {
+    let scratch = temp_voice_dir("unstarted-dm");
+    let (vn_first_ogg, waveform) = sample_ogg_voice_note(&scratch, "vn-first-dm", 1_400);
+    let (vn_pending_ogg, _) = sample_ogg_voice_note(&scratch, "vn-pending-dm", 1_400);
+    let (vn_absent_ogg, _) = sample_ogg_voice_note(&scratch, "vn-absent-dm", 1_400);
+
+    let own_root = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let cy_root = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI";
+    let canonical_cy_dm =
+        ramflux_protocol::message::dm_scope::derive(own_root, cy_root).expect("canonical dm scope");
+    let canonical_cy_ctx = ContextId::new(&canonical_cy_dm);
+    let expected_cy_dm = canonical_cy_dm.clone();
+
+    let created_cy: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+    let created_cy_bus = Arc::clone(&created_cy);
+
+    let bus_path = socket_path("vn-unstarted-dm");
+    let fake = FakeBus::start(&bus_path, move |method, _, body| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [] })),
+        "attachment.prepare.begin" => Reply::Ok(json!({
+            "prepare_id": format!(
+                "prep-{}-{}",
+                body["operation_id"].as_str().unwrap_or("op"),
+                body["file_name"].as_str().unwrap_or("f")
+            ),
+            "generation": 1,
+            "state": "accepting",
+            "accepted_through": 0,
+            "max_chunk": 65_536
+        })),
+        "attachment.prepare.chunk" => Reply::Ok(json!({ "accepted": true })),
+        "attachment.prepare.finish" => Reply::Ok(json!({ "ready": true, "state": "finished" })),
+        "attachment.prepare.cancel" => Reply::Ok(json!({ "cancelled": true })),
+        "account.status" => {
+            let mut st = frames()["account.status"].clone();
+            st["principal_commitment"] = json!(own_root);
+            Reply::Ok(st)
+        }
+        "identity.directory" => {
+            let mut idents = frames()["identity.directory"].clone();
+            for row in idents["identities"].as_array_mut().expect("identities") {
+                if row["principal_id"] == "principal-me" {
+                    row["principal_commitment"] = json!(own_root);
+                    row["contact_identity_commitment"] = json!(own_root);
+                } else if row["principal_id"] == "principal-cy" {
+                    row["principal_commitment"] = json!(cy_root);
+                    row["contact_identity_commitment"] = json!(cy_root);
+                    row["display_name"] = json!("Cy");
+                }
+            }
+            Reply::Ok(idents)
+        }
+        "conversation.directory" => {
+            let mut dir = frames()["conversation.directory"].clone();
+            let arr = dir["conversations"].as_array_mut().expect("conversations");
+            // Pending-contact / unstarted placeholder rows (`preview: null`).
+            arr.push(json!({
+                "id": "dm:pending-contact-peer",
+                "kind": "direct",
+                "title": null,
+                "participants": ["principal-pending", "principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": false,
+                "disappearing": null,
+                "preview": null,
+                "direct_route": null
+            }));
+            arr.push(json!({
+                "id": "dm:absent-conv-peer",
+                "kind": "direct",
+                "title": null,
+                "participants": ["principal-absent", "principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": false,
+                "disappearing": null,
+                "preview": null,
+                "direct_route": null
+            }));
+            if created_cy_bus.load(Ordering::SeqCst) {
+                arr.push(json!({
+                    "id": expected_cy_dm,
+                    "kind": "direct",
+                    "title": "Cy",
+                    "participants": ["principal-cy", "principal-me"],
+                    "self_principal_id": "principal-me",
+                    "archived": false,
+                    "hidden": false,
+                    "unread_count": 0,
+                    "is_unread": false,
+                    "muted": false,
+                    "disappearing": null,
+                    "preview": {
+                        "kind": "voice_note",
+                        "duration_ms": 1400
+                    },
+                    "direct_route": {
+                        "recipient_principal_commitment": cy_root,
+                        "recipient_device_ids": ["device-cy-1"],
+                        "target_delivery_id": "target-cy-1",
+                        "federation": null
+                    }
+                }));
+            }
+            Reply::Ok(dir)
+        }
+        "conversation.send" => {
+            let cid = body["conversation_id"].as_str().unwrap_or_default();
+            // Enforce Core `4445079` `#[serde(deny_unknown_fields)]` on `conversation.send`!
+            if let Some(obj) = body.as_object() {
+                for key in obj.keys() {
+                    assert!(
+                        matches!(
+                            key.as_str(),
+                            "conversation_id" | "text" | "attachments" | "media" | "prepares"
+                        ),
+                        "unexpected field `{key}` in conversation.send body: {body}"
+                    );
+                }
+            }
+            if cid == expected_cy_dm {
+                created_cy_bus.store(true, Ordering::SeqCst);
+                Reply::Ok(json!({
+                    "message_id": "wire-cy-vn-1",
+                    "client_message_id": "cmi-cy-vn-1",
+                    "conversation_id": cid,
+                    "delivery_state": "submitted",
+                    "deliveries": []
+                }))
+            } else if cid == "dm:pending-contact-peer" {
+                Reply::Error("ValidationFailed", "contact_request_pending".to_owned())
+            } else if cid == "dm:absent-conv-peer" {
+                Reply::Error("InvalidArgument", "conversation absent".to_owned())
+            } else {
+                Reply::Error("InvalidArgument", format!("unexpected conversation_id {cid}"))
+            }
+        }
+        "message.read" if body["conversation_id"].as_str() == Some(expected_cy_dm.as_str()) => {
+            let mut page = frames()["message.read"].clone();
+            page["conversation_id"] = json!(expected_cy_dm);
+            if created_cy_bus.load(Ordering::SeqCst) {
+                let mut row = page["messages"][0].clone();
+                row["id"] = json!("wire-cy-vn-1");
+                row["conversation_id"] = json!(expected_cy_dm);
+                row["is_own"] = json!(true);
+                row["state"] = json!("content");
+                row["kind"] = json!("message");
+                row["text"] = json!("");
+                row["hlc_ms"] = json!(1_790_001_000_000_u64);
+                row["voice_played"] = json!(true);
+                row["voice_note"] = json!({
+                    "object_id": "obj-cy-vn-1",
+                    "mime_type": "audio/ogg",
+                    "size": 1024,
+                    "duration_ms": 1400,
+                    "duration_text": "0:01",
+                    "waveform": [25, 65, 90, 40]
+                });
+                page["messages"] = json!([row]);
+            } else {
+                page["messages"] = json!([]);
+            }
+            Reply::Ok(page)
+        }
+        "message.read" => {
+            let mut page = frames()["message.read"].clone();
+            page["conversation_id"] = body["conversation_id"].clone();
+            page["messages"] = json!([]);
+            Reply::Ok(page)
+        }
+        _ => fixture(method),
+    });
+    fake.enable_stream();
+
+    let hub = hub(&bus_path);
+    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
+    account.until("identities & pending contexts ready", |s, _| {
+        s.participant(&ParticipantId::new("principal-cy")).is_some()
+            && s.context(&ContextId::new("dm:pending-contact-peer")).is_some()
+            && s.context(&ContextId::new("dm:absent-conv-peer")).is_some()
+            && s.devices().next().is_some()
+    });
+
+    // =========================================================================
+    // 1. POSITIVE CONTROL: First-ever message in unstarted `dm:principal-cy`
+    // (NOT in `store.contexts()` or `conversation.directory` yet!) is a Voice Note.
+    // =========================================================================
+    let unstarted_alias = ContextId::new("dm:principal-cy");
+    assert!(
+        account.store.context(&unstarted_alias).is_none()
+            && account.store.context(&canonical_cy_ctx).is_none(),
+        "dm with principal-cy has not been started yet"
+    );
+
+    let planned_effects = handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: unstarted_alias,
+            path: vn_first_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_400,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(3_000),
+    )
+    .expect("policy accepts SendVoiceNote on unstarted dm:principal-cy");
+    assert_eq!(
+        planned_effects[0].body().and_then(|b| b["participant_id"].as_str()),
+        Some("principal-cy"),
+        "policy attaches participant_id for unstarted 1:1 DM"
+    );
+    for effect in planned_effects {
+        account.source.submit(effect);
+    }
+
+    account.until("unstarted DM created and voice bubble settled to Sent", |s, _| {
+        s.context(&canonical_cy_ctx).is_some()
+            && s.context_moments(&canonical_cy_ctx).any(|m| {
+                matches!(
+                    &m.kind,
+                    MomentKind::Message(p)
+                        if p.voice_note.is_some()
+                            && matches!(
+                                p.receipt,
+                                ramflux_desktop_core::Receipt::Sent
+                                    | ramflux_desktop_core::Receipt::Delivered
+                            )
+                )
+            })
+    });
+    account.settle(60);
+
+    let cy_voice_moments: Vec<&ramflux_desktop_core::Moment> = account
+        .store
+        .context_moments(&canonical_cy_ctx)
+        .filter(|m| matches!(&m.kind, MomentKind::Message(p) if p.voice_note.is_some()))
+        .collect();
+    assert_eq!(
+        cy_voice_moments.len(),
+        1,
+        "strictly 1 converged Sent voice bubble in newly started canonical 1:1 DM"
+    );
+    assert!(
+        account.store.failures().is_empty(),
+        "positive unstarted DM voice note send produced zero failures: {:?}",
+        account.store.failures()
+    );
+
+    // =========================================================================
+    // 2. NEGATIVE CONTROL A:
+    // Sending a voice note on a pending-contact DM (`preview = None`) where
+    // `conversation.send` refuses with `contact_request_pending` MUST transition
+    // the optimistic bubble from `Receipt::Sending` -> `Receipt::Failed` AND
+    // surface the mapped failure in `store.failures()`!
+    // =========================================================================
+    let pending_ctx = ContextId::new("dm:pending-contact-peer");
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: pending_ctx.clone(),
+            path: vn_pending_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_400,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(3_100),
+    )
+    .expect("plan voice note on pending-contact DM")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until(
+        "pending-contact voice bubble transitions to Failed + surfaces failure",
+        |s, _| {
+            s.context_moments(&pending_ctx).any(|m| {
+                matches!(
+                    &m.kind,
+                    MomentKind::Message(p)
+                        if p.voice_note.is_some()
+                            && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+                )
+            }) && !s.failures().is_empty()
+        },
+    );
+    assert!(
+        !account.store.context_moments(&pending_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Sending)
+            )
+        }),
+        "NEGATIVE CONTROL A: zero voice bubbles stuck in Receipt::Sending on contact_request_pending"
+    );
+    assert!(
+        account
+            .store
+            .failures()
+            .iter()
+            .any(|f| f.context_id.as_deref() == Some("dm:pending-contact-peer")
+                && f.message == ramflux_desktop_sdk::translate::reason::key::OPEN_REACH_CLOSED),
+        "mapped reach_closed/contact_request_pending failure surfaced: {:?}",
+        account.store.failures()
+    );
+
+    // =========================================================================
+    // 3. NEGATIVE CONTROL B (`conversation absent` refusal):
+    // Optimistic voice bubble MUST transition to `Receipt::Failed` and surface
+    // `backend.failure.no_route`!
+    // =========================================================================
+    let prev_fails = account.store.failures().len();
+    let absent_ctx = ContextId::new("dm:absent-conv-peer");
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: absent_ctx.clone(),
+            path: vn_absent_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_400,
+            waveform,
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(3_200),
+    )
+    .expect("plan voice note on absent conversation DM")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until("absent-conversation voice bubble transitions to Failed", |s, _| {
+        s.context_moments(&absent_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+            )
+        }) && s.failures().len() > prev_fails
+    });
+    assert!(
+        account
+            .store
+            .failures()
+            .iter()
+            .skip(prev_fails)
+            .any(|f| f.context_id.as_deref() == Some("dm:absent-conv-peer")
+                && f.message == ramflux_desktop_sdk::translate::reason::key::NO_ROUTE),
+        "mapped conversation_absent failure surfaced: {:?}",
+        account.store.failures()
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+    fake.shutdown();
+}
+
+#[test]
+fn initial_hydration_live_networking_without_stream_delta_settles_prepare_authority_and_pending_refusals()
+ {
+    let scratch = temp_voice_dir("initial-hydration-authority");
+    let (vn_unaccepted_ogg, waveform) =
+        sample_ogg_voice_note(&scratch, "vn-unaccepted-auth", 1_300);
+    let (vn_accepted_auth_ogg, _) = sample_ogg_voice_note(&scratch, "vn-accepted-auth", 1_300);
+    let (vn_prepare_pending_ogg, _) = sample_ogg_voice_note(&scratch, "vn-prepare-pending", 1_300);
+    let (vn_list_only_ogg, _) = sample_ogg_voice_note(&scratch, "vn-list-only-auth", 1_300);
+
+    let enable_refuse = Arc::new(AtomicBool::new(false));
+    let enable_refuse_bus = Arc::clone(&enable_refuse);
+
+    // Scenario 1: `account.list` AND `account.status` report `"networking": "live"`,
+    // and ZERO `account.networking.changed` stream delta is ever published!
+    let bus_path = socket_path("vn-hydration-auth");
+    let fake = FakeBus::start(&bus_path, move |method, _, body| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "account.list" => {
+            let mut list = frames()["account.list"].clone();
+            if let Some(details) = list["account_details"].as_array_mut() {
+                for row in details {
+                    if row["id"] == "acct-main" {
+                        row["networking"] = json!("live");
+                    }
+                }
+            }
+            Reply::Ok(list)
+        }
+        "account.status" => {
+            let mut st = frames()["account.status"].clone();
+            st["state"] = json!("unlocked");
+            st["networking"] = json!("live");
+            Reply::Ok(st)
+        }
+        "contact.list" => {
+            let mut cl = frames()["contact.list"].clone();
+            if let Some(arr) = cl["contacts"].as_array_mut() {
+                arr.push(json!({
+                    "link_id": "link-unaccepted-mv2",
+                    "requester_id": "principal-me",
+                    "target_id": "principal-mv2",
+                    "principal_id": "principal-mv2",
+                    "display_name": "MV2 Peer",
+                    "state": "pending",
+                    "request_state": "pending",
+                    "reachable": false
+                }));
+            }
+            Reply::Ok(cl)
+        }
+        "conversation.directory" => {
+            let mut dir = frames()["conversation.directory"].clone();
+            let arr = dir["conversations"].as_array_mut().expect("conversations");
+            arr.push(json!({
+                "id": "dm:principal-mv2",
+                "kind": "direct",
+                "title": "MV2 Peer",
+                "participants": ["principal-mv2", "principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": false,
+                "disappearing": null,
+                "preview": null,
+                "direct_route": null
+            }));
+            arr.push(json!({
+                "id": "dm:prepare-pending-peer",
+                "kind": "direct",
+                "title": "Pending Prepare",
+                "participants": ["principal-prep-pend", "principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": false,
+                "disappearing": null,
+                "preview": null,
+                "direct_route": null
+            }));
+            Reply::Ok(dir)
+        }
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [] })),
+        "attachment.enable" => {
+            if enable_refuse_bus.load(Ordering::SeqCst) {
+                Reply::Error(
+                    "ValidationFailed",
+                    "authority_unavailable: attachment home authority missing".to_owned(),
+                )
+            } else {
+                Reply::Ok(json!({ "enabled": true }))
+            }
+        }
+        "attachment.prepare.begin" => {
+            let peer = body["peer"].as_str().unwrap_or_default();
+            if peer == "dm:prepare-pending-peer" {
+                Reply::Error("ValidationFailed", "contact_request_pending".to_owned())
+            } else {
+                Reply::Error(
+                    "ValidationFailed",
+                    "authority_unavailable: peer has no home authority".to_owned(),
+                )
+            }
+        }
+        _ => fixture(method),
+    });
+    fake.enable_stream();
+
+    let hub = hub(&bus_path);
+    let _daemon = Fed::new(hub.daemon_source());
+    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
+    let unaccepted_ctx = ContextId::new("dm:principal-mv2");
+    let accepted_ctx = ContextId::new("dm-ana");
+    let prepare_pending_ctx = ContextId::new("dm:prepare-pending-peer");
+
+    account.until("initial hydration complete without networking stream delta", |s, _| {
+        s.context(&unaccepted_ctx).is_some()
+            && s.context(&accepted_ctx).is_some()
+            && s.context(&prepare_pending_ctx).is_some()
+            && s.participant(&ParticipantId::new("principal-mv2")).is_some()
+            && fake.streaming("acct-main")
+    });
+
+    // Sub-case A: Unaccepted / pending contact (`dm:principal-mv2`) hitting
+    // `authority_unavailable` at `attachment.prepare.begin` fails fast on the
+    // first refusal -> `Receipt::Failed` + `key::MEDIA_NO_HOME`.
+    let started_a = std::time::Instant::now();
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: unaccepted_ctx.clone(),
+            path: vn_unaccepted_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_300,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(4_000),
+    )
+    .expect("plan voice note to unaccepted peer")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until("unaccepted peer authority_unavailable settled to Failed", |s, _| {
+        s.context_moments(&unaccepted_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+            )
+        }) && s.failures().iter().any(|f| {
+            f.context_id.as_deref() == Some("dm:principal-mv2")
+                && f.message == ramflux_desktop_sdk::translate::reason::key::MEDIA_NO_HOME
+        })
+    });
+    assert!(
+        started_a.elapsed() < std::time::Duration::from_secs(3),
+        "unaccepted peer refusal settled promptly ({:?})",
+        started_a.elapsed()
+    );
+    assert_eq!(
+        fake.seen()
+            .iter()
+            .filter(
+                |r| r.method == "attachment.prepare.begin" && r.body["peer"] == "dm:principal-mv2"
+            )
+            .count(),
+        1,
+        "unaccepted contact fails fast on first authority_unavailable without pointless retry"
+    );
+
+    // Sub-case B: Accepted contact (`dm-ana`) hitting `authority_unavailable` at
+    // `attachment.enable` / `attachment.prepare.begin` with ZERO `account.networking`
+    // stream delta retries once (because initial hydration seeded `node_live = true`!)
+    // and deterministically settles to `Receipt::Failed` + `key::MEDIA_NO_HOME`!
+    enable_refuse.store(true, Ordering::SeqCst);
+    let prev_fails = account.store.failures().len();
+    let started_b = std::time::Instant::now();
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: accepted_ctx.clone(),
+            path: vn_accepted_auth_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_300,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(4_100),
+    )
+    .expect("plan voice note to accepted peer with authority_unavailable at enable")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until(
+        "accepted peer authority_unavailable retried once and settled to Failed",
+        |s, _| {
+            s.context_moments(&accepted_ctx).any(|m| {
+                matches!(
+                    &m.kind,
+                    MomentKind::Message(p)
+                        if p.voice_note.is_some()
+                            && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+                )
+            }) && s.failures().len() > prev_fails
+        },
+    );
+    assert!(
+        started_b.elapsed() < std::time::Duration::from_secs(3),
+        "accepted peer 1-retry refusal settled within a couple seconds ({:?})",
+        started_b.elapsed()
+    );
+    assert!(
+        account
+            .store
+            .failures()
+            .iter()
+            .skip(prev_fails)
+            .any(|f| f.context_id.as_deref() == Some("dm-ana")
+                && f.message == ramflux_desktop_sdk::translate::reason::key::MEDIA_NO_HOME),
+        "MEDIA_NO_HOME surfaced after 1-shot retry: {:?}",
+        account.store.failures()
+    );
+    assert!(
+        !account.store.context_moments(&accepted_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Sending)
+            )
+        }),
+        "zero voice bubbles stuck in Receipt::Sending on dm-ana"
+    );
+
+    // Sub-case C: `contact_request_pending` at `attachment.prepare.begin`!
+    enable_refuse.store(false, Ordering::SeqCst);
+    let prev_fails_c = account.store.failures().len();
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: prepare_pending_ctx.clone(),
+            path: vn_prepare_pending_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_300,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(4_200),
+    )
+    .expect("plan voice note hitting contact_request_pending at prepare.begin")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until("prepare.begin contact_request_pending settled to Failed", |s, _| {
+        s.context_moments(&prepare_pending_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+            )
+        }) && s.failures().len() > prev_fails_c
+    });
+    assert!(
+        account
+            .store
+            .failures()
+            .iter()
+            .skip(prev_fails_c)
+            .any(|f| f.context_id.as_deref() == Some("dm:prepare-pending-peer")
+                && f.message == ramflux_desktop_sdk::translate::reason::key::OPEN_REACH_CLOSED),
+        "OPEN_REACH_CLOSED surfaced on prepare.begin contact_request_pending: {:?}",
+        account.store.failures()
+    );
+    fake.shutdown();
+
+    // Scenario 2: ONLY `account.list` (`account_details[*].networking == "live"`)
+    // reports `"live"` while `account.status` omits `"networking"` (and no
+    // `Scope::Daemon` is attached), proving `Scope::Account` seeds `node_live`
+    // from `account.list` too without hanging!
+    let bus_path_list = socket_path("vn-hydration-list-only");
+    let fake_list = FakeBus::start(&bus_path_list, move |method, _, _| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "account.list" => {
+            let mut list = frames()["account.list"].clone();
+            if let Some(details) = list["account_details"].as_array_mut() {
+                for row in details {
+                    if row["id"] == "acct-main" {
+                        row["networking"] = json!("live");
+                    }
+                }
+            }
+            Reply::Ok(list)
+        }
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [] })),
+        "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
+        "attachment.prepare.begin" => Reply::Error(
+            "ValidationFailed",
+            "authority_unavailable: peer has no home authority".to_owned(),
+        ),
+        _ => fixture(method),
+    });
+    fake_list.enable_stream();
+
+    let hub_list = common::hub(&bus_path_list);
+    let mut acct_list = Fed::new(hub_list.account_source(AccountId::new("acct-main")));
+    let dm_ana = ContextId::new("dm-ana");
+    acct_list.until("dm-ana hydrated from account.list-only live networking", |s, _| {
+        s.context(&dm_ana).is_some()
+            && fake_list.streaming("acct-main")
+            && fake_list.seen().iter().any(|r| r.method == "account.list")
+    });
+
+    for effect in handle_intent(
+        &acct_list.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: dm_ana.clone(),
+            path: vn_list_only_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_300,
+            waveform: waveform.clone(),
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(4_300),
+    )
+    .expect("plan voice note on account.list-only live networking")
+    {
+        acct_list.source.submit(effect);
+    }
+
+    acct_list.until(
+        "account.list-only authority_unavailable retried and settled to Failed",
+        |s, _| {
+            s.context_moments(&dm_ana).any(|m| {
+                matches!(
+                    &m.kind,
+                    MomentKind::Message(p)
+                        if p.voice_note.is_some()
+                            && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+                )
+            }) && !s.failures().is_empty()
+        },
+    );
+    assert_eq!(
+        fake_list.seen().iter().filter(|r| r.method == "attachment.prepare.begin").count(),
+        2,
+        "account.list seeded node_live=true -> 1 automatic retry -> deterministic Failed"
+    );
+    fake_list.shutdown();
+
+    // Scenario 3: Accepted contact on an empty DM with `direct_route: null` and
+    // provisional `root_source: "lookup"` (matching secondary-device unrouted DMs)
+    // where `account.list` / `account.status` only report top-level `"networking": "live"`
+    // (omitting `networking_snapshot` / `session`) and `attachment.prepare.begin`
+    // refuses with `authority_unavailable` -> fails closed IMMEDIATELY on the
+    // first refusal without hanging in `Receipt::Sending`!
+    let (vn_unrouted_ogg, _) = sample_ogg_voice_note(&scratch, "vn-unrouted-accepted", 1_450);
+    let unrouted_ctx_str = "dm:dCPtHVGay--uRowi-rObDfG5Gej4muDErAKMdW215P4";
+    let unrouted_peer = "principal-8vcCLb-VPX46DAD0eHRO_yyRvqISHPH_EN2gjj3cKBE";
+    let bus_path_unrouted = socket_path("vn-accepted-unrouted-dm");
+    let fake_unrouted = FakeBus::start(&bus_path_unrouted, move |method, _, _| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "account.list" => {
+            let mut list = frames()["account.list"].clone();
+            if let Some(details) = list["account_details"].as_array_mut() {
+                for row in details {
+                    if row["id"] == "acct-main" {
+                        row["networking"] = json!("live");
+                    }
+                }
+            }
+            Reply::Ok(list)
+        }
+        "account.status" => {
+            let mut st = frames()["account.status"].clone();
+            if let Some(obj) = st.as_object_mut() {
+                obj.remove("networking_snapshot");
+                obj.remove("session");
+            }
+            st["state"] = json!("unlocked");
+            st["networking"] = json!("live");
+            Reply::Ok(st)
+        }
+        "conversation.directory" => {
+            let mut dir = frames()["conversation.directory"].clone();
+            dir["conversations"].as_array_mut().expect("conversations").push(json!({
+                "id": unrouted_ctx_str,
+                "kind": "direct",
+                "title": "QA-Peer-MV2",
+                "participants": [unrouted_peer, "principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": false,
+                "disappearing": null,
+                "preview": null,
+                "direct_route": null
+            }));
+            Reply::Ok(dir)
+        }
+        "contact.list" => {
+            let mut cl = frames()["contact.list"].clone();
+            cl["contacts"].as_array_mut().expect("contacts").push(json!({
+                "link_id": "lnk-mv2",
+                "requester_id": "principal-me",
+                "target_id": unrouted_peer,
+                "principal_id": unrouted_peer,
+                "state": "accepted",
+                "display_name": "QA-Peer-MV2",
+                "reachable": true,
+                "kind_asserted": "human",
+                "kind_verified": true,
+                "root_source": "lookup"
+            }));
+            Reply::Ok(cl)
+        }
+        "message.read" => Reply::Ok(json!({
+            "messages": [],
+            "has_more": false,
+            "snapshot_sequence": 1
+        })),
+        "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [] })),
+        "attachment.enable" => Reply::Ok(json!({ "enabled": true })),
+        "attachment.prepare.begin" => Reply::Error(
+            "ValidationFailed",
+            "authority_unavailable: missing verified record".to_owned(),
+        ),
+        _ => fixture(method),
+    });
+    fake_unrouted.enable_stream();
+
+    let hub_unrouted = common::hub(&bus_path_unrouted);
+    let mut acct_unrouted = Fed::new(hub_unrouted.account_source(AccountId::new("acct-main")));
+    let unrouted_ctx = ContextId::new(unrouted_ctx_str);
+    acct_unrouted.until("accepted unrouted DM hydrated", |s, _| {
+        s.context(&unrouted_ctx).is_some()
+            && s.participant(&ramflux_desktop_core::ParticipantId::new(unrouted_peer)).is_some()
+            && fake_unrouted.streaming("acct-main")
+    });
+
+    for effect in handle_intent(
+        &acct_unrouted.store,
+        Intent::human(IntentKind::SendVoiceNote {
+            context_id: unrouted_ctx.clone(),
+            path: vn_unrouted_ogg.to_string_lossy().into_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            duration_ms: 1_450,
+            waveform,
+            caption: String::new(),
+            reply_to: None,
+            mentions: Vec::new(),
+        }),
+        Timestamp(4_400),
+    )
+    .expect("plan voice note on accepted unrouted DM")
+    {
+        acct_unrouted.source.submit(effect);
+    }
+
+    acct_unrouted.until("accepted unrouted DM settled immediately to Failed", |s, _| {
+        s.context_moments(&unrouted_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Failed { .. })
+            )
+        }) && !s.failures().is_empty()
+    });
+    assert_eq!(
+        fake_unrouted.seen().iter().filter(|r| r.method == "attachment.prepare.begin").count(),
+        1,
+        "accepted unrouted/lookup DM must fail closed on first authority_unavailable without hanging"
+    );
+    assert!(
+        !acct_unrouted.store.context_moments(&unrouted_ctx).any(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_note.is_some()
+                        && matches!(p.receipt, ramflux_desktop_core::Receipt::Sending)
+            )
+        }),
+        "zero stuck Receipt::Sending bubbles on accepted unrouted DM"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+    fake_unrouted.shutdown();
+}

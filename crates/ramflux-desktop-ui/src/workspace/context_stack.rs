@@ -341,6 +341,13 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
                 tr("group.invite.dm_card_title")
             }
             Preview::Text(text) => ramflux_desktop_navigation::row::list_text(text),
+            Preview::VoiceNote { duration_ms } => match duration_ms.filter(|&ms| ms > 0) {
+                Some(ms) => crate::i18n::tr_args(
+                    "moment.voice_note.with_duration",
+                    &[("duration", &ramflux_desktop_core::format_voice_duration(ms))],
+                ),
+                None => tr("moment.voice_note.label"),
+            },
             Preview::Deleted => tr(if row.receipt.is_some() {
                 "moment.message.deleted_own"
             } else {

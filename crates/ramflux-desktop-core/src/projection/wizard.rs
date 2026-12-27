@@ -79,6 +79,10 @@ pub struct AgentDraft {
     pub max_cost_per_day_cents: Option<u64>,
     /// Who may reach the agent (owner only until the owner changes it).
     pub access: AgentAccess,
+    /// Whether realtime 1:1 voice calls are enabled for this agent.
+    pub voice_enabled: bool,
+    /// Optional synthesis voice preset identifier (`[A-Za-z0-9._-]{1,128}`).
+    pub voice_preset: Option<String>,
 }
 
 impl AgentDraft {
@@ -96,6 +100,8 @@ impl AgentDraft {
             max_concurrent_turns: None,
             max_cost_per_day_cents: None,
             access: AgentAccess::owner_only(),
+            voice_enabled: false,
+            voice_preset: None,
         }
     }
 
@@ -134,6 +140,11 @@ impl AgentDraft {
         if self.prompt.as_deref().is_some_and(|p| p.len() > PROMPT_LIMIT) {
             return Err(DraftError::Field("prompt"));
         }
+        if let Some(preset) = self.voice_preset.as_deref().map(str::trim).filter(|p| !p.is_empty())
+            && !crate::model::is_valid_voice_preset(preset)
+        {
+            return Err(DraftError::Field("voice_preset"));
+        }
         if !self.access.is_valid() {
             return Err(DraftError::Access);
         }
@@ -162,6 +173,13 @@ impl AgentDraft {
                 prompt: self.prompt.clone().filter(|p| !p.trim().is_empty()),
                 max_concurrent_turns: turns,
                 max_cost_per_day_cents: cost,
+                voice_enabled: self.voice_enabled,
+                voice_preset: self
+                    .voice_preset
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned),
             },
             access: self.access.clone(),
         })

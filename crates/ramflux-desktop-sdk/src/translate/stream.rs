@@ -61,6 +61,9 @@ pub const STATE_TOPICS: [&str; 3] =
 /// call API; its body is the call row, read directly.
 pub const CALL_TOPIC: &str = "call.changed";
 
+/// Live bidirectional 1:1 call translation subtitle stream topic.
+pub const CALL_TRANSLATION_TOPIC: &str = "call.translation";
+
 /// The conversation send state-change topic (`SDK-LAT-SEND-02`), carrying
 /// terminal (`submitted` / `failed`) and intermediate (`pending`) outcomes
 /// correlated by `operation_id` and `client_message_id`.
@@ -190,6 +193,11 @@ impl Translator {
         }
         if topic == AGENT_PROGRESS_TOPIC
             && let Some(event) = super::agents::progress_event(&self.contexts, body, frame, now)
+        {
+            events.push(event);
+        }
+        if topic == CALL_TRANSLATION_TOPIC
+            && let Some(event) = super::calls::call_translation_subtitle(body)
         {
             events.push(event);
         }

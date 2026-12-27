@@ -229,6 +229,30 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             let cursor = p.store.agent_cursor().ok_or(IntentError::Empty("journal cursor"))?;
             Ok(Decision::Call(methods::AGENT_WATCH, json!({ "journal_cursor": cursor })))
         }),
+        IntentKind::AuraRuntimeStatus => p
+            .human_only(WHAT)
+            .map(|()| Decision::Call(methods::AURA_HOST_MANAGE, json!({ "action": "status" }))),
+        IntentKind::AuraRuntimeManage { action } => p
+            .human_only(WHAT)
+            .map(|()| confirmed(p, methods::AURA_HOST_MANAGE, json!({ "action": action.wire() }))),
+        IntentKind::AuraRuntimeCheckModels { mode, near_lang, far_lang, voice_id } => {
+            p.human_only(WHAT).and_then(|()| {
+                let mut body = json!({ "action": "models", "mode": mode.wire() });
+                if let Some(near) = near_lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    body["near_lang"] = json!(near);
+                }
+                if let Some(far) = far_lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    body["far_lang"] = json!(far);
+                }
+                if let Some(preset) = voice_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !crate::model::is_valid_voice_preset(preset) {
+                        return Err(IntentError::AgentFieldMissing("voice_preset"));
+                    }
+                    body["voice_id"] = json!(preset);
+                }
+                Ok(Decision::Call(methods::AURA_HOST_MANAGE, body))
+            })
+        }
         _ => return None,
     })
 }
@@ -308,7 +332,7 @@ fn update_body(
     change: &AgentChange,
     confirm_high_risk: bool,
 ) -> Result<Value, IntentError> {
-    use crate::model::{LimitsChange, PromptChange};
+    use crate::model::{LimitsChange, PromptChange, VoicePresetChange, is_valid_voice_preset};
     let mut body = json!({ "agent_anchor": agent });
     if let Some(revision) = revision.filter(|r| !r.is_empty()) {
         body["revision"] = json!(revision);
@@ -356,6 +380,20 @@ fn update_body(
                 "max_concurrent_turns": max_concurrent_turns,
                 "max_cost_per_day_cents": max_cost_per_day_cents,
             });
+        }
+    }
+    if let Some(voice_enabled) = change.voice_enabled {
+        body["voice_enabled"] = json!(voice_enabled);
+    }
+    match &change.voice_preset {
+        VoicePresetChange::Keep => {}
+        VoicePresetChange::Clear => body["voice_preset"] = Value::Null,
+        VoicePresetChange::Set(preset) => {
+            let trimmed = preset.trim();
+            if !is_valid_voice_preset(trimmed) {
+                return Err(IntentError::AgentFieldMissing("voice_preset"));
+            }
+            body["voice_preset"] = json!(trimmed);
         }
     }
     if confirm_high_risk {
@@ -435,6 +473,12 @@ fn check_create(request: &AgentCreateRequest) -> Result<(), IntentError> {
     ) {
         return Err(IntentError::AgentFieldMissing("max_cost_per_day_cents"));
     }
+    if let Some(preset) =
+        request.config.voice_preset.as_deref().map(str::trim).filter(|p| !p.is_empty())
+        && !crate::model::is_valid_voice_preset(preset)
+    {
+        return Err(IntentError::AgentFieldMissing("voice_preset"));
+    }
     if !request.access.is_valid() {
         return Err(IntentError::AgentAccessInvalid);
     }
@@ -465,6 +509,16 @@ fn create_body(request: &AgentCreateRequest) -> Result<Value, IntentError> {
         && let Some(object) = body["config"].as_object_mut()
     {
         object.insert("prompt".to_owned(), Value::String(prompt.to_owned()));
+    }
+    if config.voice_enabled
+        && let Some(object) = body["config"].as_object_mut()
+    {
+        object.insert("voice_enabled".to_owned(), Value::Bool(true));
+    }
+    if let Some(preset) = config.voice_preset.as_deref().map(str::trim).filter(|p| !p.is_empty())
+        && let Some(object) = body["config"].as_object_mut()
+    {
+        object.insert("voice_preset".to_owned(), Value::String(preset.to_owned()));
     }
     Ok(body)
 }

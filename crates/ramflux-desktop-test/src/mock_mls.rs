@@ -411,6 +411,8 @@ fn summary(group: &str, now: Timestamp, extra_unread: bool) -> MlsGroupSummary {
                 author: last.author.clone(),
                 snippet: Some(text.chars().take(100).collect()),
                 appended_at: last.appended_at,
+                voice_note: false,
+                duration_ms: None,
             }),
             _ => None,
         },

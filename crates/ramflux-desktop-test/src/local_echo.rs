@@ -62,6 +62,13 @@ pub fn local_echo(effect: &Effect) -> Vec<DomainEvent> {
                 lock_state: LockState::Locked,
             }
         }),
+        methods::MESSAGE_VOICE_PLAYED | methods::GROUP_VOICE_PLAYED => context()
+            .zip(
+                body.get("moment_id")
+                    .and_then(JsonValue::as_str)
+                    .map(ramflux_desktop_core::MomentId::new),
+            )
+            .map(|(context_id, moment_id)| DomainEvent::VoiceNotePlayed { context_id, moment_id }),
         _ => None,
     };
     event.into_iter().collect()

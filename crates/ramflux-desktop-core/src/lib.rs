@@ -68,8 +68,8 @@ pub use model::mls_group;
 pub use model::*;
 pub use policy::{
     INVITE_TTLS, INVITE_USES, IntentError, call_peer, check_add_contact, check_add_contact_card,
-    check_agent_custodian, check_start_call, check_start_conversation, contact_action_current,
-    handle_intent,
+    check_agent_custodian, check_start_call, check_start_call_with_media, check_start_conversation,
+    contact_action_current, handle_intent,
 };
 pub use recovery::{
     PHRASE_WORDS, PhraseCheck, PhraseError, RecoveryPhrase, WordInput, check_phrase,

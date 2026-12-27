@@ -305,6 +305,8 @@ pub struct Changes {
     pub tasks: BTreeSet<TaskId>,
     /// Changed calls.
     pub calls: BTreeSet<CallId>,
+    /// Calls whose live bidirectional translation state or subtitles changed.
+    pub call_translation: BTreeSet<CallId>,
     /// Contact requests or the request setting changed.
     pub contact_requests: bool,
     /// Changed backup and restore jobs.
@@ -365,6 +367,7 @@ impl Changes {
             && self.grants.is_empty()
             && self.tasks.is_empty()
             && self.calls.is_empty()
+            && self.call_translation.is_empty()
             && !self.contact_requests
             && self.backup_jobs.is_empty()
             && !self.ceremony
@@ -404,6 +407,7 @@ impl Changes {
             grants,
             tasks,
             calls,
+            call_translation,
             contact_requests,
             backup_jobs,
             ceremony,
@@ -443,6 +447,7 @@ impl Changes {
         self.grants.extend(grants);
         self.tasks.extend(tasks);
         self.calls.extend(calls);
+        self.call_translation.extend(call_translation);
         self.contact_requests |= contact_requests;
         self.backup_jobs.extend(backup_jobs);
         self.ceremony |= ceremony;

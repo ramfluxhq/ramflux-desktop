@@ -56,6 +56,7 @@ pub struct Inputs {
     pub model_search: Entity<InputState>,
     pub turns: Entity<InputState>,
     pub cost: Entity<InputState>,
+    pub voice_preset: Entity<InputState>,
 }
 
 impl Inputs {
@@ -72,6 +73,7 @@ impl Inputs {
             model_search: field("agents.catalog.search_placeholder", window, cx),
             turns: field("agent_wizard.turns_placeholder", window, cx),
             cost: field("agent_wizard.cost_placeholder", window, cx),
+            voice_preset: field("agents.voice.preset_placeholder", window, cx),
         }
     }
 }
@@ -166,6 +168,9 @@ impl Wizard {
             read(&inputs.cost, cx).trim().parse().ok().filter(|n| {
                 ramflux_desktop_core::projection::wizard::valid_max_cost_per_day_cents(*n)
             });
+        let preset_raw = read(&inputs.voice_preset, cx);
+        let preset_trimmed = preset_raw.trim();
+        draft.voice_preset = (!preset_trimmed.is_empty()).then(|| preset_trimmed.to_owned());
         draft
     }
 }
@@ -219,6 +224,15 @@ fn step_error(draft: &AgentDraft, step: WizardStep) -> Option<DraftError> {
                     ),
                     "max_cost_per_day_cents",
                 )
+            })
+            .or_else(|| {
+                missing(
+                    draft
+                        .voice_preset
+                        .as_deref()
+                        .is_none_or(ramflux_desktop_core::is_valid_voice_preset),
+                    "voice_preset",
+                )
             }),
         WizardStep::Conversations => (!draft.access.is_valid()).then_some(DraftError::Access),
         WizardStep::Review => None,
@@ -236,6 +250,7 @@ fn field_key(field: &str) -> &'static str {
         "tools" => "agent_wizard.field.tools",
         "max_concurrent_turns" => "agent_wizard.field.turns",
         "max_cost_per_day_cents" => "agent_wizard.field.cost",
+        "voice_preset" => "agent_wizard.field.voice_preset",
         _ => "agent_wizard.field.other",
     }
 }
@@ -315,6 +330,7 @@ impl AgentsPanel {
             &self.wizard_inputs.responsibility,
             &self.wizard_inputs.turns,
             &self.wizard_inputs.cost,
+            &self.wizard_inputs.voice_preset,
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -821,6 +837,30 @@ impl AgentsPanel {
 
     fn capabilities(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tools = self.wizard.as_ref().and_then(|w| w.draft.tools);
+        let voice_enabled = self.wizard.as_ref().is_some_and(|w| w.draft.voice_enabled);
+        let preset_input = self.wizard_inputs.voice_preset.clone();
+        let voice_controls = super::aura::render_voice_config_controls(
+            "agent-wizard-voice",
+            voice_enabled,
+            &preset_input,
+            |this, _, cx| {
+                if let Some(wizard) = this.wizard.as_mut() {
+                    wizard.draft.voice_enabled = !wizard.draft.voice_enabled;
+                    wizard.refusal = None;
+                }
+                cx.notify();
+            },
+            |this, preset, window, cx| {
+                this.wizard_inputs.voice_preset.update(cx, |input, cx| {
+                    input.set_value(preset, window, cx);
+                });
+                if let Some(wizard) = this.wizard.as_mut() {
+                    wizard.refusal = None;
+                }
+                cx.notify();
+            },
+            cx,
+        );
         v_flex()
             .gap(space(2.))
             .child(muted(tr("agent_wizard.capabilities_help"), cx))
@@ -882,6 +922,7 @@ impl AgentsPanel {
                             .aria_label(tr("agent_wizard.cost")),
                     ),
             )
+            .child(voice_controls)
             .child(muted(tr_args("agent_wizard.autonomy_fixed", &[("autonomy", AUTONOMY)]), cx))
             .into_any_element()
     }
@@ -957,8 +998,16 @@ impl AgentsPanel {
         } else {
             SharedString::from(format!("{} / {}", draft.provider.trim(), draft.model.trim()))
         };
+        let voice_summary = if draft.voice_enabled {
+            tr_args(
+                "agents.voice.enabled_value",
+                &[("preset", &super::aura::preset_display(draft.voice_preset.as_deref()))],
+            )
+        } else {
+            tr("agents.voice.disabled_value")
+        };
         let name = draft.persona.name.trim().to_owned();
-        let facts: [(&str, SharedString, SharedString); 8] = [
+        let facts: [(&str, SharedString, SharedString); 9] = [
             (
                 "agent-review-name",
                 tr("agent_wizard.name"),
@@ -973,6 +1022,7 @@ impl AgentsPanel {
                 limit(draft.max_concurrent_turns.map(u64::from)),
             ),
             ("agent-review-cost", tr("agent_wizard.cost"), limit(draft.max_cost_per_day_cents)),
+            ("agent-review-voice", tr("agents.voice.enable"), voice_summary),
             ("agent-review-dm", tr("agent_wizard.access_dm"), tr(access_key(draft.access.dm))),
             (
                 "agent-review-group",

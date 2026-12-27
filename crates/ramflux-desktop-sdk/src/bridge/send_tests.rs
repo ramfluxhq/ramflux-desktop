@@ -655,6 +655,8 @@ fn album_job(dir: &std::path::Path) -> crate::plan::media::SendJob {
         mentions: Vec::new(),
         as_media: true,
         operation: "op".to_owned(),
+        voice_note: None,
+        started_direct: None,
     }
 }
 

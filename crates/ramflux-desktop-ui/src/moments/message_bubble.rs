@@ -140,9 +140,12 @@ pub(crate) fn render(
                         break;
                     }
                 }
-                // A file or image keeps its own width (its row and 4:3 box).
+                // A file, image, or voice message keeps its own intrinsic minimum width.
                 if !payload.media.is_empty() {
                     width = width.max(gpui_kit::px(super::message::MEDIA_WIDTH_PX));
+                }
+                if payload.voice_note.is_some() {
+                    width = width.max(gpui_kit::px(super::voice_note::VOICE_BUBBLE_WIDTH_PX));
                 }
                 // The time sits at the end of the body line (design `RF / Bubble`):
                 // reserve its width and the 8 px gap before it.
@@ -330,7 +333,10 @@ pub(crate) fn render(
             cx,
         )
     };
-    let copy_enabled = !payload.tombstone && row.body.is_some();
+    let has_non_empty_body = row.body.as_deref().is_some_and(|b| !b.is_empty());
+    let copy_enabled = !payload.tombstone
+        && row.body.is_some()
+        && (payload.voice_note.is_none() || has_non_empty_body);
     let own = row.outbound;
     let deleted = payload.tombstone;
     // Actions name the message the daemon stored: one still sending (or
@@ -344,7 +350,8 @@ pub(crate) fn render(
             | Receipt::Delayed { .. }
             | Receipt::NotSent { .. }
     ) || !own;
-    let editable = own && payload.media.is_empty() && row.body.is_some();
+    let editable =
+        own && payload.media.is_empty() && payload.voice_note.is_none() && row.body.is_some();
     let posted_any = mls && crate::root::intent_map::mls_posted(&row.moment.id);
     let posted = own && posted_any;
     let mls_group_id =
@@ -358,7 +365,8 @@ pub(crate) fn render(
         accepted,
         retry_text: own
             && matches!(payload.receipt, Receipt::Failed { .. })
-            && payload.media.is_empty(),
+            && payload.media.is_empty()
+            && payload.voice_note.is_none(),
         editable,
         mls,
         mls_delete: posted_any && !row.refs.mls_deleting,

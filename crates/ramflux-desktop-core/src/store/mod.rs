@@ -56,11 +56,12 @@ use crate::ids::{
 };
 use crate::model::{
     Account, AccountRemovalReason, AgentApproval, AgentCreation, AgentHostStatus, AgentJob,
-    AgentProgress, AgentRecord, AgentRosterState, AppLock, AppLockState, AuditEntry, BackupJob,
-    Call, Capabilities, Ceremony, ContactCard, ContactRequest, Context, DaemonInfo, Device,
-    EffectFailure, Grant, Integrations, Listing, Moment, Node, Object, Participant,
-    RecoveryCeremony, RequestDirection, RequestFloors, RequestPolicy, StandingApproval, SyncStatus,
-    Task,
+    AgentLifecycle, AgentProgress, AgentRecord, AgentRosterState, AppLock, AppLockState,
+    AuditEntry, AuraHostStatus, AuraModelsReport, BackupJob, Call, CallTranslationState,
+    CallTranslationSubtitle, Capabilities, Ceremony, ContactCard, ContactRequest, Context,
+    DaemonInfo, Device, EffectFailure, Grant, Integrations, Listing, Moment, Node, Object,
+    Participant, ParticipantKind, PeerKind, RecoveryCeremony, RequestDirection, RequestFloors,
+    RequestPolicy, StandingApproval, SyncStatus, Task,
 };
 
 pub use bodies::{BodyCache, MAX_BODIES};
@@ -127,6 +128,8 @@ pub struct Store {
     standing_approvals: BTreeMap<StandingApprovalId, StandingApproval>,
     tasks: BTreeMap<TaskId, Task>,
     calls: BTreeMap<CallId, Call>,
+    call_translations: BTreeMap<CallId, CallTranslationState>,
+    call_translation_subtitles: BTreeMap<CallId, Vec<CallTranslationSubtitle>>,
     backup_jobs: BTreeMap<BackupJobId, BackupJob>,
     /// The order in which each job was first seen (the daemon's times are
     /// whole seconds, so two jobs can start in the same one).
@@ -151,6 +154,10 @@ pub struct Store {
     agent_catalog: Option<crate::model::AgentCatalog>,
     /// The PRX runtime status; `None` until it is read.
     agent_host: Option<AgentHostStatus>,
+    /// The local Aura voice runtime status (`aura.host.manage`); `None` until read.
+    aura_host: Option<AuraHostStatus>,
+    /// Last model verification report from `aura.host.manage` `models`.
+    aura_models_report: Option<AuraModelsReport>,
     /// The numbered runtime answer with the highest number, as it arrived
     /// (before a refusal is merged into the shown status).
     host_newest: Option<AgentHostStatus>,
@@ -218,6 +225,8 @@ pub struct Store {
     last_session_ended: Option<(AccountId, AccountRemovalReason)>,
     /// The journal position of the first read-model answer this store saw.
     journal_snapshot: Option<u64>,
+    /// Moments whose voice messages have been marked played monotonically in this session.
+    voice_played: BTreeSet<MomentId>,
 }
 
 impl Store {
@@ -773,6 +782,16 @@ impl Store {
         self.calls.values()
     }
 
+    /// Live bidirectional translation state for `call_id`, if any.
+    pub fn call_translation(&self, call_id: &CallId) -> Option<&CallTranslationState> {
+        self.call_translations.get(call_id)
+    }
+
+    /// Bounded live bilingual subtitle clauses for `call_id`, oldest first.
+    pub fn call_translation_subtitles(&self, call_id: &CallId) -> &[CallTranslationSubtitle] {
+        self.call_translation_subtitles.get(call_id).map_or(&[], Vec::as_slice)
+    }
+
     /// Backup or restore job by id.
     pub fn backup_job(&self, id: &BackupJobId) -> Option<&BackupJob> {
         self.backup_jobs.get(id)
@@ -861,6 +880,70 @@ impl Store {
     /// The PRX runtime status, when it was read.
     pub fn agent_host(&self) -> Option<&AgentHostStatus> {
         self.agent_host.as_ref()
+    }
+
+    /// The local Aura voice runtime status (`aura.host.manage`), when read.
+    pub fn aura_host(&self) -> Option<&AuraHostStatus> {
+        self.aura_host.as_ref()
+    }
+
+    /// The last model readiness report from `aura.host.manage` `models`, when read.
+    pub fn aura_models_report(&self) -> Option<&AuraModelsReport> {
+        self.aura_models_report.as_ref()
+    }
+
+    /// Owned [`AgentRecord`] corresponding to conversation participant `id`
+    /// (matching anchor, `principal-<anchor>`, runtime name, participant
+    /// `root_commitment`, or local hosted `HeadlessAi` account mapping).
+    pub fn agent_for_participant(&self, id: &ParticipantId) -> Option<&AgentRecord> {
+        if let Some(found) = self.agents.values().find(|record| record.is_named(id.as_str())) {
+            return Some(found);
+        }
+        if let Some(root) =
+            self.participants.get(id).and_then(|participant| participant.root_commitment.as_deref())
+            && !root.is_empty()
+            && let Some(found) =
+                self.agents.get(root).or_else(|| self.agents.values().find(|r| r.is_named(root)))
+        {
+            return Some(found);
+        }
+        let anchor = self.accounts.values().find_map(|account| {
+            let matches_id = account.self_participant_id.as_ref() == Some(id)
+                || account.id.as_str() == id.as_str();
+            matches_id.then_some(account.account_anchor.as_deref()).flatten()
+        })?;
+        self.agents.get(anchor)
+    }
+
+    /// Whether `id` is known to be an AI agent (from its participant row,
+    /// root-signed/asserted peer kind, or the owned agent roster).
+    pub fn participant_is_agent(&self, id: &ParticipantId) -> bool {
+        self.participants.get(id).is_some_and(|p| {
+            p.kind == ParticipantKind::Agent
+                || p.ai_flag
+                || matches!(p.kind_claim.kind(), Some(PeerKind::HeadlessAi | PeerKind::Bot))
+        }) || self.agent_for_participant(id).is_some()
+    }
+
+    /// Whether `id` is an AI participant capable of 1:1 realtime voice calls,
+    /// unioning `Participant::voice_call_capable` (`contact.list` /
+    /// `identity.directory`) with the owned `AgentRecord` roster (`agent.list`
+    /// / `agent.get` / `agent.update`) while failing closed when an owned
+    /// agent is retired, paused, or has `voice_enabled == false` in loaded settings.
+    pub fn participant_voice_call_capable(&self, id: &ParticipantId) -> bool {
+        let contact_capable = self.participants.get(id).is_some_and(|p| p.voice_call_capable);
+        if let Some(record) = self.agent_for_participant(id) {
+            if record.lifecycle != AgentLifecycle::Active {
+                return false;
+            }
+            if let Some(settings) = &record.settings
+                && (!settings.enabled || !settings.voice_enabled)
+            {
+                return false;
+            }
+            return record.voice_call_capable || contact_capable;
+        }
+        contact_capable
     }
 
     /// The numbered runtime answer with the highest number, whatever was

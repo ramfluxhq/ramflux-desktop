@@ -222,7 +222,8 @@ impl Identity {
             .unwrap_or_default();
         Self {
             commitment: field(row, "contact_identity_commitment")
-                .or_else(|| field(row, "principal_commitment")),
+                .or_else(|| field(row, "principal_commitment"))
+                .or_else(|| field(row, "root_commitment")),
             is_self: row["is_self"].as_bool().unwrap_or(false),
             devices,
         }

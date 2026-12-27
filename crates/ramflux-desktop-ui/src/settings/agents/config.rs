@@ -24,7 +24,8 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, ElementId, Role, SharedString, Window, div};
 use ramflux_desktop_core::{
-    AgentChange, AgentRecord, Changes, Intent, IntentKind, PromptChange, methods,
+    AgentChange, AgentRecord, Changes, Intent, IntentKind, PromptChange, VoicePresetChange,
+    is_valid_voice_preset, methods,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -65,7 +66,10 @@ impl AgentsPanel {
     ) {
         let settings = agent.settings.clone().unwrap_or_default();
         let prompt = settings.prompt.clone().unwrap_or_default();
+        let voice_preset = settings.voice_preset.clone().unwrap_or_default();
+        let voice_enabled = settings.voice_enabled || agent.voice_call_capable;
         self.prompt_input.update(cx, |input, cx| input.set_value(prompt, window, cx));
+        self.voice_preset_input.update(cx, |input, cx| input.set_value(voice_preset, window, cx));
         self.read(IntentKind::AgentCatalogRefresh, cx);
         self.read(IntentKind::AgentRead { agent: agent.agent_anchor.clone() }, cx);
         self.open_form(
@@ -74,6 +78,7 @@ impl AgentsPanel {
                 model: Some((settings.provider, settings.model)),
                 autonomy: Some(settings.autonomy),
                 reset_prompt: false,
+                voice_enabled,
             }),
             cx,
         );
@@ -101,13 +106,19 @@ impl AgentsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Form::Settings { agent, model, autonomy, reset_prompt }) = self.form.as_ref()
+        let Some(Form::Settings { agent, model, autonomy, reset_prompt, voice_enabled }) =
+            self.form.as_ref()
         else {
             return;
         };
+        let typed_preset = self.voice_preset_input.read(cx).value().trim().to_owned();
+        if !typed_preset.is_empty() && !is_valid_voice_preset(&typed_preset) {
+            return;
+        }
         let Some(owner_id) = self.owner(cx) else { return };
         let Some(record) = self.state(cx).agent(agent).cloned() else { return };
         let held = record.settings.clone().unwrap_or_default();
+        let held_voice_enabled = held.voice_enabled || record.voice_call_capable;
         let mut change = AgentChange::default();
         if let Some((provider, name)) = model
             && (held.provider != *provider || held.model != *name)
@@ -125,6 +136,18 @@ impl AgentsPanel {
             PromptChange::Set(typed)
         } else {
             PromptChange::Keep
+        };
+        if *voice_enabled != held_voice_enabled {
+            change.voice_enabled = Some(*voice_enabled);
+        }
+        change.voice_preset = if typed_preset.is_empty() && held.voice_preset.is_some() {
+            VoicePresetChange::Clear
+        } else if !typed_preset.is_empty()
+            && held.voice_preset.as_deref() != Some(typed_preset.as_str())
+        {
+            VoicePresetChange::Set(typed_preset)
+        } else {
+            VoicePresetChange::Keep
         };
         let agent_anchor = record.agent_anchor.clone();
         let kind = IntentKind::AgentUpdate {
@@ -196,15 +219,17 @@ impl AgentsPanel {
 
     /// The settings form under an agent's row.
     pub(super) fn settings_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Form::Settings { agent, model, autonomy, reset_prompt }) = self.form.as_ref()
+        let Some(Form::Settings { agent, model, autonomy, reset_prompt, voice_enabled }) =
+            self.form.as_ref()
         else {
             return div().into_any_element();
         };
         let open_agent = agent.clone();
-        let (chosen, level, reset) = (
+        let (chosen, level, reset, voice_on) = (
             model.clone().unwrap_or_default(),
             autonomy.clone().unwrap_or_default(),
             *reset_prompt,
+            *voice_enabled,
         );
         let catalog_error = self.catalog_failure(cx);
         let mut catalog = self.state(cx).agent_catalog().map(|catalog| catalog.models.clone());
@@ -297,6 +322,27 @@ impl AgentsPanel {
         });
         let changed_elsewhere =
             self.settings_conflict_agent.as_deref() == Some(open_agent.as_str());
+        let preset_typed = self.voice_preset_input.read(cx).value().trim().to_owned();
+        let preset_valid = preset_typed.is_empty() || is_valid_voice_preset(&preset_typed);
+        let preset_input = self.voice_preset_input.clone();
+        let voice_controls = super::aura::render_voice_config_controls(
+            "agent-settings-voice",
+            voice_on,
+            &preset_input,
+            |this, _, cx| {
+                if let Some(Form::Settings { voice_enabled, .. }) = this.form.as_mut() {
+                    *voice_enabled = !*voice_enabled;
+                }
+                cx.notify();
+            },
+            |this, preset, window, cx| {
+                this.voice_preset_input.update(cx, |input, cx| {
+                    input.set_value(preset, window, cx);
+                });
+                cx.notify();
+            },
+            cx,
+        );
         v_flex()
             .gap(space(2.))
             .child(muted(tr("agents.settings.model"), cx))
@@ -323,6 +369,7 @@ impl AgentsPanel {
                         cx.notify();
                     })),
             )
+            .child(voice_controls)
             .children(changed_elsewhere.then(|| {
                 div()
                     .id("agent-settings-conflict")
@@ -348,6 +395,7 @@ impl AgentsPanel {
                             .small()
                             .design_primary(cx)
                             .design_label(tr("agents.settings.confirm_send"))
+                            .design_disabled(!preset_valid, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_settings(true, window, cx);
                             })),
@@ -361,6 +409,7 @@ impl AgentsPanel {
                             .small()
                             .design_primary(cx)
                             .design_label(tr("agents.form.save"))
+                            .design_disabled(!preset_valid, cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_settings(false, window, cx);
                             })),

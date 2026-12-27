@@ -225,6 +225,9 @@ pub fn render(
         .text_color(foreground)
         .children(forwarded)
         .children(reply)
+        .when_some(payload.voice_note.as_deref(), |col, vn| {
+            col.child(super::voice_note::render(payload, vn, row, sink, refs.in_active_call, cx))
+        })
         .when_some(text.filter(|t| !t.is_empty()), |col, text| {
             if payload.spans.is_empty() && markdown::should_render_markdown(&text, is_agent) {
                 col.child(markdown::render_chat_markdown(

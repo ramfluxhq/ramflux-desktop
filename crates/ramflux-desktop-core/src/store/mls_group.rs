@@ -191,6 +191,8 @@ fn mls_participant(id: ParticipantId, display: &str, ai: bool) -> Participant {
         kind_claim: KindClaim::None,
         name_warnings: NameWarnings::default(),
         root_source: None,
+        root_commitment: None,
+        voice_call_capable: false,
     }
 }
 
@@ -374,6 +376,52 @@ impl Store {
     /// Dismisses the non-fatal mutation refusal notice for `group_id`.
     pub fn mls_dismiss_mutation_notice(&self, group_id: &str) {
         self.mls.mutation_notices.0.lock().remove(group_id);
+    }
+
+    pub(super) fn mls_mark_voice_played(
+        &mut self,
+        group_id: &str,
+        moment_id: &MomentId,
+        changes: &mut Changes,
+    ) {
+        let prefix = format!("mls:{group_id}:");
+        let mut updated = false;
+        if let Some(tl) = self.mls.timelines.get_mut(group_id) {
+            if let Some(rest) = moment_id.as_str().strip_prefix(&prefix)
+                && let Ok(ls) = rest.parse::<u64>()
+                && let Some(post) = tl.posted.get_mut(&ls)
+                && let PostBody::Attachment { attachments, .. } = &mut post.body
+            {
+                for att in attachments.iter_mut().filter(|a| a.voice_note) {
+                    if !att.voice_played {
+                        att.voice_played = true;
+                        updated = true;
+                    }
+                }
+            } else {
+                for post in tl.posted.values_mut() {
+                    if post.post_id == moment_id.as_str()
+                        && let PostBody::Attachment { attachments, .. } = &mut post.body
+                    {
+                        for att in attachments.iter_mut().filter(|a| a.voice_note) {
+                            if !att.voice_played {
+                                att.voice_played = true;
+                                updated = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(proj) = self.mls.projected.get_mut(group_id)
+            && let Some(m) = proj.get_mut(moment_id)
+            && let MomentKind::Message(p) = &mut m.kind
+        {
+            p.voice_played = true;
+        }
+        if updated {
+            changes.mls.insert(group_id.to_owned());
+        }
     }
 
     /// Why the last leave of a group did not take effect.
@@ -1153,6 +1201,9 @@ impl Store {
             self.mls_admin_forget(&group);
         }
         let preview = match summary.last_post.as_ref() {
+            Some(post) if post.voice_note || post.kind.eq_ignore_ascii_case("voice_note") => {
+                Some(crate::model::ContextPreview::VoiceNote { duration_ms: post.duration_ms })
+            }
             Some(post) => match post.snippet.as_deref().map(str::trim) {
                 Some(snippet) if !snippet.is_empty() => {
                     Some(crate::model::ContextPreview::Text(snippet.to_owned()))
@@ -1601,6 +1652,16 @@ impl Store {
                     PostBody::Attachment { text, .. } if !text.trim().is_empty() => {
                         let snippet: String = text.trim().chars().take(100).collect();
                         crate::model::ContextPreview::Text(snippet)
+                    }
+                    PostBody::Attachment { attachments, .. }
+                        if attachments.iter().any(|a| a.voice_note) =>
+                    {
+                        crate::model::ContextPreview::VoiceNote {
+                            duration_ms: attachments
+                                .iter()
+                                .find(|a| a.voice_note)
+                                .and_then(|a| a.duration_ms),
+                        }
                     }
                     PostBody::Attachment { .. } => crate::model::ContextPreview::Attachment,
                     _ => crate::model::ContextPreview::Activity,
@@ -2335,23 +2396,49 @@ impl Store {
                         Some(a) => participant_of(group, &a.anchor),
                         None => service_participant(),
                     };
-                    let media = attachments
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| crate::model::MediaView {
+                    let voice_item =
+                        attachments.iter().enumerate().find(|(_, item)| item.voice_note);
+                    let voice_note = voice_item.map(|(index, item)| {
+                        let duration_ms = item
+                            .duration_ms
+                            .or_else(|| {
+                                item.duration_text
+                                    .as_deref()
+                                    .and_then(crate::model::parse_duration_text_ms)
+                            })
+                            .unwrap_or(0);
+                        Box::new(crate::model::VoiceNoteView {
                             object_id: mls::attachment_object_id(group, &post.post_id, index),
-                            name: item.name.clone(),
-                            mime: item.mime.to_ascii_lowercase(),
+                            mime_type: item.mime.to_ascii_lowercase(),
                             size: item.size,
-                            state: if item.state == "expired" {
-                                crate::model::MediaState::Unavailable
-                            } else {
-                                crate::model::MediaState::Available
-                            },
-                            thumbnail: item.thumbnail.clone(),
-                            facts: crate::model::MediaFacts::default(),
+                            duration_ms,
+                            duration_text: item.duration_text.clone(),
+                            waveform: crate::model::normalize_waveform_bars(&item.waveform),
                         })
-                        .collect();
+                    });
+                    let voice_played = voice_item.is_some_and(|(_, item)| item.voice_played)
+                        || self.voice_played.contains(&id);
+                    let media = if voice_note.is_some() && attachments.len() == 1 {
+                        Vec::new()
+                    } else {
+                        attachments
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| crate::model::MediaView {
+                                object_id: mls::attachment_object_id(group, &post.post_id, index),
+                                name: item.name.clone(),
+                                mime: item.mime.to_ascii_lowercase(),
+                                size: item.size,
+                                state: if item.state == "expired" {
+                                    crate::model::MediaState::Unavailable
+                                } else {
+                                    crate::model::MediaState::Available
+                                },
+                                thumbnail: item.thumbnail.clone(),
+                                facts: crate::model::MediaFacts::default(),
+                            })
+                            .collect()
+                    };
                     let reactions = post
                         .reactions
                         .iter()
@@ -2375,6 +2462,8 @@ impl Store {
                             receipt: Receipt::Sent,
                             reply_to: reply(&post.reply_to),
                             media,
+                            voice_note,
+                            voice_played,
                             revision: ui_revision,
                             reactions,
                             ..Default::default()

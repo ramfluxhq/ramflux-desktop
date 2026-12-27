@@ -56,10 +56,11 @@ use crate::translate::Scope;
 pub(crate) use custody::{Handoff, NativeAccount};
 pub use custody::{PhraseAudit, refusal as ceremony_refusal};
 
-/// Account connection notices shared with the daemon scope without data polling.
+/// Account connection notices shared across daemon and account scopes without data polling.
 pub(super) enum DaemonNotice {
     Refresh,
     Status(ramflux_desktop_core::SourceStatus),
+    AccountNetworking { account: ramflux_desktop_core::AccountId, live: bool },
 }
 
 /// One fact for a source, stamped when the bridge observed it.
@@ -209,6 +210,7 @@ async fn serve(
         });
     }
     let mut scopes: BTreeMap<Scope, mpsc::UnboundedSender<scope::ScopeCommand>> = BTreeMap::new();
+    let mut daemon_networking: BTreeMap<ramflux_desktop_core::AccountId, bool> = BTreeMap::new();
     // The daemon scope follows the backup jobs only while no account scope
     // is attached (an account's own link follows them then): it is told
     // whenever the first account scope attaches or the last one detaches.
@@ -224,12 +226,23 @@ async fn serve(
         let command = tokio::select! {
             command = inbox.recv() => match command { Some(command) => command, None => break },
             Some(notice) = refresh_rx.recv() => {
-                if let Some(tx) = scopes.get(&Scope::Daemon) {
-                    let command = match notice {
-                        DaemonNotice::Refresh => scope::ScopeCommand::RefreshDaemon,
-                        DaemonNotice::Status(status) => scope::ScopeCommand::ConnectionStatus(status),
-                    };
-                    let _ = tx.send(command);
+                match notice {
+                    DaemonNotice::Refresh => {
+                        if let Some(tx) = scopes.get(&Scope::Daemon) {
+                            let _ = tx.send(scope::ScopeCommand::RefreshDaemon);
+                        }
+                    }
+                    DaemonNotice::Status(status) => {
+                        if let Some(tx) = scopes.get(&Scope::Daemon) {
+                            let _ = tx.send(scope::ScopeCommand::ConnectionStatus(status));
+                        }
+                    }
+                    DaemonNotice::AccountNetworking { account, live } => {
+                        daemon_networking.insert(account.clone(), live);
+                        if let Some(tx) = scopes.get(&Scope::Account(account)) {
+                            let _ = tx.send(scope::ScopeCommand::SeedNetworking(live));
+                        }
+                    }
                 }
                 continue;
             }
@@ -248,6 +261,11 @@ async fn serve(
                     rx,
                     refresh.clone(),
                 ));
+                if let Scope::Account(account) = &scope
+                    && let Some(&live) = daemon_networking.get(account)
+                {
+                    let _ = tx.send(scope::ScopeCommand::SeedNetworking(live));
+                }
                 let daemon = scope == Scope::Daemon;
                 scopes.insert(scope, tx);
                 if daemon {

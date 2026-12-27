@@ -169,6 +169,15 @@ pub fn send_reason(code: &str) -> String {
         "stream_closed" | "not_ready" => key::MEDIA_WAITING.to_owned(),
         "large_attachments" => key::MEDIA_NOT_ENABLED.to_owned(),
         "integrity_failed" => key::MEDIA_INTEGRITY.to_owned(),
+        "contact_request_pending" | "ContactRequestPending" | "reach_closed" => {
+            key::OPEN_REACH_CLOSED.to_owned()
+        }
+        "conversation_absent" | "unknown_conversation" | "policy_rejected" => {
+            key::NO_ROUTE.to_owned()
+        }
+        "recipient_blocked" => key::OPEN_RECIPIENT_BLOCKED.to_owned(),
+        "send_cost_required" | "send_cost_rejected" => key::OPEN_SEND_COST.to_owned(),
+        "home_profile_stale" => key::CONTACT_HOME_STALE.to_owned(),
         _ => key::MEDIA_SEND_FAILED.to_owned(),
     }
 }
@@ -430,6 +439,30 @@ impl Translator {
     pub fn media_sending(&mut self, job: &SendJob, now: Timestamp) -> Vec<DomainEvent> {
         self.sending.insert(job.message.clone(), job.context.clone());
         let mut events = Vec::new();
+        if let Some(started) = &job.started_direct
+            && !job.context.as_str().is_empty()
+            && !self.contexts.contains_key(&job.context)
+        {
+            let mut participants: std::collections::BTreeSet<String> =
+                self.directory.self_principal.iter().cloned().collect();
+            participants.insert(started.participant_id.clone());
+            self.started.insert(job.context.clone());
+            let title = started.title.clone().unwrap_or_else(|| job.context.to_string());
+            events.extend(self.put_context(ramflux_desktop_core::Context {
+                id: job.context.clone(),
+                kind: ramflux_desktop_core::ContextKind::Direct,
+                title,
+                participants: participants.iter().map(|p| ParticipantId::new(p.as_str())).collect(),
+                pinned: false,
+                unread: 0,
+                muted: false,
+                disappearing_secs: None,
+                roles: std::collections::BTreeMap::new(),
+                epoch: None,
+                last_activity: None,
+                preview: None,
+            }));
+        }
         for item in &job.items {
             self.media.insert(item.object.clone(), MediaRef::Outgoing(Box::new(job.clone())));
             let local_path = (!item.source.as_os_str().is_empty()).then(|| {
@@ -478,7 +511,37 @@ impl Translator {
                 Receipt::Sending => Lifecycle::InProgress,
                 _ => Lifecycle::Done,
             },
-            kind: {
+            kind: if let (Some(vn), Some(first)) = (&job.voice_note, job.items.first()) {
+                let reply_to = vn.reply_to.as_deref().map(|target| {
+                    let mid = if job
+                        .context
+                        .as_str()
+                        .starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+                    {
+                        ramflux_desktop_core::MomentId::new(target)
+                    } else {
+                        message_moment_id(&job.context, self.local_id(target))
+                    };
+                    ramflux_desktop_core::ReplyRef { message_id: mid }
+                });
+                MomentKind::Message(MessagePayload {
+                    text: job.caption.clone(),
+                    receipt,
+                    reply_to,
+                    voice_note: Some(Box::new(ramflux_desktop_core::VoiceNoteView {
+                        object_id: first.object.clone(),
+                        mime_type: vn.mime_type.clone(),
+                        size: first.size,
+                        duration_ms: vn.duration_ms,
+                        duration_text: Some(ramflux_desktop_core::format_voice_duration(
+                            vn.duration_ms,
+                        )),
+                        waveform: ramflux_desktop_core::normalize_waveform_bars(&vn.waveform),
+                    })),
+                    voice_played: true,
+                    ..Default::default()
+                })
+            } else {
                 let media: Vec<MediaView> = job
                     .items
                     .iter()
@@ -766,6 +829,32 @@ impl Translator {
         reason.to_owned()
     }
 
+    /// Maps a `BusError` from an attachment or voice-note send into a
+    /// localized failure key, recognizing both attachment refusal codes and
+    /// DM conversation refusals (`contact_request_pending`, `conversation_absent`,
+    /// `reach_closed`, `recipient_blocked`, timeouts, etc.).
+    pub fn media_error_reason(&self, error: &BusError) -> String {
+        if matches!(error, BusError::Timeout) {
+            return crate::bus::TIMEOUT_KEY.to_owned();
+        }
+        let by_attachment = media_reason(error);
+        if by_attachment != key::MEDIA_SEND_FAILED {
+            return by_attachment;
+        }
+        let mapped = self.failure_message(ramflux_desktop_core::methods::SEND_MESSAGE, error);
+        if mapped != error.message() {
+            return mapped;
+        }
+        if let BusError::Daemon { code, reason_code, .. } = error {
+            let token = reason_code.as_deref().unwrap_or(code.as_str());
+            let by_code = send_reason(token);
+            if by_code != key::MEDIA_SEND_FAILED {
+                return by_code;
+            }
+        }
+        by_attachment
+    }
+
     /// A send failed with `reason`: the message and its files show it.
     pub fn media_send_failed(
         &mut self,
@@ -784,6 +873,16 @@ impl Translator {
         // Not the message's own retry (a text send): each file row has its
         // Retry, which sends the message again.
         events.extend(self.media_message(job, Receipt::Failed { retryable: false }, now));
+        if job.voice_note.is_some() {
+            events.push(DomainEvent::EffectFailed(ramflux_desktop_core::EffectFailure {
+                method: ramflux_desktop_core::methods::ATTACH_OBJECT.to_owned(),
+                code: ramflux_desktop_core::FailureCode::Daemon(
+                    "voice_note_send_failed".to_owned(),
+                ),
+                message: reason,
+                context_id: Some(job.context.as_str().to_owned()),
+            }));
+        }
         events
     }
 
@@ -1363,6 +1462,8 @@ mod tests {
             mentions: Vec::new(),
             as_media: true,
             operation: "desk-media-1".to_owned(),
+            voice_note: None,
+            started_direct: None,
         }
     }
 
@@ -1653,6 +1754,8 @@ mod tests {
             mentions: Vec::new(),
             as_media: true,
             operation: "desk-media-out-1".to_owned(),
+            voice_note: None,
+            started_direct: None,
         };
         t.media_sending(&out_job, Timestamp(1));
         assert!(

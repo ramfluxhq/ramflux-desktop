@@ -169,6 +169,20 @@ impl MlsGroupsSection {
                     tr("group.readiness.syncing")
                 } else {
                     match g.last_post.as_ref() {
+                        Some(post)
+                            if post.voice_note || post.kind.eq_ignore_ascii_case("voice_note") =>
+                        {
+                            match post.duration_ms.filter(|&ms| ms > 0) {
+                                Some(ms) => tr_args(
+                                    "moment.voice_note.with_duration",
+                                    &[(
+                                        "duration",
+                                        &ramflux_desktop_core::format_voice_duration(ms),
+                                    )],
+                                ),
+                                None => tr("moment.voice_note.label"),
+                            }
+                        }
                         Some(post) => match post.snippet.as_deref().map(str::trim) {
                             Some(snippet) if !snippet.is_empty() => {
                                 ramflux_desktop_navigation::row::list_text(snippet)

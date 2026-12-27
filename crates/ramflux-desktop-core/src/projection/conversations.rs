@@ -19,6 +19,11 @@ pub const QUERY_LIMIT: usize = 1024;
 pub enum Preview<'a> {
     /// Text currently present in the body cache.
     Text(&'a str),
+    /// Voice message, with optional duration in milliseconds.
+    VoiceNote {
+        /// Clip duration in milliseconds, when reported.
+        duration_ms: Option<u64>,
+    },
     /// Latest activity is newer than the loaded timeline, or its body is evicted.
     Unavailable,
     /// The latest message was deleted; do not reveal its cached text.
@@ -174,6 +179,9 @@ pub fn row<'a>(
         // history is not loaded.
         match &context.preview {
             Some(ContextPreview::Text(text)) if !text.is_empty() => Preview::Text(text),
+            Some(ContextPreview::VoiceNote { duration_ms }) => {
+                Preview::VoiceNote { duration_ms: *duration_ms }
+            }
             Some(ContextPreview::Attachment) => Preview::Attachment,
             Some(ContextPreview::Activity) => Preview::Activity,
             Some(_) => Preview::Unavailable,
@@ -182,6 +190,11 @@ pub fn row<'a>(
                     .and_then(|gid| store.mls_group(gid))
                     .and_then(|g| g.last_post.as_ref())
                 {
+                    Some(post)
+                        if post.voice_note || post.kind.eq_ignore_ascii_case("voice_note") =>
+                    {
+                        Preview::VoiceNote { duration_ms: post.duration_ms }
+                    }
                     Some(post) if post.kind.eq_ignore_ascii_case("attachment") => {
                         Preview::Attachment
                     }
@@ -196,6 +209,9 @@ pub fn row<'a>(
             Some(MomentKind::Message(p)) if p.tombstone => Preview::Deleted,
             Some(MomentKind::Message(p)) => match latest.and_then(|m| store.body(&m.id)) {
                 Some(text) if !text.is_empty() => Preview::Text(text),
+                _ if p.voice_note.is_some() => Preview::VoiceNote {
+                    duration_ms: p.voice_note.as_ref().map(|vn| vn.duration_ms),
+                },
                 _ if p.attachment.is_some() || !p.media.is_empty() => Preview::Attachment,
                 _ => Preview::Unavailable,
             },
@@ -516,6 +532,8 @@ mod tests {
                 author: None,
                 snippet: None,
                 appended_at: Some(Timestamp(10_000)),
+                voice_note: false,
+                duration_ms: None,
             }),
         );
         let text_post = make(
@@ -527,6 +545,8 @@ mod tests {
                 author: None,
                 snippet: Some("hello group".to_owned()),
                 appended_at: Some(Timestamp(10_000)),
+                voice_note: false,
+                duration_ms: None,
             }),
         );
         apply(

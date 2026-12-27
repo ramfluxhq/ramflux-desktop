@@ -274,10 +274,12 @@ impl ChangeSet {
     }
 
     /// Calls: the incoming-call card, the in-call bar and the call button
-    /// (which also follows contexts, participants and capabilities).
+    /// (which also follows contexts, participants, agent state and translation).
     pub fn touches_calls(&self) -> bool {
         self.reset
             || !self.changes.calls.is_empty()
+            || !self.changes.call_translation.is_empty()
+            || self.changes.agents
             || !self.changes.contexts.is_empty()
             || !self.changes.participants.is_empty()
             || self.changes.source_status
@@ -359,6 +361,7 @@ impl ChangeSet {
             || self.changes.listings
             || !self.changes.objects.is_empty()
             || !self.changes.participants.is_empty()
+            || self.changes.agents
             || !self.changes.grants.is_empty()
             || !self.changes.contexts.is_empty()
             || !self.changes.moments.is_empty()

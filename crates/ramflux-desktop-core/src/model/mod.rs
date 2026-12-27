@@ -57,6 +57,7 @@ pub mod sticker;
 mod surface;
 mod task;
 mod vault;
+pub mod voice_note;
 
 pub use account::{
     Account, AccountKind, AccountRemovalReason, AppLock, AppLockCodeRefusal, AppLockState, Device,
@@ -67,12 +68,15 @@ pub use account::{
 pub use account_code::{ACCOUNT_CODE_DIGITS, AccountCodeProblem, check_account_code};
 pub use actor::{Actor, ConfirmGesture, ConfirmationIssuer, HumanConfirmation};
 pub use agent::{
-    AGENT_PROGRESS_TTL_MS, AgentAccess, AgentAccessMode, AgentApproval, AgentCatalog, AgentChange,
-    AgentConfig, AgentCreateRequest, AgentCreation, AgentCreationState, AgentCustodyProblem,
-    AgentHostState, AgentHostStatus, AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle,
-    AgentPersona, AgentProgress, AgentRecord, AgentRefusal, AgentRosterState, AgentRuntimeAction,
-    AgentSettings, AgentTools, AgentUnavailable, CatalogModel, CatalogTool, LimitsChange, Owed,
-    PromptChange, RuntimeActions, Submitted,
+    AGENT_PROGRESS_TTL_MS, AURA_BASELINE_CONTEXT_TOKENS, AURA_PROTOCOL_VERSION, AgentAccess,
+    AgentAccessMode, AgentApproval, AgentCatalog, AgentChange, AgentConfig, AgentCreateRequest,
+    AgentCreation, AgentCreationState, AgentCustodyProblem, AgentHostState, AgentHostStatus,
+    AgentJob, AgentJobAction, AgentJobKind, AgentLifecycle, AgentPersona, AgentProgress,
+    AgentRecord, AgentRefusal, AgentRosterState, AgentRuntimeAction, AgentSettings, AgentTools,
+    AgentUnavailable, AuraHostMode, AuraHostState, AuraHostStatus, AuraLiveEngines,
+    AuraModelProblem, AuraModelsReport, AuraRuntimeManageAction, CURATED_VOICE_PRESETS,
+    CatalogModel, CatalogTool, LimitsChange, Owed, PromptChange, RuntimeActions, Submitted,
+    VOICE_PRESET_MAX_LEN, VoicePresetChange, is_valid_voice_preset,
 };
 pub use avatar::{AvatarRevision, ContactAvatarState, OwnAvatarState, avatar_error_key};
 pub use backend::{
@@ -85,8 +89,9 @@ pub use backup::{
 pub use call::{
     CALL_PCM_SAMPLES, CALL_VIDEO_FLAG_CONFIG, CALL_VIDEO_FLAG_IDR, CALL_VIDEO_MAX_AU_BYTES,
     CALL_VIDEO_MAX_ROTATION, CALL_VIDEO_MIN_PTS_SPACING_US, Call, CallDirection, CallEndReason,
-    CallFailureReason, CallOutcome, CallState, CallTransport, CallTransportStats, CallVideoFrame,
-    CallVideoStatus, CallVideoTransport, PcmFrame,
+    CallFailureReason, CallOutcome, CallState, CallTranslationLane, CallTranslationMixPolicy,
+    CallTranslationState, CallTranslationSubtitle, CallTransport, CallTransportStats,
+    CallVideoFrame, CallVideoStatus, CallVideoTransport, MAX_CALL_TRANSLATION_CLAUSES, PcmFrame,
 };
 pub use card_tree::{
     CardApplyError, CardBatch, CardHostSlot, CardLifecycle, CardMutation, CardNode, CardPhase,
@@ -140,3 +145,8 @@ pub use task::{
     TaskState, TaskStep,
 };
 pub use vault::VaultReason;
+pub use voice_note::{
+    DEFAULT_WAVEFORM_SAMPLES, MAX_WAVEFORM_SAMPLES, VOICE_NOTE_AUDIO_MIMES,
+    VOICE_NOTE_MAX_DURATION_MS, VOICE_NOTE_MIN_DURATION_MS, VoiceNoteView, format_voice_duration,
+    is_voice_note_mime, normalize_waveform_bars, parse_duration_text_ms,
+};

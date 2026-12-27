@@ -192,6 +192,45 @@ impl MockAgents {
             methods::AGENT_APPROVAL_DECIDE => {
                 vec![DomainEvent::AgentApprovalsUpdated(Vec::new())]
             }
+            methods::AURA_HOST_MANAGE => {
+                let action = text(body, "action");
+                if action == "models" {
+                    vec![DomainEvent::AuraModelsChecked(ramflux_desktop_core::AuraModelsReport {
+                        ready: true,
+                        mode: ramflux_desktop_core::AuraHostMode::from_wire(text(body, "mode")),
+                        near_lang: body.get("near_lang").and_then(Value::as_str).map(str::to_owned),
+                        far_lang: body.get("far_lang").and_then(Value::as_str).map(str::to_owned),
+                        voice_id: body.get("voice_id").and_then(Value::as_str).map(str::to_owned),
+                        problems: Vec::new(),
+                        refusal: None,
+                    })]
+                } else {
+                    let state = if action == "stop" {
+                        ramflux_desktop_core::AuraHostState::Stopped
+                    } else {
+                        ramflux_desktop_core::AuraHostState::Running
+                    };
+                    let ready = state == ramflux_desktop_core::AuraHostState::Running;
+                    vec![DomainEvent::AuraHostUpdated(ramflux_desktop_core::AuraHostStatus {
+                        state,
+                        protocol_version: ramflux_desktop_core::AURA_PROTOCOL_VERSION.to_owned(),
+                        baseline_context_tokens: ramflux_desktop_core::AURA_BASELINE_CONTEXT_TOKENS,
+                        ready,
+                        socket_path: ready.then(|| "/mock/aura-voice.sock".to_owned()),
+                        pid: ready.then_some(4242),
+                        active_sessions: 0,
+                        live_engines: ramflux_desktop_core::AuraLiveEngines {
+                            vad: u32::from(ready),
+                            asr: u32::from(ready),
+                            tts: u32::from(ready),
+                            mt: 0,
+                            refine: 0,
+                        },
+                        problems: Vec::new(),
+                        refusal: None,
+                    })]
+                }
+            }
             _ => return None,
         })
     }
@@ -286,6 +325,7 @@ mod tests {
             base: json!({"id": "base-1"}),
             runtime_name: String::new(),
             settings: None,
+            voice_call_capable: false,
         }
     }
 

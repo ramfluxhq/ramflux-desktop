@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Sylvode LLC
+
+//! Dedicated Telegram-style Voice Message Bubble renderer.
+//!
+//! Renders inside `MessageBubble` when `MessagePayload::voice_note` is present:
+//! - Circular Play / Pause / Download-spinner button (`#voice-note-play`);
+//! - 64-bar interactive click & drag waveform scrubber (`#voice-note-waveform`)
+//!   with WCAG-AA played vs unplayed bar contrast in Light and Dark themes;
+//! - Tabular-numeral duration / elapsed counter (`#voice-note-duration`);
+//! - Unheard accent indicator dot on unplayed incoming voice messages
+//!   (`#voice-note-unheard`);
+//! - Global `1x / 1.5x / 2x` speed toggle pill (`#voice-note-speed`).
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Bounds, IntoElement, MouseButton, Pixels, Role, SharedString, div, px};
+use ramflux_desktop_core::{
+    BlockId, MessagePayload, ObjectAction, Scope, TransferState, UiEventKind, VoiceNoteView,
+    format_voice_duration, normalize_waveform_bars,
+};
+use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style, text_caption};
+
+use super::MomentRow;
+use crate::bubble::EventSink;
+use crate::i18n::{tr, tr_args};
+use crate::voice_playback::{
+    PlayRequest, SeekRequest, ToggleOutcome, VoicePlayFailure, has_live_call, playback_entity,
+};
+
+/// Minimum intrinsic bubble body width reserved for voice messages.
+pub const VOICE_BUBBLE_WIDTH_PX: f32 = 284.0;
+const PLAY_BUTTON_PX: f32 = 36.0;
+const WAVEFORM_HEIGHT_PX: f32 = 24.0;
+const BAR_MIN_HEIGHT_PX: f32 = 3.0;
+const BAR_SPAN_HEIGHT_PX: f32 = 19.0;
+const BAR_WIDTH_PX: f32 = 2.0;
+const BAR_GAP_PX: f32 = 1.5;
+const UNHEARD_DOT_PX: f32 = 7.0;
+
+/// Renders the dedicated voice message control block for `vn`.
+pub fn render(
+    payload: &MessagePayload,
+    vn: &VoiceNoteView,
+    row: &MomentRow,
+    sink: &EventSink,
+    in_active_call: bool,
+    cx: &mut App,
+) -> impl IntoElement {
+    let outbound = row.outbound;
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let playback = playback_entity(cx);
+    let snap = playback.update(cx, |p, _| p.bubble_state(&row.moment.id, &vn.object_id));
+
+    let object = row.refs.objects.get(&vn.object_id);
+    let local_path = object.and_then(|o| o.local_path.clone());
+    let transfer_moving = object.is_some_and(|o| {
+        matches!(o.transfer, TransferState::Preparing { .. } | TransferState::Transferring { .. })
+    });
+    let transfer_failed =
+        object.is_some_and(|o| matches!(o.transfer, TransferState::Failed { .. }));
+    let loading = snap.awaiting_download || (transfer_moving && local_path.is_none());
+
+    // Contrast-verified semantic tokens for Light and Dark themes on both
+    // outgoing (`palette.outgoing`, dark slate) and incoming (`palette.incoming`) shells:
+    let (play_bg, play_fg, bar_played, bar_unplayed, meta_fg, pill_bg, pill_border, pill_fg) =
+        if outbound {
+            (
+                palette.outgoing_text,
+                palette.outgoing,
+                palette.outgoing_text,
+                palette.outgoing_meta.opacity(0.62),
+                palette.outgoing_meta,
+                palette.outgoing_quote,
+                palette.outgoing_meta.opacity(0.45),
+                palette.outgoing_text,
+            )
+        } else {
+            (
+                palette.primary,
+                palette.on_primary,
+                palette.primary,
+                palette.incoming_meta.opacity(0.55),
+                palette.incoming_meta,
+                palette.incoming_quote,
+                palette.line,
+                palette.text,
+            )
+        };
+
+    let play_a11y = if loading {
+        tr("moment.voice_note.loading")
+    } else if snap.playing {
+        tr("moment.voice_note.pause")
+    } else {
+        tr("moment.voice_note.play")
+    };
+    let play_icon = if loading {
+        IconName::LoaderCircle
+    } else if snap.playing {
+        IconName::Pause
+    } else {
+        IconName::Play
+    };
+
+    let context_id = row.moment.context_id.clone();
+    let moment_id = row.moment.id.clone();
+    let object_id = vn.object_id.clone();
+    let unplayed_incoming = !outbound && !payload.voice_played;
+
+    let play_button = {
+        let playback = playback.clone();
+        let sink = sink.clone();
+        let context_id = context_id.clone();
+        let moment_id = moment_id.clone();
+        let object_id = object_id.clone();
+        let local_path = local_path.clone();
+        gpui_kit::base::Button::new("voice-note-play")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(design_px(PLAY_BUTTON_PX))
+            .rounded_full()
+            .bg(play_bg)
+            .text_color(play_fg)
+            .cursor_pointer()
+            .hover(move |s| s.bg(play_bg.opacity(0.88)))
+            .focus_visible(|s| s.border_2().border_color(palette.focus))
+            .accessibility_label(play_a11y.clone())
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(play_a11y.clone()).build(window, cx)
+            })
+            .on_click(move |_, window, cx| {
+                let outcome = playback.update(cx, |p, cx| {
+                    p.toggle_play(
+                        PlayRequest {
+                            context_id: context_id.clone(),
+                            moment_id: moment_id.clone(),
+                            object_id: object_id.clone(),
+                            local_path: local_path.clone(),
+                            in_active_call,
+                        },
+                        cx,
+                    )
+                });
+                if matches!(outcome, ToggleOutcome::Playing | ToggleOutcome::AwaitingDownload)
+                    && unplayed_incoming
+                {
+                    sink.emit(UiEventKind::VoiceNotePlayed, window, cx);
+                }
+                if outcome == ToggleOutcome::AwaitingDownload {
+                    let action =
+                        if transfer_failed { ObjectAction::Retry } else { ObjectAction::Pull };
+                    sink.scoped(Scope::Block(BlockId::new("object-actions"))).emit(
+                        UiEventKind::ObjectActionPressed { object_id: object_id.clone(), action },
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .child(Icon::new(play_icon).small().text_color(play_fg))
+    };
+
+    let bars = normalize_waveform_bars(&vn.waveform);
+    let progress = snap.progress.clamp(0.0, 1.0);
+    let bounds_cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let bounds_capture = bounds_cell.clone();
+    let bounds_down = bounds_cell.clone();
+    let bounds_drag = bounds_cell;
+
+    let seek_playback_down = playback.clone();
+    let seek_ctx_down = context_id.clone();
+    let seek_mid_down = moment_id.clone();
+    let seek_oid_down = object_id.clone();
+    let seek_path_down = local_path.clone();
+
+    let seek_playback_drag = playback.clone();
+    let seek_ctx_drag = context_id;
+    let seek_mid_drag = moment_id;
+    let seek_oid_drag = object_id;
+    let seek_path_drag = local_path;
+
+    let fraction_at = |x: Pixels, bounds: Option<Bounds<Pixels>>| -> Option<f32> {
+        let b = bounds?;
+        let w = f32::from(b.size.width);
+        if w <= 1.0 {
+            return None;
+        }
+        Some(((f32::from(x - b.origin.x)) / w).clamp(0.0, 1.0))
+    };
+
+    let waveform_scrubber = div()
+        .id("voice-note-waveform")
+        .role(Role::Group)
+        .aria_label(tr("moment.voice_note.waveform"))
+        .test_support()
+        .relative()
+        .w_full()
+        .h(design_px(WAVEFORM_HEIGHT_PX))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            cx.stop_propagation();
+            if let Some(frac) = fraction_at(event.position.x, bounds_down.get()) {
+                seek_playback_down.update(cx, |p, cx| {
+                    p.seek_clip(
+                        SeekRequest {
+                            context_id: seek_ctx_down.clone(),
+                            moment_id: seek_mid_down.clone(),
+                            object_id: seek_oid_down.clone(),
+                            local_path: seek_path_down.as_deref(),
+                            fraction: frac,
+                        },
+                        cx,
+                    );
+                });
+            }
+        })
+        .on_mouse_move(move |event, _, cx| {
+            if event.pressed_button == Some(MouseButton::Left)
+                && let Some(frac) = fraction_at(event.position.x, bounds_drag.get())
+            {
+                seek_playback_drag.update(cx, |p, cx| {
+                    p.seek_clip(
+                        SeekRequest {
+                            context_id: seek_ctx_drag.clone(),
+                            moment_id: seek_mid_drag.clone(),
+                            object_id: seek_oid_drag.clone(),
+                            local_path: seek_path_drag.as_deref(),
+                            fraction: frac,
+                        },
+                        cx,
+                    );
+                });
+            }
+        })
+        .child(
+            gpui_kit::canvas(
+                move |bounds, _, _| {
+                    bounds_capture.set(Some(bounds));
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(h_flex().size_full().items_center().justify_between().gap(px(BAR_GAP_PX)).children(
+            bars.into_iter().enumerate().map(|(ix, amp)| {
+                let bar_pos = (ix as f32 + 0.5) / 64.0;
+                let played = snap.is_current && progress > 0.0 && bar_pos <= progress;
+                let h = BAR_MIN_HEIGHT_PX + (f32::from(amp) / 100.0) * BAR_SPAN_HEIGHT_PX;
+                div().w(px(BAR_WIDTH_PX)).h(design_px(h)).rounded_full().bg(if played {
+                    bar_played
+                } else {
+                    bar_unplayed
+                })
+            }),
+        ));
+
+    let total_str = vn
+        .duration_text
+        .clone()
+        .filter(|s| !s.trim().is_empty() && vn.duration_ms == 0)
+        .unwrap_or_else(|| format_voice_duration(vn.duration_ms));
+    let duration_display: SharedString =
+        if snap.is_current && (snap.playing || snap.position_ms > 0) {
+            let elapsed = format_voice_duration(snap.position_ms);
+            tr_args("moment.voice_note.progress", &[("elapsed", &elapsed), ("total", &total_str)])
+        } else {
+            SharedString::from(total_str)
+        };
+
+    let speed_a11y = tr_args("moment.voice_note.speed", &[("rate", snap.rate.label())]);
+    let speed_label = SharedString::from(snap.rate.label().to_owned());
+    let speed_playback = playback;
+    let speed_pill = gpui_kit::base::Button::new("voice-note-speed")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .px(design_px(6.0))
+        .py(design_px(1.0))
+        .rounded_full()
+        .bg(pill_bg)
+        .border_1()
+        .border_color(pill_border)
+        .text_color(pill_fg)
+        .font_family(palette.font_mono)
+        .design_text(style::caption().line(16.0))
+        .cursor_pointer()
+        .accessibility_label(speed_a11y.clone())
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(speed_a11y.clone()).build(window, cx)
+        })
+        .on_click(move |_, _, cx| {
+            speed_playback.update(cx, |p, cx| {
+                p.cycle_rate(cx);
+            });
+        })
+        .child(speed_label);
+
+    let send_fail_reason = object.and_then(|o| match &o.transfer {
+        TransferState::Failed { reason } if !reason.trim().is_empty() => {
+            Some(crate::i18n::backend_text(reason))
+        }
+        _ => None,
+    });
+    let error_text = snap
+        .failure
+        .map(|kind| match kind {
+            VoicePlayFailure::InCall => tr("moment.voice_note.in_call"),
+            VoicePlayFailure::DecodeOrDevice => tr("moment.voice_note.decode_failed"),
+        })
+        .or(send_fail_reason);
+
+    let spoken_summary = tr_args(
+        "moment.voice_note.with_duration",
+        &[("duration", &format_voice_duration(vn.duration_ms))],
+    );
+
+    v_flex()
+        .id("message-voice-note")
+        .aria_label(spoken_summary)
+        .test_support()
+        .w_full()
+        .min_w(design_px(220.0))
+        .gap(space(1.))
+        .child(
+            h_flex().w_full().items_center().gap(space(2.5)).child(play_button).child(
+                v_flex().flex_1().min_w_0().gap(space(1.)).child(waveform_scrubber).child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(space(2.))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(space(1.5))
+                                .child(
+                                    div()
+                                        .id("voice-note-duration")
+                                        .test_support()
+                                        .font_family(palette.font_mono)
+                                        .design_text(style::caption().line(16.0))
+                                        .text_color(meta_fg)
+                                        .child(duration_display),
+                                )
+                                .when(unplayed_incoming, |row| {
+                                    row.child(
+                                        div()
+                                            .id("voice-note-unheard")
+                                            .role(Role::Status)
+                                            .aria_label(tr("moment.voice_note.unheard"))
+                                            .test_support()
+                                            .size(design_px(UNHEARD_DOT_PX))
+                                            .rounded_full()
+                                            .bg(palette.chart_1),
+                                    )
+                                }),
+                        )
+                        .child(speed_pill),
+                ),
+            ),
+        )
+        .when_some(error_text, |col, err| {
+            col.child(
+                div()
+                    .id("voice-note-error")
+                    .role(Role::Alert)
+                    .aria_label(err.clone())
+                    .test_support()
+                    .text_size(text_caption())
+                    .text_color(crate::tone::text(cx.theme().danger, cx))
+                    .child(err),
+            )
+        })
+}
+
+/// Checks whether a live call is active in `store` for voice note rendering.
+#[must_use]
+pub fn store_has_live_call(store: &ramflux_desktop_core::Store) -> bool {
+    has_live_call(store)
+}

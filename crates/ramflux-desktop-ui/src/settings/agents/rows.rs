@@ -7,7 +7,9 @@
 //! the features shown as unavailable with their typed reasons.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::alert::Alert;
@@ -266,7 +268,30 @@ impl AgentsPanel {
                                         tr("stack.ai_marker"),
                                         cx,
                                     )),
-                            ),
+                            )
+                            .when(active && agent.voice_call_capable, |row| {
+                                row.child(
+                                    h_flex()
+                                        .id(ElementId::from(format!("agent-voice-ready-{anchor}")))
+                                        .role(Role::Status)
+                                        .aria_label(tr("agents.row.voice_ready"))
+                                        .test_support()
+                                        .gap(space(1.))
+                                        .px(space(2.))
+                                        .py(space(0.5))
+                                        .rounded_full()
+                                        .bg(cx.theme().success.opacity(0.14))
+                                        .text_size(text_caption())
+                                        .text_color(crate::tone::text(cx.theme().success, cx))
+                                        .items_center()
+                                        .child(
+                                            Icon::new(IconName::Phone).xsmall().text_color(
+                                                crate::tone::text(cx.theme().success, cx),
+                                            ),
+                                        )
+                                        .child(tr("agents.row.voice_ready")),
+                                )
+                            }),
                     )
                     .child(
                         div()

@@ -15,22 +15,29 @@ mod rows;
 mod selection;
 mod view_state;
 
-use ramflux_desktop_navigation::scale::{space, text_secondary};
+use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use std::rc::Rc;
 
+use crate::style::{ButtonKind, DesignButton as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    Role, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
-use ramflux_desktop_core::{ContextId, Listing, MomentId, Scope, UiEvent, UiEventKind};
+use ramflux_desktop_core::{
+    AccountId, AgentApproval, ContextId, ContextKind, Listing, MomentId, Scope, Store, UiEvent,
+    UiEventKind, selectors,
+};
+use ramflux_desktop_navigation::direction::h_flex;
 
-use crate::app::{ChangeSet, StoreEvent, StoreHandle};
+use crate::app::{ChangeSet, StoreEvent, StoreHandle, wall_clock_now};
 use crate::bubble::EventSink;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
+use crate::ids::domain_id;
 use crate::moments::MomentView;
 use crate::root::{ConfirmHost, IntentRoot};
 
@@ -148,15 +155,22 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let voice_playback = crate::voice_playback::playback_entity(cx);
         let subscriptions = vec![
+            cx.observe(&voice_playback, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
                 let StoreEvent::Changed(changes) = event else { return };
+                let playback = crate::voice_playback::playback_entity(cx);
                 if changes.is_reset()
                     || !ramflux_desktop_core::projection::conversations::is_visible(
                         store.read(cx).store(),
                     )
                 {
                     this.pending_open_video = None;
+                    playback.update(cx, |p, cx| p.stop_all(cx));
+                } else {
+                    let store_ref = store.read(cx).store().clone();
+                    playback.update(cx, |p, cx| p.reconcile_store(&store_ref, cx));
                 }
                 let Some(context_id) = this.context_id.clone() else {
                     // The placeholder tells loading from no conversations.
@@ -708,8 +722,25 @@ impl Conversation {
                         {
                             return;
                         }
-                        let text = store.body(&moment_id).map(str::to_owned).unwrap_or_else(|| {
+                        let text = store.body(&moment_id).filter(|t| !t.is_empty()).map(str::to_owned).unwrap_or_else(|| {
                             match &moment.kind {
+                                ramflux_desktop_core::MomentKind::Message(p)
+                                    if p.voice_note.is_some() =>
+                                {
+                                    let dur = p.voice_note.as_ref().map_or(0, |vn| vn.duration_ms);
+                                    if dur > 0 {
+                                        crate::i18n::tr_args(
+                                            "moment.voice_note.with_duration",
+                                            &[(
+                                                "duration",
+                                                &ramflux_desktop_core::format_voice_duration(dur),
+                                            )],
+                                        )
+                                        .to_string()
+                                    } else {
+                                        tr("moment.voice_note.label").to_string()
+                                    }
+                                }
                                 ramflux_desktop_core::MomentKind::AgentSurface(surface) => {
                                     if !surface.fallback_text.trim().is_empty() {
                                         surface.fallback_text.clone()
@@ -722,7 +753,7 @@ impl Conversation {
                                             })
                                     }
                                 }
-                                _ => String::new(),
+                                _ => store.body(&moment_id).map(str::to_owned).unwrap_or_default(),
                             }
                         });
                         let author: gpui_kit::SharedString = store
@@ -792,6 +823,218 @@ impl Conversation {
     }
 }
 
+fn clip_inline_text(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+fn approval_matches_context(
+    store: &Store,
+    context_id: &ContextId,
+    approval: &AgentApproval,
+) -> bool {
+    if approval.conversation_id == context_id.as_str() {
+        return true;
+    }
+    let Some(context) = store.context(context_id) else {
+        return false;
+    };
+    if context.kind != ContextKind::Direct {
+        return false;
+    }
+    let me = selectors::self_participant(store);
+    let Some(peer_id) = context.participants.iter().find(|pid| Some(*pid) != me.as_ref()) else {
+        return false;
+    };
+    if !approval.conversation_id.is_empty() && approval.conversation_id != peer_id.as_str() {
+        return false;
+    }
+    match (store.agent_for_participant(peer_id), store.agent_of_approval(approval)) {
+        (Some(peer_agent), Some(approval_agent)) => {
+            peer_agent.agent_anchor == approval_agent.agent_anchor
+        }
+        _ => {
+            peer_id.as_str().strip_prefix("principal-").unwrap_or(peer_id.as_str())
+                == approval.agent
+        }
+    }
+}
+
+fn render_inline_agent_approvals(
+    store: &Store,
+    owner: Option<&AccountId>,
+    context_id: &ContextId,
+    now_ms: i64,
+    root_sink: &EventSink,
+    cx: &App,
+) -> Option<AnyElement> {
+    let owner = owner?;
+    let pending: Vec<&AgentApproval> = store
+        .agent_approvals()
+        .iter()
+        .filter(|a| {
+            a.status == "pending"
+                && !a.is_expired(now_ms)
+                && approval_matches_context(store, context_id, a)
+        })
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let sink = root_sink.scoped(Scope::Context(context_id.clone()));
+    let column = ramflux_desktop_navigation::palette(cx).column_max;
+    Some(
+        div()
+            .id("conversation-agent-approvals")
+            .role(Role::Region)
+            .aria_label(tr("conversation.approvals.title"))
+            .test_support()
+            .w_full()
+            .px(gpui_kit::rems(24.0 / 15.0))
+            .py(space(2.))
+            .flex()
+            .justify_center()
+            .child(v_flex().w_full().max_w(gpui_kit::rems(column / 15.0)).gap(space(2.)).children(
+                pending.into_iter().map(|approval| {
+                    let agent_name = store
+                        .agent_of_approval(approval)
+                        .map(|record| record.persona.name.trim())
+                        .filter(|name| !name.is_empty())
+                        .map_or_else(
+                            || tr("dock.approvals.agent_unknown"),
+                            |name| clip_inline_text(name, 48).into(),
+                        );
+                    let known = store.agent_of_approval(approval).is_some();
+                    let deny_sink = sink.clone();
+                    let allow_sink = sink.clone();
+                    let deny_owner = owner.clone();
+                    let allow_owner = owner.clone();
+                    let deny_id = approval.approval_id.clone();
+                    let allow_id = approval.approval_id.clone();
+                    h_flex()
+                        .id(domain_id("inline-agent-approval", &approval.approval_id))
+                        .role(Role::Group)
+                        .aria_label(agent_name.clone())
+                        .test_support()
+                        .w_full()
+                        .gap(space(3.))
+                        .px(space(3.))
+                        .py(space(2.))
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().warning.opacity(0.45))
+                        .bg(cx.theme().warning.opacity(0.08))
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(space(0.5))
+                                .child(
+                                    h_flex()
+                                        .gap(space(2.))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(text_secondary())
+                                                .font_semibold()
+                                                .truncate()
+                                                .child(agent_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(text_caption())
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(tr("conversation.approvals.title")),
+                                        ),
+                                )
+                                .when(!approval.tool.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(text_caption())
+                                            .text_color(cx.theme().muted_foreground)
+                                            .truncate()
+                                            .child(tr_args(
+                                                "dock.approvals.agent_tool",
+                                                &[("tool", &clip_inline_text(&approval.tool, 48))],
+                                            )),
+                                    )
+                                })
+                                .when(!approval.preview.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(text_caption())
+                                            .text_color(cx.theme().foreground)
+                                            .whitespace_normal()
+                                            .child(tr_args(
+                                                "dock.approvals.agent_preview",
+                                                &[(
+                                                    "preview",
+                                                    &clip_inline_text(&approval.preview, 160),
+                                                )],
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(space(2.))
+                                .items_center()
+                                .child(
+                                    Button::new(domain_id(
+                                        "inline-agent-approval-deny",
+                                        &approval.approval_id,
+                                    ))
+                                    .small()
+                                    .design(ButtonKind::Secondary, cx)
+                                    .design_label(tr("dock.approvals.deny"))
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            deny_sink.emit(
+                                                UiEventKind::AgentApprovalPressed {
+                                                    owner_id: deny_owner.clone(),
+                                                    approval_id: deny_id.clone(),
+                                                    approved: false,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ),
+                                )
+                                .children(known.then(|| {
+                                    Button::new(domain_id(
+                                        "inline-agent-approval-allow",
+                                        &approval.approval_id,
+                                    ))
+                                    .small()
+                                    .design(ButtonKind::Primary, cx)
+                                    .design_label(tr("dock.approvals.allow"))
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            allow_sink.emit(
+                                                UiEventKind::AgentApprovalPressed {
+                                                    owner_id: allow_owner.clone(),
+                                                    approval_id: allow_id.clone(),
+                                                    approved: true,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )
+                                })),
+                        )
+                }),
+            ))
+            .into_any_element(),
+    )
+}
+
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows.shared();
@@ -830,6 +1073,86 @@ impl Render for Conversation {
                         cx,
                     );
             });
+        }
+        // Sequential auto-play: when a voice note finishes naturally (100%),
+        // advance to the next chronological voice note in this conversation.
+        if let Some(context_id) = self.context_id.clone() {
+            let playback = crate::voice_playback::playback_entity(cx);
+            let completed = playback.update(cx, |p, _| p.take_auto_advance(&context_id));
+            if let Some(done_id) = completed
+                && let Some(pos) = rows.iter().position(|r| r.moment.id == done_id)
+            {
+                let in_active_call =
+                    crate::voice_playback::has_live_call(self.store.read(cx).store());
+                let next_voice = rows[pos + 1..].iter().find_map(|cand| {
+                    let ramflux_desktop_core::MomentKind::Message(p) = &cand.moment.kind else {
+                        return None;
+                    };
+                    if p.tombstone {
+                        return None;
+                    }
+                    let vn = p.voice_note.as_ref()?;
+                    let obj = cand.refs.objects.get(&vn.object_id);
+                    let local_path = obj.and_then(|o| o.local_path.clone());
+                    let failed = obj.is_some_and(|o| {
+                        matches!(o.transfer, ramflux_desktop_core::TransferState::Failed { .. })
+                    });
+                    Some((
+                        cand.moment.id.clone(),
+                        vn.object_id.clone(),
+                        local_path,
+                        !cand.outbound && !p.voice_played,
+                        failed,
+                    ))
+                });
+                if let Some((next_mid, next_oid, next_path, mark_played, failed)) = next_voice {
+                    let outcome = playback.update(cx, |p, cx| {
+                        p.start_or_queue(
+                            crate::voice_playback::PlayRequest {
+                                context_id: context_id.clone(),
+                                moment_id: next_mid.clone(),
+                                object_id: next_oid.clone(),
+                                local_path: next_path,
+                                in_active_call,
+                            },
+                            cx,
+                        )
+                    });
+                    let ctx_sink = self.root_sink.scoped(Scope::Context(context_id));
+                    let this_weak = cx.weak_entity();
+                    window.defer(cx, move |window, cx| {
+                        let moment_sink = Self::moment_sink(this_weak, &ctx_sink, &next_mid);
+                        if mark_played
+                            && matches!(
+                                outcome,
+                                crate::voice_playback::ToggleOutcome::Playing
+                                    | crate::voice_playback::ToggleOutcome::AwaitingDownload
+                            )
+                        {
+                            moment_sink.emit(UiEventKind::VoiceNotePlayed, window, cx);
+                        }
+                        if outcome == crate::voice_playback::ToggleOutcome::AwaitingDownload {
+                            let action = if failed {
+                                ramflux_desktop_core::ObjectAction::Retry
+                            } else {
+                                ramflux_desktop_core::ObjectAction::Pull
+                            };
+                            moment_sink
+                                .scoped(Scope::Block(ramflux_desktop_core::BlockId::new(
+                                    "object-actions",
+                                )))
+                                .emit(
+                                    UiEventKind::ObjectActionPressed {
+                                        object_id: next_oid,
+                                        action,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                        }
+                    });
+                }
+            }
         }
         let store = self.store.read(cx).store();
         let context = self.context_id.as_ref().and_then(|id| store.context(id));
@@ -1086,6 +1409,19 @@ impl Render for Conversation {
         let draft = self.draft.clone().filter(|_| self.context_id.is_none());
         // A transient server rate limit pauses the composer until it clears.
         let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
+        let approval_now_ms =
+            self.store.read(cx).session().map_or_else(|| wall_clock_now().0, |s| s.now().0);
+        let inline_approvals = self.context_id.as_ref().and_then(|cid| {
+            let handle = self.store.read(cx);
+            render_inline_agent_approvals(
+                handle.store(),
+                handle.active_account(),
+                cid,
+                approval_now_ms,
+                &self.root_sink,
+                cx,
+            )
+        });
         let rate_until = mls_group
             .as_deref()
             .and_then(|g| self.store.read(cx).store().mls_rate_locked_until(g, now));
@@ -1151,6 +1487,7 @@ impl Render for Conversation {
                 None if no_selection => field.children(status).child(body),
                 None => field.child(header).children(status).children(mls_banners).child(body),
             })
+            .children(inline_approvals)
             .children(strip)
             .children(mls_banner)
             .children(rate_tip)

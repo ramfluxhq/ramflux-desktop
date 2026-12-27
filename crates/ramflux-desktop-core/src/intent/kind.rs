@@ -14,8 +14,8 @@ use crate::ids::{
 };
 use crate::model::{
     AgentAccess, AgentChange, AgentCreateRequest, AgentJobAction, AgentJobKind, AgentPersona,
-    AgentRuntimeAction, CardSeen, ConflictResolution, DeleteScope, PinSource, RequestAnswer,
-    RequestPolicy,
+    AgentRuntimeAction, AuraHostMode, AuraRuntimeManageAction, CallTranslationMixPolicy, CardSeen,
+    ConflictResolution, DeleteScope, PinSource, RequestAnswer, RequestPolicy,
 };
 use crate::surface_hash::SurfaceHash;
 
@@ -231,6 +231,35 @@ pub enum IntentKind {
         /// Thumbnail height in pixels.
         thumb_height: u32,
     },
+    /// Send a recorded voice message.
+    SendVoiceNote {
+        /// Target context (1:1 human DM, agent DM, or `mls:<group_id>`).
+        context_id: ContextId,
+        /// Local path to the encoded `.m4a` or `.ogg` file.
+        path: String,
+        /// Canonical voice note MIME type (`"audio/mp4"` or `"audio/ogg"`).
+        mime_type: String,
+        /// Clip duration in milliseconds (`500..=86_400_000`).
+        duration_ms: u64,
+        /// Normalized amplitude bars (`1..=100` bars in `0..=100`, canonically 64).
+        waveform: Vec<u8>,
+        /// Optional text caption.
+        #[serde(default)]
+        caption: String,
+        /// Optional replied-to moment id.
+        #[serde(default)]
+        reply_to: Option<MomentId>,
+        /// Mentioned anchors (for MLS group posts).
+        #[serde(default)]
+        mentions: Vec<String>,
+    },
+    /// Mark an incoming voice message as played (`message.voice_played` / `group.voice_played`).
+    MarkVoiceNotePlayed {
+        /// Context holding the voice message.
+        context: ContextId,
+        /// Moment id (or wire message/post id) of the voice message.
+        message_id: MomentId,
+    },
     /// Pin a context to the stack.
     PinContext {
         /// Context.
@@ -327,6 +356,32 @@ pub enum IntentKind {
         call_id: CallId,
         /// Target local camera state.
         enabled: bool,
+    },
+    /// Enable or disable bidirectional live translation on an active 1:1 call
+    /// (`call.media.set_translation`). Human only.
+    SetCallTranslation {
+        /// The call.
+        call_id: CallId,
+        /// Desired live translation state.
+        enabled: bool,
+        /// Near-end language code (e.g. `"zh"`), when enabling.
+        #[serde(default)]
+        near_lang: Option<String>,
+        /// Far-end language code (e.g. `"en"`), when enabling.
+        #[serde(default)]
+        far_lang: Option<String>,
+        /// Near-end audio mix policy, when enabling.
+        #[serde(default)]
+        near_mix_policy: Option<CallTranslationMixPolicy>,
+        /// Far-end audio mix policy, when enabling.
+        #[serde(default)]
+        far_mix_policy: Option<CallTranslationMixPolicy>,
+        /// Optional synthesis voice preset identifier, when enabling.
+        #[serde(default)]
+        voice_id: Option<String>,
+        /// Optional peer voice cloning opt-in, when enabling.
+        #[serde(default)]
+        peer_voice_cloning: Option<bool>,
     },
     /// Set whether voice and video calls always route through the node's relay
     /// server (`call.settings.set`). Human only.
@@ -891,6 +946,27 @@ pub enum IntentKind {
     /// Read the changes to the account's agents since the roster's journal
     /// cursor (`agent.watch`). Read only.
     AgentWatchRefresh,
+    /// Read the local Aura voice runtime status (`aura.host.manage` `status`). Read only.
+    AuraRuntimeStatus,
+    /// Start or stop the local Aura voice runtime (`aura.host.manage` `start` / `stop` with `confirmed: true`). Human only.
+    AuraRuntimeManage {
+        /// Action to perform (`start` or `stop`).
+        action: AuraRuntimeManageAction,
+    },
+    /// Check required models on the local Aura voice runtime (`aura.host.manage` `models`). Read only.
+    AuraRuntimeCheckModels {
+        /// Workload mode (`agent_work`, `call_translation`, or `hybrid_call_and_agent`).
+        mode: AuraHostMode,
+        /// Optional near-end language code.
+        #[serde(default)]
+        near_lang: Option<String>,
+        /// Optional far-end language code.
+        #[serde(default)]
+        far_lang: Option<String>,
+        /// Optional voice preset identifier.
+        #[serde(default)]
+        voice_id: Option<String>,
+    },
     /// Remove an account's local data from this device (from Settings or from
     /// an exhausted lock page). The client supplies the confirmation (the
     /// account id) itself.

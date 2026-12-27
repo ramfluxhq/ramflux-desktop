@@ -48,7 +48,7 @@ use crate::store::Store;
 
 pub use accounts::DEVICE_LABEL_MAX_BYTES;
 pub use agents::check_agent_custodian;
-pub use calls::{call_peer, check_start_call};
+pub use calls::{call_peer, check_start_call, check_start_call_with_media};
 pub use contacts::{check_add_contact, check_add_contact_card, contact_action_current};
 pub use error::IntentError;
 pub use mls_group::{INVITE_TTLS, INVITE_USES};

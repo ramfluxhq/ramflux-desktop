@@ -62,6 +62,10 @@ pub(crate) struct Facts {
     pub warnings: NameWarnings,
     /// Where the pinned root came from.
     pub root_source: Option<RootSource>,
+    /// Root identity commitment linking `principal-*` ids to `agent_anchor` records.
+    pub root_commitment: Option<String>,
+    /// Whether `identity.directory` reports this peer as capable of 1:1 voice calls.
+    pub voice_call_capable: Option<bool>,
 }
 
 /// The product's principal kind named by a row (`kind`, `kind_asserted`,
@@ -143,6 +147,10 @@ pub(crate) struct Resolution {
     pub warnings: NameWarnings,
     /// Where the pinned root came from.
     pub root_source: Option<RootSource>,
+    /// Root identity commitment linking `principal-*` ids to `agent_anchor` records.
+    pub root_commitment: Option<String>,
+    /// Whether `contact.list` reports this contact as capable of 1:1 voice calls.
+    pub voice_call_capable: Option<bool>,
 }
 
 impl Resolution {
@@ -153,6 +161,13 @@ impl Resolution {
             claim: kind_claim(record, "kind_asserted"),
             warnings: name_warnings(record),
             root_source: root_source(record),
+            root_commitment: crate::directory::field(record, "root_commitment")
+                .or_else(|| crate::directory::field(record, "contact_identity_commitment"))
+                .or_else(|| crate::directory::field(record, "principal_commitment")),
+            voice_call_capable: record
+                .get("voice_call_capable")
+                .or_else(|| record.get("voiceCallCapable"))
+                .and_then(Value::as_bool),
         }
     }
 }
@@ -168,6 +183,11 @@ pub(crate) struct Person {
     pub identity: IdentityRecord,
     /// From the friend-link records of a resolving daemon.
     pub resolution: Resolution,
+    /// From a direct `conversation.directory` / `conversation.list` row.
+    pub conversation_voice_call_capable: Option<bool>,
+    /// Most recent explicit `voice_call_capable` boolean reported across
+    /// `identity.directory`, `contact.list`, and `conversation.directory`.
+    pub latest_voice_call_capable: Option<bool>,
 }
 
 /// What the SDK said about a contact's identity: `contact.verification.status`
@@ -225,6 +245,13 @@ impl Person {
             kind_claim,
             name_warnings,
             root_source: facts.root_source.or(resolution.root_source),
+            root_commitment: facts.root_commitment.or_else(|| resolution.root_commitment.clone()),
+            voice_call_capable: self
+                .latest_voice_call_capable
+                .or(facts.voice_call_capable)
+                .or(resolution.voice_call_capable)
+                .or(self.conversation_voice_call_capable)
+                .unwrap_or(false),
         }
     }
 }
@@ -271,7 +298,20 @@ impl Translator {
         );
         let person = self.people.entry(id.clone()).or_default();
         person.link = state;
-        person.resolution = Resolution::from_record(record);
+        let mut resolution = Resolution::from_record(record);
+        if resolution.root_commitment.is_none() {
+            let peer_link_id = if outgoing { target } else { requester };
+            if !peer_link_id.is_empty()
+                && peer_link_id != other
+                && crate::plan::fetch::is_valid_commitment(peer_link_id)
+            {
+                resolution.root_commitment = Some(peer_link_id.to_owned());
+            }
+        }
+        if let Some(capable) = resolution.voice_call_capable {
+            person.latest_voice_call_capable = Some(capable);
+        }
+        person.resolution = resolution;
         let mut events = self.report_person(&id);
         events.extend(self.own_request(record, &id));
         events
@@ -291,7 +331,11 @@ impl Translator {
         let id = ParticipantId::new(principal);
         let person = self.people.entry(id.clone()).or_default();
         person.link = ContactLink::Accepted;
-        person.resolution = Resolution::from_record(contact);
+        let resolution = Resolution::from_record(contact);
+        if let Some(capable) = resolution.voice_call_capable {
+            person.latest_voice_call_capable = Some(capable);
+        }
+        person.resolution = resolution;
         let request_state = super::contact_requests::state(text(contact, "request_state"));
         if let Some(link) = self.links.get_mut(&id) {
             link.state = ContactLink::Accepted;
@@ -311,7 +355,32 @@ impl Translator {
 
     /// Records what the identity directory says about `id`.
     pub(super) fn set_facts(&mut self, id: &ParticipantId, facts: Facts) -> Vec<DomainEvent> {
-        self.people.entry(id.clone()).or_default().facts = Some(facts);
+        let person = self.people.entry(id.clone()).or_default();
+        if let Some(capable) = facts.voice_call_capable {
+            person.latest_voice_call_capable = Some(capable);
+        }
+        person.facts = Some(facts);
+        self.report_person(id)
+    }
+
+    /// Records an explicit `voice_call_capable` boolean projected onto a direct
+    /// conversation row (`conversation.directory` / `conversation.list`).
+    /// When `overwrite_latest` is false (deferred self-principal resolution),
+    /// only fills in capability when no newer explicit source already decided it.
+    pub(super) fn set_conversation_voice_capable(
+        &mut self,
+        id: &ParticipantId,
+        capable: bool,
+        overwrite_latest: bool,
+    ) -> Vec<DomainEvent> {
+        if id.as_str().is_empty() {
+            return Vec::new();
+        }
+        let person = self.people.entry(id.clone()).or_default();
+        person.conversation_voice_call_capable = Some(capable);
+        if overwrite_latest || person.latest_voice_call_capable.is_none() {
+            person.latest_voice_call_capable = Some(capable);
+        }
         self.report_person(id)
     }
 
@@ -341,11 +410,28 @@ impl Translator {
         let person = self.people.entry(id.clone()).or_default();
         let reachable = person.resolution.reachable;
         let root_source = person.resolution.root_source;
+        let root_commitment = person.resolution.root_commitment.clone();
+        let voice_call_capable = person.resolution.voice_call_capable;
         let mut resolution = Resolution::from_record(row);
         // A request row says nothing about reachability or the root: what
         // the contact row said stays.
         resolution.reachable = reachable;
         resolution.root_source = root_source;
+        if resolution.root_commitment.is_none() {
+            resolution.root_commitment = root_commitment;
+        }
+        if let Some(capable) = row
+            .get("voice_call_capable")
+            .or_else(|| row.get("voiceCallCapable"))
+            .and_then(Value::as_bool)
+        {
+            person.latest_voice_call_capable = Some(capable);
+        } else if resolution.voice_call_capable.is_none() {
+            resolution.voice_call_capable = voice_call_capable;
+        }
+        if let Some(capable) = resolution.voice_call_capable {
+            person.latest_voice_call_capable = Some(capable);
+        }
         person.resolution = resolution;
         self.report_person(&id)
     }
@@ -449,6 +535,89 @@ impl Translator {
     /// The link this account has with `participant`, as last listed.
     pub(crate) fn known_link(&self, participant: &str) -> Option<&KnownLink> {
         self.links.get(&ParticipantId::new(participant))
+    }
+
+    /// Whether `context` is a 1:1 direct conversation whose peer is known to
+    /// lack accepted attachment authority (pending/rejected/blocked/removed
+    /// contact link, explicitly unreachable contact, or an unrouted draft DM
+    /// without an accepted contact link).
+    pub(crate) fn dm_peer_authority_blocked(
+        &self,
+        context: &ramflux_desktop_core::ContextId,
+    ) -> bool {
+        if context.as_str().starts_with(ramflux_desktop_core::mls_group::CONTEXT_PREFIX) {
+            return false;
+        }
+        let is_own = |id: &str| {
+            self.directory.self_principal.as_deref() == Some(id)
+                || self.directory.self_commitment.as_deref() == Some(id)
+        };
+        let mut candidates: Vec<ParticipantId> = Vec::new();
+        if let Some(ctx) = self.contexts.get(context) {
+            if ctx.kind != ramflux_desktop_core::ContextKind::Direct {
+                return false;
+            }
+            for p in &ctx.participants {
+                if !is_own(p.as_str()) && !candidates.contains(p) {
+                    candidates.push(p.clone());
+                }
+            }
+        }
+        if let Some(conv) = self.directory.conversations.get(context) {
+            if conv.kind.is_some_and(|k| k != ramflux_desktop_core::ContextKind::Direct) {
+                return false;
+            }
+            for p in &conv.participants {
+                if !is_own(p.as_str()) {
+                    let pid = ParticipantId::new(p.as_str());
+                    if !candidates.contains(&pid) {
+                        candidates.push(pid);
+                    }
+                }
+            }
+        }
+        let raw_dm_tail = context.as_str().strip_prefix("dm:").filter(|tail| !tail.is_empty());
+        if let Some(raw) = raw_dm_tail {
+            let pid = ParticipantId::new(raw);
+            if !candidates.contains(&pid) {
+                candidates.push(pid);
+            }
+        }
+        for peer in &candidates {
+            if let Some(person) = self.people.get(peer) {
+                let root_src = person
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.root_source)
+                    .or(person.resolution.root_source);
+                if matches!(
+                    person.link,
+                    ContactLink::Outgoing
+                        | ContactLink::Incoming
+                        | ContactLink::Rejected
+                        | ContactLink::Blocked
+                        | ContactLink::Removed
+                ) || person.resolution.reachable == Some(false)
+                    || root_src == Some(RootSource::Lookup)
+                {
+                    return true;
+                }
+            }
+            if let Some(link) = self.links.get(peer)
+                && link.state != ContactLink::Accepted
+            {
+                return true;
+            }
+        }
+        if let Some(raw) = raw_dm_tail
+            && self.links.values().any(|l| {
+                (l.requester_id == raw || l.target_id == raw) && l.state != ContactLink::Accepted
+            })
+        {
+            return true;
+        }
+        self.directory.conversations.get(context).is_some_and(|conv| conv.direct_route.is_none())
+            && self.contexts.get(context).is_none_or(|ctx| ctx.preview.is_none())
     }
 }
 

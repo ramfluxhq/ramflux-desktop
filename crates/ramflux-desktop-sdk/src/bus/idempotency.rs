@@ -49,7 +49,7 @@ const NOT_MUTATIONS: [&str; 17] = [
 /// these that carries an `operation_id` (`CustodySetupInvalid`): their
 /// retries are keyed inside the body instead (a creation's `request_id`).
 /// The `rf` CLI sends them without a frame key either.
-const AGENT_UNKEYED: [&str; 14] = [
+const AGENT_UNKEYED: [&str; 15] = [
     "agent.create",
     "agent.creation.decide",
     "agent.operation.get",
@@ -64,6 +64,7 @@ const AGENT_UNKEYED: [&str; 14] = [
     "agent.update",
     "agent.pause",
     "agent.resume",
+    "aura.host.manage",
 ];
 
 /// Prefix of desktop keys (readable in daemon traces).

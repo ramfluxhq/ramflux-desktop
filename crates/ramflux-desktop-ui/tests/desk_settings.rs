@@ -1218,6 +1218,8 @@ fn pending_shared_leave(
         contact: true,
         reachable: Some(true),
         name_warnings: ramflux_desktop_core::NameWarnings::default(),
+        root_commitment: None,
+        voice_call_capable: false,
     };
     cx.update(|cx| {
         store.update(cx, |h, _| {
@@ -1970,7 +1972,7 @@ fn settings_account_offers_unlink_and_remove_local_with_single_tap_confirm_and_o
         cx,
         ramflux_desktop_ui::shell::ShellOptions::for_scenario("s09_multi_account_day", true),
         1024.,
-        1800.,
+        2200.,
     );
     advance(cx, 1000);
     show(cx, &shell, SettingsSection::Account);
@@ -2171,7 +2173,7 @@ fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
         cx,
         ramflux_desktop_ui::shell::ShellOptions::for_scenario("s09_multi_account_day", true),
         1024.,
-        1800.,
+        2200.,
     );
     advance(cx, 1000);
     show(cx, &shell, SettingsSection::Agents);
@@ -2205,7 +2207,10 @@ fn settings_conflict_stays_scoped_and_edit_forms_preserve_input_on_failure(
             max_concurrent_turns: Some(2),
             max_cost_per_day_cents: Some(500),
             revision: Some("rev-1".to_owned()),
+            voice_enabled: false,
+            voice_preset: None,
         }),
+        voice_call_capable: false,
     };
     let agent_a = make_agent("agent-a", "Alpha");
     let agent_b = make_agent("agent-b", "Beta");

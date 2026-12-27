@@ -65,6 +65,35 @@ pub fn call_effect(acct: Option<&str>, method: &str, body: &Value) -> Plan {
                 acct, call_id, enabled,
             ))
         }
+        methods::CALL_SET_TRANSLATION => {
+            let call_id = text(body, "call_id");
+            if call_id.is_empty() {
+                return refuse_invalid("no call named");
+            }
+            let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+                return refuse_invalid("translation state missing");
+            };
+            let params = if enabled {
+                let mut map = serde_json::Map::new();
+                map.insert("call_id".into(), json!(call_id));
+                map.insert("enabled".into(), json!(true));
+                for field in
+                    ["near_lang", "far_lang", "near_mix_policy", "far_mix_policy", "voice_id"]
+                {
+                    let val = text(body, field);
+                    if !val.is_empty() {
+                        map.insert(field.into(), json!(val));
+                    }
+                }
+                if let Some(cloning) = body.get("peer_voice_cloning").and_then(Value::as_bool) {
+                    map.insert("peer_voice_cloning".into(), json!(cloning));
+                }
+                Value::Object(map)
+            } else {
+                json!({ "call_id": call_id, "enabled": false })
+            };
+            call(BusRequest::new(acct, API, "call.media.set_translation", params))
+        }
         methods::CALL_SETTINGS_SET => {
             let Some(always_relay) = body.get("always_relay").and_then(Value::as_bool) else {
                 return refuse_invalid("always_relay setting missing");

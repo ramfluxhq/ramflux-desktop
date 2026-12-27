@@ -31,9 +31,18 @@ pub fn moment_text(store: &Store, moment: &Moment) -> String {
 fn body(store: &Store, moment: &Moment) -> String {
     match &moment.kind {
         MomentKind::Message(p) if p.tombstone => "[message deleted]".to_owned(),
-        MomentKind::Message(_) => {
-            store.body(&moment.id).map_or_else(|| "[message not loaded]".to_owned(), str::to_owned)
-        }
+        MomentKind::Message(p) => match store.body(&moment.id) {
+            Some(text) if !text.is_empty() => text.to_owned(),
+            _ if p.voice_note.is_some() => {
+                let dur = p.voice_note.as_ref().map_or_else(
+                    || "0:00".to_owned(),
+                    |vn| crate::model::format_voice_duration(vn.duration_ms),
+                );
+                format!("[voice message ({dur})]")
+            }
+            Some(text) => text.to_owned(),
+            None => "[message not loaded]".to_owned(),
+        },
         MomentKind::AgentSurface(p) => {
             let note = match store.surface(&moment.id).map(|r| r.state) {
                 Some(SurfaceState::Closed) => " [closed]",

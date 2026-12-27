@@ -195,6 +195,14 @@ pub struct Participant {
     /// reported.
     #[serde(default)]
     pub root_source: Option<RootSource>,
+    /// Root identity commitment (`root_commitment` / `contact_identity_commitment`)
+    /// reported by `contact.list` or `identity.directory`, linking `principal-*`
+    /// participant ids to owned `agent_anchor` records.
+    #[serde(default)]
+    pub root_commitment: Option<String>,
+    /// Whether this participant supports 1:1 realtime voice calls when it is an AI agent.
+    #[serde(default)]
+    pub voice_call_capable: bool,
 }
 
 impl Participant {
@@ -419,6 +427,11 @@ pub struct Context {
 pub enum ContextPreview {
     /// Plain text.
     Text(String),
+    /// A voice message, with optional duration in milliseconds.
+    VoiceNote {
+        /// Clip duration in milliseconds, when reported.
+        duration_ms: Option<u64>,
+    },
     /// A message carrying files.
     Attachment,
     /// A service, call, task or other non-message event.

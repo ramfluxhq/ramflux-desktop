@@ -449,6 +449,7 @@ fn map(
         | methods::RESTORE_VERIFY
         | methods::RESTORE_INSTALL
         | methods::BACKUP_CANCEL => backup::backup_effect(acct, method, body, secrets),
+        methods::AURA_HOST_MANAGE => agents::aura_effect(body, account),
         _ if agents::is_agent_method(method) => agents::agent_effect(method, body, account),
         methods::DIAGNOSTICS_EXPORT => Plan::Diagnostics { path: text(body, "path").to_owned() },
         methods::CONTEXT_PIN | methods::CONTEXT_UNPIN => Plan::Local,
@@ -538,6 +539,48 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         | methods::MESSAGE_EDIT
         | methods::MESSAGE_REACT
         | methods::MESSAGE_DELETE => message::mutate(acct, method, body, known),
+        methods::MESSAGE_VOICE_PLAYED => {
+            let ctx = ContextId::new(text(body, "context_id"));
+            if known.context_kind(&ctx).is_none() {
+                return refuse_invalid("unknown conversation");
+            }
+            let moment = MomentId::new(text(body, "moment_id"));
+            let wire_id = known.message_target(&moment).map_or_else(
+                || {
+                    let prefix = format!("msg:{}:", ctx.as_str());
+                    moment.as_str().strip_prefix(&prefix).unwrap_or(moment.as_str()).to_owned()
+                },
+                |t| t.daemon_id.clone(),
+            );
+            if wire_id.is_empty() {
+                return refuse_invalid("missing message_id");
+            }
+            call(BusRequest::new(
+                acct,
+                "message",
+                "message.voice_played",
+                json!({
+                    "conversation_id": ctx.as_str(),
+                    "message_id": wire_id,
+                }),
+            ))
+        }
+        methods::GROUP_VOICE_PLAYED => {
+            let group_id = text(body, "group_id");
+            let post_id = text(body, "post_id");
+            if group_id.is_empty() || post_id.is_empty() {
+                return refuse_invalid("missing group_id or post_id");
+            }
+            call(BusRequest::new(
+                acct,
+                "group",
+                "group.voice_played",
+                json!({
+                    "group_id": group_id,
+                    "post_id": post_id,
+                }),
+            ))
+        }
         methods::PRX_HISTORY_ERASE_RETRY => message::erase_retry(body, known),
         methods::USERNAME_CONTACT_ADD => contact::username_add(acct, body),
         methods::USERNAME_RESOLVE => username::resolve(acct, body),
@@ -564,6 +607,7 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         | methods::CALL_REJECT
         | methods::CALL_HANGUP
         | methods::CALL_SET_VIDEO
+        | methods::CALL_SET_TRANSLATION
         | methods::CALL_SETTINGS_SET => call::call_effect(acct, method, body),
         methods::PROFILE_AVATAR_GET
         | methods::PROFILE_AVATAR_SET

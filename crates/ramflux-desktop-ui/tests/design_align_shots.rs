@@ -288,6 +288,8 @@ mod shots {
             kind_claim: ramflux_desktop_core::KindClaim::None,
             name_warnings: ramflux_desktop_core::NameWarnings::default(),
             root_source: None,
+            root_commitment: None,
+            voice_call_capable: false,
         };
         let request = ContactRequest {
             id: "req-guzhou".into(),
@@ -328,6 +330,8 @@ mod shots {
                         confusable_with: Some(other),
                     },
                     root_source: None,
+                    root_commitment: None,
+                    voice_call_capable: false,
                 })
             })
             .collect()
@@ -409,6 +413,7 @@ mod shots {
                     base: serde_json::json!({ "id": "base-orbit" }),
                     runtime_name: "orbit".into(),
                     settings: None,
+                    voice_call_capable: false,
                 }],
                 journal_cursor: String::new(),
             },
@@ -510,6 +515,8 @@ mod shots {
             kind_claim: ramflux_desktop_core::KindClaim::None,
             name_warnings: ramflux_desktop_core::NameWarnings::default(),
             root_source: None,
+            root_commitment: None,
+            voice_call_capable: false,
         })]);
         run.shot(
             "r5_contacts_blocked",

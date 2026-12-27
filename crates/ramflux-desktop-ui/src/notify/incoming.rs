@@ -218,7 +218,7 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
             ..Notice::default()
         });
     }
-    let MomentKind::Message(MessagePayload { tombstone: false, .. }) = &row.kind else {
+    let MomentKind::Message(payload @ MessagePayload { tombstone: false, .. }) = &row.kind else {
         return None;
     };
     let me = selectors::self_participant(store)?;
@@ -235,6 +235,28 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
     if participant.is_some_and(|p| p.link_state() == ContactLink::Blocked) {
         return None;
     }
+    let text = match store.body(moment) {
+        Some(body) if !body.is_empty() => {
+            Some(if ramflux_desktop_core::mls_group::contains_invite_link(body) {
+                crate::i18n::tr("group.invite.dm_card_title").to_string()
+            } else {
+                body.to_owned()
+            })
+        }
+        _ if payload.voice_note.is_some() => payload.voice_note.as_ref().map(|vn| {
+            if vn.duration_ms > 0 {
+                crate::i18n::tr_args(
+                    "moment.voice_note.with_duration",
+                    &[("duration", &ramflux_desktop_core::format_voice_duration(vn.duration_ms))],
+                )
+                .to_string()
+            } else {
+                crate::i18n::tr("moment.voice_note.label").to_string()
+            }
+        }),
+        Some(body) => Some(body.to_owned()),
+        None => None,
+    };
     Some(Notice {
         kind: NoticeKind::Message,
         conversation: Some(row.context_id.clone()),
@@ -242,13 +264,7 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
         agent: participant.is_some_and(|p| p.kind == ParticipantKind::Agent),
         group: matches!(context.kind, ContextKind::Group | ContextKind::MlsGroup)
             .then(|| context.title.clone()),
-        text: store.body(moment).map(|body| {
-            if ramflux_desktop_core::mls_group::contains_invite_link(body) {
-                crate::i18n::tr("group.invite.dm_card_title").to_string()
-            } else {
-                body.to_owned()
-            }
-        }),
+        text,
     })
 }
 
