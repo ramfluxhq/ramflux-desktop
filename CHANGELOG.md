@@ -7,6 +7,8 @@ Versioning.
 
 ## [Unreleased]
 
+- Upgrade `zbus` / `zbus_macros` to `5.19.1` (`RUSTSEC-2026-0724`) and `heapless` to `0.9.4`, document the uncompiled optional `keyring` `zbus 4.4` lock entry in `.cargo/audit.toml`, refresh the `product_pin` lockfile baseline, and tighten `.github/dependabot.yml` to skip major and pinned UI/crypto bumps.
+
 - Bump core SDK pin to 9be946ee8d8d (cas-pin/9be946ee8d8d), sync card trust fixtures, and gate macOS-only voice decode scratch helpers under `#[cfg(target_os = "macos")]`.
 
 - Bump core SDK pin to a5e30ed87e3f (cas-pin/a5e30ed87e3f), sync card trust fixtures, and add Telegram-style voice messages alongside the local Aura voice runtime, realtime 1:1 agent voice calls, and live call translation:

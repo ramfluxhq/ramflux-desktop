@@ -368,7 +368,7 @@ hax-lib-macros|0.3.7|registry+https://github.com/rust-lang/crates.io-index|28da8
 hax-lib-macros|0.4.2|registry+https://github.com/rust-lang/crates.io-index|6e9010990fcba1d1494047fa433a433be0a5df23653a9784c739f7bba270272e
 hax-lib|0.3.7|registry+https://github.com/rust-lang/crates.io-index|01a33cb227f97ee5c419064c31d7c55a7d895f28d8019ccdadc311cc036500c4
 hax-lib|0.4.2|registry+https://github.com/rust-lang/crates.io-index|fb3bfcfc915e894c331662e4ac76706b777a5956535ea24535f4df30da04b1bf
-heapless|0.9.3|registry+https://github.com/rust-lang/crates.io-index|25ba4bd83f9415b58b4ed8dc5714c76e626a105be4646c02630ad730ad3b5aa4
+heapless|0.9.4|registry+https://github.com/rust-lang/crates.io-index|411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2
 heck|0.4.1|registry+https://github.com/rust-lang/crates.io-index|95505c38b4572b2d910cecb0281560f54b440a19336cbbcb27bf6ce6adc6f5a8
 heck|0.5.0|registry+https://github.com/rust-lang/crates.io-index|2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea
 hermit-abi|0.5.3|registry+https://github.com/rust-lang/crates.io-index|e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284
@@ -1128,12 +1128,12 @@ yoke|0.8.4|registry+https://github.com/rust-lang/crates.io-index|417ef3fcf6c300b
 zbus-lockstep-macros|0.5.2|registry+https://github.com/rust-lang/crates.io-index|10da05367f3a7b7553c8cdf8fa91aee6b64afebe32b51c95177957efc47ca3a0
 zbus-lockstep|0.5.2|registry+https://github.com/rust-lang/crates.io-index|6998de05217a084b7578728a9443d04ea4cd80f2a0839b8d78770b76ccd45863
 zbus_macros|4.4.0|registry+https://github.com/rust-lang/crates.io-index|267db9407081e90bbfa46d841d3cbc60f59c0351838c4bc65199ecd79ab1983e
-zbus_macros|5.19.0|registry+https://github.com/rust-lang/crates.io-index|2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40
+zbus_macros|5.19.1|registry+https://github.com/rust-lang/crates.io-index|6dc816465340e04d4ee24d162b2884cc783a034fa2ab235a7542a6cc6250abdb
 zbus_names|3.0.0|registry+https://github.com/rust-lang/crates.io-index|4b9b1fef7d021261cc16cba64c351d291b715febe0fa10dc3a443ac5a5022e6c
 zbus_names|4.3.5|registry+https://github.com/rust-lang/crates.io-index|812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd
 zbus_xml|5.2.1|registry+https://github.com/rust-lang/crates.io-index|d1586c021a01ca0a9216dcd874e546382e156a5cbab5fab6cb5f10087e22682a
 zbus|4.4.0|registry+https://github.com/rust-lang/crates.io-index|bb97012beadd29e654708a0fdb4c84bc046f537aecfde2c3ee0a9e4b4d48c725
-zbus|5.19.0|registry+https://github.com/rust-lang/crates.io-index|5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907
+zbus|5.19.1|registry+https://github.com/rust-lang/crates.io-index|2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b
 zcheapstr|1.1.0|registry+https://github.com/rust-lang/crates.io-index|d1afec51604565183aeb5c54c20aeab286120d4e4460f7f76e3e8bb8c0d99473
 zed-font-kit|0.14.1-zed|registry+https://github.com/rust-lang/crates.io-index|a3898e450f36f852edda72e3f985c34426042c4951790b23b107f93394f9bff5
 zed-scap|0.0.8-zed|registry+https://github.com/rust-lang/crates.io-index|b6b338d705ae33a43ca00287c11129303a7a0aa57b101b72a1c08c863f698ac8
