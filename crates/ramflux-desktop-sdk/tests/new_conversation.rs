@@ -386,6 +386,9 @@ fn async_pending_start_and_followup_dms_render_single_bubbles_across_send_change
         .submit(Effect::Call { method: methods::CONVERSATION_START.to_owned(), body: start_cy });
     let conv_id = ContextId::new(NEW);
     account.until("optimistic started context", |s, _| s.context(&conv_id).is_some());
+    account.until("first conversation.send admitted on fake bus", |_, _| {
+        seq_gen.load(Ordering::SeqCst) >= 1
+    });
     account.source.focus(Some(&conv_id));
 
     rows.lock().expect("rows").push(json!({
@@ -445,6 +448,14 @@ fn async_pending_start_and_followup_dms_render_single_bubbles_across_send_change
             1,
             "strictly 1 bubble while pending for {text_body}"
         );
+
+        // Wait until FakeBus has actually processed the `conversation.send` RPC (`seq_gen == idx`)
+        // before reading `send_op` and publishing `conversation.send.changed`; otherwise under
+        // heavy runner scheduling load `seen().rfind("conversation.send")` can grab the previous
+        // message's `operation_id` before this send reaches FakeBus.
+        account.until("conversation.send admitted on fake bus", |_, _| {
+            seq_gen.load(Ordering::SeqCst) >= idx
+        });
 
         rows.lock().expect("rows").push(json!({
             "conversation_id": NEW,
