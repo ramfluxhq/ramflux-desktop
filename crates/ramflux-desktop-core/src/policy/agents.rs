@@ -169,7 +169,12 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                     .store
                     .agent_approvals()
                     .iter()
-                    .find(|a| a.approval_id == *approval_id && a.status == "pending")
+                    .find(|a| {
+                        a.approval_id == *approval_id
+                            && a.status == "pending"
+                            && a.decision.is_none()
+                            && !a.has_outcome
+                    })
                     .ok_or_else(|| IntentError::AgentApprovalUnknown(approval_id.clone()))?;
                 if approval.is_expired(p.now.0) {
                     return Err(IntentError::AgentApprovalExpired(approval_id.clone()));
@@ -186,11 +191,10 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 }
                 let decision = if *approved { "approved" } else { "denied" };
                 let body = json!({ "approval_id": approval_id, "decision": decision });
-                // Allowing grants the agent authority: it is confirmed first
-                // (the confirmation opens on Cancel). Denying is one click.
-                if *approved && !p.human_confirmed {
-                    return Ok(Decision::Confirm(methods::AGENT_APPROVAL_DECIDE));
-                }
+                // Both the inline conversation approval card and the Approvals
+                // drawer already display the explicit human confirmation prompt
+                // (agent name, tool, and preview): both Allow and Deny execute
+                // directly in a single click without a secondary ConfirmStrip.
                 Ok(Decision::Call(methods::AGENT_APPROVAL_DECIDE, body))
             })
         }

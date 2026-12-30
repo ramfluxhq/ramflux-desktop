@@ -454,6 +454,7 @@ impl Translator {
                 title,
                 participants: participants.iter().map(|p| ParticipantId::new(p.as_str())).collect(),
                 pinned: false,
+                pin_order: None,
                 unread: 0,
                 muted: false,
                 archived: false,

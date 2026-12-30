@@ -398,6 +398,12 @@ pub struct MlsGroupSummary {
     /// Hidden from the conversation list (`group.hide` / `group.purge`).
     #[serde(default)]
     pub hidden: bool,
+    /// Pinned to the top of the list (`group.pin`).
+    #[serde(default)]
+    pub pinned: bool,
+    /// Optional daemon-reported pin rank (`group.pin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<i64>,
 }
 
 impl MlsGroupSummary {

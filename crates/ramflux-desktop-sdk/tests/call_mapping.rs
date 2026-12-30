@@ -197,15 +197,45 @@ fn account_methods_map_to_daemon_requests() {
 #[test]
 fn local_and_unsupported_methods_never_reach_the_daemon() {
     let account = AccountId::new("acct-main");
-    assert!(matches!(
-        plan(
-            Some(&account),
-            call(methods::CONTEXT_PIN, json!({ "context_id": "dm-ana" })),
-            &fake()
-        )
-        .plan,
-        Plan::Local
-    ));
+    let Plan::Call { request: pin_req, refresh: pin_refresh } = plan(
+        Some(&account),
+        call(methods::CONTEXT_PIN, json!({ "context_id": "dm-ana" })),
+        &fake(),
+    )
+    .plan
+    else {
+        panic!("conversation.pin must be planned as a daemon call");
+    };
+    assert_eq!(pin_req.method, "conversation.pin");
+    assert_eq!(pin_req.body, json!({ "conversation_id": "dm-ana", "pinned": true }));
+    assert!(pin_req.operation_id.is_some());
+    assert_eq!(pin_refresh, vec![Fetch::first(Paged::Conversations)]);
+
+    let Plan::Call { request: gpin_req, refresh: gpin_refresh } = plan(
+        Some(&account),
+        call(methods::CONTEXT_UNPIN, json!({ "context_id": "mls:g-1" })),
+        &fake(),
+    )
+    .plan
+    else {
+        panic!("group.pin must be planned as a daemon call");
+    };
+    assert_eq!(gpin_req.method, "group.pin");
+    assert_eq!(gpin_req.body, json!({ "group_id": "g-1", "pinned": false }));
+    assert!(gpin_req.operation_id.is_some());
+    assert_eq!(gpin_refresh, vec![Fetch::first(Paged::Groups)]);
+
+    let Plan::Call { request: notepad_req, .. } =
+        plan(Some(&account), call(methods::CONVERSATION_NOTEPAD_GET, json!({})), &fake()).plan
+    else {
+        panic!("conversation.notepad.get must be planned as a daemon read");
+    };
+    assert_eq!(notepad_req.method, "conversation.notepad.get");
+    assert_eq!(notepad_req.body, json!({}));
+    assert!(
+        notepad_req.operation_id.is_none(),
+        "conversation.notepad.get is LocalRead and must omit operation_id"
+    );
     assert!(matches!(
         plan(None, call(methods::DIAGNOSTICS_EXPORT, json!({ "path": "/tmp/d" })), &fake()).plan,
         Plan::Diagnostics { .. }

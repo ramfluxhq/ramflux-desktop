@@ -243,8 +243,16 @@ fn dm_and_mls_everyone_delete_and_universal_reactions_across_all_message_kinds_u
 
     assert_eq!(
         ramflux_desktop_ui::emoji::QUICK_REACTIONS,
-        &["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f602}", "\u{1f389}", "\u{1f440}", "\u{1f525}",],
-        "QUICK_REACTIONS must equal the canonical 6-emoji reaction bar"
+        &[
+            "\u{1f44d}",
+            "\u{2764}\u{fe0f}",
+            "\u{1f602}",
+            "\u{1f62e}",
+            "\u{1f622}",
+            "\u{1f64f}",
+            "\u{1f389}",
+        ],
+        "QUICK_REACTIONS must equal the canonical 7-emoji WA/TG reaction bar"
     );
 
     let path = socket_path("cmc-delete-react-ui");
@@ -688,19 +696,25 @@ fn dm_and_mls_everyone_delete_and_universal_reactions_across_all_message_kinds_u
 
     let conv = field(cx, &shell);
 
-    // 1. Instant `👍` quick-like button (`#message-like`) across ALL 1:1 DM message kinds:
-    //    text, image/media, voice note, file, sticker, AND `#card-like-*` on `AgentSurface`!
+    // 1. WA/TG floating reaction pill (`#message-react-trigger` -> `#reaction-quick-pill`)
+    //    across ALL 1:1 DM message kinds: text, image/media, voice note, file, sticker,
+    //    AND `#card-react-trigger-*` on `AgentSurface`!
     for wire_id in ["w-peer-text", "w-peer-image", "w-peer-voice", "w-peer-file", "w-peer-sticker"]
     {
         let moment_key = format!("msg:c-bob:{wire_id}");
         let row_scope = format!("moment-{moment_key}");
         focus_row(cx, handle, &conv, &moment_key);
         assert!(
-            exists_in(cx, handle, &row_scope, "message-like"),
-            "#message-like must render on {wire_id}"
+            exists_in(cx, handle, &row_scope, "message-react-trigger"),
+            "#message-react-trigger must render on {wire_id}"
         );
-        click_in(cx, handle, &row_scope, "message-like");
-        wait_for(cx, &format!("quick-like add on {wire_id}"), |_| {
+        click_in(cx, handle, &row_scope, "message-react-trigger");
+        assert!(
+            exists(cx, handle, "reaction-quick-pill") && exists(cx, handle, "reaction-quick-more"),
+            "floating stadium pill + [+] button must open on {wire_id}"
+        );
+        click(cx, handle, "reaction-quick-\u{1f44d}");
+        wait_for(cx, &format!("quick-react add on {wire_id}"), |_| {
             calls.lock().expect("calls").iter().any(|(m, b)| {
                 m == "conversation.react"
                     && b["conversation_id"] == "c-bob"
@@ -711,10 +725,11 @@ fn dm_and_mls_everyone_delete_and_universal_reactions_across_all_message_kinds_u
         });
     }
 
-    // Second click on `#message-like` toggles removal (`action: "remove"`).
+    // Second selection of `👍` in the reaction pill toggles removal (`remove: true`).
     focus_row(cx, handle, &conv, "msg:c-bob:w-peer-text");
-    click_in(cx, handle, "moment-msg:c-bob:w-peer-text", "message-like");
-    wait_for(cx, "quick-like toggle remove on w-peer-text", |_| {
+    click_in(cx, handle, "moment-msg:c-bob:w-peer-text", "message-react-trigger");
+    click(cx, handle, "reaction-quick-\u{1f44d}");
+    wait_for(cx, "quick-react toggle remove on w-peer-text", |_| {
         calls.lock().expect("calls").iter().any(|(m, b)| {
             m == "conversation.react"
                 && b["conversation_id"] == "c-bob"
@@ -736,16 +751,17 @@ fn dm_and_mls_everyone_delete_and_universal_reactions_across_all_message_kinds_u
         })
     });
 
-    // Quick-like (`#card-like-*`) and rendered reaction pill (`#surface-reaction-*`)
+    // Floating reaction trigger (`#card-react-trigger-*`) and rendered reaction pill (`#surface-reaction-*`)
     // on the agent-authored `AgentSurface` card!
     let surf_moment = with_store(cx, &shell, |s| {
         s.surface_moment(&SurfaceId::new("surf-bob-1")).expect("surf moment").clone()
     });
-    let card_like_static: &'static str =
-        Box::leak(format!("card-like-{}", surf_moment.as_str()).into_boxed_str());
+    let card_react_static: &'static str =
+        Box::leak(format!("card-react-trigger-{}", surf_moment.as_str()).into_boxed_str());
     focus_row(cx, handle, &conv, surf_moment.as_str());
-    click(cx, handle, card_like_static);
-    wait_for(cx, "surface card quick-like dispatched", |_| {
+    click(cx, handle, card_react_static);
+    click(cx, handle, "reaction-quick-\u{1f44d}");
+    wait_for(cx, "surface card quick-react dispatched", |_| {
         calls.lock().expect("calls").iter().any(|(m, b)| {
             m == "conversation.react"
                 && b["conversation_id"] == "c-bob"
@@ -923,12 +939,13 @@ fn dm_and_mls_everyone_delete_and_universal_reactions_across_all_message_kinds_u
     });
 
     // Non-admin member viewing Bob's post (`mls:g-member:21`):
-    // - `#message-like` works (`group.message.react` with `"👍"`)!
+    // - `#message-react-trigger` -> `#reaction-quick-👍` works (`group.message.react` with `"👍"`)!
     // - Rendered `❤️` reaction chip (authored by agent Orbit) toggles (`group.message.react`)!
-    // - `#message-menu` offers `"React"`, while `"Delete for everyone"` is COMPLETELY ABSENT!
+    // - `#message-menu` offers `#menu-reaction-pill` at the top, while `"Delete for everyone"` is COMPLETELY ABSENT!
     focus_row(cx, handle, &conv, "mls:g-member:21");
-    click_in(cx, handle, "moment-mls:g-member:21", "message-like");
-    wait_for(cx, "non-admin quick-like on peer MLS post", |_| {
+    click_in(cx, handle, "moment-mls:g-member:21", "message-react-trigger");
+    click(cx, handle, "reaction-quick-\u{1f44d}");
+    wait_for(cx, "non-admin quick-react on peer MLS post", |_| {
         calls.lock().expect("calls").iter().any(|(m, b)| {
             m == "group.message.react"
                 && b["group_id"] == "g-member"
@@ -950,8 +967,8 @@ fn dm_and_mls_everyone_delete_and_universal_reactions_across_all_message_kinds_u
 
     click_in(cx, handle, "moment-mls:g-member:21", "message-menu");
     assert!(
-        has_label(cx, handle, "React"),
-        "non-admin MLS member must see enabled React submenu on peer post"
+        exists(cx, handle, "menu-reaction-pill") && exists(cx, handle, "menu-reaction-more"),
+        "non-admin MLS member must see top-of-menu WA/TG reaction pill on peer post"
     );
     assert!(
         !has_label(cx, handle, "Delete for everyone"),

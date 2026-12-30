@@ -339,6 +339,7 @@ mod tests {
             title: id.to_owned(),
             participants: Vec::new(),
             pinned: false,
+            pin_order: None,
             unread: 0,
             muted: false,
             archived: false,
@@ -441,6 +442,8 @@ mod tests {
             head_commit_log_seq: None,
             roster_ready: true,
             readiness: None,
+            pinned: false,
+            pin_order: None,
             archived: false,
             hidden: false,
         };
@@ -757,6 +760,8 @@ mod tests {
             head_commit_log_seq: None,
             roster_ready: true,
             readiness: None,
+            pinned: false,
+            pin_order: None,
             archived: false,
             hidden: false,
         };

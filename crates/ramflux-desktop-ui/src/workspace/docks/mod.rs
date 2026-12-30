@@ -85,7 +85,7 @@ impl DockTool {
                 .grants()
                 .any(|grant| store.grant_presenters(&grant.id).any(|m| m.context_id == context.id))
             || store.agent_approvals().iter().any(|a| a.conversation_id == context.id.as_str());
-        let direct = context.kind == ContextKind::Direct;
+        let direct = context.kind == ContextKind::Direct || context.is_notepad();
         Self::ALL
             .into_iter()
             .filter(|tool| match tool {

@@ -100,6 +100,10 @@ pub const CONTEXT_ARCHIVE: &str = "conversation.archive";
 pub const CONTEXT_HIDE: &str = "conversation.hide";
 /// Permanently erase all messages and downloaded media of a context (`conversation.purge` / `group.purge`).
 pub const CONTEXT_PURGE: &str = "conversation.purge";
+/// Look up the account's deterministic personal Notepad conversation (`conversation.notepad.get`).
+pub const CONVERSATION_NOTEPAD_GET: &str = "conversation.notepad.get";
+/// Save a message or group post into the personal Notepad (`conversation.save_to_notepad`).
+pub const CONVERSATION_SAVE_TO_NOTEPAD: &str = "conversation.save_to_notepad";
 /// Set the disappearing-message timer.
 pub const CONTEXT_DISAPPEARING: &str = "conversation.disappearing.set";
 /// Add a contact by the id they shared.

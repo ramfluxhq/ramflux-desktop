@@ -427,6 +427,8 @@ fn summary(group: &str, now: Timestamp, extra_unread: bool) -> MlsGroupSummary {
         readiness: None,
         archived: false,
         hidden: false,
+        pinned: false,
+        pin_order: None,
     }
 }
 

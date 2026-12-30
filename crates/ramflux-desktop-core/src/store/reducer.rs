@@ -331,6 +331,19 @@ impl Store {
             DomainEvent::SurfaceReactionsUpdated { moment_id, reactions } => {
                 self.update_surface_reactions(moment_id, reactions, changes);
             }
+            DomainEvent::ReactionActorsUpdated { moment_id, actors } => {
+                let changed = if actors.is_empty() {
+                    self.reaction_actors.remove(moment_id).is_some()
+                } else if self.reaction_actors.get(moment_id) != Some(actors) {
+                    self.reaction_actors.insert(moment_id.clone(), actors.clone());
+                    true
+                } else {
+                    false
+                };
+                if changed {
+                    changes.moments.insert(moment_id.clone());
+                }
+            }
             DomainEvent::VoiceNotePlayed { context_id, moment_id } => {
                 self.mark_voice_note_played(context_id, moment_id, changes);
             }
@@ -725,6 +738,13 @@ impl Store {
                     changes.agents = true;
                 }
             }
+            DomainEvent::AgentApprovalEvicted { approval_id } => {
+                let before = self.agent_approvals.len();
+                self.agent_approvals.retain(|a| &a.approval_id != approval_id);
+                if self.agent_approvals.len() != before {
+                    changes.agents = true;
+                }
+            }
             DomainEvent::AgentProgressUpdated(progress) => {
                 if self
                     .agent_progress
@@ -927,6 +947,7 @@ impl Store {
         }
         self.voice_played.clear();
         self.pending_surface_reactions.clear();
+        self.reaction_actors.clear();
         self.clear_call_translations(changes);
         self.drop_request_content(changes);
     }
@@ -980,12 +1001,16 @@ impl Store {
     }
 
     pub(super) fn upsert_context(&mut self, context: &Context, changes: &mut Changes) {
-        self.sync_pin_order(&context.id, context.pinned, changes);
-        changes.contexts.insert(context.id.clone());
-        let old = self.contexts.insert(context.id.clone(), context.clone());
+        let mut normalized = context.clone();
+        if normalized.is_notepad() {
+            normalized.unread = 0;
+        }
+        self.sync_pin_order(&normalized.id, normalized.pinned, changes);
+        changes.contexts.insert(normalized.id.clone());
+        let old = self.contexts.insert(normalized.id.clone(), normalized.clone());
         let old_members = old.map(|c| c.participants).unwrap_or_default();
-        if old_members != context.participants {
-            self.index.change_members(&context.id, &old_members, &context.participants);
+        if old_members != normalized.participants {
+            self.index.change_members(&normalized.id, &old_members, &normalized.participants);
         }
     }
 
@@ -1032,12 +1057,20 @@ impl Store {
         }
         if let Some(pinned) = pinned {
             context.pinned = pinned;
+            if !pinned {
+                context.pin_order = None;
+            }
+        }
+        if context.is_notepad() {
+            context.unread = 0;
+        }
+        if let Some(pinned) = pinned {
             self.sync_pin_order(context_id, pinned, changes);
         }
-        if (archived.is_some() || hidden.is_some())
+        if (archived.is_some() || hidden.is_some() || pinned.is_some())
             && let Some(group_id) = crate::model::mls_group::group_of(context_id)
         {
-            self.mls_sync_list_flags(group_id, archived, hidden, changes);
+            self.mls_sync_list_flags(group_id, archived, hidden, pinned, changes);
         }
         changes.contexts.insert(context_id.clone());
         Ok(())
@@ -1067,6 +1100,7 @@ impl Store {
             self.bodies.remove(&id);
             self.voice_played.remove(&id);
             self.pending_surface_reactions.remove(&id);
+            self.reaction_actors.remove(&id);
             self.forget_surface(&id);
             changes.moments.insert(id);
         }
@@ -1078,14 +1112,22 @@ impl Store {
         }
         let mut unpin = false;
         if let Some(context) = self.contexts.get_mut(context_id) {
+            let is_notepad = context.is_notepad();
             context.unread = 0;
             context.preview = None;
             context.last_activity = None;
             context.archived = false;
-            context.hidden = true;
-            if context.pinned {
-                context.pinned = false;
-                unpin = true;
+            if is_notepad {
+                // Purging ("Clear Notepad") erases all notes across devices while
+                // keeping Notepad visible (`hidden = false`) and ready for new notes.
+                context.hidden = false;
+            } else {
+                context.hidden = true;
+                if context.pinned {
+                    context.pinned = false;
+                    context.pin_order = None;
+                    unpin = true;
+                }
             }
         }
         if unpin {
@@ -1486,6 +1528,7 @@ mod evict_tests {
                     archived: false,
                     hidden: false,
                     pinned: false,
+                    pin_order: None,
                     disappearing_secs: None,
                     roles: BTreeMap::new(),
                     epoch: None,

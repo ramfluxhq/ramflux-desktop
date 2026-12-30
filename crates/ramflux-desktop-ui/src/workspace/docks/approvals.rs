@@ -261,23 +261,26 @@ fn standing_row(approval: &StandingApproval, sink: &EventSink, cx: &App) -> AnyE
 /// shown as plain single lines, clipped, and marked as the agent's own words.
 /// An expired approval offers no answer.
 fn agent_approval_row(
-    store: &Store,
+    handle: &StoreHandle,
     owner: Option<&AccountId>,
     approval: &AgentApproval,
     now_ms: i64,
     sink: &EventSink,
     cx: &App,
 ) -> AnyElement {
+    let store = handle.store();
     let expired = approval.is_expired(now_ms);
-    let pending = approval.status == "pending" && !expired;
+    let optimistically_decided = handle.is_approval_optimistically_decided(&approval.approval_id);
+    let pending = approval.is_actionable_pending(now_ms) && !optimistically_decided;
     let name = store
         .agent_of_approval(approval)
         .map(|record| record.persona.name.trim())
         .filter(|name| !name.is_empty())
         .map_or_else(|| tr("dock.approvals.agent_unknown"), |name| clip(name, NAME_SHOWN).into());
-    let state = match approval.status.as_str() {
+    let effective_status = approval.decision.as_deref().unwrap_or(approval.status.as_str());
+    let state = match effective_status {
         "pending" if expired => tr("dock.approvals.agent_expired"),
-        "pending" => tr("dock.approvals.agent_pending"),
+        "pending" if pending => tr("dock.approvals.agent_pending"),
         "approved" => tr("dock.approvals.agent_allowed"),
         "denied" => tr("dock.approvals.agent_denied"),
         _ => tr("dock.approvals.agent_other"),
@@ -423,7 +426,8 @@ fn audit_row(store: &Store, entry: &AuditEntry, cx: &App) -> AnyElement {
 
 impl Render for ApprovalsDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store = self.store.read(cx).store();
+        let handle = self.store.read(cx);
+        let store = handle.store();
         let sink = self.sink.scoped(Scope::Panel(super::DockTool::Approvals.scope_name()));
         let pending: Vec<Grant> =
             selectors::grants(store, GrantFilter::Pending).into_iter().cloned().collect();
@@ -433,12 +437,17 @@ impl Render for ApprovalsDock {
             .cloned()
             .collect();
         let standing: Vec<StandingApproval> = store.standing_approvals().cloned().collect();
-        let agents: Vec<AgentApproval> = store.agent_approvals().to_vec();
-        let owner = self.store.read(cx).active_account().cloned();
+        let agents: Vec<AgentApproval> = store
+            .agent_approvals()
+            .iter()
+            .filter(|a| !handle.is_approval_optimistically_decided(&a.approval_id))
+            .cloned()
+            .collect();
+        let owner = handle.active_account().cloned();
         let now = now_ms();
         let audit: Vec<AuditEntry> =
             store.audit().iter().rev().take(AUDIT_SHOWN).cloned().collect();
-        let agent_waiting = agents.iter().any(|a| a.status == "pending" && !a.is_expired(now));
+        let agent_waiting = agents.iter().any(|a| a.is_actionable_pending(now));
         let grants_state = crate::list_state::of(store, Listing::Approvals, pending.is_empty());
         v_flex()
             .id("dock-approvals")
@@ -447,7 +456,9 @@ impl Render for ApprovalsDock {
             .child(section("dock.approvals.agents", cx))
             .when(agents.is_empty(), |col| col.child(empty_line("dock.approvals.none", cx)))
             .children(
-                agents.iter().map(|a| agent_approval_row(store, owner.as_ref(), a, now, &sink, cx)),
+                agents
+                    .iter()
+                    .map(|a| agent_approval_row(handle, owner.as_ref(), a, now, &sink, cx)),
             )
             // "Nothing is waiting" never sits under an agent's request that
             // waits for the user: with no grant pending, the section is left

@@ -484,6 +484,7 @@ fn a_call_record_sorts_in_the_one_stream_with_messages() {
         title: "Team".to_owned(),
         participants: Vec::new(),
         pinned: false,
+        pin_order: None,
         unread: 0,
         muted: false,
         archived: false,

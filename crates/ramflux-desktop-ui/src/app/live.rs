@@ -411,6 +411,10 @@ impl StoreHandle {
             session = link.daemon();
             daemon_fallback = true;
         }
+        let approval_id = match &intent.kind {
+            IntentKind::AgentApprovalDecide { approval_id, .. } => Some(approval_id.clone()),
+            _ => None,
+        };
         let mark = super::session::card_mark(&intent.kind);
         let (decided, records) = session.decide(intent);
         if decided.is_ok() {
@@ -442,6 +446,9 @@ impl StoreHandle {
             } else if let Some(session) = self.active_session_mut() {
                 session.submit(effect);
             }
+        }
+        if let Some(approval_id) = approval_id {
+            self.mark_optimistic_approval_decided(approval_id, cx);
         }
         cx.emit(StoreEvent::Inspected);
         DispatchOutcome::Submitted(labels)

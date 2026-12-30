@@ -300,6 +300,11 @@ pub fn summary(value: &Value) -> Option<MlsGroupSummary> {
         readiness: readiness(value),
         archived: flag(value, "archived"),
         hidden: flag(value, "hidden"),
+        pinned: value
+            .get("pinned")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| value.get("pin_order").and_then(Value::as_i64).is_some()),
+        pin_order: value.get("pin_order").and_then(Value::as_i64),
     })
 }
 

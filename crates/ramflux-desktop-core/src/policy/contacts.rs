@@ -149,24 +149,30 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
-        IntentKind::Contact { participant_id, action } => p
-            .store
-            .participant(participant_id)
-            .ok_or_else(|| IntentError::UnknownParticipant(participant_id.clone()))
-            .and_then(|participant| {
-                let link = participant.link_state();
-                if !action.applies_to(link) {
-                    return Err(IntentError::ContactLinkState {
-                        participant: participant_id.clone(),
-                        link,
-                    });
-                }
-                Ok(p.gated(
-                    action.risk(),
-                    action.method(),
-                    json!({ "participant_id": participant_id }),
-                ))
-            }),
+        IntentKind::Contact { participant_id, action } => {
+            if crate::is_notepad_str(participant_id.as_str())
+                || crate::selectors::self_participant(p.store).as_ref() == Some(participant_id)
+            {
+                return Some(Err(IntentError::SelfParticipant(participant_id.clone())));
+            }
+            p.store
+                .participant(participant_id)
+                .ok_or_else(|| IntentError::UnknownParticipant(participant_id.clone()))
+                .and_then(|participant| {
+                    let link = participant.link_state();
+                    if !action.applies_to(link) {
+                        return Err(IntentError::ContactLinkState {
+                            participant: participant_id.clone(),
+                            link,
+                        });
+                    }
+                    Ok(p.gated(
+                        action.risk(),
+                        action.method(),
+                        json!({ "participant_id": participant_id }),
+                    ))
+                })
+        }
         _ => return None,
     })
 }
@@ -184,8 +190,14 @@ pub fn check_add_contact(
     store: &crate::store::Store,
     id: &str,
 ) -> Result<crate::ids::ParticipantId, IntentError> {
+    if crate::is_notepad_str(id.trim()) {
+        return Err(IntentError::SelfParticipant(crate::ids::ParticipantId::new(id.trim())));
+    }
     check_contact_id(id).map_err(IntentError::InvalidContactId)?;
     let participant = crate::ids::ParticipantId::new(id);
+    if crate::selectors::self_participant(store).as_ref() == Some(&participant) {
+        return Err(IntentError::SelfParticipant(participant));
+    }
     let mut link = store.participant(&participant).map_or(ContactLink::None, |c| c.link_state());
     // A pending request from them is answered, not added over.
     if store

@@ -302,6 +302,7 @@ pub(super) fn send(body: &Value, known: &impl Known) -> Plan {
             };
             (raw_context, Some(group), None)
         }
+        Some(ContextKind::Notepad) => (raw_context, None, None),
         Some(kind) => {
             return refuse(
                 capabilities::reason_for(&methods::in_context(methods::ATTACH_OBJECT, kind))

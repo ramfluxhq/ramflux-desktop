@@ -31,6 +31,7 @@ pub fn header(
     context: &Context,
     sink: EventSink,
     tools: Option<AnyElement>,
+    now: Timestamp,
     cx: &App,
 ) -> AnyElement {
     let palette = ramflux_desktop_navigation::palette(cx);
@@ -113,7 +114,7 @@ pub fn header(
                 })),
         )
         .when_some(
-            ramflux_desktop_core::selectors::active_agent_turn(store, &context.id),
+            ramflux_desktop_core::selectors::active_agent_turn_at(store, &context.id, now),
             |row, (agent_id, turn_id)| {
                 row.child(crate::workspace::conversation::header::stop_agent_turn_button(
                     agent_id, turn_id, &sink,

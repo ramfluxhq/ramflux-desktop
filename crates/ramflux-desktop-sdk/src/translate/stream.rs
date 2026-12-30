@@ -243,13 +243,23 @@ impl Translator {
             return None;
         }
         let message = &body["message"];
-        if message["deleted"].as_bool() == Some(true) {
+        if message["deleted"].as_bool() == Some(true)
+            || body["notification_suppressed"].as_bool() == Some(true)
+            || message["notification_suppressed"].as_bool() == Some(true)
+            || body["is_notepad"].as_bool() == Some(true)
+            || body["conversation"]["is_notepad"].as_bool() == Some(true)
+        {
             return None;
         }
         let id = [text(message, "id"), text(message, "message_id")]
             .into_iter()
             .find(|id| !id.is_empty())?;
         let context = conversation_of(topic, body)?;
+        if ramflux_desktop_core::is_notepad_id(&context)
+            || self.contexts.get(&context).is_some_and(ramflux_desktop_core::Context::is_notepad)
+        {
+            return None;
+        }
         Some(DomainEvent::MessageAnnounced {
             moment_id: message_moment_id(&context, self.local_id(id)),
             sequence,

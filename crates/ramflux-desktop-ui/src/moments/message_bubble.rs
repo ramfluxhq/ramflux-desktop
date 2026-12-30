@@ -365,36 +365,33 @@ pub(crate) fn render(
     let mls_can_show_delete = own || row.refs.mls_is_admin;
     let mls_delete =
         mls_can_show_delete && posted_any && !row.refs.mls_deleting && !row.refs.mls_read_only;
+    let notepad = ramflux_desktop_core::is_notepad_id(&row.moment.context_id);
     let mine_reactions: Vec<String> =
         payload.reactions.iter().filter(|r| r.mine).map(|r| r.token.clone()).collect();
-    let liked_by_me = mine_reactions.iter().any(|t| t == "\u{1F44D}");
-    let quick_like_event = if mls {
-        mls_react
-            .then(|| {
-                if let (Some(group_id), Some(post_id)) = (&mls_group_id, &mls_post_id) {
-                    Some(UiEventKind::MlsMessageReactPressed {
-                        group_id: group_id.clone(),
-                        post_id: post_id.clone(),
-                        token: "\u{1F44D}".to_owned(),
-                        remove: liked_by_me,
-                    })
-                } else {
-                    None
-                }
-            })
-            .flatten()
-    } else if !deleted && accepted && !row.refs.react_gated && Mutation::React.check().is_ok() {
-        Some(UiEventKind::MessageReactPressed {
-            token: "\u{1F44D}".to_owned(),
-            remove: liked_by_me,
-        })
-    } else {
-        None
+    let can_react = !deleted
+        && if mls {
+            mls_react
+        } else {
+            accepted && !row.refs.react_gated && Mutation::React.check().is_ok()
+        };
+    let can_save_to_notepad = !notepad
+        && !deleted
+        && ((mls && posted_any && !row.refs.mls_deleting) || (!mls && accepted));
+    let mls_react_pair = mls.then(|| mls_group_id.clone().zip(mls_post_id.clone())).flatten();
+    let react_target = super::reaction_bar::ReactionTarget {
+        moment_id: row.moment.id.clone(),
+        sink: sink.clone(),
+        mls: mls_react_pair,
+        mine_reactions: mine_reactions.clone(),
+        outbound: row.outbound,
     };
     let actions = MenuActions {
+        moment_id: row.moment.id.clone(),
         sink: sink.clone(),
         copy_enabled,
         own,
+        outbound: row.outbound,
+        notepad,
         deleted,
         accepted,
         retry_text: own
@@ -403,6 +400,7 @@ pub(crate) fn render(
             && payload.voice_note.is_none(),
         editable,
         mls,
+        mls_posted_any: posted_any && !row.refs.mls_deleting,
         mls_react,
         mls_can_show_delete,
         mls_delete,
@@ -415,36 +413,25 @@ pub(crate) fn render(
         react_gated: row.refs.react_gated,
         delete_gated: row.refs.delete_gated,
     };
-    let quick_like_button = quick_like_event.map(|like_kind| {
-        let like_sink = sink.clone();
-        gpui_kit::base::Button::new("message-like")
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_none()
-            .size(design_px(28.0))
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(if liked_by_me {
-                crate::style::active_accent(cx).opacity(0.28)
-            } else {
-                cx.theme().transparent
-            })
-            .when(liked_by_me, |btn| btn.bg(theme.selected))
-            .hover(|style| style.bg(cx.theme().secondary_hover))
-            .focus_visible(|style| style.border_color(cx.theme().ring))
-            .accessibility_label(tr("message_ui.like"))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tr("message_ui.like")).build(window, cx)
-            })
-            .on_click(move |_, window, cx| {
-                like_sink.emit(like_kind.clone(), window, cx);
-            })
-            .child(Icon::new(IconName::ThumbsUp).small().text_color(if liked_by_me {
-                crate::style::active_accent(cx)
-            } else {
-                cx.theme().muted_foreground
-            }))
+    let react_button = can_react.then(|| {
+        super::reaction_bar::hover_react_popover(
+            "message-react-trigger",
+            domain_id("reaction-popover", &row.moment.id),
+            react_target,
+            cx,
+        )
+    });
+    let save_button = can_save_to_notepad.then(|| {
+        let save_sink = sink.clone();
+        super::reaction_bar::hover_circle_button(
+            "message-save-trigger",
+            tr("notepad.save_action"),
+            crate::assets::notepad_svg(15.0, cx.theme().muted_foreground),
+            cx,
+        )
+        .on_click(move |_, window, cx| {
+            save_sink.emit(UiEventKind::SaveToNotepadPressed, window, cx);
+        })
     });
     let menu_focus = state.menu_focus.clone();
     let trigger = gpui_kit::base::Button::new("message-menu")
@@ -453,17 +440,19 @@ pub(crate) fn render(
         .items_center()
         .justify_center()
         .flex_none()
-        .size(design_px(28.0))
-        .rounded(cx.theme().radius)
+        .size(design_px(30.0))
+        .rounded_full()
+        .bg(theme.overlay)
         .border_1()
-        .border_color(cx.theme().transparent)
+        .border_color(theme.line)
+        .shadow_xs()
         .hover(|style| style.bg(cx.theme().secondary_hover))
         .focus_visible(|style| style.border_color(cx.theme().ring))
         .accessibility_label(tr("message_ui.actions"))
         .tooltip(|window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tr("message_ui.actions")).build(window, cx)
         })
-        .child(Icon::new(IconName::Ellipsis).small());
+        .child(Icon::new(IconName::Ellipsis).small().text_color(cx.theme().muted_foreground));
     let dropdown = actions.clone();
     let menu = MenuTrigger(trigger)
         .dropdown_menu(move |menu, window, cx| dropdown.build(menu, window, cx));
@@ -556,15 +545,16 @@ pub(crate) fn render(
                         .children(receipt_line(payload, row, sink, cx))
                         .children(mls_receipt_line(payload, row, sink, cx)),
                 )
-                // Design 02: the message actions appear on hover or focus.
+                // Design 02 + WA/TG reaction bar: circular message hover actions.
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(space(0.5))
+                        .gap(space(1.))
                         .when(!menu_shown, |slot| {
                             slot.opacity(0.).group_hover("moment-row", |style| style.opacity(1.))
                         })
-                        .children(quick_like_button)
+                        .children(react_button)
+                        .children(save_button)
                         .child(menu),
                 ),
         )
@@ -572,20 +562,25 @@ pub(crate) fn render(
 }
 
 /// What a message's menu offers (the actions button and the context menu
-/// show the same): copy, reply, edit (own messages), delete for me, and
-/// delete for everyone (own messages). Each emits its event on the moment's
-/// sink.
+/// show the same): quick reaction pill + `+`, copy, reply, Save to Notepad,
+/// edit (own messages), delete for me, and delete for everyone. Each emits
+/// its event on the moment's sink.
 #[derive(Clone)]
 struct MenuActions {
+    moment_id: ramflux_desktop_core::MomentId,
     sink: EventSink,
     copy_enabled: bool,
     own: bool,
+    outbound: bool,
+    notepad: bool,
     deleted: bool,
     accepted: bool,
     retry_text: bool,
     editable: bool,
     /// The message is a post of an MLS group.
     mls: bool,
+    /// A posted MLS message not currently being deleted.
+    mls_posted_any: bool,
     /// A post of an MLS group that can receive reactions now.
     mls_react: bool,
     /// Whether this viewer is allowed to see "Delete for everyone" in an MLS group (`own || is_admin`).
@@ -607,11 +602,41 @@ struct MenuActions {
 }
 
 impl MenuActions {
+    fn reaction_target(&self) -> Option<super::reaction_bar::ReactionTarget> {
+        if self.deleted {
+            return None;
+        }
+        if self.mls {
+            if !self.mls_react {
+                return None;
+            }
+            let group_id = self.mls_group_id.clone()?;
+            let post_id = self.mls_post_id.clone()?;
+            Some(super::reaction_bar::ReactionTarget {
+                moment_id: self.moment_id.clone(),
+                sink: self.sink.clone(),
+                mls: Some((group_id, post_id)),
+                mine_reactions: self.mine_reactions.clone(),
+                outbound: self.outbound,
+            })
+        } else if self.accepted && !self.react_gated && Mutation::React.check().is_ok() {
+            Some(super::reaction_bar::ReactionTarget {
+                moment_id: self.moment_id.clone(),
+                sink: self.sink.clone(),
+                mls: None,
+                mine_reactions: self.mine_reactions.clone(),
+                outbound: self.outbound,
+            })
+        } else {
+            None
+        }
+    }
+
     fn build(
         &self,
         menu: PopupMenu,
-        window: &mut Window,
-        cx: &mut gpui_kit::Context<PopupMenu>,
+        _window: &mut Window,
+        menu_cx: &mut gpui_kit::Context<PopupMenu>,
     ) -> PopupMenu {
         if self.deleted {
             return menu.item(PopupMenuItem::new(tr("moment.message.deleted")).disabled(true));
@@ -624,8 +649,11 @@ impl MenuActions {
                     .on_click(move |_, window, cx| sink.emit(kind.clone(), window, cx)),
             )
         };
-        let mut menu =
-            item(menu, "message_ui.copy", self.copy_enabled, UiEventKind::CopyMessagePressed);
+        let mut menu = match self.reaction_target() {
+            Some(target) => super::reaction_bar::prepend_menu_reaction_row(menu, target, menu_cx),
+            None => menu,
+        };
+        menu = item(menu, "message_ui.copy", self.copy_enabled, UiEventKind::CopyMessagePressed);
         if self.retry_text {
             menu = item(menu, "moment.message.retry", true, UiEventKind::RetryMessagePressed);
         }
@@ -636,43 +664,16 @@ impl MenuActions {
             UiEventKind::ReplyPressed,
         );
         if self.mls {
+            if !self.notepad {
+                menu = item(
+                    menu,
+                    "notepad.save_action",
+                    self.mls_posted_any,
+                    UiEventKind::SaveToNotepadPressed,
+                );
+            }
             if self.own {
                 menu = item(menu, "group.message.edit", self.mls_edit, UiEventKind::EditPressed);
-            }
-            if let (Some(group_id), Some(post_id)) = (&self.mls_group_id, &self.mls_post_id) {
-                if self.mls_react {
-                    let group_id = group_id.clone();
-                    let post_id = post_id.clone();
-                    let sink = self.sink.clone();
-                    let mine = self.mine_reactions.clone();
-                    menu = menu.submenu(
-                        tr("group.message.react"),
-                        window,
-                        cx,
-                        move |mut sub, _, _| {
-                            for emoji in crate::emoji::QUICK_REACTIONS {
-                                let already = mine.iter().any(|t| t == emoji);
-                                let sink = sink.clone();
-                                let kind = UiEventKind::MlsMessageReactPressed {
-                                    group_id: group_id.clone(),
-                                    post_id: post_id.clone(),
-                                    token: (*emoji).to_owned(),
-                                    remove: already,
-                                };
-                                sub = sub.item(
-                                    PopupMenuItem::new(gpui_kit::SharedString::from(*emoji))
-                                        .checked(already)
-                                        .on_click(move |_, window, cx| {
-                                            sink.emit(kind.clone(), window, cx);
-                                        }),
-                                );
-                            }
-                            sub
-                        },
-                    );
-                } else {
-                    menu = menu.item(PopupMenuItem::new(tr("group.message.react")).disabled(true));
-                }
             }
             if self.mls_can_show_delete {
                 menu = item(
@@ -683,6 +684,10 @@ impl MenuActions {
                 );
             }
             return menu;
+        }
+        if !self.notepad {
+            menu =
+                item(menu, "notepad.save_action", self.accepted, UiEventKind::SaveToNotepadPressed);
         }
         if self.own {
             menu = item(
@@ -695,38 +700,16 @@ impl MenuActions {
                 UiEventKind::EditPressed,
             );
         }
-        if self.accepted && !self.react_gated && Mutation::React.check().is_ok() {
-            let sink = self.sink.clone();
-            let mine = self.mine_reactions.clone();
-            menu = menu.submenu(tr("group.message.react"), window, cx, move |mut sub, _, _| {
-                for emoji in crate::emoji::QUICK_REACTIONS {
-                    let already = mine.iter().any(|t| t == emoji);
-                    let sink = sink.clone();
-                    let kind = UiEventKind::MessageReactPressed {
-                        token: (*emoji).to_owned(),
-                        remove: already,
-                    };
-                    sub = sub.item(
-                        PopupMenuItem::new(gpui_kit::SharedString::from(*emoji))
-                            .checked(already)
-                            .on_click(move |_, window, cx| {
-                                sink.emit(kind.clone(), window, cx);
-                            }),
-                    );
-                }
-                sub
-            });
-        } else {
-            menu = menu.item(PopupMenuItem::new(tr("group.message.react")).disabled(true));
+        if !self.notepad {
+            menu = item(
+                menu,
+                "message_ui.delete_me",
+                (self.accepted || self.retry_text)
+                    && !self.delete_gated
+                    && Mutation::DeleteLocal.check().is_ok(),
+                UiEventKind::DeleteForMePressed,
+            );
         }
-        menu = item(
-            menu,
-            "message_ui.delete_me",
-            (self.accepted || self.retry_text)
-                && !self.delete_gated
-                && Mutation::DeleteLocal.check().is_ok(),
-            UiEventKind::DeleteForMePressed,
-        );
         menu = item(
             menu,
             "message_ui.delete_everyone",

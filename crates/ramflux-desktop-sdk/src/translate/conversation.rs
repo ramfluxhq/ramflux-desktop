@@ -127,6 +127,11 @@ impl Translator {
                 out.events.extend(self.set_conversation_voice_capable(&peer, capable, true));
             }
             out.events.extend(self.put_context(context));
+            if row.get("pinned").and_then(Value::as_bool) == Some(true)
+                || row.get("pin_order").and_then(Value::as_i64).is_some()
+            {
+                self.add_pin(&id);
+            }
             if kind != ContextKind::Group
                 && !hidden
                 && (self.pins.contains(&id) || self.focus.as_ref() == Some(&id))
@@ -155,10 +160,17 @@ impl Translator {
     /// One context, and the participant ids it names.
     fn context_from_row(&self, id: &ContextId, row: &Value) -> (Context, Vec<String>) {
         let conversation = Conversation::from_row(row);
-        let kind = match (conversation.kind, &conversation.group_id) {
-            (Some(kind), _) => kind,
-            (None, Some(_)) => ContextKind::Group,
-            (None, None) => ContextKind::Direct,
+        let kind = if ramflux_desktop_core::is_notepad_id(id)
+            || row["is_notepad"].as_bool() == Some(true)
+            || row["peer_kind"].as_str() == Some("notepad")
+        {
+            ContextKind::Notepad
+        } else {
+            match (conversation.kind, &conversation.group_id) {
+                (Some(kind), _) => kind,
+                (None, Some(_)) => ContextKind::Group,
+                (None, None) => ContextKind::Direct,
+            }
         };
         let mut participants: Vec<String> = row["participants"]
             .as_array()
@@ -225,6 +237,18 @@ impl Translator {
                 None => None,
             }
         };
+        let row_pin_order = row.get("pin_order").and_then(Value::as_i64);
+        let row_pinned =
+            row.get("pinned").and_then(Value::as_bool).or_else(|| row_pin_order.map(|_| true));
+        let pinned =
+            row_pinned.unwrap_or_else(|| known.is_some_and(|c| c.pinned) || self.pins.contains(id));
+        let pin_order =
+            if pinned { row_pin_order.or_else(|| known.and_then(|c| c.pin_order)) } else { None };
+        let unread = if kind == ContextKind::Notepad {
+            0
+        } else {
+            row["unread_count"].as_u64().map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+        };
         let context = Context {
             preview,
             last_activity: conversation.last_activity,
@@ -238,11 +262,9 @@ impl Translator {
                 })
                 .unwrap_or_else(|| id.to_string()),
             participants: participants.iter().map(|p| ParticipantId::new(p.as_str())).collect(),
-            // Pins are restored in pin order once the lists are known.
-            pinned: known.is_some_and(|c| c.pinned),
-            unread: row["unread_count"]
-                .as_u64()
-                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            pinned,
+            pin_order,
+            unread,
             muted: row["muted"].as_bool().unwrap_or(false),
             archived: row["archived"].as_bool().unwrap_or(false),
             hidden: row["hidden"].as_bool().unwrap_or(false),
@@ -263,10 +285,20 @@ impl Translator {
         }
     }
 
-    /// Applies a desktop-local pin (the daemon has no pin method) and
+    /// Applies a confirmed or local pin state (and optional `pin_order`) and
     /// returns the settings event.
     pub(super) fn local_pin(&mut self, context: &ContextId, pinned: bool) -> Vec<DomainEvent> {
-        if !self.contexts.contains_key(context) {
+        self.local_pin_with_order(context, pinned, None)
+    }
+
+    pub(super) fn local_pin_with_order(
+        &mut self,
+        context: &ContextId,
+        pinned: bool,
+        pin_order: Option<i64>,
+    ) -> Vec<DomainEvent> {
+        let is_mls = ramflux_desktop_core::mls_group::group_of(context).is_some();
+        if !self.contexts.contains_key(context) && !is_mls {
             return Vec::new();
         }
         if pinned {
@@ -275,7 +307,17 @@ impl Translator {
             self.pins.retain(|id| id != context);
             self.pins_changed = true;
         }
-        self.show_pin(context, pinned)
+        if !self.contexts.contains_key(context) && is_mls {
+            return vec![DomainEvent::ContextSettingsChanged {
+                context_id: context.clone(),
+                pinned: Some(pinned),
+                muted: None,
+                disappearing: None,
+                archived: None,
+                hidden: None,
+            }];
+        }
+        self.show_pin_with_order(context, pinned, pin_order)
     }
 
     /// Marks known, not yet pinned contexts of the persisted pins as pinned,
@@ -287,21 +329,32 @@ impl Translator {
             .filter(|id| self.contexts.get(*id).is_some_and(|c| !c.pinned))
             .cloned()
             .collect();
-        due.iter().flat_map(|id| self.show_pin(id, true)).collect()
+        due.iter().flat_map(|id| self.show_pin_with_order(id, true, None)).collect()
     }
 
-    fn show_pin(&mut self, context: &ContextId, pinned: bool) -> Vec<DomainEvent> {
+    fn show_pin_with_order(
+        &mut self,
+        context: &ContextId,
+        pinned: bool,
+        pin_order: Option<i64>,
+    ) -> Vec<DomainEvent> {
         let Some(mut ctx) = self.contexts.get(context).cloned() else { return Vec::new() };
         ctx.pinned = pinned;
-        self.contexts.insert(context.clone(), ctx);
-        vec![DomainEvent::ContextSettingsChanged {
+        ctx.pin_order = if pinned { pin_order.or(ctx.pin_order) } else { None };
+        let changed = self.contexts.get(context) != Some(&ctx);
+        self.contexts.insert(context.clone(), ctx.clone());
+        let mut events = vec![DomainEvent::ContextSettingsChanged {
             context_id: context.clone(),
             pinned: Some(pinned),
             muted: None,
             disappearing: None,
             archived: None,
             hidden: None,
-        }]
+        }];
+        if changed && pin_order.is_some() {
+            events.push(DomainEvent::ContextUpserted(ctx));
+        }
+        events
     }
 
     /// Applies a confirmed context setting and returns its event.
@@ -361,6 +414,7 @@ impl Translator {
         self.message_targets.retain(|mid, _| !matches_ctx(mid));
         self.last_dm_reactions.retain(|mid, _| !matches_ctx(mid));
         self.last_surface_reactions.retain(|mid, _| !matches_ctx(mid));
+        self.last_reaction_actors.retain(|mid, _| !matches_ctx(mid));
         self.pending_dm_reactions.retain(|(mid, _), _| !matches_ctx(mid));
         self.surface_row_targets.retain(|_, (mid, _)| !matches_ctx(mid));
         self.voice_played.retain(|mid| !matches_ctx(mid));
@@ -375,20 +429,112 @@ impl Translator {
             self.seen_mls_posts.retain(|(g, _)| g != group_id);
             self.mls_staged_sends.retain(|(g, _), _| g != group_id);
         }
-        if self.pins.contains(context) {
+        let is_notepad = ramflux_desktop_core::is_notepad_id(context)
+            || self.contexts.get(context).is_some_and(Context::is_notepad);
+        if !is_notepad && self.pins.contains(context) {
             self.pins.retain(|id| id != context);
             self.pins_changed = true;
         }
         if let Some(mut ctx) = self.contexts.get(context).cloned() {
-            ctx.pinned = false;
+            if !is_notepad {
+                ctx.pinned = false;
+                ctx.pin_order = None;
+                ctx.hidden = true;
+            } else {
+                ctx.hidden = false;
+            }
             ctx.archived = false;
-            ctx.hidden = true;
             ctx.unread = 0;
             ctx.preview = None;
             ctx.last_activity = None;
             self.contexts.insert(context.clone(), ctx);
         }
         vec![DomainEvent::ContextPurged { context_id: context.clone() }]
+    }
+
+    /// Materializes or refreshes the account's deterministic Notepad context from
+    /// a `"conversation.notepad.get"` response.
+    pub(crate) fn materialize_notepad(
+        &mut self,
+        answer: &Value,
+    ) -> (Option<ContextId>, Vec<DomainEvent>) {
+        let conv_row = answer.get("conversation").filter(|v| v.is_object()).unwrap_or(answer);
+        let Some(cid) = field(conv_row, "id")
+            .or_else(|| field(answer, "conversation_id"))
+            .filter(|s| !s.is_empty())
+        else {
+            return (None, Vec::new());
+        };
+        let id = ContextId::new(&cid);
+        let mut dir_conv = Conversation::from_row(conv_row);
+        dir_conv.kind = Some(ContextKind::Notepad);
+        self.directory.conversations.insert(id.clone(), dir_conv);
+        self.started.insert(id.clone());
+        let (mut ctx, named) = self.context_from_row(&id, conv_row);
+        ctx.kind = ContextKind::Notepad;
+        ctx.unread = 0;
+        let mut events = Vec::new();
+        for name in named {
+            events.extend(self.named(&name));
+        }
+        events.extend(self.put_context(ctx));
+        (Some(id), events)
+    }
+
+    /// Unhides (or materializes) the Notepad context after `"conversation.save_to_notepad"`.
+    pub(crate) fn notepad_saved(
+        &mut self,
+        answer: &Value,
+    ) -> (Option<ContextId>, Vec<DomainEvent>) {
+        let cid = field(answer, "conversation_id").or_else(|| {
+            self.contexts
+                .keys()
+                .find(|id| ramflux_desktop_core::is_notepad_id(id))
+                .map(|id| id.as_str().to_owned())
+        });
+        let Some(cid) = cid.filter(|s| !s.is_empty()) else {
+            return (None, Vec::new());
+        };
+        let id = ContextId::new(&cid);
+        if self.contexts.contains_key(&id) {
+            let events = self.context_setting(&id, None, None, None, Some(false));
+            (Some(id), events)
+        } else {
+            let participants: Vec<ParticipantId> = self
+                .directory
+                .self_principal
+                .iter()
+                .map(|p| ParticipantId::new(p.as_str()))
+                .collect();
+            let mut dir_conv = Conversation::from_row(&serde_json::json!({
+                "id": cid,
+                "kind": "notepad",
+                "is_notepad": true,
+            }));
+            dir_conv.kind = Some(ContextKind::Notepad);
+            dir_conv.participants = self.directory.self_principal.iter().cloned().collect();
+            self.directory.conversations.insert(id.clone(), dir_conv);
+            self.started.insert(id.clone());
+            let ctx = Context {
+                id: id.clone(),
+                kind: ContextKind::Notepad,
+                title: id.to_string(),
+                participants,
+                pinned: false,
+                pin_order: None,
+                unread: 0,
+                muted: false,
+                archived: false,
+                hidden: false,
+                disappearing_secs: None,
+                roles: BTreeMap::new(),
+                epoch: None,
+                last_activity: None,
+                preview: None,
+            };
+            let events = self.put_context(ctx);
+            (Some(id), events)
+        }
     }
 
     /// Resolves the remote peer `ParticipantId` of a direct conversation row,

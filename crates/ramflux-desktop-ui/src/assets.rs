@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 
+use gpui_kit::prelude::*;
 use gpui_kit::{AssetSource, Result, SharedString};
 
 gpui_kit::assets::icon_assets!(pub ExtraIcons, [
@@ -29,10 +30,50 @@ pub struct AppAssets;
 /// text colour.
 pub const SIGNATURE: &str = "brand/signature.svg";
 
+pub use ramflux_desktop_navigation::row::{NOTEPAD_ICON_PATH, PIN_ICON_PATH};
+
+/// Renders the authored Personal Notepad vector SVG icon at `px_size` in `color`.
+pub fn notepad_svg(px_size: f32, color: gpui_kit::Hsla) -> gpui_kit::Svg {
+    gpui_kit::svg().path(NOTEPAD_ICON_PATH).size(gpui_kit::rems(px_size / 15.0)).text_color(color)
+}
+
+/// Renders the authored Pin vector SVG icon at `px_size` in `color`.
+pub fn pin_svg(px_size: f32, color: gpui_kit::Hsla) -> gpui_kit::Svg {
+    gpui_kit::svg().path(PIN_ICON_PATH).size(gpui_kit::rems(px_size / 15.0)).text_color(color)
+}
+
+/// Renders a rounded-square tinted Personal Notepad icon badge (`px_box` square,
+/// `px_icon` vector icon inside).
+pub fn notepad_badge(px_box: f32, px_icon: f32, cx: &gpui_kit::App) -> gpui_kit::Div {
+    use gpui_kit::prelude::*;
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let rem = |px: f32| gpui_kit::rems(px / 15.0);
+    gpui_kit::div()
+        .flex_none()
+        .size(rem(px_box))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rem(px_box / 4.0))
+        .border_1()
+        .border_color(palette.accent.opacity(0.28))
+        .bg(palette.selected)
+        .child(notepad_svg(px_icon, palette.accent))
+}
+
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == SIGNATURE {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand/signature.svg"))));
+        match path {
+            SIGNATURE => {
+                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/brand/signature.svg"))));
+            }
+            NOTEPAD_ICON_PATH => {
+                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/notepad.svg"))));
+            }
+            PIN_ICON_PATH => {
+                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/pin.svg"))));
+            }
+            _ => {}
         }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
@@ -43,6 +84,10 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut all = gpui_kit::assets::Assets.list(path)?;
         all.extend(ExtraIcons.list(path)?);
+        if path == "icons" || path == "icons/" {
+            all.push(NOTEPAD_ICON_PATH.into());
+            all.push(PIN_ICON_PATH.into());
+        }
         Ok(all)
     }
 }
@@ -211,6 +256,9 @@ mod tests {
         ] {
             let path = icon.path();
             assert!(AppAssets.load(&path).ok().flatten().is_some(), "{path}");
+        }
+        for custom in [SIGNATURE, NOTEPAD_ICON_PATH, PIN_ICON_PATH] {
+            assert!(AppAssets.load(custom).ok().flatten().is_some(), "{custom}");
         }
     }
 }

@@ -11,12 +11,11 @@
 
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, IntoElement, SharedString, div};
 use ramflux_desktop_core::{
@@ -58,6 +57,7 @@ pub fn render(
     context: Option<&Context>,
     sink: Option<EventSink>,
     controls: Controls,
+    now: ramflux_desktop_core::Timestamp,
     cx: &App,
 ) -> AnyElement {
     let Controls { tools } = controls;
@@ -116,6 +116,120 @@ pub fn render(
     let mute_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_MUTE);
     let timer_gated = gated_in(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING);
     let palette = ramflux_desktop_navigation::palette(cx);
+    let is_notepad = context.is_notepad();
+    if is_notepad {
+        let context_id = context.id.clone();
+        let hide_sink = sink.clone();
+        let purge_sink = sink.clone();
+        let title_text = tr("notepad.title");
+        let subtitle_text = tr("notepad.subtitle");
+        let row = h_flex()
+            .w_full()
+            .gap(space(3.))
+            .px(gpui_kit::rems(32.0 / 15.0))
+            .h(gpui_kit::rems(88.0 / 15.0))
+            .items_center()
+            .child(
+                div()
+                    .id("notepad-header-icon")
+                    .test_support()
+                    .flex_none()
+                    .child(crate::assets::notepad_badge(40.0, 20.0, cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(gpui_kit::px(2.))
+                    .child(
+                        div()
+                            .id("conversation-title")
+                            .test_support()
+                            .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
+                            .font_semibold()
+                            .text_color(palette.text)
+                            .child(title_text),
+                    )
+                    .child(
+                        div()
+                            .id("notepad-header-subtitle")
+                            .test_support()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                            .text_color(muted_color)
+                            .child(subtitle_text),
+                    ),
+            )
+            .children(tools)
+            .child(
+                Button::new("conversation-more")
+                    .ghost()
+                    .small()
+                    .size(design_px(32.0))
+                    .child(
+                        Icon::new(IconName::Ellipsis)
+                            .size(design_px(20.0))
+                            .text_color(palette.secondary),
+                    )
+                    .accessibility_label(tr("conversation.more"))
+                    .tooltip(tr("conversation.more"))
+                    .dropdown_menu(move |menu, _, _| {
+                        let pin = pin_sink.clone();
+                        let hide = hide_sink.clone();
+                        let hide_id = context_id.clone();
+                        let purge = purge_sink.clone();
+                        let purge_id = context_id.clone();
+                        menu.item(
+                            PopupMenuItem::new(tr(if pinned {
+                                "conversation.unpin"
+                            } else {
+                                "conversation.pin"
+                            }))
+                            .icon(if pinned { IconName::StarOff } else { IconName::Star })
+                            .on_click(move |_, window, cx| {
+                                pin.emit(UiEventKind::PinToggled { pinned: !pinned }, window, cx);
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr("stack.action.hide"))
+                                .icon(IconName::EyeOff)
+                                .on_click(move |_, window, cx| {
+                                    hide.emit(
+                                        UiEventKind::ContextHideRequested {
+                                            context_id: hide_id.clone(),
+                                            hidden: true,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(tr("notepad.clear_action"))
+                                .icon(IconName::Trash)
+                                .on_click(move |_, window, cx| {
+                                    purge.emit(
+                                        UiEventKind::ContextPurgeRequested {
+                                            context_id: purge_id.clone(),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                    }),
+            );
+        return v_flex()
+            .id("conversation-header")
+            .test_support()
+            .w_full()
+            .border_b_1()
+            .border_color(palette.line)
+            .child(row)
+            .into_any_element();
+    }
     let peer_agent = peer.as_ref().is_some_and(|p| store.participant_is_agent(&p.id));
     let peer_voice_call_capable =
         peer.as_ref().is_some_and(|p| store.participant_voice_call_capable(&p.id));
@@ -223,9 +337,10 @@ pub fn render(
             ))
         })
         .child(v_flex().flex_1().min_w_0().gap(gpui_kit::px(2.)).child(title).child(context_line))
-        .when_some(selectors::active_agent_turn(store, &context.id), |row, (agent_id, turn_id)| {
-            row.child(stop_agent_turn_button(agent_id, turn_id, &sink))
-        })
+        .when_some(
+            selectors::active_agent_turn_at(store, &context.id, now),
+            |row, (agent_id, turn_id)| row.child(stop_agent_turn_button(agent_id, turn_id, &sink)),
+        )
         .when(
             context.kind == ContextKind::Direct && (!peer_agent || peer_voice_call_capable),
             |row| row.child(call_button(store, context, &sink, cx)),

@@ -39,7 +39,9 @@ pub(super) fn send(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan
     let context = ContextId::new(text(body, "context_id"));
     match known.context_kind(&context) {
         Some(ContextKind::Group) => group_send(acct, &context, text(body, "text"), known),
-        Some(ContextKind::Direct) => direct(acct, &context, text(body, "text"), known),
+        Some(ContextKind::Direct | ContextKind::Notepad) => {
+            direct(acct, &context, text(body, "text"), known)
+        }
         Some(kind) => refuse(
             capabilities::reason_for(&methods::in_context(methods::SEND_MESSAGE, kind))
                 .unwrap_or(key::NO_ROUTE),
@@ -50,17 +52,19 @@ pub(super) fn send(acct: Option<&str>, body: &Value, known: &impl Known) -> Plan
 
 fn direct(acct: Option<&str>, context: &ContextId, message: &str, known: &impl Known) -> Plan {
     let Some(directory) = known.directory() else { return refuse(key::NO_ROUTE) };
-    if let Some(conversation) = directory.conversations.get(context) {
-        let has_participants = !conversation.participants.is_empty();
-        let has_route = conversation
-            .direct_route
-            .as_ref()
-            .is_some_and(|route| !route.device_ids.is_empty() && route.target.is_some());
-        if !has_route && !has_participants {
+    if !ramflux_desktop_core::is_notepad_id(context) {
+        if let Some(conversation) = directory.conversations.get(context) {
+            let has_participants = !conversation.participants.is_empty();
+            let has_route = conversation
+                .direct_route
+                .as_ref()
+                .is_some_and(|route| !route.device_ids.is_empty() && route.target.is_some());
+            if !has_route && !has_participants {
+                return refuse(key::NO_ROUTE);
+            }
+        } else if !known.is_started_context(context) {
             return refuse(key::NO_ROUTE);
         }
-    } else if !known.is_started_context(context) {
-        return refuse(key::NO_ROUTE);
     }
     if directory.self_principal.is_none() || known.self_device().is_none() {
         return refuse(key::NO_SELF);

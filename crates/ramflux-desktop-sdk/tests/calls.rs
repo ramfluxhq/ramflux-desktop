@@ -244,7 +244,12 @@ fn a_head_recovery_that_joins_the_waiting_calls_read_reads_them_once() {
     world.fake.hold_next_answer("daemon.status");
     world.fake.hold_next_answer("call.list");
     let mut account = attach(&world, true);
-    account.until("the head recovery started", |_, _| world.requests("node.list").len() >= 2);
+    account.until("the head recovery started", |_, _| {
+        let seen = world.fake.seen();
+        seen.iter()
+            .position(|s| s.method == "bus.subscribe" && s.account.as_deref() == Some(ACCOUNT))
+            .is_some_and(|at| seen[at..].iter().any(|s| s.method == "node.list"))
+    });
     assert!(world.fake.answer_held(), "the schema read waits");
     world.fake.release_held_answer();
     account.until("the calls read sent", |_, _| world.fake.answer_held());

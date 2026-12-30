@@ -58,6 +58,7 @@ struct Entry {
     title: SharedString,
     preview: SharedString,
     time: SharedString,
+    pinned: bool,
     unread: u32,
     avatar_path: Option<String>,
 }
@@ -216,11 +217,14 @@ impl MlsGroupsSection {
                         }
                     })
                     .unwrap_or_default();
+                let ctx_id = mls::context_id(&g.group_id);
+                let pinned = g.pinned || store.context(&ctx_id).is_some_and(|c| c.pinned);
                 Entry {
-                    id: mls::context_id(&g.group_id),
+                    id: ctx_id,
                     title: group_name(&g.name),
                     preview,
                     time,
+                    pinned,
                     unread: g.unread,
                     avatar_path: store.mls_avatar_path(&g.group_id).map(str::to_owned),
                 }
@@ -395,16 +399,20 @@ impl Render for MlsGroupsSection {
                         content.time = entry.time.clone();
                         content.unread = entry.unread;
                         content.kind = AvatarKind::Group;
+                        content.pinned = entry.pinned;
                         content.selected = selected;
                         content.avatar_path.clone_from(&entry.avatar_path);
                         let row_sink = this.sink.clone();
                         let menu_id = id.clone();
+                        let entry_pinned = entry.pinned;
                         Some(
                             div()
                                 .id(domain_id("mls-group-row", &id))
                                 .test_support()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
                                 .context_menu(move |menu, _, _| {
+                                    let pin_sink = row_sink.clone();
+                                    let pin_id = menu_id.clone();
                                     let archive_sink = row_sink.clone();
                                     let archive_id = menu_id.clone();
                                     let hide_sink = row_sink.clone();
@@ -412,6 +420,33 @@ impl Render for MlsGroupsSection {
                                     let purge_sink = row_sink.clone();
                                     let purge_id = menu_id.clone();
                                     menu.item(
+                                        PopupMenuItem::new(tr(if entry_pinned {
+                                            "conversation.unpin"
+                                        } else {
+                                            "conversation.pin"
+                                        }))
+                                        .icon(if entry_pinned {
+                                            IconName::StarOff
+                                        } else {
+                                            IconName::Star
+                                        })
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                pin_sink
+                                                    .scoped(ramflux_desktop_core::Scope::Context(
+                                                        pin_id.clone(),
+                                                    ))
+                                                    .emit(
+                                                        UiEventKind::PinToggled {
+                                                            pinned: !entry_pinned,
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
+                                            },
+                                        ),
+                                    )
+                                    .item(
                                         PopupMenuItem::new(tr("stack.action.archive"))
                                             .icon(IconName::Archive)
                                             .on_click(move |_, window, cx| {

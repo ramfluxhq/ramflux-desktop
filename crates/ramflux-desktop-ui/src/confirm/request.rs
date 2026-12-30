@@ -105,6 +105,14 @@ impl ConfirmRequest {
             IntentKind::DeleteMessage { scope: DeleteScope::Everyone, .. } => {
                 Some(tr("message_ui.delete_everyone"))
             }
+            IntentKind::PurgeContext { context_id }
+                if ramflux_desktop_core::is_notepad_id(context_id)
+                    || store
+                        .context(context_id)
+                        .is_some_and(ramflux_desktop_core::Context::is_notepad) =>
+            {
+                Some(tr("notepad.clear_action"))
+            }
             IntentKind::PurgeContext { .. } => Some(tr("stack.action.delete")),
             IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
             IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
@@ -371,6 +379,14 @@ fn describe_other(
                 Risk::High,
             ),
         },
+        IntentKind::PurgeContext { context_id }
+            if ramflux_desktop_core::is_notepad_id(context_id)
+                || store
+                    .context(context_id)
+                    .is_some_and(ramflux_desktop_core::Context::is_notepad) =>
+        {
+            (tr("notepad.clear_confirm_title"), Some(tr("notepad.clear_confirm_body")), Risk::High)
+        }
         IntentKind::PurgeContext { .. } => (
             tr("confirm.conversation.delete"),
             Some(tr("confirm.conversation.delete_detail")),
@@ -569,6 +585,8 @@ mod tests {
             tool: tool.into(),
             preview: preview.into(),
             status: "pending".into(),
+            decision: None,
+            has_outcome: false,
             expires_at: None,
         }]);
         for (seq, event) in [roster, approval].into_iter().enumerate() {

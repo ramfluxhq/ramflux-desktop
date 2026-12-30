@@ -1526,6 +1526,8 @@ fn mls_summary(
         readiness: None,
         archived: false,
         hidden: false,
+        pinned: false,
+        pin_order: None,
     }
 }
 
@@ -3140,6 +3142,7 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
                 ParticipantId::new(format!("principal-{owned_bot_anchor}")),
             ],
             pinned: false,
+            pin_order: None,
             muted: false,
             archived: false,
             hidden: false,
@@ -3159,6 +3162,7 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
                 ParticipantId::new(format!("principal-{foreign_bot_anchor}")),
             ],
             pinned: false,
+            pin_order: None,
             muted: false,
             archived: false,
             hidden: false,
@@ -3748,4 +3752,185 @@ fn round12_inline_task_approval_preserves_scoped_task_approval_decision_id_while
         .expect("local mcp task resolution");
     assert_eq!(resolved_local["decision_id"], "mcp_decision_exact_77");
     assert_eq!(resolved_local["decision"], "deny");
+}
+
+#[test]
+fn orphan_prx_tasks_and_replayed_stale_progress_never_inflate_needs_me_or_idle_stop_button() {
+    let mut tr = Translator::new(Scope::Account(AccountId::new("acct-main")), "s");
+    let mut store = Store::new();
+    let mut seq = 0_u64;
+    let now = Timestamp(1_798_648_000_000);
+
+    for fetch in [
+        Fetch::AccountStatus(AccountId::new("acct-main")),
+        Fetch::ContactList,
+        Fetch::first(Paged::Identities),
+        Fetch::first(Paged::Conversations),
+    ] {
+        let m = fetch.request(Some("acct-main")).method;
+        let out = tr.fetched(&fetch, &frames()[&m], now);
+        apply_all(&mut store, &mut seq, now, out.events);
+    }
+
+    let agent_pid = ParticipantId::new("principal-ana");
+    if let Some(mut p) = store.participant(&agent_pid).cloned() {
+        p.kind = ParticipantKind::Agent;
+        p.ai_flag = true;
+        apply_all(&mut store, &mut seq, now, vec![DomainEvent::ParticipantUpserted(p)]);
+    }
+    let dm_ctx = ContextId::new(DM_ANA);
+
+    // 1. Seed 2 historical orphan PRX bridge tasks matching live `h5` QA-Bot-R4 history:
+    //    - `prx-timeout-1` in `needs_me` with `pending_resolution.state == "executor_timeout"` and no pending grant;
+    //    - `prx-orphan-prop-2` stuck at `version: 1, state: "proposed"` across a bridge restart.
+    let stale_tasks = tr.fetched(
+        &Fetch::Tasks(dm_ctx.clone(), None),
+        &json!({
+            "tasks": [
+                {
+                    "task_id": "prx-timeout-1",
+                    "conversation_id": DM_ANA,
+                    "version": 3,
+                    "title": "shell",
+                    "state": "needs_me",
+                    "assignee": "principal-ana",
+                    "pending_resolution": {
+                        "state": "executor_timeout",
+                        "step_id": "approval",
+                        "message_id": "msg-res-1"
+                    },
+                    "steps": [{
+                        "id": "approval",
+                        "title": "shell",
+                        "state": "needs_me",
+                        "needs_me": {
+                            "kind": "approval",
+                            "grant_id": "grant_approval_ramflux-prx-bridge_prx_pending_approval_old1"
+                        }
+                    }]
+                },
+                {
+                    "task_id": "prx-orphan-prop-2",
+                    "conversation_id": DM_ANA,
+                    "version": 1,
+                    "title": "shell",
+                    "state": "proposed",
+                    "assignee": "principal-ana",
+                    "steps": [{
+                        "id": "approval",
+                        "title": "shell",
+                        "state": "proposed"
+                    }]
+                }
+            ],
+            "next_cursor": null
+        }),
+        now,
+    );
+    apply_all(&mut store, &mut seq, now, stale_tasks.events);
+
+    // Negative control A: historical orphan PRX tasks MUST NOT inflate `! N` (`needs_me_count == 0`),
+    // MUST NOT report `task_awaits_user == true`, and MUST NOT light up the red `Stop` button!
+    assert_eq!(selectors::needs_me_count(&store, &dm_ctx), 0);
+    assert!(selectors::attention(&store).is_empty());
+    assert!(!store.tasks().any(|t| selectors::task_awaits_user(&store, t)));
+    assert_eq!(selectors::active_agent_turn_at(&store, &dm_ctx, now), None);
+
+    // Negative control B: replayed historical `agent.progress` journal frame from 10 minutes ago
+    // (`frame.at` older than `AGENT_PROGRESS_TTL_MS`) MUST expire immediately on startup!
+    let replayed_old_progress = tr.streamed(
+        "agent.progress",
+        &json!({
+            "conversation_id": DM_ANA,
+            "agent": "principal-ana",
+            "run_id": "run-old-restart",
+            "idx": 1,
+            "kind": "typing",
+            "state": "thinking",
+            "turn_id": "turn-old"
+        }),
+        Frame { seq: Some(30), at: Some((now.0 / 1000) - 600) },
+        now,
+    );
+    apply_all(&mut store, &mut seq, now, replayed_old_progress.events);
+    assert!(store.live_agent_progress(&dm_ctx, now).is_none());
+    assert_eq!(selectors::active_agent_turn_at(&store, &dm_ctx, now), None);
+
+    // Positive control C: a genuinely live pending PRX approval lights up `needs_me_count == 1`
+    // and `task_awaits_user == true` (while STILL keeping `active_agent_turn_at == None`, because
+    // a paused approval awaits Allow/Deny rather than `agent.turn.stop`), and drops back to `0`
+    // immediately once decided!
+    let live_approval =
+        DomainEvent::AgentApprovalsUpdated(vec![ramflux_desktop_core::AgentApproval {
+            approval_id: "ap-live-1".to_owned(),
+            conversation_id: DM_ANA.to_owned(),
+            agent: "principal-ana".to_owned(),
+            tool: "shell".to_owned(),
+            preview: "echo live".to_owned(),
+            status: "pending".to_owned(),
+            expires_at: Some((now.0 / 1000) + 900),
+            decision: None,
+            has_outcome: false,
+        }]);
+    let live_task = tr.fetched(
+        &Fetch::Task(dm_ctx.clone(), "prx-live-pending-3".to_owned()),
+        &json!({
+            "task_id": "prx-live-pending-3",
+            "conversation_id": DM_ANA,
+            "version": 3,
+            "title": "shell",
+            "state": "needs_me",
+            "assignee": "principal-ana",
+            "steps": [{
+                "id": "approval",
+                "title": "shell",
+                "state": "needs_me",
+                "needs_me": {
+                    "kind": "approval",
+                    "grant_id": "grant_approval_ramflux-prx-bridge_prx_pending_approval_live3"
+                }
+            }]
+        }),
+        now,
+    );
+    apply_all(&mut store, &mut seq, now, vec![live_approval]);
+    apply_all(&mut store, &mut seq, now, live_task.events);
+    assert_eq!(selectors::needs_me_count(&store, &dm_ctx), 1);
+    assert!(store.tasks().any(|t| selectors::task_awaits_user(&store, t)));
+    assert_eq!(selectors::active_agent_turn_at(&store, &dm_ctx, now), None);
+
+    // Once the live approval is decided/evicted, `needs_me_count` immediately returns to `0`!
+    apply_all(&mut store, &mut seq, now, vec![DomainEvent::AgentApprovalsUpdated(Vec::new())]);
+    assert_eq!(selectors::needs_me_count(&store, &dm_ctx), 0);
+    assert!(!store.tasks().any(|t| selectors::task_awaits_user(&store, t)));
+
+    // Positive control D: a genuinely live `agent.progress` frame (`frame.at == now`) enables `Stop`,
+    // then automatically clears past `AGENT_PROGRESS_TTL_MS`!
+    let fresh_progress = tr.streamed(
+        "agent.progress",
+        &json!({
+            "conversation_id": DM_ANA,
+            "agent": "principal-ana",
+            "run_id": "run-live-99",
+            "idx": 1,
+            "kind": "typing",
+            "state": "thinking",
+            "turn_id": "turn-live-99"
+        }),
+        Frame { seq: Some(31), at: Some(now.0 / 1000) },
+        now,
+    );
+    apply_all(&mut store, &mut seq, now, fresh_progress.events);
+    assert_eq!(
+        selectors::active_agent_turn_at(&store, &dm_ctx, now),
+        Some(("principal-ana".to_owned(), Some("turn-live-99".to_owned())))
+    );
+    assert_eq!(
+        selectors::active_agent_turn_at(
+            &store,
+            &dm_ctx,
+            Timestamp(now.0 + AGENT_PROGRESS_TTL_MS + 1)
+        ),
+        None
+    );
 }

@@ -422,6 +422,8 @@ fn approval(id: &str, agent: &str, expires_at: Option<i64>) -> AgentApproval {
         preview: "ls".into(),
         status: "pending".into(),
         expires_at,
+        decision: None,
+        has_outcome: false,
     }
 }
 
@@ -442,18 +444,25 @@ fn with_approvals(feed: Feed, approvals: Vec<AgentApproval>) -> Store {
 #[test]
 fn an_approval_is_decided_by_the_owner_of_the_agent_it_names() {
     let store = with_approvals(world(), vec![approval("ap-1", "agent-1", None)]);
-    // Allowing grants authority: it waits for the owner's confirmation.
-    let asked = decide(&store, decide_approval("owner", "ap-1")).expect("asked to confirm");
-    assert!(matches!(asked.as_slice(), [Effect::RequireConfirmation { .. }]));
-    let sent = handle_intent(&store, confirmed(decide_approval("owner", "ap-1")), Timestamp(10))
-        .expect("the owner decides");
+    // Both inline conversation cards and the Approvals drawer already show the
+    // explicit prompt: Allow executes directly in one click.
+    let sent = decide(&store, decide_approval("owner", "ap-1")).expect("the owner decides");
     assert_eq!(sent[0].method(), Some("agent.approval.decide"));
     assert_eq!(sent[0].body().expect("call")["decision"], "approved");
     // The runtime name PRX uses names the same agent.
     let store = with_approvals(world(), vec![approval("ap-1", "a_agent-1", None)]);
-    assert!(
-        handle_intent(&store, confirmed(decide_approval("owner", "ap-1")), Timestamp(10)).is_ok()
-    );
+    assert!(decide(&store, decide_approval("owner", "ap-1")).is_ok());
+
+    // An approval row that already carries `decision` or `has_outcome` even while
+    // `status == "pending"` is no longer actionable pending.
+    let mut already_decided = approval("ap-2", "agent-1", None);
+    already_decided.decision = Some("approved".into());
+    assert!(!already_decided.is_actionable_pending(10));
+    let store_decided = with_approvals(world(), vec![already_decided]);
+    assert!(matches!(
+        decide(&store_decided, decide_approval("owner", "ap-2")),
+        Err(IntentError::AgentApprovalUnknown(_))
+    ));
 }
 
 #[test]

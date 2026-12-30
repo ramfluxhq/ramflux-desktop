@@ -418,30 +418,22 @@ mod shots {
                 tool: "files.delete".into(),
                 preview: "Delete last week's draft of the digest".into(),
                 status: "pending".into(),
+                decision: None,
+                has_outcome: false,
                 expires_at: None,
             }]),
         ]);
         run.window(|window, cx| window.click("rail-approvals", cx));
-        run.window(|window, cx| window.click("agent-approval-allow-ap-1", cx));
-        let focused = run.window(|window, _| window.find("confirm-cancel").focused());
-        assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
-        run.window(|window, cx| window.press("escape", cx));
-        // Round 5 (R4-M2): the agent's words are quoted apart, the tool the
-        // approval grants is our own line under them.
-        run.shot_with(
+        run.shot(
             "r3_agent_tool_approval_confirm",
-            &[
-                "agent-approval-allow-ap-1",
-                "confirm-strip",
-                "confirm-cancel",
-                "confirm-quote",
-                "confirm-detail",
-            ],
-            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
-                window.click("agent-approval-allow-ap-1", cx);
-            }),
+            &["agent-approval-ap-1", "agent-approval-allow-ap-1", "agent-approval-deny-ap-1"],
         );
-        // Round 5: a request with no preview names its tool in the sentence.
+        run.window(|window, cx| window.click("agent-approval-allow-ap-1", cx));
+        let secondary_strip = run.window(|window, _| window.try_find("confirm-strip").is_some());
+        assert!(!secondary_strip, "single-click allow dispatches without secondary confirm strip");
+        let evicted = run.window(|window, _| window.try_find("agent-approval-ap-1").is_none());
+        assert!(evicted, "decided approval is immediately evicted from the drawer");
+        // Round 5: a request with no preview names its tool directly in the row.
         run.inject(vec![DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
             approval_id: "ap-2".into(),
             conversation_id: "c-orbit".into(),
@@ -449,21 +441,18 @@ mod shots {
             tool: "calendar.write".into(),
             preview: String::new(),
             status: "pending".into(),
+            decision: None,
+            has_outcome: false,
             expires_at: None,
         }])]);
-        run.window(|window, cx| window.click("agent-approval-allow-ap-2", cx));
-        let quoted = run.window(|window, _| window.try_find("confirm-quote").is_some());
-        assert!(!quoted, "no quote without a preview");
-        let focused = run.window(|window, _| window.find("confirm-cancel").focused());
-        assert_eq!(focused, Some(true), "the confirmation opens on Cancel");
-        run.window(|window, cx| window.press("escape", cx));
-        run.shot_with(
+        run.shot(
             "r5_agent_tool_approval_confirm_no_preview",
-            &["agent-approval-allow-ap-2", "confirm-strip", "confirm-cancel"],
-            Some(&|window: &mut Window, cx: &mut gpui_kit::App| {
-                window.click("agent-approval-allow-ap-2", cx);
-            }),
+            &["agent-approval-ap-2", "agent-approval-allow-ap-2"],
         );
+        run.window(|window, cx| window.click("agent-approval-allow-ap-2", cx));
+        let evicted_no_preview =
+            run.window(|window, _| window.try_find("agent-approval-ap-2").is_none());
+        assert!(evicted_no_preview, "no-preview approval is immediately evicted on single click");
         run.window(|window, cx| window.click("rail-approvals", cx));
         // UX-FIX-01 round 4 (P1-1): the roster once the daemon listed it.
         run.route(WorkspaceRoute::Agents);

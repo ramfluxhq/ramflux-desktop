@@ -498,12 +498,22 @@ impl Composer {
     }
 
     fn set_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_notepad = self.context.as_ref().is_some_and(|cid| {
+            ramflux_desktop_core::is_notepad_id(cid)
+                || self
+                    .store
+                    .read(cx)
+                    .store()
+                    .context(cid)
+                    .is_some_and(ramflux_desktop_core::Context::is_notepad)
+        });
         let placeholder = match (self.mode, &self.draft) {
             (ComposerMode::Task, _) => match self.addressee(cx) {
                 Some(agent) => tr_args("composer.ask_placeholder", &[("name", &agent.name)]),
                 None => tr("composer.task_placeholder"),
             },
             (ComposerMode::Message, Some(_)) => tr("composer.first_placeholder"),
+            (ComposerMode::Message, None) if is_notepad => tr("notepad.composer_placeholder"),
             (ComposerMode::Message, None) => tr("composer.placeholder"),
         };
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));

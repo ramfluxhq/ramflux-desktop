@@ -628,7 +628,7 @@ fn decide_admin(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decision, In
         }
         IntentKind::MlsMessageReact { group_id, post_id, token, remove } => {
             p.human_only("react to a post").and_then(|()| writable(p, group_id)).and_then(|()| {
-                if post_id.is_empty() || token.trim().is_empty() {
+                if post_id.is_empty() || !crate::is_valid_reaction_token(token) {
                     return Err(IntentError::MlsPostInvalid);
                 }
                 Ok(call(

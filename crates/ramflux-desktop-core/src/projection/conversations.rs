@@ -207,6 +207,10 @@ fn ordered_bucket_with_activity<'a>(
         b.context
             .pinned
             .cmp(&a.context.pinned)
+            .then_with(|| match (a.context.pinned, a.context.pin_order, b.context.pin_order) {
+                (true, Some(ao), Some(bo)) => ao.cmp(&bo),
+                _ => std::cmp::Ordering::Equal,
+            })
             .then_with(|| b.at.cmp(&a.at))
             .then_with(|| a.context.id.cmp(&b.context.id))
     });
@@ -224,6 +228,8 @@ pub fn is_visible(store: &Store) -> bool {
 #[must_use]
 pub fn matches_query(store: &Store, context: &Context, query: &str) -> bool {
     query.is_empty()
+        || (context.is_notepad()
+            && crate::NOTEPAD_CANONICAL_TITLES.iter().any(|title| title.contains(query)))
         || selectors::context_title(store, context).to_lowercase().contains(query)
         || context.id.as_str().to_lowercase().contains(query)
         || context.participants.iter().any(|id| {
@@ -232,7 +238,15 @@ pub fn matches_query(store: &Store, context: &Context, query: &str) -> bool {
         })
         || store.context_moments(&context.id).any(|moment| {
             matches!(&moment.kind, MomentKind::Message(p) if !p.tombstone)
-                && store.body(&moment.id).is_some_and(|body| body.to_lowercase().contains(query))
+                && (store.body(&moment.id).is_some_and(|body| body.to_lowercase().contains(query))
+                    || matches!(
+                        &moment.kind,
+                        MomentKind::Message(p)
+                            if p.forward
+                                .as_ref()
+                                .and_then(|f| f.from_name.as_deref())
+                                .is_some_and(|name| name.to_lowercase().contains(query))
+                    ))
         })
 }
 
@@ -595,6 +609,8 @@ mod tests {
             readiness: None,
             archived: false,
             hidden: false,
+            pinned: false,
+            pin_order: None,
         };
         let no_post = make("g-service", "", None);
         let att_only = make(
@@ -689,6 +705,8 @@ mod tests {
             readiness: None,
             archived: false,
             hidden: false,
+            pinned: false,
+            pin_order: None,
         };
         apply(
             &mut store,

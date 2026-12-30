@@ -932,6 +932,13 @@ pub struct AgentApproval {
     /// stores. `None` when the record has no expiry; an expiry that cannot
     /// be read is `Some(0)`, that is, already expired.
     pub expires_at: Option<i64>,
+    /// Human decision (`"approved"` or `"denied"`) already recorded on the wire,
+    /// even if `status` is still `"pending"` while awaiting host outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    /// Whether an execution `outcome` is already recorded on the wire row.
+    #[serde(default)]
+    pub has_outcome: bool,
 }
 
 impl AgentApproval {
@@ -939,6 +946,15 @@ impl AgentApproval {
     #[must_use]
     pub fn is_expired(&self, now_ms: i64) -> bool {
         self.expires_at.is_some_and(|at| at.saturating_mul(1000) <= now_ms)
+    }
+
+    /// Whether this approval is genuinely awaiting a human decision right now.
+    #[must_use]
+    pub fn is_actionable_pending(&self, now_ms: i64) -> bool {
+        self.status == "pending"
+            && self.decision.is_none()
+            && !self.has_outcome
+            && !self.is_expired(now_ms)
     }
 }
 

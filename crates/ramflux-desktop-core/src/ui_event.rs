@@ -296,6 +296,10 @@ pub enum UiEventKind {
         /// Context.
         context_id: ContextId,
     },
+    /// Open the account's personal Notepad (`conversation.notepad.get`).
+    OpenNotepadRequested,
+    /// Save the targeted message or card to the personal Notepad (`conversation.save_to_notepad`).
+    SaveToNotepadPressed,
     /// A disappearing-message timer was chosen.
     DisappearingChosen {
         /// Seconds; `None` turns it off.

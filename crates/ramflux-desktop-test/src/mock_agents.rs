@@ -190,7 +190,12 @@ impl MockAgents {
                 jobs: Vec::new(),
             }],
             methods::AGENT_APPROVAL_DECIDE => {
-                vec![DomainEvent::AgentApprovalsUpdated(Vec::new())]
+                let id = text(body, "approval_id");
+                if id.is_empty() {
+                    vec![DomainEvent::AgentApprovalsUpdated(Vec::new())]
+                } else {
+                    vec![DomainEvent::AgentApprovalEvicted { approval_id: id.to_owned() }]
+                }
             }
             methods::AURA_HOST_MANAGE => {
                 let action = text(body, "action");

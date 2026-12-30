@@ -80,6 +80,7 @@ pub fn large_context(messages: usize) -> Scenario {
                 title: "Ana Lima".to_owned(),
                 participants: vec![me.clone(), ana.clone()],
                 pinned: true,
+                pin_order: None,
                 unread: 0,
                 muted: false,
                 archived: false,

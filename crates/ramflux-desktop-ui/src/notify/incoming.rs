@@ -205,13 +205,16 @@ impl Freshness {
 /// or group conversation that is not muted.
 pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
     let row = store.moment(moment)?;
+    if ramflux_desktop_core::is_notepad_id(&row.context_id) {
+        return None;
+    }
     // A finished PRX history erase is the account's own news: no sender.
     if let MomentKind::System(note) = &row.kind {
         if note.text != ramflux_desktop_core::history_erase::COMPLETED {
             return None;
         }
         let context = store.context(&row.context_id)?;
-        if context.archived {
+        if context.archived || context.is_notepad() {
             return None;
         }
         return Some(Notice {
@@ -231,6 +234,7 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
     let context = store.context(&row.context_id)?;
     if context.muted
         || context.archived
+        || context.is_notepad()
         || !matches!(context.kind, ContextKind::Direct | ContextKind::Group | ContextKind::MlsGroup)
     {
         return None;
@@ -277,13 +281,16 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
 /// unmuted direct conversation, and not from a blocked peer.
 pub fn describe_call(store: &Store, moment: &MomentId) -> Option<Notice> {
     let row = store.moment(moment)?;
+    if ramflux_desktop_core::is_notepad_id(&row.context_id) {
+        return None;
+    }
     let MomentKind::Call(payload) = &row.kind else { return None };
     let call = store.call(&payload.call_id)?;
     if call.direction != CallDirection::Incoming || call.state != CallState::IncomingRinging {
         return None;
     }
     let context = store.context(&call.context_id)?;
-    if context.muted || context.kind != ContextKind::Direct {
+    if context.muted || context.is_notepad() || context.kind != ContextKind::Direct {
         return None;
     }
     let participant = store.participant(&call.peer);

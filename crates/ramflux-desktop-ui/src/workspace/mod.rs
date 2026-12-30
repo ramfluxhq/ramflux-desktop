@@ -307,6 +307,12 @@ pub struct Workspace {
     current: Option<ContextId>,
     /// Context explicitly reopened while an unhide call (`hidden: false`) is in flight.
     unhiding: Option<ContextId>,
+    /// Set while waiting for `conversation.notepad.get` to materialize the Notepad context.
+    pending_open_notepad: bool,
+    /// Transient confirmation pill shown after `conversation.save_to_notepad` succeeds.
+    notepad_saved_toast: bool,
+    /// Monotonic generation counter for auto-dismissing `notepad_saved_toast`.
+    notepad_toast_gen: u64,
     route: WorkspaceRoute,
     list_visible: bool,
     focus_handle: FocusHandle,
@@ -457,6 +463,7 @@ impl Workspace {
             }
         });
 
+        let reaction_overlay = crate::moments::reaction_bar::overlay_entity(cx);
         let mut subscriptions = vec![
             cx.observe_window_bounds(window, |this, window, cx| {
                 let compact = f32::from(window.viewport_size().width)
@@ -490,6 +497,27 @@ impl Workspace {
                         && this.store.read(cx).store().context(&unhiding).is_some_and(|c| !c.hidden)
                     {
                         this.unhiding = None;
+                    }
+                    if this.pending_open_notepad {
+                        let found = this
+                            .store
+                            .read(cx)
+                            .store()
+                            .contexts()
+                            .find(|c| c.is_notepad())
+                            .map(|c| c.id.clone());
+                        if let Some(notepad_id) = found {
+                            this.pending_open_notepad = false;
+                            this.select_context(Some(notepad_id), window, cx);
+                            this.composer.update(cx, |composer, cx| composer.focus(window, cx));
+                        }
+                    }
+                    if changes
+                        .domain()
+                        .succeeded_methods
+                        .contains(ramflux_desktop_core::methods::CONVERSATION_SAVE_TO_NOTEPAD)
+                    {
+                        this.show_notepad_saved_toast(cx);
                     }
                     if let Some(cur) = this.current.clone()
                         && changes.domain().contexts.contains(&cur)
@@ -561,6 +589,9 @@ impl Workspace {
                         this.composer.update(cx, |composer, cx| composer.focus(window, cx));
                         cx.notify();
                     }
+                    ContextStackEvent::OpenNotepad => {
+                        this.open_notepad(window, cx);
+                    }
                     ContextStackEvent::NewConversation(participant) => {
                         this.open_conversation_with(participant.clone(), window, cx);
                     }
@@ -568,6 +599,11 @@ impl Workspace {
                     ContextStackEvent::NewGroup => this.open_new_group(window, cx),
                     ContextStackEvent::Strangers => {
                         this.navigate(WorkspaceRoute::Strangers, window, cx)
+                    }
+                    ContextStackEvent::Pin { context_id, pinned } => {
+                        IntentRoot::sink(&this.root)
+                            .scoped(Scope::Context(context_id.clone()))
+                            .emit(UiEventKind::PinToggled { pinned: *pinned }, window, cx);
                     }
                     ContextStackEvent::Archive { context_id, archived } => {
                         IntentRoot::sink(&this.root)
@@ -815,6 +851,7 @@ impl Workspace {
             // The sheet opens and closes by itself: the workspace draws it.
             cx.observe(&identity_sheet, |_, _, cx| cx.notify()),
             cx.observe(&call_ui, |_, _, cx| cx.notify()),
+            cx.observe(&reaction_overlay, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &root,
                 window,
@@ -900,6 +937,9 @@ impl Workspace {
             prefs_store,
             current: None,
             unhiding: None,
+            pending_open_notepad: false,
+            notepad_saved_toast: false,
+            notepad_toast_gen: 0,
             route: WorkspaceRoute::Messages,
             list_visible: true,
             focus_handle: cx.focus_handle(),
@@ -1349,6 +1389,48 @@ impl Workspace {
     pub fn open_add_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.contacts.update(cx, |dock, cx| dock.open_add_dialog(window, cx));
         cx.notify();
+    }
+
+    /// Opens the account's built-in personal encrypted Notepad (`conversation.notepad.get`),
+    /// unhiding and focusing it immediately even when previously hidden.
+    pub fn open_notepad(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route != WorkspaceRoute::Messages {
+            self.route = WorkspaceRoute::Messages;
+            self.stack
+                .update(cx, |stack, cx| stack.set_filter(context_stack::ListFilter::Messages, cx));
+        }
+        IntentRoot::sink(&self.root).scoped(Scope::Panel("workspace".to_owned())).emit(
+            UiEventKind::OpenNotepadRequested,
+            window,
+            cx,
+        );
+        let existing =
+            self.store.read(cx).store().contexts().find(|c| c.is_notepad()).map(|c| c.id.clone());
+        if let Some(notepad_id) = existing {
+            self.pending_open_notepad = false;
+            self.select_context(Some(notepad_id), window, cx);
+            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        } else {
+            self.pending_open_notepad = true;
+        }
+        cx.notify();
+    }
+
+    fn show_notepad_saved_toast(&mut self, cx: &mut Context<Self>) {
+        self.notepad_toast_gen = self.notepad_toast_gen.wrapping_add(1);
+        let generation = self.notepad_toast_gen;
+        self.notepad_saved_toast = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(3_500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notepad_toast_gen == generation && this.notepad_saved_toast {
+                    this.notepad_saved_toast = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The confirm strip.
@@ -1892,6 +1974,39 @@ impl Render for Workspace {
             // Centered MLS modal dialogs (`Create`, `Join`); confirmation above all.
             .children(self.mls.modal_order.iter().map(|layer| self.mls.modal_view(*layer)))
             .child(self.mls.confirm.clone())
+            .children(crate::moments::reaction_bar::render_modal_picker(window, cx))
+            .when(self.notepad_saved_toast, |ws| {
+                let palette = ramflux_desktop_navigation::palette(cx);
+                let label = crate::i18n::tr("notepad.saved_toast");
+                ws.child(
+                    gpui_kit::div()
+                        .id("notepad-saved-toast")
+                        .test_support()
+                        .role(gpui_kit::Role::Status)
+                        .aria_label(label.clone())
+                        .absolute()
+                        .bottom(px(84.0))
+                        .inset_end(px(24.0))
+                        .px(space(3.))
+                        .py(space(2.))
+                        .rounded_full()
+                        .bg(palette.overlay)
+                        .border_1()
+                        .border_color(palette.overlay_border)
+                        .shadow_lg()
+                        .flex()
+                        .items_center()
+                        .gap(space(2.))
+                        .child(crate::assets::notepad_svg(16.0, crate::style::active_accent(cx)))
+                        .child(
+                            gpui_kit::div()
+                                .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(palette.text)
+                                .child(label),
+                        ),
+                )
+            })
     }
 }
 

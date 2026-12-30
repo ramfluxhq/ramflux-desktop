@@ -348,9 +348,11 @@ fn derive_agent_call_phase(store: &Store, call: &Call, now: Timestamp) -> AgentC
         CallState::Ended(_) => AgentCallPhase::Listening,
         CallState::Active => {
             let progress = store.live_agent_progress(&call.context_id, now);
-            let streaming_moment = store
-                .in_progress()
-                .any(|m| m.context_id == call.context_id && store.participant_is_agent(&m.origin));
+            let streaming_moment = store.in_progress().any(|m| {
+                m.context_id == call.context_id
+                    && matches!(m.kind, ramflux_desktop_core::MomentKind::Message(_))
+                    && store.participant_is_agent(&m.origin)
+            });
             let speaking_subtitle = store
                 .call_translation_subtitles(&call.id)
                 .last()
@@ -361,7 +363,7 @@ fn derive_agent_call_phase(store: &Store, call: &Call, now: Timestamp) -> AgentC
             {
                 AgentCallPhase::Speaking
             } else if progress.is_some()
-                || selectors::active_agent_turn(store, &call.context_id).is_some()
+                || selectors::active_agent_turn_at(store, &call.context_id, now).is_some()
             {
                 AgentCallPhase::Thinking
             } else {
@@ -375,11 +377,12 @@ fn resolve_agent_interrupt_target(
     store: &Store,
     call: &Call,
     phase: AgentCallPhase,
+    now: Timestamp,
 ) -> Option<(String, Option<String>)> {
     if call.state != CallState::Active {
         return None;
     }
-    if let Some(target) = selectors::active_agent_turn(store, &call.context_id) {
+    if let Some(target) = selectors::active_agent_turn_at(store, &call.context_id, now) {
         return Some(target);
     }
     if matches!(phase, AgentCallPhase::Thinking | AgentCallPhase::Speaking) {
@@ -2312,7 +2315,7 @@ impl Render for CallStageOverlay {
         let is_agent_peer = store.participant_is_agent(&call.peer);
         let agent_phase = is_agent_peer.then(|| derive_agent_call_phase(store, &call, now));
         let agent_interrupt =
-            agent_phase.and_then(|p| resolve_agent_interrupt_target(store, &call, p));
+            agent_phase.and_then(|p| resolve_agent_interrupt_target(store, &call, p, now));
         let translation_snap = state_read.translation_snapshot(store, &call);
         let muted = audio.as_ref().is_some_and(|a| a.muted);
         let ringing = call.state == CallState::OutgoingRinging;
@@ -3350,7 +3353,7 @@ impl Render for CallBar {
         let is_agent_peer = store.participant_is_agent(&call.peer);
         let agent_phase = is_agent_peer.then(|| derive_agent_call_phase(store, &call, now));
         let agent_interrupt =
-            agent_phase.and_then(|p| resolve_agent_interrupt_target(store, &call, p));
+            agent_phase.and_then(|p| resolve_agent_interrupt_target(store, &call, p, now));
         let translation_snap = state.translation_snapshot(store, &call);
         let muted = audio.as_ref().is_some_and(|a| a.muted);
         let ringing = call.state == CallState::OutgoingRinging;

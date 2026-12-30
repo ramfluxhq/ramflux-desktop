@@ -379,6 +379,7 @@ fn agent_call_buttons_inline_call_bar_subtitles_and_mid_call_approval_coexist(
             title: "Orbit".into(),
             participants: vec![me.clone(), orbit_pid.clone()],
             pinned: false,
+            pin_order: None,
             unread: 0,
             muted: false,
             archived: false,
@@ -765,9 +766,11 @@ fn agent_call_buttons_inline_call_bar_subtitles_and_mid_call_approval_coexist(
         "zero duplicate subtitle clauses"
     );
 
-    // 5. MID-CALL `NeedsMe` APPROVAL COEXISTENCE: While the Agent audio call is STILL ACTIVE,
-    // a live `AgentApproval` in `c-orbit` renders inline in the DM and both `Deny` and confirmed
-    // `Allow` dispatch `agent.approval.decide` without interrupting or ending the call!
+    // 5. MID-CALL `NeedsMe` APPROVAL COEXISTENCE:
+    // While the Agent audio call is STILL ACTIVE, live `AgentApproval` rows in `c-orbit`
+    // render inline ONLY when strictly pending (`decision.is_none() && !has_outcome`),
+    // and single-click `Deny` & single-click `Allow` both immediately dismiss the banner
+    // and dispatch `agent.approval.decide` without any secondary `ConfirmStrip` trap!
     inject_event(
         cx,
         &shell,
@@ -779,6 +782,8 @@ fn agent_call_buttons_inline_call_bar_subtitles_and_mid_call_approval_coexist(
                 tool: "shell.exec".into(),
                 preview: "rm -rf /var/log/old".into(),
                 status: "pending".into(),
+                decision: None,
+                has_outcome: false,
                 expires_at: None,
             },
             AgentApproval {
@@ -788,6 +793,30 @@ fn agent_call_buttons_inline_call_bar_subtitles_and_mid_call_approval_coexist(
                 tool: "calendar.write".into(),
                 preview: "Schedule release review at 16:00".into(),
                 status: "pending".into(),
+                decision: None,
+                has_outcome: false,
+                expires_at: None,
+            },
+            AgentApproval {
+                approval_id: "ap-stale-decided-3".into(),
+                conversation_id: "c-orbit".into(),
+                agent: "orbit".into(),
+                tool: "http.get".into(),
+                preview: "Already approved row still reporting status=pending".into(),
+                status: "pending".into(),
+                decision: Some("approved".into()),
+                has_outcome: false,
+                expires_at: None,
+            },
+            AgentApproval {
+                approval_id: "ap-stale-outcome-4".into(),
+                conversation_id: "c-orbit".into(),
+                agent: "orbit".into(),
+                tool: "http.post".into(),
+                preview: "Already settled row with outcome".into(),
+                status: "pending".into(),
+                decision: None,
+                has_outcome: true,
                 expires_at: None,
             },
         ]),
@@ -795,17 +824,39 @@ fn agent_call_buttons_inline_call_bar_subtitles_and_mid_call_approval_coexist(
     assert!(exists(cx, handle, "conversation-agent-approvals"));
     assert!(exists(cx, handle, "inline-agent-approval-ap-deny-1"));
     assert!(exists(cx, handle, "inline-agent-approval-ap-allow-2"));
+    assert!(
+        !exists(cx, handle, "inline-agent-approval-ap-stale-decided-3"),
+        "rows with decision: Some(...) must NEVER render as pending yellow banners"
+    );
+    assert!(
+        !exists(cx, handle, "inline-agent-approval-ap-stale-outcome-4"),
+        "rows with has_outcome == true must NEVER render as pending yellow banners"
+    );
 
-    // Click Deny on `ap-deny-1` -> immediate `agent.approval.decide` (`decision: "denied"`):
+    // Single-click Deny on `ap-deny-1` -> immediate disappearance + `agent.approval.decide` (`decision: "denied"`):
     click(cx, handle, "inline-agent-approval-deny-ap-deny-1");
+    assert!(
+        !exists(cx, handle, "inline-agent-approval-ap-deny-1"),
+        "inline-agent-approval-ap-deny-1 must disappear immediately on single click"
+    );
     let deny_body = last_body(cx, &shell, methods::AGENT_APPROVAL_DECIDE);
     assert_eq!(deny_body.get("approval_id").and_then(|v| v.as_str()), Some("ap-deny-1"));
     assert_eq!(deny_body.get("decision").and_then(|v| v.as_str()), Some("denied"));
 
-    // Click Allow on `ap-allow-2` -> opens workspace ConfirmStrip -> tap Confirm -> `decision: "approved"`:
+    // Single-click Allow on `ap-allow-2` -> immediate disappearance + direct `decision: "approved"` (zero secondary ConfirmStrip):
     click(cx, handle, "inline-agent-approval-allow-ap-allow-2");
-    assert!(strip_open(cx, &shell), "allowing an agent tool mid-call still requires confirmation");
-    tap_confirm(cx, handle);
+    assert!(
+        !strip_open(cx, &shell),
+        "single-click Allow on inline approval card must NOT open a secondary ConfirmStrip"
+    );
+    assert!(
+        !exists(cx, handle, "inline-agent-approval-ap-allow-2"),
+        "inline-agent-approval-ap-allow-2 must disappear immediately on single click"
+    );
+    assert!(
+        !exists(cx, handle, "conversation-agent-approvals"),
+        "conversation-agent-approvals region must vanish once all pending approvals are decided"
+    );
     let allow_body = last_body(cx, &shell, methods::AGENT_APPROVAL_DECIDE);
     assert_eq!(allow_body.get("approval_id").and_then(|v| v.as_str()), Some("ap-allow-2"));
     assert_eq!(allow_body.get("decision").and_then(|v| v.as_str()), Some("approved"));

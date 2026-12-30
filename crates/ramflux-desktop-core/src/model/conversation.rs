@@ -358,6 +358,34 @@ pub enum ContextKind {
     /// An MLS group (`mls:<group_id>`); its timeline lives in the store's
     /// MLS state and is projected into moments.
     MlsGroup,
+    /// Built-in personal end-to-end encrypted Notepad (`notepad:<43-char-base64url>`).
+    Notepad,
+}
+
+/// Canonical prefix of deterministic personal Notepad conversation identifiers.
+pub const NOTEPAD_PREFIX: &str = "notepad:";
+
+/// Canonical lowercase Notepad titles across all 6 shipped locales (`en`, `zh-CN`,
+/// `zh-TW`, `ja`, `ko`, `es`) used for local/global search matching.
+pub const NOTEPAD_CANONICAL_TITLES: [&str; 6] = [
+    "notepad",
+    "\u{8bb0}\u{4e8b}\u{672c}",
+    "\u{8a18}\u{4e8b}\u{672c}",
+    "\u{30e1}\u{30e2}\u{5e33}",
+    "\u{ba54}\u{baa8}\u{c7a5}",
+    "bloc de notas",
+];
+
+/// Returns `true` when `id` names the personal Notepad conversation (`notepad:...`).
+#[must_use]
+pub fn is_notepad_id(id: &ContextId) -> bool {
+    is_notepad_str(id.as_str())
+}
+
+/// Returns `true` when `id` starts with [`NOTEPAD_PREFIX`] (`"notepad:"`).
+#[must_use]
+pub fn is_notepad_str(id: &str) -> bool {
+    id.starts_with(NOTEPAD_PREFIX)
 }
 
 /// Member role in a group or space: exactly the daemon's roles.
@@ -400,6 +428,9 @@ pub struct Context {
     /// Pinned to the context stack.
     #[serde(default)]
     pub pinned: bool,
+    /// Optional daemon-reported pin rank (`conversation.pin` / `group.pin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<i64>,
     /// Unread moment count reported by the source.
     #[serde(default)]
     pub unread: u32,
@@ -450,6 +481,12 @@ impl Context {
     /// Role of a member; members without an explicit role are `Member`.
     pub fn role_of(&self, participant: &ParticipantId) -> Role {
         self.roles.get(participant).copied().unwrap_or(Role::Member)
+    }
+
+    /// Whether this context is the account's built-in personal Notepad.
+    #[must_use]
+    pub fn is_notepad(&self) -> bool {
+        self.kind == ContextKind::Notepad || is_notepad_id(&self.id)
     }
 }
 

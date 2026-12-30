@@ -214,6 +214,7 @@ pub struct Store {
     card_due: Vec<CardDue>,
     source_status: SourceStatus,
     last_seq: u64,
+    last_at: Timestamp,
     rejections: Vec<Rejection>,
     index: Indexes,
     bodies: BodyCache,
@@ -229,6 +230,8 @@ pub struct Store {
     voice_played: BTreeSet<MomentId>,
     /// Authoritative surface card reactions received via `message.read` before `surface.get` creates the moment.
     pending_surface_reactions: BTreeMap<MomentId, Vec<crate::model::ReactionCount>>,
+    /// Reactor identifiers or display labels per emoji token on direct moments (`message.read` `actors`/`by`).
+    reaction_actors: BTreeMap<MomentId, BTreeMap<String, Vec<String>>>,
 }
 
 impl Store {
@@ -240,6 +243,13 @@ impl Store {
     /// Uses `marks`, the handle every store of the process shares.
     pub fn share_install_marks(&mut self, marks: InstallMarks) {
         self.install_marks = marks;
+    }
+
+    /// Returns any explicit reactor identifiers or display labels recorded for
+    /// `token` on `moment_id`.
+    #[must_use]
+    pub fn reaction_actors(&self, moment_id: &MomentId, token: &str) -> Option<&[String]> {
+        self.reaction_actors.get(moment_id).and_then(|m| m.get(token)).map(Vec::as_slice)
     }
 
     /// Creates an empty store.
@@ -277,7 +287,12 @@ impl Store {
         self.last_seq = env.seq;
         let mut changes = Changes::default();
         match self.reduce(env.at, &env.event, &mut changes) {
-            Ok(()) => Ok(changes),
+            Ok(()) => {
+                if env.at.0 > self.last_at.0 {
+                    self.last_at = env.at;
+                }
+                Ok(changes)
+            }
             Err(error) => {
                 self.record(env.seq, error.clone());
                 Err(error)
@@ -295,6 +310,12 @@ impl Store {
     /// Last applied sequence number (0 before any envelope).
     pub fn last_seq(&self) -> u64 {
         self.last_seq
+    }
+
+    /// Monotonic timestamp of the most recently applied valid envelope (`Timestamp(0)` before any).
+    #[must_use]
+    pub fn last_at(&self) -> Timestamp {
+        self.last_at
     }
 
     /// Current source status.

@@ -29,8 +29,8 @@ use gpui_kit::{
     Role, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 use ramflux_desktop_core::{
-    AccountId, AgentApproval, ContextId, ContextKind, Listing, MomentId, Scope, Store, UiEvent,
-    UiEventKind, selectors,
+    AgentApproval, ContextId, ContextKind, Listing, MomentId, Scope, Store, UiEvent, UiEventKind,
+    selectors,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 
@@ -865,20 +865,20 @@ fn approval_matches_context(
 }
 
 fn render_inline_agent_approvals(
-    store: &Store,
-    owner: Option<&AccountId>,
+    handle: &StoreHandle,
     context_id: &ContextId,
     now_ms: i64,
     root_sink: &EventSink,
     cx: &App,
 ) -> Option<AnyElement> {
-    let owner = owner?;
+    let store = handle.store();
+    let owner = handle.active_account()?;
     let pending: Vec<&AgentApproval> = store
         .agent_approvals()
         .iter()
         .filter(|a| {
-            a.status == "pending"
-                && !a.is_expired(now_ms)
+            a.is_actionable_pending(now_ms)
+                && !handle.is_approval_optimistically_decided(&a.approval_id)
                 && approval_matches_context(store, context_id, a)
         })
         .collect();
@@ -1179,14 +1179,20 @@ impl Render for Conversation {
             .filter(|c| c.kind == ramflux_desktop_core::ContextKind::MlsGroup)
             .and_then(|c| ramflux_desktop_core::mls_group::group_of(&c.id))
             .map(str::to_owned);
+        let header_now = self.store.read(cx).session().map_or_else(wall_clock_now, |s| s.now());
         let header = match (context.filter(|_| mls_group.is_some()), context_sink.clone()) {
             // An MLS group has its own header: no rename, no old group menu.
             (Some(context), Some(sink)) => {
-                super::mls_group::chrome::header(store, context, sink, tools, cx)
+                super::mls_group::chrome::header(store, context, sink, tools, header_now, cx)
             }
-            _ => {
-                header::render(store, context, context_sink.clone(), header::Controls { tools }, cx)
-            }
+            _ => header::render(
+                store,
+                context,
+                context_sink.clone(),
+                header::Controls { tools },
+                header_now,
+                cx,
+            ),
         };
         // A read-only MLS group has a banner and no composer (S13).
         let mls_banner = mls_group
@@ -1204,34 +1210,75 @@ impl Render for Conversation {
         });
         let body = match context_sink.filter(|_| !rows.is_empty()) {
             None => {
-                let no_contexts = store.contexts().next().is_none();
-                let state = crate::list_state::of(store, Listing::Contexts, no_contexts);
-                let placeholder = if self.context_id.is_some() {
-                    None
+                if context.is_some_and(ramflux_desktop_core::Context::is_notepad) {
+                    let palette = ramflux_desktop_navigation::palette(cx);
+                    let empty_title = tr("notepad.empty_title");
+                    let empty_body = tr("notepad.empty_body");
+                    div()
+                        .id("notepad-empty-state")
+                        .test_support()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(space(6.))
+                        .child(
+                            v_flex()
+                                .max_w(gpui_kit::rems(420.0 / 15.0))
+                                .items_center()
+                                .gap(space(3.))
+                                .child(crate::assets::notepad_badge(52.0, 26.0, cx))
+                                .child(
+                                    div()
+                                        .id("notepad-empty-title")
+                                        .test_support()
+                                        .text_center()
+                                        .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
+                                        .font_semibold()
+                                        .text_color(palette.text)
+                                        .child(empty_title),
+                                )
+                                .child(
+                                    div()
+                                        .id("notepad-empty-body")
+                                        .test_support()
+                                        .text_center()
+                                        .text_size(text_secondary())
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(empty_body),
+                                ),
+                        )
+                        .into_any_element()
                 } else {
-                    crate::list_state::placeholder(
-                        "conversation-list-state",
-                        state,
-                        "conversation.no_contexts",
-                        cx,
-                    )
-                };
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(text_secondary())
-                    .text_color(cx.theme().muted_foreground)
-                    .map(|area| match placeholder {
-                        Some(placeholder) => area.child(placeholder),
-                        None => area.child(tr(if self.context_id.is_some() {
-                            "conversation.empty"
-                        } else {
-                            "conversation.choose"
-                        })),
-                    })
-                    .into_any_element()
+                    let no_contexts = store.contexts().next().is_none();
+                    let state = crate::list_state::of(store, Listing::Contexts, no_contexts);
+                    let placeholder = if self.context_id.is_some() {
+                        None
+                    } else {
+                        crate::list_state::placeholder(
+                            "conversation-list-state",
+                            state,
+                            "conversation.no_contexts",
+                            cx,
+                        )
+                    };
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(text_secondary())
+                        .text_color(cx.theme().muted_foreground)
+                        .map(|area| match placeholder {
+                            Some(placeholder) => area.child(placeholder),
+                            None => area.child(tr(if self.context_id.is_some() {
+                                "conversation.empty"
+                            } else {
+                                "conversation.choose"
+                            })),
+                        })
+                        .into_any_element()
+                }
             }
             Some(context_sink) => {
                 // Only visible rows render: the per-row view state is looked
@@ -1413,14 +1460,7 @@ impl Render for Conversation {
             self.store.read(cx).session().map_or_else(|| wall_clock_now().0, |s| s.now().0);
         let inline_approvals = self.context_id.as_ref().and_then(|cid| {
             let handle = self.store.read(cx);
-            render_inline_agent_approvals(
-                handle.store(),
-                handle.active_account(),
-                cid,
-                approval_now_ms,
-                &self.root_sink,
-                cx,
-            )
+            render_inline_agent_approvals(handle, cid, approval_now_ms, &self.root_sink, cx)
         });
         let rate_until = mls_group
             .as_deref()

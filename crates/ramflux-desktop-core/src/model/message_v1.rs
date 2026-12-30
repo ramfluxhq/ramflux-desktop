@@ -31,6 +31,20 @@ pub struct ForwardRef {
     pub from_name: Option<String>,
 }
 
+/// Maximum UTF-8 byte length of a single reaction emoji token.
+pub const MAX_REACTION_BYTES: usize = 64;
+
+/// Returns `true` when `token` is a valid single Unicode extended grapheme cluster
+/// suitable for `conversation.react` / `group.message.react` (`<= MAX_REACTION_BYTES`,
+/// non-empty, non-whitespace, and non-control).
+#[must_use]
+pub fn is_valid_reaction_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= MAX_REACTION_BYTES
+        && !token.chars().any(|c| c.is_control() || c.is_whitespace())
+        && unicode_segmentation::UnicodeSegmentation::graphemes(token, true).count() == 1
+}
+
 /// One reaction chip: a single grapheme token and how many reacted with it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReactionCount {

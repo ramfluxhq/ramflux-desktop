@@ -23,7 +23,7 @@ use gpui_kit::{
 use ramflux_desktop_core::projection::agents::{AgentGroup, roster_groups};
 use ramflux_desktop_core::{
     AgentRosterState, AgentUnavailable, ContextKind, MomentKind, ParticipantId, ParticipantKind,
-    Store, TaskState, selectors,
+    Store, selectors,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
@@ -148,9 +148,8 @@ impl AgentRoster {
 /// Where things stand with `agent`: a task of theirs waits for the user,
 /// else the private conversation exists, else none yet.
 pub(crate) fn status(store: &Store, agent: &ParticipantId) -> SharedString {
-    let waiting = store.tasks().any(|t| {
-        &t.assignee == agent && matches!(t.state, TaskState::NeedsMe | TaskState::Proposed)
-    });
+    let waiting =
+        store.tasks().any(|t| &t.assignee == agent && selectors::task_awaits_user(store, t));
     if waiting {
         return tr("sections.agents.task_waiting");
     }

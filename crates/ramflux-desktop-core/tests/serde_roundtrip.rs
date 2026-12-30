@@ -39,6 +39,8 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::MomentUpdated { .. } => "MomentUpdated",
         DomainEvent::MomentReactionToggled { .. } => "MomentReactionToggled",
         DomainEvent::SurfaceReactionsUpdated { .. } => "SurfaceReactionsUpdated",
+        DomainEvent::AgentApprovalEvicted { .. } => "AgentApprovalEvicted",
+        DomainEvent::ReactionActorsUpdated { .. } => "ReactionActorsUpdated",
         DomainEvent::VoiceNotePlayed { .. } => "VoiceNotePlayed",
         DomainEvent::Surface(_) => "Surface",
         DomainEvent::Card(_) => "Card",
@@ -147,7 +149,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CallTranslationSubtitleReceived(_) => "CallTranslationSubtitleReceived",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 123;
+const DOMAIN_EVENT_VARIANTS: usize = 125;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -231,6 +233,8 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::ArchiveContext { .. } => "ArchiveContext",
         IntentKind::HideContext { .. } => "HideContext",
         IntentKind::PurgeContext { .. } => "PurgeContext",
+        IntentKind::OpenNotepad => "OpenNotepad",
+        IntentKind::SaveToNotepad { .. } => "SaveToNotepad",
         IntentKind::SetDisappearing { .. } => "SetDisappearing",
         IntentKind::PullObject { .. } => "PullObject",
         IntentKind::SaveObject { .. } => "SaveObject",
@@ -349,7 +353,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 161;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 163;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -394,6 +398,8 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::ContextArchiveRequested { .. } => "ContextArchiveRequested",
         UiEventKind::ContextHideRequested { .. } => "ContextHideRequested",
         UiEventKind::ContextPurgeRequested { .. } => "ContextPurgeRequested",
+        UiEventKind::OpenNotepadRequested => "OpenNotepadRequested",
+        UiEventKind::SaveToNotepadPressed => "SaveToNotepadPressed",
         UiEventKind::DisappearingChosen { .. } => "DisappearingChosen",
         UiEventKind::ReviewIdentityPressed { .. } => "ReviewIdentityPressed",
         UiEventKind::AcceptIdentityPressed { .. } => "AcceptIdentityPressed",
@@ -475,7 +481,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::RemoveLocalAccountPressed { .. } => "RemoveLocalAccountPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 120;
+const UI_EVENT_KIND_VARIANTS: usize = 122;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -802,6 +808,13 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             moment_id: MomentId::new("surface:c-1:s-1"),
             reactions: vec![ReactionCount { token: "\u{1f44d}".into(), count: 1, mine: true }],
         },
+        DomainEvent::ReactionActorsUpdated {
+            moment_id: MomentId::new("msg:c-1:m-1"),
+            actors: std::collections::BTreeMap::from([(
+                "\u{1f44d}".to_owned(),
+                vec!["p-ana".to_owned()],
+            )]),
+        },
         DomainEvent::AccountLockChanged {
             account_id: AccountId::new("a-1"),
             lock_state: LockState::Locked,
@@ -1038,7 +1051,10 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             tool: "shell".into(),
             preview: "ls".into(),
             expires_at: Some(1_900_000_000),
+            decision: None,
+            has_outcome: false,
         }]),
+        DomainEvent::AgentApprovalEvicted { approval_id: "ap-1".into() },
         DomainEvent::AgentProgressUpdated(AgentProgress {
             context_id: ContextId::new("c-1"),
             agent: "agent-1".into(),
@@ -1436,6 +1452,8 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
         IntentKind::ArchiveContext { context_id: ContextId::new("c-1"), archived: true },
         IntentKind::HideContext { context_id: ContextId::new("c-1"), hidden: true },
         IntentKind::PurgeContext { context_id: ContextId::new("c-1") },
+        IntentKind::OpenNotepad,
+        IntentKind::SaveToNotepad { moment_id: MomentId::new("m-1") },
         IntentKind::SetDisappearing { context_id: ContextId::new("c-1"), seconds: Some(60) },
         IntentKind::PullObject { object_id: ObjectId::new("o-1") },
         IntentKind::SaveObject { object_id: ObjectId::new("o-1"), path: "/tmp/o".into() },
@@ -1705,6 +1723,8 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
         UiEventKind::ContextArchiveRequested { context_id: ContextId::new("c-1"), archived: true },
         UiEventKind::ContextHideRequested { context_id: ContextId::new("c-1"), hidden: true },
         UiEventKind::ContextPurgeRequested { context_id: ContextId::new("c-1") },
+        UiEventKind::OpenNotepadRequested,
+        UiEventKind::SaveToNotepadPressed,
         UiEventKind::DisappearingChosen { seconds: None },
         UiEventKind::ReviewIdentityPressed { participant_id: ParticipantId::new("p-1") },
         UiEventKind::AcceptIdentityPressed {

@@ -314,6 +314,15 @@ impl Task {
                 {
                     self.emit(vec![started]);
                 }
+                if method == methods::AGENT_APPROVAL_DECIDE {
+                    let approval_id = text(&body, "approval_id");
+                    if !approval_id.is_empty() {
+                        self.translator.mark_approval_evicted(approval_id);
+                        self.emit(vec![DomainEvent::AgentApprovalEvicted {
+                            approval_id: approval_id.to_owned(),
+                        }]);
+                    }
+                }
                 self.spawn_operation(method, body, other);
             }
         }
@@ -426,6 +435,25 @@ impl Task {
         match result {
             Ok(answer) => {
                 let mut events = self.translator.effect_done(method, body, &answer, now());
+                if matches!(method, methods::CONTEXT_PIN | methods::CONTEXT_UNPIN) {
+                    self.persist_pins();
+                }
+                let mut refresh = refresh;
+                if matches!(
+                    method,
+                    methods::CONVERSATION_NOTEPAD_GET | methods::CONVERSATION_SAVE_TO_NOTEPAD
+                ) {
+                    let notepad_cid =
+                        answer["conversation_id"].as_str().filter(|s| !s.is_empty()).or_else(
+                            || answer["conversation"]["id"].as_str().filter(|s| !s.is_empty()),
+                        );
+                    if let Some(cid) = notepad_cid {
+                        let fetch_msgs = Fetch::Messages(ramflux_desktop_core::ContextId::new(cid));
+                        if !refresh.contains(&fetch_msgs) {
+                            refresh.push(fetch_msgs);
+                        }
+                    }
+                }
                 events.push(DomainEvent::EffectSucceeded { method: method.to_owned() });
                 let pending_start = method == methods::CONVERSATION_START
                     && answer["delivery_state"].as_str() == Some("pending");
@@ -573,9 +601,20 @@ impl Task {
                     self.spawn_fetches(vec![Fetch::AgentList]);
                 }
                 if method == methods::AGENT_APPROVAL_DECIDE && !error.is_connection_lost() {
-                    // Refresh pending agent approvals immediately so expired or
-                    // already-decided items leave the drawer without a ghost card.
-                    self.spawn_fetches(vec![Fetch::AgentApprovals]);
+                    // If the approval or its backing task is already decided,
+                    // expired, cancelled, or missing/orphaned, immediately evict
+                    // it from the store and refresh approvals + grants so no
+                    // zombie yellow banner ever stays stuck on screen.
+                    if crate::translate::agents::should_evict_approval_on_error(&error) {
+                        let approval_id = text(body, "approval_id");
+                        if !approval_id.is_empty() {
+                            self.translator.mark_approval_evicted(approval_id);
+                            self.emit(vec![DomainEvent::AgentApprovalEvicted {
+                                approval_id: approval_id.to_owned(),
+                            }]);
+                        }
+                    }
+                    self.spawn_fetches(vec![Fetch::AgentApprovals, Fetch::Grants]);
                 }
                 // On `account.reach.set` revision conflict, adopt the server's
                 // reported mode & revision from `details` (or re-fetch).

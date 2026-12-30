@@ -130,7 +130,12 @@ impl IdentityDevice {
 impl Conversation {
     /// Reads a `conversation.directory` row.
     pub fn from_row(row: &Value) -> Self {
+        let is_notepad = row["is_notepad"].as_bool() == Some(true)
+            || row["peer_kind"].as_str() == Some("notepad")
+            || row["id"].as_str().is_some_and(ramflux_desktop_core::is_notepad_str);
         let kind = match row["kind"].as_str() {
+            Some("notepad") => Some(ContextKind::Notepad),
+            _ if is_notepad => Some(ContextKind::Notepad),
             Some("direct") => Some(ContextKind::Direct),
             Some("group") => Some(ContextKind::Group),
             _ => None,

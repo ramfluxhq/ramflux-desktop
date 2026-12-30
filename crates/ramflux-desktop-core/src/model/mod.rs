@@ -107,8 +107,9 @@ pub use contact_request::{
 };
 pub use conversation::{
     AccountReachMode, AccountReachState, ContactCard, ContactLink, Context, ContextKind,
-    ContextPreview, Disappearing, KindClaim, NameWarnings, Participant, ParticipantKind, PeerKind,
-    Role, RootSource, UsernameClaim, UsernameLookup, UsernameStatus,
+    ContextPreview, Disappearing, KindClaim, NOTEPAD_CANONICAL_TITLES, NOTEPAD_PREFIX,
+    NameWarnings, Participant, ParticipantKind, PeerKind, Role, RootSource, UsernameClaim,
+    UsernameLookup, UsernameStatus, is_notepad_id, is_notepad_str,
 };
 pub use grant::{AuditEntry, Grant, GrantFailure, GrantState, Risk, StandingApproval};
 pub use identity::{
@@ -118,8 +119,8 @@ pub use identity::{
 pub use integrations::{A2iItem, Integrations, McpServer};
 pub use listing::{ListState, Listing};
 pub use message_v1::{
-    DeleteScope, ForwardRef, MediaFacts, MediaState, MediaView, ReactionCount, ReplyRef, SpanKind,
-    TextSpan, Thumbnail, UnsupportedInfo,
+    DeleteScope, ForwardRef, MAX_REACTION_BYTES, MediaFacts, MediaState, MediaView, ReactionCount,
+    ReplyRef, SpanKind, TextSpan, Thumbnail, UnsupportedInfo, is_valid_reaction_token,
 };
 pub use moment::{
     AgentSurfacePayload, CallPayload, ConflictPayload, ConflictResolution, ConflictSide,

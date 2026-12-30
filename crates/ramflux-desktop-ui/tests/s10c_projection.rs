@@ -34,6 +34,7 @@ fn context() -> Context {
         title: "Team".to_owned(),
         participants: Vec::new(),
         pinned: false,
+        pin_order: None,
         unread: 0,
         muted: false,
         archived: false,

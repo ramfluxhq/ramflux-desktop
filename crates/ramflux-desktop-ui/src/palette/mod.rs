@@ -284,9 +284,11 @@ impl Render for CommandPalette {
 fn verb(choice: &entries::PaletteChoice) -> &'static str {
     use entries::PaletteChoice as Choice;
     match choice {
-        Choice::Context(_) | Choice::Moment(..) | Choice::Object(_) | Choice::Contact(_) => {
-            "palette.verb.open"
-        }
+        Choice::Notepad
+        | Choice::Context(_)
+        | Choice::Moment(..)
+        | Choice::Object(_)
+        | Choice::Contact(_) => "palette.verb.open",
         _ => "palette.verb.go",
     }
 }

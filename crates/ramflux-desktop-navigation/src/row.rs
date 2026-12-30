@@ -10,6 +10,12 @@ use gpui_kit::component::{Sizable as _, StyledExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, FontWeight, IntoElement, SharedString, div, rems};
 
+/// Asset path of the authored Personal Notepad vector SVG icon.
+pub const NOTEPAD_ICON_PATH: &str = "icons/notepad.svg";
+
+/// Asset path of the authored conversation Pin vector SVG icon.
+pub const PIN_ICON_PATH: &str = "icons/pin.svg";
+
 /// Avatar shape is a source identity-kind fact, never a trust assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarKind {
@@ -19,6 +25,8 @@ pub enum AvatarKind {
     Group,
     /// Agent: rounded-square initials.
     Agent,
+    /// Built-in personal Notepad: rounded-square authored Notepad vector icon.
+    Notepad,
 }
 
 /// Controlled presentation supplied by the account-scoped host.
@@ -51,6 +59,8 @@ pub struct Row {
     pub avatar_path: Option<String>,
     /// Whether this row is the currently open/selected conversation or group.
     pub selected: bool,
+    /// Whether this conversation or group is pinned to the top of the list.
+    pub pinned: bool,
 }
 
 impl Row {
@@ -70,6 +80,7 @@ impl Row {
             marker: None,
             avatar_path: None,
             selected: false,
+            pinned: false,
         }
     }
 
@@ -90,6 +101,7 @@ impl Row {
         let (background, foreground) = match self.kind {
             AvatarKind::Person | AvatarKind::Group => (colors.avatar, colors.on_avatar),
             AvatarKind::Agent => (colors.agent, colors.on_agent),
+            AvatarKind::Notepad => (palette.selected, palette.accent),
         };
         let rem = |px: f32| rems(px / 15.0);
         h_flex()
@@ -97,13 +109,32 @@ impl Row {
             .min_w_0()
             .gap(space(3.))
             .when(self.avatar, |row| {
-                let radius = if self.kind == AvatarKind::Agent {
-                    // The design's agent avatar: a 10 px corner on 40 px.
+                let radius = if matches!(self.kind, AvatarKind::Agent | AvatarKind::Notepad) {
+                    // The design's rounded-square avatar: a 10 px corner on 40 px.
                     rem(crate::geometry::AVATAR / 4.0)
                 } else {
                     rem(palette.radius_full)
                 };
-                if let Some(path) = self.avatar_path.as_deref().filter(|p| !p.is_empty()) {
+                if self.kind == AvatarKind::Notepad {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(rem(crate::geometry::AVATAR))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(palette.accent.opacity(0.28))
+                            .bg(background)
+                            .child(
+                                gpui_kit::svg()
+                                    .path(NOTEPAD_ICON_PATH)
+                                    .size(rem(20.0))
+                                    .text_color(foreground),
+                            ),
+                    )
+                } else if let Some(path) = self.avatar_path.as_deref().filter(|p| !p.is_empty()) {
                     row.child(
                         div()
                             .flex_none()
@@ -166,6 +197,16 @@ impl Row {
                             )
                             .when_some(self.marker, |line, marker| {
                                 line.child(marker_chip(marker, cx))
+                            })
+                            .when(self.pinned, |line| {
+                                line.child(
+                                    div().flex_none().flex().items_center().justify_center().child(
+                                        gpui_kit::svg()
+                                            .path(PIN_ICON_PATH)
+                                            .size(rem(13.0))
+                                            .text_color(palette.secondary),
+                                    ),
+                                )
                             })
                             .child(
                                 div()

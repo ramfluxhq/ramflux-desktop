@@ -1315,14 +1315,17 @@ fn matrix4_agent_progress_multi_agent_start_drawers_and_prx_approvals_ui(cx: &mu
         assert_eq!(cx.update(|cx| ws.read(cx).open_tool_kind()), Some(expected_kind));
     }
 
-    // Click the real Approvals dock Allow button `#agent-approval-allow-ap-exp-1`
-    // and confirm via `#confirm-accept` -> exercises `policy::agents` when
-    // `Account.id (OWNER_ID) != AgentRecord.custodian_anchor (OWNER_ANCHOR)` ->
-    // FakeBus returns `approval_expired`, refreshes `agent.approval.list`, and
-    // retires both `ap-exp-1` (expired) and `ap-vanish-2` (vanished offline)
-    // without ghost spinners!
+    // Click the real Approvals dock Allow button `#agent-approval-allow-ap-exp-1` ->
+    // direct single-click execution (zero secondary `#confirm-accept` strip!) exercises
+    // `policy::agents` when `Account.id (OWNER_ID) != AgentRecord.custodian_anchor (OWNER_ANCHOR)` ->
+    // immediately dismisses `ap-exp-1`, FakeBus returns `approval_expired`, refreshes
+    // `agent.approval.list`, and retires both `ap-exp-1` (expired) and `ap-vanish-2`
+    // (vanished offline) without ghost spinners!
     click(cx, handle, "agent-approval-allow-ap-exp-1");
-    tap_confirm(cx, handle);
+    assert!(
+        !exists(cx, handle, "agent-approval-ap-exp-1"),
+        "single-click on agent-approval-allow-ap-exp-1 must immediately dismiss the card without ConfirmStrip"
+    );
 
     wait_for(cx, "expired + vanished agent approvals refreshed cleanly", |cx| {
         with_store(cx, &shell, |s| {
@@ -1932,7 +1935,6 @@ fn pending_contact_gate_canonical_dm_start_unedited_mls_edit_and_rail_approvals_
         exists(cx, handle, "agent-approval-allow-ap-rail-pres-1")
     });
     click(cx, handle, "agent-approval-allow-ap-rail-pres-1");
-    tap_confirm(cx, handle);
     wait_for(cx, "presence_proof minted via account.presence.note and approval settled", |cx| {
         let seen = calls.lock().expect("calls");
         seen.iter().any(|(m, b)| m == "account.presence.note" && b["reference"] == "ap-rail-pres-1")

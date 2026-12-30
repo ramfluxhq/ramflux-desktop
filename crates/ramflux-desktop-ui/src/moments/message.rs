@@ -168,19 +168,40 @@ pub fn render(
                 ramflux_desktop_navigation::palette(cx),
             ))
     });
-    let forwarded = payload.forward.as_ref().map(|forward| {
-        let label = forward.from_name.as_deref().map_or_else(
-            || tr("moment.message.forwarded"),
-            |name| i18n::tr_args("moment.message.forwarded_from", &[("name", name)]),
-        );
-        div()
-            .id("message-forward")
-            .aria_label(label.clone())
-            .text_size(text_caption())
-            .italic()
-            .text_color(muted)
-            .child(label)
-            .test_support()
+    let is_notepad = ramflux_desktop_core::is_notepad_id(&row.moment.context_id);
+    let forwarded = payload.forward.as_ref().and_then(|forward| {
+        if is_notepad {
+            let source = forward.from_name.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            let clean = ramflux_desktop_navigation::row::list_text(source);
+            let label = i18n::tr_args("notepad.saved_from", &[("source", clean.as_ref())]);
+            Some(
+                h_flex()
+                    .id("message-saved-from")
+                    .test_support()
+                    .aria_label(label.clone())
+                    .items_center()
+                    .gap(space(1.))
+                    .text_size(text_caption())
+                    .text_color(muted)
+                    .child(crate::assets::notepad_svg(12.0, muted))
+                    .child(label),
+            )
+        } else {
+            let label = forward.from_name.as_deref().map_or_else(
+                || tr("moment.message.forwarded"),
+                |name| i18n::tr_args("moment.message.forwarded_from", &[("name", name)]),
+            );
+            Some(
+                div()
+                    .id("message-forward")
+                    .aria_label(label.clone())
+                    .text_size(text_caption())
+                    .italic()
+                    .text_color(muted)
+                    .child(label)
+                    .test_support(),
+            )
+        }
     });
     let is_agent = refs
         .people
@@ -282,69 +303,39 @@ pub fn render(
                     .test_support(),
             )
         })
-        .when(!payload.reactions.is_empty(), |col| {
-            col.child(
-                h_flex()
-                    .id("message-reactions")
-                    .test_support()
-                    .flex_wrap()
-                    .gap(space(1.))
-                    .children(payload.reactions.iter().map(|chip| {
-                        let count = chip.count.to_string();
-                        let key = if chip.mine {
-                            "moment.message.reaction_mine"
-                        } else {
-                            "moment.message.reaction"
-                        };
-                        let label =
-                            i18n::tr_args(key, &[("token", &chip.token), ("count", &count)]);
-                        let react_event =
-                            if let Some((group_id, post_id)) = mls_react_target.clone() {
-                                Some(UiEventKind::MlsMessageReactPressed {
-                                    group_id,
-                                    post_id,
-                                    token: chip.token.clone(),
-                                    remove: chip.mine,
-                                })
-                            } else if dm_react_enabled {
-                                Some(UiEventKind::MessageReactPressed {
-                                    token: chip.token.clone(),
-                                    remove: chip.mine,
-                                })
-                            } else {
-                                None
-                            };
-                        let sink = sink.clone();
-                        div()
-                            .id(SharedString::from(format!("message-reaction-{}", chip.token)))
-                            .aria_label(label.clone())
-                            .px(space(2.))
-                            .border_1()
-                            .border_color(if chip.mine {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().border
-                            })
-                            .bg(if chip.mine { cx.theme().muted } else { cx.theme().background })
-                            .rounded(cx.theme().radius)
-                            .text_size(text_caption())
-                            .text_color(cx.theme().foreground)
-                            .when_some(react_event, |el, kind| {
-                                el.cursor_pointer().on_click(move |_, window, cx| {
-                                    sink.emit(kind.clone(), window, cx);
-                                })
-                            })
-                            .child(label)
-                            .test_support()
-                    })),
-            )
-        })
         .when(!payload.media.is_empty(), |col| {
             if is_sticker && let Some(media) = payload.media.first() {
                 col.child(sticker_section(media, refs, (outbound, refs.download_pause), sink, cx))
             } else {
                 col.child(media_section(payload, refs, outbound, sink, cx))
             }
+        })
+        .when(!payload.reactions.is_empty(), |col| {
+            let can_toggle = if is_mls_moment {
+                mls_react_target.is_some() && !refs.mls_read_only
+            } else {
+                dm_react_enabled
+            };
+            let mine_reactions: Vec<String> =
+                payload.reactions.iter().filter(|r| r.mine).map(|r| r.token.clone()).collect();
+            let target = can_toggle.then(|| super::reaction_bar::ReactionTarget {
+                moment_id: row.moment.id.clone(),
+                sink: sink.clone(),
+                mls: mls_react_target.clone(),
+                mine_reactions,
+                outbound,
+            });
+            col.child(super::reaction_bar::render_reaction_chips(
+                super::reaction_bar::ReactionChipsSpec {
+                    container_id: "message-reactions",
+                    chip_prefix: "message-reaction",
+                    reactions: &payload.reactions,
+                    reactors: &refs.reaction_actors,
+                    can_toggle,
+                    target,
+                },
+                cx,
+            ))
         })
 }
 

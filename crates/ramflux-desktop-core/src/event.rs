@@ -186,6 +186,18 @@ pub enum DomainEvent {
         /// Aggregated reaction chips.
         reactions: Vec<crate::model::ReactionCount>,
     },
+    /// Optimistically or authoritatively evicts a decided, expired, or orphaned agent approval row.
+    AgentApprovalEvicted {
+        /// Approval identifier to remove from pending state.
+        approval_id: String,
+    },
+    /// Reactor identifiers / display labels per emoji token on a direct-conversation moment.
+    ReactionActorsUpdated {
+        /// Message or surface moment.
+        moment_id: MomentId,
+        /// Map from reaction emoji token to reactor identifiers or display names.
+        actors: std::collections::BTreeMap<String, Vec<String>>,
+    },
     /// Monotonic played state recorded for a voice message.
     VoiceNotePlayed {
         /// Context containing the voice message.

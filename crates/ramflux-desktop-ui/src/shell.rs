@@ -799,6 +799,9 @@ impl Shell {
         let PaletteEvent::Navigate(choice) = event else { return };
         let workspace = self.workspace.clone();
         match choice {
+            PaletteChoice::Notepad => {
+                workspace.update(cx, |w, cx| w.open_notepad(window, cx));
+            }
             PaletteChoice::Context(id) => {
                 workspace.update(cx, |w, cx| w.select_context(Some(id), window, cx));
             }

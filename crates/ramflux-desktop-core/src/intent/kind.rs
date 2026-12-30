@@ -297,6 +297,13 @@ pub enum IntentKind {
         /// Context.
         context_id: ContextId,
     },
+    /// Look up and materialize the account's deterministic personal Notepad (`conversation.notepad.get`).
+    OpenNotepad,
+    /// Save an existing 1:1 DM, Agent DM, or MLS group message/card into the personal Notepad (`conversation.save_to_notepad`).
+    SaveToNotepad {
+        /// Source moment to save.
+        moment_id: MomentId,
+    },
     /// Set or clear the disappearing-message timer.
     SetDisappearing {
         /// Context.

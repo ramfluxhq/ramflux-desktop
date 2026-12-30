@@ -57,6 +57,8 @@ pub fn summary() -> MlsGroupSummary {
         readiness: None,
         archived: false,
         hidden: false,
+        pinned: false,
+        pin_order: None,
     }
 }
 

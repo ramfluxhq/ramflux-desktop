@@ -403,6 +403,22 @@ fn approval_of(value: &Value) -> Option<AgentApproval> {
     if approval_id.is_empty() {
         return None;
     }
+    let raw_decision = text_of(value, &["decision"]);
+    let decision = (!raw_decision.is_empty()).then_some(raw_decision);
+    let has_outcome = value
+        .get("outcome")
+        .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+    let expires_at = expiry_of(&text_of(value, &["expiresAt", "expires_at"]))
+        .or_else(|| {
+            value.get("expires_at").or_else(|| value.get("expiresAt")).and_then(Value::as_i64)
+        })
+        .or_else(|| {
+            value
+                .get("expires_at_ms")
+                .or_else(|| value.get("expiresAtMs"))
+                .and_then(Value::as_i64)
+                .map(|ms| ms.div_euclid(1000))
+        });
     Some(AgentApproval {
         approval_id,
         conversation_id: text_of(value, &["conversationId", "conversation_id"]),
@@ -412,23 +428,73 @@ fn approval_of(value: &Value) -> Option<AgentApproval> {
         ),
         tool: plain_line(&text_of(value, &["tool"]), 128),
         preview: plain_line(&text_of(value, &["preview"]), 512),
-        status: approval_status(value),
-        expires_at: expiry_of(&text_of(value, &["expiresAt", "expires_at"])),
+        status: approval_status(value, decision.as_deref(), has_outcome),
+        expires_at,
+        decision,
+        has_outcome,
     })
 }
 
 /// The state of an approval the daemon answered. An answered approval is
-/// stored as `decided` with its `decision`; the desktop reads that as
-/// `approved` or `denied`. Any other pair is kept as the daemon sent it.
-fn approval_status(value: &Value) -> String {
+/// stored as `decided` (or `pending` while awaiting host outcome) with its
+/// `decision`; any row already carrying `decision: "approved" | "denied"` or
+/// an execution `outcome` is never left as `"pending"`.
+fn approval_status(value: &Value, decision: Option<&str>, has_outcome: bool) -> String {
+    match decision {
+        Some(d @ ("approved" | "denied")) => return d.to_owned(),
+        Some(_) => return "decided".to_owned(),
+        None => {}
+    }
     let status = text_of(value, &["status"]);
-    if status != "decided" {
-        return status;
+    if has_outcome && status == "pending" {
+        return "decided".to_owned();
     }
-    match text_of(value, &["decision"]).as_str() {
-        decision @ ("approved" | "denied") => decision.to_owned(),
-        _ => status,
+    status
+}
+
+/// Returns `true` when a failed `agent.approval.decide` error indicates the
+/// approval or its backing task is already decided, expired, cancelled, or
+/// missing/orphaned, so the client must immediately evict the banner.
+pub fn should_evict_approval_on_error(error: &BusError) -> bool {
+    let BusError::Daemon { code, reason_code, message, .. } = error else {
+        return false;
+    };
+    let token = reason_code.as_deref().unwrap_or(code.as_str());
+    if matches!(
+        token,
+        "approval_expired"
+            | "approval_not_found"
+            | "approval_unknown"
+            | "approval_already_decided"
+            | "approval_decided"
+            | "not_pending"
+            | "task_not_found"
+            | "task_cancelled"
+            | "task_declined"
+    ) {
+        return true;
     }
+    let lower = message.to_ascii_lowercase();
+    [
+        "approval_expired",
+        "approval expired",
+        "approval_not_found",
+        "approval_unknown",
+        "approval not found",
+        "approval_already_decided",
+        "approval_decided",
+        "already decided",
+        "inboundpending",
+        "taskrefused",
+        "not in needs_me",
+        "task is cancelled",
+        "task is declined",
+        "task not found",
+        "unknown task",
+        "orphaned",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// The unix seconds of an RFC 3339 expiry the core stored as text. Empty
@@ -499,13 +565,14 @@ pub(super) fn progress_event(
             .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
             .map(str::to_owned)
     };
-    let updated_at = if now.0 > 0 {
-        now
-    } else {
-        frame.at.filter(|&s| s > 0).map_or(ramflux_desktop_core::Timestamp(0), |s| {
-            ramflux_desktop_core::Timestamp(s.saturating_mul(1000))
+    let updated_at = frame
+        .at
+        .filter(|&s| s > 0)
+        .map(|s| {
+            let ms = if s > 100_000_000_000 { s } else { s.saturating_mul(1000) };
+            ramflux_desktop_core::Timestamp(ms)
         })
-    };
+        .unwrap_or(now);
     Some(DomainEvent::AgentProgressUpdated(ramflux_desktop_core::AgentProgress {
         context_id,
         agent: plain_line(&text_of(body, &["agent"]), 256),

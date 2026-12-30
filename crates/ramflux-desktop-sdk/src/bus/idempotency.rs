@@ -24,13 +24,14 @@
 /// Methods that are planned as effects but do not change daemon state.
 /// `object.get` answers with the object's bytes, which must never be kept
 /// in a receipt; `contact.card.export` only reads this account's card.
-const NOT_MUTATIONS: [&str; 17] = [
+const NOT_MUTATIONS: [&str; 18] = [
     "node.probe",
     "object.get",
     "contact.card.export",
     "username.resolve",
     "contact.verification.status",
     "conversation.security",
+    "conversation.notepad.get",
     "profile.avatar.get",
     "contact.avatar.get",
     // MLS group reads.
@@ -102,6 +103,10 @@ mod tests {
         assert!(is_mutation("contact.block"));
         assert!(!is_mutation("node.probe"));
         assert!(!is_mutation("object.get"));
+        assert!(!is_mutation("conversation.notepad.get"));
+        assert!(is_mutation("conversation.save_to_notepad"));
+        assert!(is_mutation("conversation.pin"));
+        assert!(is_mutation("group.pin"));
         // MLS group reads leave no receipts; the writes keep their keys.
         assert!(!is_mutation("group.list"));
         assert!(is_mutation("group.send"));

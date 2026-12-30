@@ -64,6 +64,15 @@ impl Translator {
             // The roster's changes since the cursor: its records and the new cursor.
             methods::AGENT_WATCH => agents::read_events(&Fetch::AgentList, answer),
             methods::AGENT_APPROVAL_LIST => agents::read_events(&Fetch::AgentApprovals, answer),
+            methods::AGENT_APPROVAL_DECIDE => {
+                let id = text(body, "approval_id");
+                if id.is_empty() {
+                    Vec::new()
+                } else {
+                    self.evicted_agent_approvals.insert(id.to_owned(), std::time::Instant::now());
+                    vec![DomainEvent::AgentApprovalEvicted { approval_id: id.to_owned() }]
+                }
+            }
             // The job list of the agent the panel asked for.
             methods::AGENT_JOB_LIST => agents::read_events(
                 &Fetch::AgentJobs(text(body, "agent_anchor").to_owned()),
@@ -208,6 +217,16 @@ impl Translator {
                 self.task_answer(method, body, answer)
             }
             methods::GRANT_REVOKE => self.revoked(&GrantId::new(text(body, "grant_id"))),
+            methods::CONTEXT_PIN | methods::CONTEXT_UNPIN => {
+                let pinned = answer
+                    .get("pinned")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(method == methods::CONTEXT_PIN);
+                let pin_order = answer.get("pin_order").and_then(Value::as_i64);
+                self.local_pin_with_order(&context(), pinned, pin_order)
+            }
+            methods::CONVERSATION_NOTEPAD_GET => self.materialize_notepad(answer).1,
+            methods::CONVERSATION_SAVE_TO_NOTEPAD => self.notepad_saved(answer).1,
             methods::CONTEXT_MUTE => {
                 self.context_setting(&context(), body["muted"].as_bool(), None, None, None)
             }

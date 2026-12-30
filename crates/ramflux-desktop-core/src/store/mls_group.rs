@@ -242,11 +242,19 @@ enum Line {
 impl Store {
     // ---- reads ----------------------------------------------------------
 
-    /// The MLS groups in list order: last activity (newest first), then id.
+    /// The MLS groups in list order: pinned first (honoring `pin_order`),
+    /// then last activity (newest first), then id.
     pub fn mls_groups(&self) -> Vec<&MlsGroupSummary> {
         let mut rows: Vec<&MlsGroupSummary> = self.mls.groups.values().collect();
         rows.sort_by(|a, b| {
-            b.last_activity_at.cmp(&a.last_activity_at).then_with(|| a.group_id.cmp(&b.group_id))
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| match (a.pinned, a.pin_order, b.pin_order) {
+                    (true, Some(ao), Some(bo)) => ao.cmp(&bo),
+                    _ => std::cmp::Ordering::Equal,
+                })
+                .then_with(|| b.last_activity_at.cmp(&a.last_activity_at))
+                .then_with(|| a.group_id.cmp(&b.group_id))
         });
         rows
     }
@@ -1232,7 +1240,12 @@ impl Store {
             None => None,
         };
         let ctx_id = mls::context_id(&group);
-        let pinned = self.contexts.get(&ctx_id).is_some_and(|c| c.pinned);
+        let pinned = summary.pinned || self.contexts.get(&ctx_id).is_some_and(|c| c.pinned);
+        let pin_order =
+            summary.pin_order.or_else(|| self.contexts.get(&ctx_id).and_then(|c| c.pin_order));
+        let mut summary = summary;
+        summary.pinned = pinned;
+        summary.pin_order = pin_order;
         let context = Context {
             last_activity: summary.last_activity_at,
             id: ctx_id,
@@ -1240,6 +1253,7 @@ impl Store {
             title: summary.name.clone(),
             participants: Vec::new(),
             pinned,
+            pin_order,
             unread: summary.unread,
             muted: summary.push == mls::PushSetting::None,
             archived: summary.archived,
@@ -1267,6 +1281,7 @@ impl Store {
         group: &str,
         archived: Option<bool>,
         hidden: Option<bool>,
+        pinned: Option<bool>,
         changes: &mut Changes,
     ) {
         if let Some(summary) = self.mls.groups.get_mut(group) {
@@ -1281,6 +1296,15 @@ impl Store {
                 && summary.hidden != hidden
             {
                 summary.hidden = hidden;
+                touched = true;
+            }
+            if let Some(pinned) = pinned
+                && summary.pinned != pinned
+            {
+                summary.pinned = pinned;
+                if !pinned {
+                    summary.pin_order = None;
+                }
                 touched = true;
             }
             if touched {
@@ -2839,6 +2863,8 @@ fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -
         readiness: None,
         archived: false,
         hidden: false,
+        pinned: false,
+        pin_order: None,
     }
 }
 

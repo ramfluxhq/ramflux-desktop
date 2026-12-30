@@ -141,6 +141,7 @@ fn moment_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::MessageReactPressed { token, remove } => {
             IntentKind::ReactMessage { moment_id, token: token.clone(), remove: *remove }
         }
+        UiEventKind::SaveToNotepadPressed => IntentKind::SaveToNotepad { moment_id },
         UiEventKind::VoiceNotePlayed => {
             let MomentKind::Message(payload) = &moment.kind else { return None };
             payload.voice_note.as_ref()?;
@@ -264,6 +265,7 @@ fn step_index(block: &BlockId) -> Option<usize> {
 /// Intents named by id, from docks, settings, entry and object rows.
 fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
     Some(match &event.kind {
+        UiEventKind::OpenNotepadRequested => IntentKind::OpenNotepad,
         UiEventKind::StartConversationRequested { context_id, participant_id, text } => {
             IntentKind::StartConversation {
                 context_id: context_id.clone(),

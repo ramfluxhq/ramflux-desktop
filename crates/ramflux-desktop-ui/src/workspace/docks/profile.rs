@@ -93,6 +93,78 @@ impl ProfileDock {
             .map(|p| p.id.clone())
     }
 
+    /// Whether the currently open conversation is the account's built-in Notepad.
+    fn is_notepad(&self, cx: &Context<Self>) -> bool {
+        let store = self.store.read(cx).store();
+        self.context_id.as_ref().is_some_and(|id| {
+            ramflux_desktop_core::is_notepad_id(id)
+                || store.context(id).is_some_and(ramflux_desktop_core::Context::is_notepad)
+        })
+    }
+
+    fn notepad_section(&self, cx: &Context<Self>) -> AnyElement {
+        let palette = ramflux_desktop_navigation::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .id("dock-profile-notepad")
+            .test_support()
+            .p(space(3.))
+            .gap(space(3.))
+            .child(
+                v_flex()
+                    .gap(space(3.))
+                    .p(space(3.))
+                    .rounded(gpui_kit::rems(palette.radius_card / 15.0))
+                    .border_1()
+                    .border_color(palette.line)
+                    .bg(palette.surface)
+                    .child(
+                        h_flex()
+                            .gap(space(3.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("dock-profile-notepad-icon")
+                                    .test_support()
+                                    .flex_none()
+                                    .child(crate::assets::notepad_badge(48.0, 24.0, cx)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(space(1.))
+                                    .child(
+                                        div()
+                                            .id("dock-profile-notepad-title")
+                                            .test_support()
+                                            .truncate()
+                                            .text_size(gpui_kit::rems(
+                                                palette.size_subheading / 15.0,
+                                            ))
+                                            .font_semibold()
+                                            .child(tr("notepad.title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("dock-profile-notepad-subtitle")
+                                            .test_support()
+                                            .text_size(text_secondary())
+                                            .text_color(muted)
+                                            .child(tr("notepad.subtitle")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(text_caption())
+                            .text_color(muted)
+                            .child(tr("notepad.empty_body")),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// The MLS group id of the open MLS group conversation, if any.
     fn mls_group_id(&self, cx: &Context<Self>) -> Option<String> {
         let store = self.store.read(cx).store();
@@ -230,7 +302,9 @@ impl ProfileDock {
 
 impl Render for ProfileDock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = if let Some(peer) = self.peer(cx) {
+        let content = if self.is_notepad(cx) {
+            Some(self.notepad_section(cx))
+        } else if let Some(peer) = self.peer(cx) {
             self.contacts.update(cx, |dock, cx| dock.peer_section(&peer, cx))
         } else if let Some(group_id) = self.mls_group_id(cx) {
             self.mls_group_section(&group_id, cx)

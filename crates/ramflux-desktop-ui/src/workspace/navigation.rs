@@ -177,8 +177,15 @@ impl Workspace {
     }
 
     /// Whether the rail item of `route` is the current one (the strangers
-    /// area lives under contacts).
+    /// area lives under contacts). When the built-in Notepad is open on
+    /// `WorkspaceRoute::Messages`, `#nav-notepad` carries the active state.
     fn is_route_shown(&self, route: WorkspaceRoute) -> bool {
+        if route == WorkspaceRoute::Messages
+            && self.route == WorkspaceRoute::Messages
+            && self.current.as_ref().is_some_and(ramflux_desktop_core::is_notepad_id)
+        {
+            return false;
+        }
         self.route == route
             || (route == WorkspaceRoute::Contacts && self.route == WorkspaceRoute::Strangers)
     }
@@ -257,6 +264,26 @@ impl Workspace {
         };
         let agents =
             item("nav-agents", "navigation.agents", IconName::Bot, WorkspaceRoute::Agents, 0);
+        let notepad_selected = !settings_open
+            && self.route == WorkspaceRoute::Messages
+            && self.current.as_ref().is_some_and(ramflux_desktop_core::is_notepad_id);
+        let notepad = rail_item_with_custom_icon(
+            "nav-notepad",
+            tr("notepad.title"),
+            crate::assets::notepad_svg(
+                RAIL_ICON_PX,
+                if notepad_selected { crate::style::active_accent(cx) } else { palette.secondary },
+            ),
+            notepad_selected,
+            cx,
+        )
+        .toggled(notepad_selected)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if settings_open {
+                window.dispatch_action(Box::new(crate::actions::CloseSettings), cx);
+            }
+            this.open_notepad(window, cx);
+        }));
         let account = self.store.read(cx);
         let active = account.active_account().and_then(|id| account.store().account(id));
         // The active account by its display name ("Account" when it has
@@ -332,6 +359,7 @@ impl Workspace {
                         groups_unread,
                     ))
                     .child(agents)
+                    .child(notepad)
                     .child(
                         div()
                             .id("navigation-divider")
@@ -518,6 +546,51 @@ pub fn rail_item_with_label(
                         .text_color(fg)
                         .child(label),
                 ),
+        )
+}
+
+/// Builds a rail item button with an authored custom SVG element (`20 px`).
+pub fn rail_item_with_custom_icon(
+    id: &'static str,
+    label: gpui_kit::SharedString,
+    icon_el: impl IntoElement,
+    selected: bool,
+    cx: &gpui_kit::App,
+) -> Button {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let accent = crate::style::active_accent(cx);
+    let fg = if selected { accent } else { palette.secondary };
+    Button::new(id)
+        .custom(crate::style::rail_button_variant(selected, cx))
+        .small()
+        .relative()
+        .p_0()
+        .w_full()
+        .h(design_px(RAIL_ITEM_PX))
+        .rounded(gpui_kit::px(palette.radius_md))
+        .border_1()
+        .border_color(crate::style::rail_button_border(selected, cx))
+        .selected(selected)
+        .accessibility_label(label.clone())
+        .tooltip(label.clone())
+        .child(
+            v_flex().w_full().min_w_0().items_center().gap(space(1.)).child(icon_el).child(
+                div()
+                    .id(gpui_kit::SharedString::from(format!("{id}-label")))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .px(design_px(RAIL_LABEL_INSET_PX))
+                    .text_center()
+                    .truncate()
+                    .design_text(if selected {
+                        text_style::caption().weight(gpui_kit::FontWeight::SEMIBOLD)
+                    } else {
+                        text_style::caption()
+                    })
+                    .text_color(fg)
+                    .child(label),
+            ),
         )
 }
 

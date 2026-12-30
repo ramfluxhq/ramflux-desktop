@@ -248,6 +248,11 @@ pub struct Translator {
     surface_row_targets: BTreeMap<String, (MomentId, String)>,
     /// Last authoritative reactions emitted for each 1:1 surface moment.
     last_surface_reactions: BTreeMap<MomentId, Vec<ramflux_desktop_core::ReactionCount>>,
+    /// Last explicit reactor identifiers/names emitted per moment.
+    last_reaction_actors: BTreeMap<MomentId, BTreeMap<String, Vec<String>>>,
+    /// Recently decided or evicted agent approval IDs held briefly so an
+    /// in-flight `agent.approval.list` cannot resurrect a decided banner.
+    evicted_agent_approvals: BTreeMap<String, std::time::Instant>,
     /// Voice note moments marked played monotonically in this session.
     voice_played: BTreeSet<MomentId>,
     /// What a reply, edit or delete names of each listed message: the
@@ -340,6 +345,16 @@ pub struct Translator {
 }
 
 impl Translator {
+    /// Records `approval_id` as optimistically or terminally evicted so stale
+    /// in-flight `agent.approval.list` snapshots do not resurrect it.
+    pub(crate) fn mark_approval_evicted(&mut self, approval_id: &str) {
+        if !approval_id.is_empty() {
+            self.evicted_agent_approvals.insert(approval_id.to_owned(), std::time::Instant::now());
+        }
+    }
+}
+
+impl Translator {
     /// A translator for `scope`, attached to `socket` (shown as daemon info).
     pub fn new(scope: Scope, socket: impl Into<String>) -> Self {
         Self {
@@ -393,9 +408,11 @@ impl Translator {
             failed_ids: BTreeSet::new(),
             superseded_ids: BTreeSet::new(),
             last_dm_reactions: BTreeMap::new(),
+            last_reaction_actors: BTreeMap::new(),
             pending_dm_reactions: BTreeMap::new(),
             surface_row_targets: BTreeMap::new(),
             last_surface_reactions: BTreeMap::new(),
+            evicted_agent_approvals: BTreeMap::new(),
             voice_played: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
@@ -634,8 +651,19 @@ impl Translator {
             Fetch::CallSettings => Translated::events(calls::call_settings(value)),
             Fetch::OwnAvatar => self.own_avatar_answer(value),
             Fetch::AgentList | Fetch::AgentListPage(_) => agents::list_page(fetch, value),
-            Fetch::AgentApprovals
-            | Fetch::AgentJobs(_)
+            Fetch::AgentApprovals => {
+                let now_inst = std::time::Instant::now();
+                self.evicted_agent_approvals
+                    .retain(|_, evicted_at| now_inst.duration_since(*evicted_at).as_secs() < 15);
+                let mut events = agents::read_events(fetch, value);
+                for event in &mut events {
+                    if let DomainEvent::AgentApprovalsUpdated(rows) = event {
+                        rows.retain(|a| !self.evicted_agent_approvals.contains_key(&a.approval_id));
+                    }
+                }
+                Translated::events(events)
+            }
+            Fetch::AgentJobs(_)
             | Fetch::AgentOperation(_)
             | Fetch::AgentCatalog
             | Fetch::AgentGet(_)
@@ -854,6 +882,9 @@ impl Translator {
 
 impl Known for Translator {
     fn context_kind(&self, context: &ContextId) -> Option<ContextKind> {
+        if ramflux_desktop_core::is_notepad_id(context) {
+            return Some(ContextKind::Notepad);
+        }
         if let Some(c) = self.contexts.get(context) {
             return Some(c.kind);
         }

@@ -132,6 +132,94 @@ pub fn task_decision_surface<'a>(store: &'a Store, moment: &Moment) -> Option<&'
     store.surface_moment(step.needs_me.as_ref()?.surface()?)
 }
 
+fn raw_task_id(task: &crate::model::Task) -> &str {
+    let full = task.id.as_str();
+    if let Some((len_str, rest)) = full.split_once(':')
+        && let Ok(conv_len) = len_str.parse::<usize>()
+        && rest.len() > conv_len
+        && rest.as_bytes().get(conv_len) == Some(&b':')
+    {
+        return &rest[conv_len + 1..];
+    }
+    full
+}
+
+fn is_prx_bridge_task(task: &crate::model::Task) -> bool {
+    raw_task_id(task).starts_with("prx-")
+        || task.steps.iter().any(|s| {
+            matches!(
+                &s.needs_me,
+                Some(crate::model::NeedsMe::Approval { grant_id })
+                    if grant_id.as_str().contains("ramflux-prx-bridge")
+                        || grant_id.as_str().starts_with("task_approval_")
+            )
+        })
+}
+
+/// Whether `task` genuinely awaits a human decision right now.
+///
+/// Filters out:
+/// 1. Tasks where the user already submitted a decision (`DecisionPending` /
+///    `DecisionUnconfirmed` awaiting or timed out at the executor);
+/// 2. Orphaned `prx-*` bridge tool-approval wrapper proposals (`Proposed`),
+///    which the daemon auto-accepts when live and never present to humans;
+/// 3. `NeedsMe::Approval` steps whose underlying grant is already resolved or
+///    failed, or (for PRX bridge wrapper tasks) have neither a pending grant
+///    nor a live pending `AgentApproval` in the conversation.
+#[must_use]
+pub fn task_awaits_user(store: &Store, task: &crate::model::Task) -> bool {
+    if matches!(
+        task.answer,
+        Some(
+            crate::model::TaskAnswer::DecisionPending { .. }
+                | crate::model::TaskAnswer::DecisionUnconfirmed { .. }
+        )
+    ) {
+        return false;
+    }
+    match task.state {
+        TaskState::Proposed => !is_prx_bridge_task(task),
+        TaskState::NeedsMe => {
+            let Some((_, step)) = task.needs_me_step() else {
+                return false;
+            };
+            match &step.needs_me {
+                Some(
+                    crate::model::NeedsMe::Choice { .. } | crate::model::NeedsMe::Input { .. },
+                ) => true,
+                Some(crate::model::NeedsMe::Approval { grant_id }) => {
+                    if let Some(grant) = store.grant(grant_id) {
+                        return grant.state == crate::model::GrantState::Pending
+                            && grant.failure.is_none();
+                    }
+                    if is_prx_bridge_task(task) {
+                        let now_ms = store.last_at().0;
+                        return store.agent_approvals().iter().any(|ap| {
+                            ap.conversation_id == task.context_id.as_str()
+                                && ap.is_actionable_pending(now_ms)
+                        });
+                    }
+                    true
+                }
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_actionable_needs_me(store: &Store, moment: &Moment) -> bool {
+    match &moment.kind {
+        MomentKind::TaskProgress(p) => {
+            store.task(&p.task_id).is_some_and(|t| task_awaits_user(store, t))
+        }
+        MomentKind::Intervention(p) => store
+            .grant(&p.grant_id)
+            .is_none_or(|g| g.state == crate::model::GrantState::Pending && g.failure.is_none()),
+        _ => true,
+    }
+}
+
 /// All `NeedsMe` moments, oldest first (by `since`, then id), each at the
 /// one place its decision is made.
 ///
@@ -141,7 +229,7 @@ pub fn task_decision_surface<'a>(store: &'a Store, moment: &Moment) -> Option<&'
 pub fn attention(store: &Store) -> Vec<AttentionItem> {
     store
         .needs_me()
-        .filter(|(_, m)| !is_task_owned_intervention(store, m))
+        .filter(|(_, m)| !is_task_owned_intervention(store, m) && is_actionable_needs_me(store, m))
         .map(|(since, m)| {
             let proposal = matches!(&m.kind, MomentKind::TaskProgress(p)
                 if store.task(&p.task_id).is_some_and(|t| t.state == TaskState::Proposed));
@@ -157,7 +245,7 @@ pub fn attention(store: &Store) -> Vec<AttentionItem> {
 
 /// Number of `NeedsMe` moments in one context (as the context stack shows).
 pub fn needs_me_count(store: &Store, context: &ContextId) -> usize {
-    store.needs_me_in(context).count()
+    store.needs_me_in(context).filter(|m| is_actionable_needs_me(store, m)).count()
 }
 
 /// Open contact requests (`NeedsMe` contact request moments), oldest first.
@@ -213,29 +301,49 @@ pub fn in_flight(store: &Store) -> Vec<MomentId> {
     moments.into_iter().map(|m| m.id.clone()).collect()
 }
 
-/// An AI agent currently running a turn in `context_id`, returning
-/// `(agent_account_id, optional_turn_id)` so the conversation header can offer
-/// an inline Stop control (`agent.turn.stop`) in both DMs and MLS groups.
+/// An AI agent currently running a turn in `context_id` at the store's latest
+/// clock, returning `(agent_account_id, optional_turn_id)` so the conversation
+/// header can offer an inline Stop control (`agent.turn.stop`).
 pub fn active_agent_turn(
     store: &Store,
     context_id: &ContextId,
 ) -> Option<(String, Option<String>)> {
-    if let Some(task) = store.tasks().find(|t| {
-        t.context_id == *context_id
-            && matches!(
-                t.state,
-                crate::model::TaskState::Running | crate::model::TaskState::NeedsMe
-            )
-            && store
-                .participant(&t.assignee)
-                .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
-    }) {
-        return Some((task.assignee.as_str().to_owned(), Some(task.id.as_str().to_owned())));
+    active_agent_turn_at(store, context_id, store.last_at())
+}
+
+/// An AI agent currently running a turn in `context_id` at `now` (enforcing
+/// [`crate::model::AGENT_PROGRESS_TTL_MS`] on transient `agent.progress` and
+/// ignoring paused `NeedsMe` or orphaned historical PRX approval tasks).
+pub fn active_agent_turn_at(
+    store: &Store,
+    context_id: &ContextId,
+    now: Timestamp,
+) -> Option<(String, Option<String>)> {
+    if let Some(progress) = store.live_agent_progress(context_id, now) {
+        let agent_id = if !progress.agent.is_empty() {
+            store
+                .agents()
+                .find(|rec| rec.is_named(&progress.agent))
+                .map_or_else(|| progress.agent.clone(), |rec| rec.agent_anchor.clone())
+        } else {
+            store
+                .context(context_id)
+                .and_then(|ctx| {
+                    ctx.participants.iter().find(|pid| {
+                        store
+                            .participant(pid)
+                            .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+                    })
+                })
+                .map(|pid| pid.as_str().to_owned())?
+        };
+        return Some((agent_id, progress.turn_id.clone()));
     }
     if let Some(found) = store
         .in_progress()
         .find(|m| {
             m.context_id == *context_id
+                && matches!(m.kind, MomentKind::Message(_))
                 && store
                     .participant(&m.origin)
                     .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
@@ -244,25 +352,18 @@ pub fn active_agent_turn(
     {
         return Some(found);
     }
-    let progress = store.agent_progress(context_id).filter(|p| !p.is_terminal())?;
-    let agent_id = if !progress.agent.is_empty() {
-        store
-            .agents()
-            .find(|rec| rec.is_named(&progress.agent))
-            .map_or_else(|| progress.agent.clone(), |rec| rec.agent_anchor.clone())
-    } else {
-        store
-            .context(context_id)
-            .and_then(|ctx| {
-                ctx.participants.iter().find(|pid| {
-                    store
-                        .participant(pid)
-                        .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
-                })
-            })
-            .map(|pid| pid.as_str().to_owned())?
-    };
-    Some((agent_id, progress.turn_id.clone()))
+    if let Some(task) = store.tasks().find(|t| {
+        t.context_id == *context_id
+            && t.state == crate::model::TaskState::Running
+            && !t.flags.stalled
+            && !is_prx_bridge_task(t)
+            && store
+                .participant(&t.assignee)
+                .is_some_and(|p| p.kind == crate::model::ParticipantKind::Agent)
+    }) {
+        return Some((task.assignee.as_str().to_owned(), Some(task.id.as_str().to_owned())));
+    }
+    None
 }
 
 /// Moments of one context ordered by `(at, id)`; O(k) in the context's size.

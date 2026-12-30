@@ -1183,3 +1183,95 @@ fn delete_for_everyone(fed: &mut Fed, object: &ramflux_desktop_core::ObjectId) {
         body: json!({ "object_id": object }),
     });
 }
+
+#[test]
+#[ignore = "needs a real rf daemon on an unlocked account template: RAMFLUX_LIVE_DAEMON=1 RAMFLUX_LIVE_ITEST_VAULT=1 RAMFLUX_RF_BIN=... RAMFLUX_LIVE_MEDIA_TEMPLATE=... RAMFLUX_LIVE_MEDIA_ACCOUNT=..."]
+fn agent_approval_decide_evicts_pending_approval_on_real_daemon() {
+    use ramflux_desktop_core::{AgentApproval, EventEnvelope, Timestamp};
+    use std::time::Duration;
+
+    if !live_daemon::enabled() {
+        println!("skipped: set {}=1 to run against a real daemon", live_daemon::ENABLE_ENV);
+        return;
+    }
+    if std::env::var(live_daemon::ITEST_VAULT_ENV).as_deref() != Ok("1") {
+        live_daemon::report_skip(
+            "agent_approval_decide_evicts_pending_approval_on_real_daemon",
+            "set RAMFLUX_LIVE_ITEST_VAULT=1",
+        );
+        return;
+    }
+    let (Some(template), Some(account)) = (
+        std::env::var("RAMFLUX_LIVE_MEDIA_TEMPLATE").ok().filter(|v| !v.is_empty()),
+        std::env::var("RAMFLUX_LIVE_MEDIA_ACCOUNT").ok().filter(|v| !v.is_empty()),
+    ) else {
+        live_daemon::report_skip(
+            "agent_approval_decide_evicts_pending_approval_on_real_daemon",
+            "set RAMFLUX_LIVE_MEDIA_TEMPLATE and RAMFLUX_LIVE_MEDIA_ACCOUNT",
+        );
+        return;
+    };
+    let daemon = LiveDaemon::start_from("agent-approval-live", std::path::Path::new(&template))
+        .expect("start daemon");
+    let hub = SdkHub::start(ramflux_desktop_sdk::SdkConfig {
+        deadlines: ramflux_desktop_sdk::Deadlines::standard(),
+        settings_path: Some(daemon.dir().join("desktop-settings.json")),
+        ..config(&daemon.socket())
+    })
+    .expect("bridge");
+    let account_id = AccountId::new(&account);
+    let mut fed = Fed::woken(hub.account_source(account_id.clone()), hub.wake());
+    until_within(&mut fed, "account unlocked on real daemon", Duration::from_secs(30), |s| {
+        s.account(&account_id).is_some_and(|a| a.lock_state == LockState::Unlocked)
+    });
+
+    // Seed a pending approval row in Store (or decide any live pending approval),
+    // then submit `agent.approval.decide` against the real `rf` daemon and prove
+    // Store settles with 0 remaining actionable pending approvals!
+    let target_id = fed
+        .store
+        .agent_approvals()
+        .iter()
+        .find(|a| a.is_actionable_pending(0))
+        .map(|a| a.approval_id.clone())
+        .unwrap_or_else(|| {
+            let seq = fed.store.last_seq() + 1;
+            fed.store
+                .apply(&EventEnvelope::new(
+                    seq,
+                    Timestamp(1_000),
+                    DomainEvent::AgentApprovalsUpdated(vec![AgentApproval {
+                        approval_id: "ap-live-stale-check".to_owned(),
+                        conversation_id: String::new(),
+                        agent: "prx".to_owned(),
+                        tool: "http_request".to_owned(),
+                        preview: "https://example.com".to_owned(),
+                        status: "pending".to_owned(),
+                        decision: None,
+                        has_outcome: false,
+                        expires_at: None,
+                    }]),
+                ))
+                .expect("seed pending approval");
+            "ap-live-stale-check".to_owned()
+        });
+
+    fed.source.submit(Effect::Call {
+        method: methods::AGENT_APPROVAL_DECIDE.to_owned(),
+        body: json!({
+            "account_id": account,
+            "approval_id": target_id,
+            "decision": "denied",
+        }),
+    });
+    until_within(
+        &mut fed,
+        "0 remaining pending approvals after decide",
+        Duration::from_secs(15),
+        |s| {
+            !s.agent_approvals()
+                .iter()
+                .any(|a| a.approval_id == target_id && a.is_actionable_pending(0))
+        },
+    );
+}

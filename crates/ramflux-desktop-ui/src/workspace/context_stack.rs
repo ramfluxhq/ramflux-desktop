@@ -41,6 +41,8 @@ use std::rc::Rc;
 pub enum ContextStackEvent {
     /// Select an existing conversation.
     Selected(ContextId),
+    /// Open the account's built-in personal encrypted Notepad (`conversation.notepad.get`).
+    OpenNotepad,
     /// Start a conversation with a contact.
     NewConversation(ParticipantId),
     /// Open the add-contact field.
@@ -49,6 +51,13 @@ pub enum ContextStackEvent {
     NewGroup,
     /// Open incoming requests without accepting anybody.
     Strangers,
+    /// Pin or unpin a conversation or group (`conversation.pin` / `group.pin`).
+    Pin {
+        /// Target context.
+        context_id: ContextId,
+        /// Desired pinned state.
+        pinned: bool,
+    },
     /// Archive or unarchive a conversation or group.
     Archive {
         /// Target context.
@@ -85,7 +94,9 @@ struct Entry {
     preview: SharedString,
     time: SharedString,
     kind: AvatarKind,
+    is_notepad: bool,
     pinned: bool,
+    pin_order: Option<i64>,
     muted: bool,
     archived: bool,
     needs_me: usize,
@@ -207,7 +218,9 @@ impl ContextStack {
             let Some(context) = store.context(&id) else {
                 continue;
             };
-            if context.hidden || context.archived != self.showing_archived {
+            let visible_in_bucket = (!context.hidden && context.archived == self.showing_archived)
+                || (!query.is_empty() && !self.showing_archived && context.is_notepad());
+            if !visible_in_bucket {
                 continue;
             }
             if !self.search.matches(&id, &query) {
@@ -334,9 +347,9 @@ fn entries(
     let mut entries: Vec<_> = store
         .contexts()
         .filter(|context| {
-            !context.hidden
-                && context.archived == archived_bucket
-                && search.matches(&context.id, &query)
+            let visible_in_bucket = (!context.hidden && context.archived == archived_bucket)
+                || (!query.is_empty() && !archived_bucket && context.is_notepad());
+            visible_in_bucket && search.matches(&context.id, &query)
         })
         .filter_map(|context| {
             entry(store, row(store, context, context.last_activity), filter).map(Rc::new)
@@ -362,7 +375,14 @@ fn count_archived_for_filter(store: &Store, filter: ListFilter) -> usize {
 }
 
 fn order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
-    b.pinned.cmp(&a.pinned).then_with(|| b.at.cmp(&a.at)).then_with(|| a.id.cmp(&b.id))
+    b.pinned
+        .cmp(&a.pinned)
+        .then_with(|| match (a.pinned, a.pin_order, b.pin_order) {
+            (true, Some(ao), Some(bo)) => ao.cmp(&bo),
+            _ => std::cmp::Ordering::Equal,
+        })
+        .then_with(|| b.at.cmp(&a.at))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<Entry> {
@@ -405,6 +425,7 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             Preview::Empty => tr("navigation.empty_preview"),
         }
     };
+    let is_notepad = row.context.is_notepad();
     let agent = row.context.kind == ContextKind::Direct
         && row
             .context
@@ -412,12 +433,19 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             .iter()
             .any(|id| store.participant(id).is_some_and(|p| p.kind == ParticipantKind::Agent));
     let mls_mentions = mls_summary.map_or(0, |g| g.unread_mentions);
-    let title = if matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup)
+    let title = if is_notepad {
+        tr("notepad.title")
+    } else if matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup)
         && row.title.trim().is_empty()
     {
         tr("group.unnamed")
     } else {
         ramflux_desktop_navigation::row::list_text(&row.title)
+    };
+    let preview = if is_notepad && matches!(row.preview, Preview::Empty) {
+        tr("notepad.subtitle")
+    } else {
+        preview
     };
     Some(Entry {
         id: row.context.id.clone(),
@@ -428,18 +456,26 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
             .at
             .filter(|at| at.0 > 0)
             .map_or_else(SharedString::default, |at| i18n::time_of_day(at).into()),
-        kind: if agent {
+        kind: if is_notepad {
+            AvatarKind::Notepad
+        } else if agent {
             AvatarKind::Agent
         } else if matches!(row.context.kind, ContextKind::Group | ContextKind::MlsGroup) {
             AvatarKind::Group
         } else {
             AvatarKind::Person
         },
+        is_notepad,
         pinned: row.context.pinned,
+        pin_order: row.context.pin_order,
         muted: row.context.muted,
         archived: row.context.archived,
-        needs_me: row.attention.max(usize::try_from(mls_mentions).unwrap_or(usize::MAX)),
-        unread: row.context.unread,
+        needs_me: if is_notepad {
+            0
+        } else {
+            row.attention.max(usize::try_from(mls_mentions).unwrap_or(usize::MAX))
+        },
+        unread: if is_notepad { 0 } else { row.context.unread },
         identity_changed: row.context.kind == ContextKind::Direct && {
             let me = ramflux_desktop_core::selectors::self_participant(store);
             row.context.participants.iter().any(|id| {
@@ -537,6 +573,13 @@ impl Render for ContextStack {
                         this.update(cx, |_, cx| cx.emit(event.clone())).ok();
                     }
                 };
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new(tr("notepad.title"))
+                            .icon(IconName::FileText)
+                            .on_click(emit(ContextStackEvent::OpenNotepad)),
+                    )
+                    .separator();
                 let menu = contacts.iter().fold(menu, |menu, (id, name)| {
                     menu.item(
                         PopupMenuItem::new(tr_args("stack.new_with", &[("name", name)]))
@@ -579,6 +622,7 @@ impl Render for ContextStack {
                         content.attention = entry.needs_me;
                         content.warning = entry.identity_changed;
                         content.kind = entry.kind;
+                        content.pinned = entry.pinned;
                         content.avatar_path.clone_from(&entry.avatar_path);
                         content.selected = selected;
                         // The AI marker after an agent's name (D-8).
@@ -591,7 +635,9 @@ impl Render for ContextStack {
                         } else {
                             crate::style::list_row_border(selected, cx)
                         };
+                        let entry_pinned = entry.pinned;
                         let entry_archived = entry.archived;
+                        let entry_notepad = entry.is_notepad;
                         let menu_id = id.clone();
                         let weak_stack = cx.weak_entity();
                         Some(
@@ -600,37 +646,64 @@ impl Render for ContextStack {
                                 .test_support()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
                                 .context_menu(move |menu, _, _| {
+                                    let pin_id = menu_id.clone();
+                                    let pin_weak = weak_stack.clone();
                                     let archive_id = menu_id.clone();
                                     let archive_weak = weak_stack.clone();
                                     let hide_id = menu_id.clone();
                                     let hide_weak = weak_stack.clone();
                                     let purge_id = menu_id.clone();
                                     let purge_weak = weak_stack.clone();
-                                    let archive_label = tr(if entry_archived {
-                                        "stack.action.unarchive"
+                                    let pin_label = tr(if entry_pinned {
+                                        "conversation.unpin"
                                     } else {
-                                        "stack.action.archive"
+                                        "conversation.pin"
                                     });
-                                    let archive_icon = if entry_archived {
-                                        IconName::ArchiveRestore
-                                    } else {
-                                        IconName::Archive
-                                    };
-                                    menu.item(
-                                        PopupMenuItem::new(archive_label)
-                                            .icon(archive_icon)
+                                    let mut menu = menu.item(
+                                        PopupMenuItem::new(pin_label)
+                                            .icon(if entry_pinned {
+                                                IconName::StarOff
+                                            } else {
+                                                IconName::Star
+                                            })
                                             .on_click(move |_, _, cx| {
-                                                archive_weak
+                                                pin_weak
                                                     .update(cx, |_, cx| {
-                                                        cx.emit(ContextStackEvent::Archive {
-                                                            context_id: archive_id.clone(),
-                                                            archived: !entry_archived,
+                                                        cx.emit(ContextStackEvent::Pin {
+                                                            context_id: pin_id.clone(),
+                                                            pinned: !entry_pinned,
                                                         });
                                                     })
                                                     .ok();
                                             }),
-                                    )
-                                    .item(
+                                    );
+                                    if !entry_notepad {
+                                        let archive_label = tr(if entry_archived {
+                                            "stack.action.unarchive"
+                                        } else {
+                                            "stack.action.archive"
+                                        });
+                                        let archive_icon = if entry_archived {
+                                            IconName::ArchiveRestore
+                                        } else {
+                                            IconName::Archive
+                                        };
+                                        menu = menu.item(
+                                            PopupMenuItem::new(archive_label)
+                                                .icon(archive_icon)
+                                                .on_click(move |_, _, cx| {
+                                                    archive_weak
+                                                        .update(cx, |_, cx| {
+                                                            cx.emit(ContextStackEvent::Archive {
+                                                                context_id: archive_id.clone(),
+                                                                archived: !entry_archived,
+                                                            });
+                                                        })
+                                                        .ok();
+                                                }),
+                                        );
+                                    }
+                                    menu.item(
                                         PopupMenuItem::new(tr("stack.action.hide"))
                                             .icon(IconName::EyeOff)
                                             .on_click(move |_, _, cx| {
@@ -645,9 +718,14 @@ impl Render for ContextStack {
                                     )
                                     .separator()
                                     .item(
-                                        PopupMenuItem::new(tr("stack.action.delete"))
-                                            .icon(IconName::Trash)
-                                            .on_click(move |_, _, cx| {
+                                        PopupMenuItem::new(tr(if entry_notepad {
+                                            "notepad.clear_action"
+                                        } else {
+                                            "stack.action.delete"
+                                        }))
+                                        .icon(IconName::Trash)
+                                        .on_click(
+                                            move |_, _, cx| {
                                                 purge_weak
                                                     .update(cx, |_, cx| {
                                                         cx.emit(ContextStackEvent::Purge {
@@ -655,7 +733,8 @@ impl Render for ContextStack {
                                                         });
                                                     })
                                                     .ok();
-                                            }),
+                                            },
+                                        ),
                                     )
                                 })
                                 .child(

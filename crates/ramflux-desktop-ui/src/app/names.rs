@@ -31,6 +31,8 @@ pub fn format_scope(scope: &Scope) -> String {
 pub fn ui_event_name(event: &UiEvent) -> &'static str {
     match event.kind {
         UiEventKind::CopyMessagePressed => "CopyMessagePressed",
+        UiEventKind::OpenNotepadRequested => "OpenNotepadRequested",
+        UiEventKind::SaveToNotepadPressed => "SaveToNotepadPressed",
         UiEventKind::SubmitMessage { .. } => "SubmitMessage",
         UiEventKind::ReplyPressed => "ReplyPressed",
         UiEventKind::EditPressed => "EditPressed",
@@ -162,6 +164,8 @@ pub fn intent_name(intent: &Intent) -> &'static str {
 pub fn intent_kind_name(kind: &IntentKind) -> &'static str {
     match kind {
         IntentKind::RetryMessage { .. } => "RetryMessage",
+        IntentKind::OpenNotepad => "OpenNotepad",
+        IntentKind::SaveToNotepad { .. } => "SaveToNotepad",
         IntentKind::RetryHistoryErase { .. } => "RetryHistoryErase",
         IntentKind::SendMessage { .. } => "SendMessage",
         IntentKind::ReplyMessage { .. } => "ReplyMessage",
@@ -483,7 +487,9 @@ pub fn event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentCursorReset => "AgentCursorReset",
         DomainEvent::AgentJobsUpdated { .. } => "AgentJobsUpdated",
         DomainEvent::AgentApprovalsUpdated(_) => "AgentApprovalsUpdated",
+        DomainEvent::AgentApprovalEvicted { .. } => "AgentApprovalEvicted",
         DomainEvent::AgentProgressUpdated(_) => "AgentProgressUpdated",
+        DomainEvent::ReactionActorsUpdated { .. } => "ReactionActorsUpdated",
         DomainEvent::CallAlwaysRelayUpdated(_) => "CallAlwaysRelayUpdated",
     }
 }

@@ -55,6 +55,12 @@ impl Index {
             metadata: format!("{}\n{}", selectors::context_title(store, context), id.as_str()),
             ..Default::default()
         };
+        if context.is_notepad() {
+            for title in ramflux_desktop_core::NOTEPAD_CANONICAL_TITLES {
+                document.metadata.push('\n');
+                document.metadata.push_str(title);
+            }
+        }
         for id in &context.participants {
             document.metadata.push('\n');
             document.metadata.push_str(id.as_str());
@@ -77,6 +83,12 @@ impl Index {
             if let Some(context) = store.context(id) {
                 let mut metadata =
                     format!("{}\n{}", selectors::context_title(store, context), id.as_str());
+                if context.is_notepad() {
+                    for title in ramflux_desktop_core::NOTEPAD_CANONICAL_TITLES {
+                        metadata.push('\n');
+                        metadata.push_str(title);
+                    }
+                }
                 for participant in &context.participants {
                     metadata.push('\n');
                     metadata.push_str(participant.as_str());
@@ -105,16 +117,24 @@ impl Index {
     }
     fn update_body(&mut self, store: &Store, id: &MomentId) {
         let body = store.moment(id).and_then(|moment| {
-            matches!(&moment.kind, MomentKind::Message(p) if !p.tombstone)
-                .then(|| store.body(id).map(|body| (&moment.context_id, body)))
-                .flatten()
+            let MomentKind::Message(p) = &moment.kind else { return None };
+            if p.tombstone {
+                return None;
+            }
+            let text = store.body(id)?;
+            let combined = match p.forward.as_ref().and_then(|f| f.from_name.as_deref()) {
+                Some(src) if !src.trim().is_empty() => format!("{text}\n{src}"),
+                _ => text.to_owned(),
+            };
+            Some((&moment.context_id, combined))
         });
         if let Some((owner, body)) = body {
             let Some(document) = self.documents.get_mut(owner) else {
                 return;
             };
-            if document.bodies.get(id).is_none_or(|(source, _)| source != body) {
-                document.bodies.insert(id.clone(), (body.to_owned(), body.to_lowercase()));
+            if document.bodies.get(id).is_none_or(|(source, _)| source != &body) {
+                let lowered = body.to_lowercase();
+                document.bodies.insert(id.clone(), (body, lowered));
                 self.body_builds += 1;
             }
             self.body_owners.insert(id.clone(), owner.clone());

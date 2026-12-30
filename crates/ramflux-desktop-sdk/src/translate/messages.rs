@@ -27,6 +27,52 @@ use super::conversation::message_moment_id;
 use super::{Translated, Translator, list, text};
 use crate::plan::fetch::Fetch;
 
+/// Extracts provenance / forward metadata (`source_label`, `saved_from.label`,
+/// `source.label`, or `forward.original_display_name`) from a `message.read` row.
+fn extract_row_forward(row: &Value) -> Option<ramflux_desktop_core::ForwardRef> {
+    let label = row
+        .get("source_label")
+        .and_then(Value::as_str)
+        .or_else(|| row.get("saved_from").and_then(|v| v.get("label")).and_then(Value::as_str))
+        .or_else(|| row.get("source").and_then(|v| v.get("label")).and_then(Value::as_str))
+        .or_else(|| {
+            row.get("forward")
+                .and_then(|v| v.get("original_display_name").or_else(|| v.get("from_name")))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            row.get("content")
+                .and_then(|v| v.get("message"))
+                .and_then(|v| v.get("forward"))
+                .and_then(|v| v.get("original_display_name"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let from_context = row
+        .get("saved_from")
+        .or_else(|| row.get("source"))
+        .and_then(|v| v.get("conversation_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ContextId::new);
+    let from_message = row
+        .get("saved_from")
+        .or_else(|| row.get("source"))
+        .and_then(|v| v.get("message_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(MomentId::new);
+    if label.is_none() && from_context.is_none() && from_message.is_none() {
+        return None;
+    }
+    Some(ramflux_desktop_core::ForwardRef {
+        from_context,
+        from_message,
+        from_name: label.map(str::to_owned),
+    })
+}
+
 /// The contract every read-model page carries.
 pub(crate) const READ_MODEL_SCHEMA: &str = "ramflux.message.read_model.v1";
 
@@ -201,6 +247,7 @@ impl Translator {
                     self.message_targets.remove(&surface_mid);
                     self.last_dm_reactions.remove(&surface_mid);
                     self.last_surface_reactions.remove(&surface_mid);
+                    self.last_reaction_actors.remove(&surface_mid);
                     self.pending_dm_reactions.retain(|(mid, _), _| mid != &surface_mid);
                     self.surfaces.remove(&sref);
                     events.push(DomainEvent::Surface(
@@ -221,7 +268,17 @@ impl Translator {
                     continue;
                 }
             }
-            let is_own = row["is_own"].as_bool().unwrap_or(false);
+            let is_own = row["is_own"].as_bool().unwrap_or(false)
+                || ramflux_desktop_core::is_notepad_id(context);
+            if state == "unsupported" && is_internal_nonchat_unsupported(row, is_own) {
+                let at = row_read_order_ms(row);
+                if is_own {
+                    self.record_own_message(context, id, at);
+                } else {
+                    self.record_peer_read_mark(context, id, at, false);
+                }
+                continue;
+            }
             if state == "content" {
                 let kind = text(row, "kind");
                 if matches!(kind, "call" | "task" | "surface" | "service") {
@@ -255,10 +312,11 @@ impl Translator {
                             self.last_surface_reactions
                                 .insert(surface_mid.clone(), reactions.clone());
                             events.push(DomainEvent::SurfaceReactionsUpdated {
-                                moment_id: surface_mid,
+                                moment_id: surface_mid.clone(),
                                 reactions,
                             });
                         }
+                        events.extend(self.emit_row_reaction_actors(&surface_mid, row));
                     }
                     continue;
                 }
@@ -368,7 +426,8 @@ impl Translator {
         // A message this device sent keeps the moment it was shown as.
         let daemon_id = text(row, "id").to_owned();
         let message = self.local_id(&daemon_id).to_owned();
-        let own = row["is_own"].as_bool().unwrap_or(false);
+        let own = row["is_own"].as_bool().unwrap_or(false)
+            || ramflux_desktop_core::is_notepad_id(context);
         let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
         let thumbnails = self.thumbnails_from(&origin, own);
         let (media, mut objects) = match text(row, "state") {
@@ -418,6 +477,7 @@ impl Translator {
                     .unwrap_or_default();
                 let authoritative = self.row_reactions(row);
                 let reactions = self.reconcile_dm_reactions(&moment_id, authoritative);
+                objects.extend(self.emit_row_reaction_actors(&moment_id, row));
                 let (voice_note, extra_voice_events) =
                     self.extract_dm_voice_note(row, message, &daemon_id, own, &media);
                 objects.extend(extra_voice_events);
@@ -449,6 +509,7 @@ impl Translator {
                     voice_played,
                     revision: row["revision"].as_u64().unwrap_or(0),
                     reply_to,
+                    forward: extract_row_forward(row),
                     reactions,
                     ..Default::default()
                 })
@@ -857,6 +918,63 @@ impl Translator {
             })
             .collect()
     }
+
+    fn emit_row_reaction_actors(&mut self, moment_id: &MomentId, row: &Value) -> Vec<DomainEvent> {
+        let mut actors_map = std::collections::BTreeMap::new();
+        if let Some(items) = row["reactions"].as_array() {
+            for item in items {
+                let Some(token) = item["token"]
+                    .as_str()
+                    .or_else(|| item["emoji"].as_str())
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let raw_list = item["actors"].as_array().or_else(|| item["by"].as_array());
+                if let Some(arr) = raw_list {
+                    let mut names = Vec::new();
+                    for entry in arr {
+                        let resolved = entry.as_str().map(str::to_owned).or_else(|| {
+                            entry["display_name"]
+                                .as_str()
+                                .or_else(|| entry["display"].as_str())
+                                .or_else(|| entry["principal_id"].as_str())
+                                .or_else(|| entry["principal"].as_str())
+                                .or_else(|| entry["anchor"].as_str())
+                                .or_else(|| entry["account_anchor"].as_str())
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                        });
+                        if let Some(actor) = resolved
+                            && !names.contains(&actor)
+                        {
+                            names.push(actor);
+                        }
+                    }
+                    if !names.is_empty() {
+                        actors_map.insert(token.to_owned(), names);
+                    }
+                }
+            }
+        }
+        if actors_map.is_empty() {
+            if self.last_reaction_actors.remove(moment_id).is_some() {
+                return vec![DomainEvent::ReactionActorsUpdated {
+                    moment_id: moment_id.clone(),
+                    actors: actors_map,
+                }];
+            }
+            return Vec::new();
+        }
+        if self.last_reaction_actors.get(moment_id) == Some(&actors_map) {
+            return Vec::new();
+        }
+        self.last_reaction_actors.insert(moment_id.clone(), actors_map.clone());
+        vec![DomainEvent::ReactionActorsUpdated {
+            moment_id: moment_id.clone(),
+            actors: actors_map,
+        }]
+    }
 }
 
 /// The daemon id of the message a read-model row replies to (its typed
@@ -1110,6 +1228,28 @@ fn json_positive_u64(value: &Value) -> Option<u64> {
 
 fn normalize_epoch_ms(raw: u64) -> u64 {
     if raw > 10_000_000_000 { raw } else { raw.saturating_mul(1_000) }
+}
+
+fn is_internal_nonchat_unsupported(row: &Value, is_own: bool) -> bool {
+    if is_own {
+        return true;
+    }
+    let high_bit_courier_seq = row["device_sequence"]
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| row["device_sequence"].as_u64())
+        .is_some_and(|seq| seq >= (1_u64 << 63));
+    if high_bit_courier_seq {
+        return true;
+    }
+    let Some(unsup) = row.get("unsupported").filter(|v| v.is_object()) else {
+        return false;
+    };
+    let layer = unsup["layer"].as_u64().unwrap_or(0);
+    let kind = unsup["kind"].as_u64().unwrap_or(0);
+    let reason = unsup["reason"].as_str().unwrap_or("");
+    (layer == 0 && kind == 0 && (reason.is_empty() || reason == "body_undecodable"))
+        || matches!(kind, 2..=10 | 12)
 }
 
 #[cfg(test)]
@@ -1718,5 +1858,98 @@ mod tests {
         let fallback = translator.take_reads();
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].body["message_id"], "own-after-call");
+    }
+
+    #[test]
+    fn own_sibling_unsupported_frame_is_hidden_while_peer_unsupported_renders_fallback() {
+        let context = ContextId::new("dm:agent-sibling-unsup");
+        let mut translator = translator_with_dm("dm:agent-sibling-unsup");
+        let page = json!({
+            "schema": READ_MODEL_SCHEMA,
+            "snapshot_sequence": 20,
+            "next_before": null,
+            "messages": [
+                {
+                    "id": "own-sibling-task-frame",
+                    "is_own": true,
+                    "state": "unsupported",
+                    "kind": "unsupported",
+                    "hlc_ms": 500_000,
+                    "journal_sequence": 20,
+                    "unsupported": {
+                        "kind": 77,
+                        "layer": 1,
+                        "reason": "unknown_kind",
+                        "raw_length": 128
+                    },
+                    "receipts": [],
+                    "author": { "device_id": "dev-ios-sibling" }
+                },
+                {
+                    "id": "peer-high-bit-courier-frame",
+                    "is_own": false,
+                    "state": "unsupported",
+                    "kind": "unsupported",
+                    "device_sequence": "09223372036854776604",
+                    "hlc_ms": 495_000,
+                    "journal_sequence": 20,
+                    "unsupported": {
+                        "kind": 1,
+                        "layer": 2,
+                        "reason": "unsupported_layer",
+                        "raw_length": 349
+                    },
+                    "receipts": [],
+                    "author": { "device_id": "dev-agent-courier" }
+                },
+                {
+                    "id": "peer-empty-body-projection",
+                    "is_own": false,
+                    "state": "unsupported",
+                    "kind": "unsupported",
+                    "device_sequence": "00000000000000000042",
+                    "hlc_ms": 492_000,
+                    "journal_sequence": 20,
+                    "unsupported": {
+                        "kind": 0,
+                        "layer": 0,
+                        "reason": "body_undecodable",
+                        "raw_length": 0
+                    },
+                    "receipts": [],
+                    "author": { "device_id": "dev-agent-courier" }
+                },
+                {
+                    "id": "peer-future-msg",
+                    "is_own": false,
+                    "state": "unsupported",
+                    "kind": "unsupported",
+                    "device_sequence": "00000000000000000043",
+                    "hlc_ms": 490_000,
+                    "journal_sequence": 19,
+                    "unsupported": {
+                        "kind": 99,
+                        "layer": 1,
+                        "reason": "unknown_kind",
+                        "raw_length": 256
+                    },
+                    "receipts": [],
+                    "author": { "device_id": "dev-peer" }
+                }
+            ]
+        });
+        let translated = translator.fetched(&Fetch::Messages(context), &page, Timestamp(600));
+        let added_ids: Vec<String> = translated
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                DomainEvent::MomentAdded(m) => Some(m.id.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        // Positive + Negative control: own sibling, high-bit courier (`>= 1 << 63`), and empty-body
+        // projection `state == "unsupported"` internal frames are omitted (while advancing peer read mark),
+        // whereas genuine peer `!is_own` future chat message (`layer >= 1, kind == 99`) still renders fallback.
+        assert_eq!(added_ids, vec!["msg:dm:agent-sibling-unsup:peer-future-msg"]);
     }
 }

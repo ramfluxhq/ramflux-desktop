@@ -80,6 +80,11 @@ pub fn local_echo(effect: &Effect) -> Vec<DomainEvent> {
                     .map(ramflux_desktop_core::MomentId::new),
             )
             .map(|(context_id, moment_id)| DomainEvent::VoiceNotePlayed { context_id, moment_id }),
+        methods::AGENT_APPROVAL_DECIDE => body
+            .get("approval_id")
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|id| DomainEvent::AgentApprovalEvicted { approval_id: id.to_owned() }),
         _ => None,
     };
     event.into_iter().collect()

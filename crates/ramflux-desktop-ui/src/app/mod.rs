@@ -217,6 +217,8 @@ pub struct StoreHandle {
     app_lock_setup: Option<auto_unlock::AppLockSetup>,
     /// Pending `ConfigureAppLock { enabled: true }` awaiting `RotatePassphrase`.
     pending_app_lock_enable: Option<auto_unlock::PendingAppLockEnable>,
+    /// Approval IDs optimistically dismissed on Frame 0 when the user clicks Allow / Deny.
+    optimistic_decided_approvals: BTreeSet<String>,
 }
 
 impl EventEmitter<StoreEvent> for StoreHandle {}
@@ -271,6 +273,7 @@ impl StoreHandle {
             credential_probes: BTreeSet::new(),
             app_lock_setup: None,
             pending_app_lock_enable: None,
+            optimistic_decided_approvals: BTreeSet::new(),
         }
     }
 
@@ -1105,7 +1108,31 @@ impl StoreHandle {
         self.dispatch(Intent::human(kind), cx);
     }
 
+    /// Whether `approval_id` has already been optimistically dismissed in this session.
+    pub fn is_approval_optimistically_decided(&self, approval_id: &str) -> bool {
+        self.optimistic_decided_approvals.contains(approval_id)
+    }
+
+    pub(super) fn mark_optimistic_approval_decided(
+        &mut self,
+        approval_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.optimistic_decided_approvals.insert(approval_id) {
+            let mut set = ChangeSet::default();
+            set.merge(ramflux_desktop_core::Changes {
+                agents: true,
+                ..ramflux_desktop_core::Changes::default()
+            });
+            cx.emit(StoreEvent::Changed(Rc::new(set)));
+        }
+    }
+
     fn dispatch_decided(&mut self, intent: Intent, cx: &mut Context<Self>) -> DispatchOutcome {
+        let approval_id = match &intent.kind {
+            IntentKind::AgentApprovalDecide { approval_id, .. } => Some(approval_id.clone()),
+            _ => None,
+        };
         if self.live.is_some() {
             return self.dispatch_live(intent, cx);
         }
@@ -1115,6 +1142,11 @@ impl StoreHandle {
         let (outcome, records) = session.dispatch(intent);
         for record in records {
             self.inspector.push(record);
+        }
+        if matches!(outcome, DispatchOutcome::Submitted(_))
+            && let Some(approval_id) = approval_id
+        {
+            self.mark_optimistic_approval_decided(approval_id, cx);
         }
         cx.emit(StoreEvent::Inspected);
         outcome
@@ -1270,6 +1302,7 @@ impl StoreHandle {
     }
 
     fn emit_reset(&mut self, cx: &mut Context<Self>) {
+        self.optimistic_decided_approvals.clear();
         self.refresh_clocks(cx);
         let mut changes = ChangeSet::reset();
         changes.mark_clock();

@@ -258,6 +258,8 @@ fn rail_shows_live_unread_badges_for_direct_messages_and_mls_groups(cx: &mut Tes
         head_commit_log_seq: None,
         roster_ready: true,
         readiness: None,
+        pinned: false,
+        pin_order: None,
         archived: false,
         hidden: false,
     };

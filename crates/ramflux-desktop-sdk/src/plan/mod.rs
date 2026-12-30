@@ -452,7 +452,6 @@ fn map(
         methods::AURA_HOST_MANAGE => agents::aura_effect(body, account),
         _ if agents::is_agent_method(method) => agents::agent_effect(method, body, account),
         methods::DIAGNOSTICS_EXPORT => Plan::Diagnostics { path: text(body, "path").to_owned() },
-        methods::CONTEXT_PIN | methods::CONTEXT_UNPIN => Plan::Local,
         _ if acct.is_none() => refuse_invalid("this action needs an unlocked account"),
         methods::USERNAME_CLAIM => username::claim(acct, body, std::mem::take(&mut secrets)),
         methods::CARD_APPROVAL_FINISH => {
@@ -501,6 +500,91 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
             ),
             refresh: vec![Fetch::StandingApprovals],
         },
+        methods::CONTEXT_PIN | methods::CONTEXT_UNPIN => {
+            let pinned = method == methods::CONTEXT_PIN;
+            if let Some(group_id) =
+                ramflux_desktop_core::mls_group::group_of(&ContextId::new(context))
+            {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "group",
+                        "group.pin",
+                        json!({ "group_id": group_id, "pinned": pinned }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Groups)],
+                }
+            } else {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "conversation",
+                        "conversation.pin",
+                        json!({ "conversation_id": context, "pinned": pinned }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+                }
+            }
+        }
+        methods::CONVERSATION_NOTEPAD_GET => Plan::Call {
+            request: BusRequest::new(acct, "conversation", "conversation.notepad.get", json!({})),
+            refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+        },
+        methods::CONVERSATION_SAVE_TO_NOTEPAD => {
+            let source_cid = text(body, "source_conversation_id");
+            let source_label = text(body, "source_label").trim();
+            let group_id = text(body, "group_id");
+            let post_id = text(body, "post_id");
+            if !group_id.is_empty() && !post_id.is_empty() {
+                let mut payload = json!({
+                    "source_conversation_id": source_cid,
+                    "group_id": group_id,
+                    "post_id": post_id,
+                });
+                if !source_label.is_empty() {
+                    payload["source_label"] = json!(source_label);
+                }
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "conversation",
+                        "conversation.save_to_notepad",
+                        payload,
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+                }
+            } else {
+                let raw_wire_id = text(body, "source_message_id");
+                let wire_id = if !raw_wire_id.is_empty() {
+                    raw_wire_id.to_owned()
+                } else {
+                    let moment = MomentId::new(text(body, "moment_id"));
+                    let Some(target) = known.message_target(&moment) else {
+                        return refuse(crate::translate::reason::key::MESSAGE_NOT_READY);
+                    };
+                    target.daemon_id.clone()
+                };
+                if source_cid.is_empty() || wire_id.is_empty() {
+                    return refuse_invalid("missing source conversation or message id");
+                }
+                let mut payload = json!({
+                    "source_conversation_id": source_cid,
+                    "source_message_id": wire_id,
+                });
+                if !source_label.is_empty() {
+                    payload["source_label"] = json!(source_label);
+                }
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "conversation",
+                        "conversation.save_to_notepad",
+                        payload,
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+                }
+            }
+        }
         methods::CONTEXT_MUTE => {
             let muted = body["muted"].as_bool().unwrap_or(false);
             call(BusRequest::new(

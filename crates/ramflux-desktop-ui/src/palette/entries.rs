@@ -21,6 +21,8 @@ const SNIPPET: usize = 60;
 /// What choosing an entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteChoice {
+    /// Open the account's built-in personal encrypted Notepad (`conversation.notepad.get`).
+    Notepad,
     /// Show a context.
     Context(ContextId),
     /// Show a context and focus a moment in it.
@@ -116,26 +118,44 @@ fn contexts(store: &Store) -> Group {
     let entries = store
         .contexts()
         .map(|c| {
-            let icon = match c.kind {
-                ContextKind::Direct => IconName::User,
-                ContextKind::Group => IconName::Building2,
-                ContextKind::Space => IconName::LayoutDashboard,
-                ContextKind::MlsGroup => IconName::Building2,
+            let icon = if c.is_notepad() {
+                IconName::FileText
+            } else {
+                match c.kind {
+                    ContextKind::Direct => IconName::User,
+                    ContextKind::Group => IconName::Building2,
+                    ContextKind::Space => IconName::LayoutDashboard,
+                    ContextKind::MlsGroup => IconName::Building2,
+                    ContextKind::Notepad => IconName::FileText,
+                }
             };
             let raw_title = selectors::context_title(store, c);
-            let label = if matches!(c.kind, ContextKind::Group | ContextKind::MlsGroup)
+            let label = if c.is_notepad() {
+                tr("notepad.title").to_string()
+            } else if matches!(c.kind, ContextKind::Group | ContextKind::MlsGroup)
                 && raw_title.trim().is_empty()
             {
                 tr("group.unnamed").to_string()
             } else {
                 raw_title
             };
-            let mut e = entry(label, icon, PaletteChoice::Context(c.id.clone()));
-            e.keywords = c
+            let choice = if c.is_notepad() {
+                PaletteChoice::Notepad
+            } else {
+                PaletteChoice::Context(c.id.clone())
+            };
+            let mut e = entry(label, icon, choice);
+            let mut keywords: Vec<String> = c
                 .participants
                 .iter()
                 .filter_map(|id| store.participant(id).map(|p| p.display.clone()))
                 .collect();
+            if c.is_notepad() {
+                keywords.extend(
+                    ramflux_desktop_core::NOTEPAD_CANONICAL_TITLES.iter().map(|t| (*t).to_owned()),
+                );
+            }
+            e.keywords = keywords;
             e
         })
         .collect();
@@ -162,7 +182,15 @@ fn history(store: &Store) -> Group {
         .into_iter()
         .map(|(m, text)| {
             let snippet: String = text.chars().take(SNIPPET).collect();
-            let title = store.context(&m.context_id).map(|c| c.title.clone()).unwrap_or_default();
+            let title = if m.context_id.as_str().starts_with(ramflux_desktop_core::NOTEPAD_PREFIX)
+                || store
+                    .context(&m.context_id)
+                    .is_some_and(ramflux_desktop_core::Context::is_notepad)
+            {
+                tr("notepad.title").to_string()
+            } else {
+                store.context(&m.context_id).map(|c| c.title.clone()).unwrap_or_default()
+            };
             let mut e = entry(
                 tr_args("palette.history_row", &[("text", &snippet), ("context", &title)]),
                 IconName::Inbox,
@@ -182,6 +210,15 @@ fn actions(
     active: Option<&AccountId>,
 ) -> Group {
     let mut entries = vec![entry(tr("palette.needs_me"), IconName::Bell, PaletteChoice::NeedsMe)];
+    if !store.contexts().any(ramflux_desktop_core::Context::is_notepad) {
+        let mut notepad_entry =
+            entry(tr("notepad.title"), IconName::FileText, PaletteChoice::Notepad);
+        notepad_entry.keywords = ramflux_desktop_core::NOTEPAD_CANONICAL_TITLES
+            .iter()
+            .map(|t| (*t).to_owned())
+            .collect();
+        entries.push(notepad_entry);
+    }
     if let Some(context) = current.and_then(|id| store.context(id)) {
         let id = context.id.clone();
         for agent in crate::workspace::composer::assignee::agents(store, &id) {
@@ -202,15 +239,20 @@ fn actions(
                     ))
                     .is_none()
         };
+        let context_label = if context.is_notepad() {
+            tr("notepad.title").to_string()
+        } else {
+            context.title.clone()
+        };
         entries.push(entry(
             tr_args(
                 if context.pinned { "palette.unpin" } else { "palette.pin" },
-                &[("title", &context.title)],
+                &[("title", &context_label)],
             ),
             if context.pinned { IconName::StarOff } else { IconName::Star },
             PaletteChoice::Pin(id.clone(), !context.pinned),
         ));
-        if supported(ramflux_desktop_core::methods::CONTEXT_MUTE) {
+        if !context.is_notepad() && supported(ramflux_desktop_core::methods::CONTEXT_MUTE) {
             entries.push(entry(
                 tr_args(
                     if context.muted { "palette.unmute" } else { "palette.mute" },
@@ -220,7 +262,7 @@ fn actions(
                 PaletteChoice::Mute(id.clone(), !context.muted),
             ));
         }
-        if supported(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING) {
+        if !context.is_notepad() && supported(ramflux_desktop_core::methods::CONTEXT_DISAPPEARING) {
             for (seconds, _) in TIMERS {
                 if context.disappearing_secs == seconds {
                     continue;

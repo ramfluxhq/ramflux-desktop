@@ -39,6 +39,7 @@ pub fn context(id: &str, pinned: bool) -> Context {
         title: format!("Context {id}"),
         participants: Vec::new(),
         pinned,
+        pin_order: None,
         unread: 0,
         muted: false,
         archived: false,

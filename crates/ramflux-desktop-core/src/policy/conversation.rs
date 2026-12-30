@@ -80,7 +80,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }
         IntentKind::ReactMessage { moment_id, token, remove } => actionable_moment(p, moment_id)
             .and_then(|moment| {
-                if token.trim().is_empty() {
+                if !crate::is_valid_reaction_token(token) {
                     return Err(IntentError::Empty("reaction token"));
                 }
                 supported_in(p, &moment.context_id, methods::MESSAGE_REACT)?;
@@ -305,6 +305,12 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                     json!({ "context_id": context_id }),
                 ))
             }),
+        IntentKind::OpenNotepad => p
+            .human_only("open notepad")
+            .map(|()| Decision::Call(methods::CONVERSATION_NOTEPAD_GET, json!({}))),
+        IntentKind::SaveToNotepad { moment_id } => {
+            p.human_only("save to notepad").and_then(|()| decide_save_to_notepad(p, moment_id))
+        }
         IntentKind::SetDisappearing { context_id, seconds } => {
             p.context(context_id).and_then(|_| {
                 supported_in(p, context_id, methods::CONTEXT_DISAPPEARING)?;
@@ -505,9 +511,124 @@ fn supported_in(
 }
 
 /// Whether this account wrote `moment` (only its author edits or deletes a
-/// message for everyone).
+/// message for everyone; every note in Notepad belongs to this account).
 fn own(p: &Policy<'_>, moment: &crate::Moment) -> bool {
-    crate::selectors::self_participant(p.store).as_ref() == Some(&moment.origin)
+    crate::is_notepad_id(&moment.context_id)
+        || p.store.context(&moment.context_id).is_some_and(crate::Context::is_notepad)
+        || crate::selectors::self_participant(p.store).as_ref() == Some(&moment.origin)
+}
+
+const MAX_SOURCE_LABEL_BYTES: usize = 256;
+
+fn bound_utf8(raw: &str, max_bytes: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].trim_end().to_owned()
+}
+
+fn decide_save_to_notepad(
+    p: &Policy<'_>,
+    moment_id: &crate::ids::MomentId,
+) -> Result<Decision, IntentError> {
+    let moment = p.moment(moment_id)?;
+    if crate::is_notepad_id(&moment.context_id)
+        || p.store.context(&moment.context_id).is_some_and(crate::Context::is_notepad)
+    {
+        return Err(IntentError::NotActionable(moment_id.clone()));
+    }
+    match &moment.kind {
+        crate::MomentKind::Message(payload) => {
+            if payload.tombstone
+                || matches!(
+                    payload.receipt,
+                    crate::Receipt::Sending
+                        | crate::Receipt::Failed { .. }
+                        | crate::Receipt::WaitingForNode { .. }
+                        | crate::Receipt::Queued { .. }
+                        | crate::Receipt::Delayed { .. }
+                        | crate::Receipt::NotSent { .. }
+                )
+            {
+                return Err(IntentError::NotActionable(moment_id.clone()));
+            }
+        }
+        crate::MomentKind::AgentSurface(_) => {}
+        _ => return Err(IntentError::NotActionable(moment_id.clone())),
+    }
+    if let Some(group_id) = crate::model::mls_group::group_of(&moment.context_id) {
+        let post_id = resolve_mls_post_id(p, group_id, moment_id);
+        if post_id.trim().is_empty() {
+            return Err(IntentError::NotActionable(moment_id.clone()));
+        }
+        if let Some(tl) = p.store.mls_timeline(group_id)
+            && !tl.posted.values().any(|post| {
+                post.post_id == post_id && post.state == crate::model::mls_group::PostState::Sent
+            })
+        {
+            return Err(IntentError::NotActionable(moment_id.clone()));
+        }
+        let raw_group_name = p
+            .store
+            .mls_group(group_id)
+            .map(|g| g.name.as_str())
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| {
+                p.store
+                    .context(&moment.context_id)
+                    .map(|c| c.title.as_str())
+                    .filter(|t| !t.trim().is_empty() && *t != moment.context_id.as_str())
+            })
+            .unwrap_or_default();
+        let source_label = bound_utf8(raw_group_name, MAX_SOURCE_LABEL_BYTES);
+        return Ok(Decision::Call(
+            methods::CONVERSATION_SAVE_TO_NOTEPAD,
+            json!({
+                "source_conversation_id": moment.context_id,
+                "group_id": group_id,
+                "post_id": post_id,
+                "source_label": source_label,
+            }),
+        ));
+    }
+    let me = crate::selectors::self_participant(p.store);
+    let raw_peer_name = p
+        .store
+        .context(&moment.context_id)
+        .and_then(|ctx| {
+            ctx.participants
+                .iter()
+                .find(|pid| me.as_ref() != Some(*pid))
+                .and_then(|pid| p.store.participant(pid))
+                .map(|person| person.display.clone())
+                .filter(|d| !d.trim().is_empty())
+                .or_else(|| {
+                    let title = crate::selectors::context_title(p.store, ctx);
+                    (!title.trim().is_empty() && title != moment.context_id.as_str())
+                        .then_some(title)
+                })
+        })
+        .or_else(|| {
+            (me.as_ref() != Some(&moment.origin))
+                .then(|| p.store.participant(&moment.origin).map(|person| person.display.clone()))
+                .flatten()
+                .filter(|d| !d.trim().is_empty())
+        })
+        .unwrap_or_default();
+    let source_label = bound_utf8(&raw_peer_name, MAX_SOURCE_LABEL_BYTES);
+    Ok(Decision::Call(
+        methods::CONVERSATION_SAVE_TO_NOTEPAD,
+        json!({
+            "source_conversation_id": moment.context_id,
+            "moment_id": moment_id,
+            "source_label": source_label,
+        }),
+    ))
 }
 
 fn non_empty(value: &str, what: &'static str) -> Result<(), IntentError> {
