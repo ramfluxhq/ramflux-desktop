@@ -91,9 +91,12 @@ fn event_frame(account: &str, seq: Option<u64>, topic: &str, body: &Value) -> Va
         "sdk_api": "stream", "method": topic, "body": body, "trace_id": null,
     });
     if let Some(seq) = seq {
+        let base_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1_790_000_000, |d| d.as_secs());
         frame["seq"] = json!(seq);
         // Unix seconds, as the daemon journal stamps them.
-        frame["at"] = json!(1_790_000_000 + seq);
+        frame["at"] = json!(base_secs.saturating_add(seq));
     }
     frame
 }
