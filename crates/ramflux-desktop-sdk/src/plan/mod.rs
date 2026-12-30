@@ -510,6 +510,83 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
                 json!({ "conversation_id": context, "unmute": !muted }),
             ))
         }
+        methods::CONTEXT_ARCHIVE => {
+            let archived = body["archived"].as_bool().unwrap_or(false);
+            if let Some(group_id) =
+                ramflux_desktop_core::mls_group::group_of(&ContextId::new(context))
+            {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "group",
+                        "group.archive",
+                        json!({ "group_id": group_id, "archived": archived }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Groups)],
+                }
+            } else {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "conversation",
+                        "conversation.archive",
+                        json!({ "conversation_id": context, "archived": archived }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+                }
+            }
+        }
+        methods::CONTEXT_HIDE => {
+            let hidden = body["hidden"].as_bool().unwrap_or(false);
+            if let Some(group_id) =
+                ramflux_desktop_core::mls_group::group_of(&ContextId::new(context))
+            {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "group",
+                        "group.hide",
+                        json!({ "group_id": group_id, "hidden": hidden }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Groups)],
+                }
+            } else {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "conversation",
+                        "conversation.hide",
+                        json!({ "conversation_id": context, "hidden": hidden }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+                }
+            }
+        }
+        methods::CONTEXT_PURGE => {
+            if let Some(group_id) =
+                ramflux_desktop_core::mls_group::group_of(&ContextId::new(context))
+            {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "group",
+                        "group.purge",
+                        json!({ "group_id": group_id }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Groups)],
+                }
+            } else {
+                Plan::Call {
+                    request: BusRequest::new(
+                        acct,
+                        "conversation",
+                        "conversation.purge",
+                        json!({ "conversation_id": context }),
+                    ),
+                    refresh: vec![Fetch::first(fetch::Paged::Conversations)],
+                }
+            }
+        }
         methods::CONTEXT_DISAPPEARING => call(BusRequest::new(
             acct,
             "conversation",

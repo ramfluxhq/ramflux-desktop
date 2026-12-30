@@ -425,6 +425,8 @@ fn summary(group: &str, now: Timestamp, extra_unread: bool) -> MlsGroupSummary {
         head_commit_log_seq: None,
         roster_ready: true,
         readiness: None,
+        archived: false,
+        hidden: false,
     }
 }
 

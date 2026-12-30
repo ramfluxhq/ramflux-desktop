@@ -406,6 +406,12 @@ pub struct Context {
     /// Notifications muted.
     #[serde(default)]
     pub muted: bool,
+    /// Archived by the user (`conversation.archive` / `group.archive`).
+    #[serde(default)]
+    pub archived: bool,
+    /// Hidden from the conversation list (`conversation.hide` / `group.hide` / `conversation.purge`).
+    #[serde(default)]
+    pub hidden: bool,
     /// Disappearing-message timer in seconds; `None` keeps messages.
     #[serde(default)]
     pub disappearing_secs: Option<u32>,

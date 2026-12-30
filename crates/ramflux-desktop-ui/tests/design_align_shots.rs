@@ -350,13 +350,7 @@ mod shots {
         run.show("c-team");
         run.shot(
             "02_messages",
-            &[
-                "navigation-rail",
-                "stack-filters",
-                "strangers-entry",
-                "conversation-header",
-                "composer",
-            ],
+            &["navigation-rail", "strangers-entry", "conversation-header", "composer"],
         );
         // Board H01: the files tool open beside the conversation.
         run.window(|window, cx| window.click("rail-objects", cx));

@@ -197,6 +197,21 @@ impl Translator {
                 if let Some(own) = self.own_messages.get_mut(context) {
                     own.remove(id);
                 }
+                if let Some((surface_mid, sref)) = self.surface_row_targets.remove(id) {
+                    self.message_targets.remove(&surface_mid);
+                    self.last_dm_reactions.remove(&surface_mid);
+                    self.last_surface_reactions.remove(&surface_mid);
+                    self.pending_dm_reactions.retain(|(mid, _), _| mid != &surface_mid);
+                    self.surfaces.remove(&sref);
+                    events.push(DomainEvent::Surface(
+                        ramflux_desktop_core::SurfaceEvent::Removed {
+                            surface_id: ramflux_desktop_core::SurfaceId::new(&sref),
+                        },
+                    ));
+                    if row["erasure"]["scope"].as_str() == Some("local") {
+                        continue;
+                    }
+                }
                 if row["erasure"]["scope"].as_str() == Some("local") {
                     let moment_id = message_moment_id(context, self.local_id(id));
                     self.message_targets.remove(&moment_id);
@@ -221,6 +236,29 @@ impl Translator {
                             row_read_order_ms(row),
                             kind == "call",
                         );
+                    }
+                    if kind == "surface"
+                        && let Some(sref) = self.resolve_dm_surface_ref(context, row, is_own)
+                    {
+                        let surface_mid = super::surfaces::surface_moment_id(context, &sref);
+                        self.surface_row_targets.insert(id.to_owned(), (surface_mid.clone(), sref));
+                        self.message_targets.insert(
+                            surface_mid.clone(),
+                            crate::plan::message::MessageTarget {
+                                daemon_id: id.to_owned(),
+                                revision: row["revision"].as_u64().unwrap_or(0),
+                            },
+                        );
+                        let authoritative = self.row_reactions(row);
+                        let reactions = self.reconcile_dm_reactions(&surface_mid, authoritative);
+                        if self.last_surface_reactions.get(&surface_mid) != Some(&reactions) {
+                            self.last_surface_reactions
+                                .insert(surface_mid.clone(), reactions.clone());
+                            events.push(DomainEvent::SurfaceReactionsUpdated {
+                                moment_id: surface_mid,
+                                reactions,
+                            });
+                        }
                     }
                     continue;
                 }
@@ -608,6 +646,44 @@ impl Translator {
         )
     }
 
+    fn resolve_dm_surface_ref(
+        &self,
+        context: &ContextId,
+        row: &Value,
+        own: bool,
+    ) -> Option<String> {
+        if let Some(sref) = row["surface_ref"]
+            .as_str()
+            .or_else(|| row["content"]["surface"]["surface_ref"].as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(sref.to_owned());
+        }
+        let surface_id = row["surface_id"]
+            .as_str()
+            .or_else(|| row["content"]["surface"]["surface_id"].as_str())
+            .filter(|s| !s.trim().is_empty())?;
+        let origin = if own { self.own_origin() } else { self.origin(author_device(row)) };
+        if let Some((sref, _)) = self.surfaces.iter().find(|(_, known)| {
+            known.target.conversation_id == context.as_str()
+                && known.target.surface_id == surface_id
+                && (known.target.author_principal_id == origin.as_str()
+                    || origin.as_str().is_empty())
+        }) {
+            return Some(sref.clone());
+        }
+        if !origin.as_str().is_empty() {
+            return crate::surface::surface_ref(context.as_str(), origin.as_str(), surface_id);
+        }
+        self.surfaces
+            .iter()
+            .find(|(_, known)| {
+                known.target.conversation_id == context.as_str()
+                    && known.target.surface_id == surface_id
+            })
+            .map(|(sref, _)| sref.clone())
+    }
+
     pub(super) fn optimistic_dm_reaction(
         &mut self,
         moment_id: &MomentId,
@@ -617,15 +693,23 @@ impl Translator {
         if token.is_empty() {
             return Vec::new();
         }
-        let Some(reported) = self.moments.get_mut(moment_id) else {
-            return Vec::new();
-        };
-        if !reported.message {
-            return Vec::new();
+        let is_surface = moment_id.as_str().starts_with("surface:");
+        if is_surface {
+            if !self.message_targets.contains_key(moment_id) {
+                return Vec::new();
+            }
+            self.last_surface_reactions.remove(moment_id);
+        } else {
+            let Some(reported) = self.moments.get_mut(moment_id) else {
+                return Vec::new();
+            };
+            if !reported.message {
+                return Vec::new();
+            }
+            // Invalidate the cached digest so the following `message.read` always
+            // reconciles the authoritative reaction counts back into `Store`.
+            reported.digest = 0;
         }
-        // Invalidate the cached digest so the following `message.read` always
-        // reconciles the authoritative reaction counts back into `Store`.
-        reported.digest = 0;
         let baseline = self
             .last_dm_reactions
             .get(moment_id)

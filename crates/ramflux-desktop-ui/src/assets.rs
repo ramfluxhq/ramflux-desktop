@@ -18,6 +18,7 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     MessageSquare, UserPlus, ListChecks, ShieldCheck, Reply, Flag, Pencil,
     Paperclip, Clock, CheckCheck, ScrollText, FileCode,
     AtSign, Link, LockKeyhole, Trash, FaceSlightlySmiling, Sticker,
+    Archive, ArchiveRestore,
 ]);
 
 /// GPUI Kit's default icons and [`ExtraIcons`].
@@ -115,7 +116,10 @@ mod tests {
     fn call_icons_and_default_icons_load() {
         use gpui_kit::assets::IconName as I;
         for icon in [
+            I::Archive,
+            I::ArchiveRestore,
             I::ArrowDown,
+            I::ArrowLeft,
             I::ArrowUp,
             I::AtSign,
             I::Ban,
@@ -125,6 +129,7 @@ mod tests {
             I::Check,
             I::CheckCheck,
             I::ChevronDown,
+            I::ChevronRight,
             I::CircleAlert,
             I::CircleCheck,
             I::CircleUser,
@@ -192,6 +197,7 @@ mod tests {
             I::StarOff,
             I::Sticker,
             I::Sun,
+            I::ThumbsUp,
             I::Trash,
             I::TriangleAlert,
             I::Undo2,

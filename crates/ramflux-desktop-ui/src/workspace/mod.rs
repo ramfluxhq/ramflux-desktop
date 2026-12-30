@@ -305,6 +305,8 @@ pub struct Workspace {
     prefs: DockPrefs,
     prefs_store: PrefsStore,
     current: Option<ContextId>,
+    /// Context explicitly reopened while an unhide call (`hidden: false`) is in flight.
+    unhiding: Option<ContextId>,
     route: WorkspaceRoute,
     list_visible: bool,
     focus_handle: FocusHandle,
@@ -484,6 +486,22 @@ impl Workspace {
                         this.mls.close_all(window, cx);
                         this.conversation.update(cx, |field, cx| field.cancel_seek(cx));
                     }
+                    if let Some(unhiding) = this.unhiding.clone()
+                        && this.store.read(cx).store().context(&unhiding).is_some_and(|c| !c.hidden)
+                    {
+                        this.unhiding = None;
+                    }
+                    if let Some(cur) = this.current.clone()
+                        && changes.domain().contexts.contains(&cur)
+                        && this.unhiding.as_ref() != Some(&cur)
+                        && this.store.read(cx).store().context(&cur).is_some_and(|c| c.hidden)
+                    {
+                        if this.route == WorkspaceRoute::Groups {
+                            this.group_shown = false;
+                            this.mls.section.update(cx, |s, cx| s.set_selected(None, cx));
+                        }
+                        this.select_context(None, window, cx);
+                    }
                     if changes.touches_context_stack() {
                         this.ensure_current(window, cx);
                     }
@@ -550,6 +568,47 @@ impl Workspace {
                     ContextStackEvent::NewGroup => this.open_new_group(window, cx),
                     ContextStackEvent::Strangers => {
                         this.navigate(WorkspaceRoute::Strangers, window, cx)
+                    }
+                    ContextStackEvent::Archive { context_id, archived } => {
+                        IntentRoot::sink(&this.root)
+                            .scoped(Scope::Panel("context_stack".to_owned()))
+                            .emit(
+                                UiEventKind::ContextArchiveRequested {
+                                    context_id: context_id.clone(),
+                                    archived: *archived,
+                                },
+                                window,
+                                cx,
+                            );
+                    }
+                    ContextStackEvent::Hide { context_id } => {
+                        if this.unhiding.as_ref() == Some(context_id) {
+                            this.unhiding = None;
+                        }
+                        IntentRoot::sink(&this.root)
+                            .scoped(Scope::Panel("context_stack".to_owned()))
+                            .emit(
+                                UiEventKind::ContextHideRequested {
+                                    context_id: context_id.clone(),
+                                    hidden: true,
+                                },
+                                window,
+                                cx,
+                            );
+                    }
+                    ContextStackEvent::Purge { context_id } => {
+                        if this.unhiding.as_ref() == Some(context_id) {
+                            this.unhiding = None;
+                        }
+                        IntentRoot::sink(&this.root)
+                            .scoped(Scope::Panel("context_stack".to_owned()))
+                            .emit(
+                                UiEventKind::ContextPurgeRequested {
+                                    context_id: context_id.clone(),
+                                },
+                                window,
+                                cx,
+                            );
                     }
                 }
             }),
@@ -840,6 +899,7 @@ impl Workspace {
             prefs,
             prefs_store,
             current: None,
+            unhiding: None,
             route: WorkspaceRoute::Messages,
             list_visible: true,
             focus_handle: cx.focus_handle(),
@@ -1325,12 +1385,25 @@ impl Workspace {
             self.minimize_call_stage(cx);
             self.root.update(cx, |root, cx| root.cancel_for_navigation(cx));
         }
+        let needs_unhide = id.as_ref().is_some_and(|target| {
+            self.store.read(cx).store().context(target).is_some_and(|c| c.hidden)
+        });
+        if needs_unhide {
+            self.unhiding.clone_from(&id);
+        }
         let switching = changed && self.current.is_some();
         self.current = id.clone();
         self.new_conversation.update(cx, NewConversation::close);
         self.conversation.update(cx, |field, cx| field.set_draft(None, cx));
         let sink =
             id.as_ref().map(|id| IntentRoot::sink(&self.root).scoped(Scope::Context(id.clone())));
+        if needs_unhide && let Some(target_id) = &id {
+            IntentRoot::sink(&self.root).scoped(Scope::Panel("workspace".to_owned())).emit(
+                UiEventKind::ContextHideRequested { context_id: target_id.clone(), hidden: false },
+                window,
+                cx,
+            );
+        }
         if changed {
             self.store.update(cx, |store, cx| store.focus(id.as_ref(), cx));
             if let Some(id) = &id {
@@ -1418,19 +1491,21 @@ impl Workspace {
     }
 
     /// Keeps the current context valid: when it disappears (or none is
-    /// chosen yet) the first stacked context, else the first context, is shown.
+    /// chosen yet) the first stacked context, else the first visible context, is shown.
     fn ensure_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.new_conversation.read(cx).is_open() {
             return;
         }
         let store = self.store.read(cx).store();
-        if self.current.as_ref().is_some_and(|id| store.context(id).is_some()) {
+        if self.current.as_ref().is_some_and(|id| {
+            store.context(id).is_some_and(|c| !c.hidden || self.unhiding.as_ref() == Some(id))
+        }) {
             return;
         }
         let next = selectors::context_stack(store)
             .into_iter()
             .next()
-            .or_else(|| store.contexts().next().map(|c| c.id.clone()));
+            .or_else(|| store.contexts().find(|c| !c.archived && !c.hidden).map(|c| c.id.clone()));
         if next != self.current {
             let list_visible = self.list_visible;
             self.select_context(next, window, cx);

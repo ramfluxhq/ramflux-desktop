@@ -1047,6 +1047,19 @@ impl Store {
                 if self.mls.read_only.contains_key(group_id) {
                     return;
                 }
+                if let Some(summary) = self.mls.groups.get_mut(group_id)
+                    && summary.hidden
+                {
+                    summary.hidden = false;
+                    changes.mls.insert(group_id.clone());
+                    changes.mls.insert(String::new());
+                }
+                if let Some(context) = self.contexts.get_mut(&mls::context_id(group_id))
+                    && context.hidden
+                {
+                    context.hidden = false;
+                    changes.contexts.insert(context.id.clone());
+                }
                 self.mls_open_timeline(group_id);
                 let tl = self.mls.timelines.entry(group_id.clone()).or_default();
                 if let Some(old) = retry_of {
@@ -1218,15 +1231,19 @@ impl Store {
             }
             None => None,
         };
+        let ctx_id = mls::context_id(&group);
+        let pinned = self.contexts.get(&ctx_id).is_some_and(|c| c.pinned);
         let context = Context {
             last_activity: summary.last_activity_at,
-            id: mls::context_id(&group),
+            id: ctx_id,
             kind: ContextKind::MlsGroup,
             title: summary.name.clone(),
             participants: Vec::new(),
-            pinned: false,
+            pinned,
             unread: summary.unread,
             muted: summary.push == mls::PushSetting::None,
+            archived: summary.archived,
+            hidden: summary.hidden,
             disappearing_secs: None,
             roles: BTreeMap::new(),
             epoch: None,
@@ -1243,6 +1260,59 @@ impl Store {
             self.mls.groups.insert(group.clone(), summary);
             changes.mls.insert(group.clone());
         }
+    }
+
+    pub(super) fn mls_sync_list_flags(
+        &mut self,
+        group: &str,
+        archived: Option<bool>,
+        hidden: Option<bool>,
+        changes: &mut Changes,
+    ) {
+        if let Some(summary) = self.mls.groups.get_mut(group) {
+            let mut touched = false;
+            if let Some(archived) = archived
+                && summary.archived != archived
+            {
+                summary.archived = archived;
+                touched = true;
+            }
+            if let Some(hidden) = hidden
+                && summary.hidden != hidden
+            {
+                summary.hidden = hidden;
+                touched = true;
+            }
+            if touched {
+                changes.mls.insert(group.to_owned());
+                changes.mls.insert(String::new());
+            }
+        }
+    }
+
+    pub(super) fn mls_purge_group(&mut self, group: &str, changes: &mut Changes) {
+        if let Some(ids) = self.mls.projected.remove(group) {
+            for id in ids.keys() {
+                self.remove_projected(id, changes);
+            }
+        }
+        self.mls.timelines.remove(group);
+        self.mls.parked.remove(group);
+        self.mls.activity.remove(group);
+        self.mls.mentions.0.lock().remove(group);
+        self.mls.pending_edits.retain(|(g, _)| g != group);
+        self.mls.pending_reactions.retain(|(g, _, _)| g != group);
+        if let Some(summary) = self.mls.groups.get_mut(group) {
+            summary.unread = 0;
+            summary.unread_mentions = 0;
+            summary.read_log_seq = summary.read_log_seq.max(summary.last_log_seq);
+            summary.last_post = None;
+            summary.last_activity_at = None;
+            summary.archived = false;
+            summary.hidden = true;
+        }
+        changes.mls.insert(group.to_owned());
+        changes.mls.insert(String::new());
     }
 
     fn mls_failed(
@@ -1631,7 +1701,13 @@ impl Store {
         if let Some(activity) = activity {
             self.mls.activity.insert(group.to_owned(), activity);
         }
+        let unhide_on_post = matches!(kind, GroupEventKind::Post(_))
+            && matches!(post.kind, PostKind::Text | PostKind::Attachment | PostKind::Card)
+            && post.state != PostState::Deleted;
         if let Some(summary) = self.mls.groups.get_mut(group) {
+            if unhide_on_post && summary.hidden {
+                summary.hidden = false;
+            }
             if activity.is_some() {
                 summary.last_activity_at = activity;
             }
@@ -1641,6 +1717,9 @@ impl Store {
             changes.mls.insert(group.to_owned());
             changes.mls.insert(String::new());
             if let Some(context) = self.contexts.get_mut(&mls::context_id(group)) {
+                if unhide_on_post && context.hidden {
+                    context.hidden = false;
+                }
                 if activity.is_some() {
                     context.last_activity = activity;
                 }
@@ -2758,6 +2837,8 @@ fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -
         head_commit_log_seq: None,
         roster_ready: true,
         readiness: None,
+        archived: false,
+        hidden: false,
     }
 }
 

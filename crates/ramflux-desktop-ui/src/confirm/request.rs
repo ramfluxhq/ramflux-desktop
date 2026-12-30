@@ -102,6 +102,10 @@ impl ConfirmRequest {
             IntentKind::AuraRuntimeManage { action: AuraRuntimeManageAction::Stop } => {
                 Some(tr("confirm.aura_runtime.stop_accept"))
             }
+            IntentKind::DeleteMessage { scope: DeleteScope::Everyone, .. } => {
+                Some(tr("message_ui.delete_everyone"))
+            }
+            IntentKind::PurgeContext { .. } => Some(tr("stack.action.delete")),
             IntentKind::OpenObject { .. } => Some(tr("moment.message.media.open")),
             IntentKind::CancelTransfer { .. } => Some(tr("confirm.media.delete_accept")),
             IntentKind::RemoveTransferLocally { .. } => Some(tr("confirm.media.remove_accept")),
@@ -356,14 +360,22 @@ fn describe_other(
                 action.map_or((action_id.clone(), Risk::High), |a| (a.label, a.risk));
             (tr_args("confirm.surface_action", &[("action", &label)]), None, risk)
         }
-        IntentKind::DeleteMessage { moment_id, scope } => {
-            let excerpt = store.body(moment_id).map(ramflux_desktop_navigation::row::list_text);
-            let key = match scope {
-                DeleteScope::Local => "confirm.message.delete_local",
-                DeleteScope::Everyone => "confirm.message.delete_everyone",
-            };
-            (tr(key), excerpt, Risk::High)
-        }
+        IntentKind::DeleteMessage { moment_id, scope } => match scope {
+            DeleteScope::Local => {
+                let excerpt = store.body(moment_id).map(ramflux_desktop_navigation::row::list_text);
+                (tr("confirm.message.delete_local"), excerpt, Risk::High)
+            }
+            DeleteScope::Everyone => (
+                tr("confirm.message.delete_everyone"),
+                Some(tr("confirm.message.delete_everyone_detail")),
+                Risk::High,
+            ),
+        },
+        IntentKind::PurgeContext { .. } => (
+            tr("confirm.conversation.delete"),
+            Some(tr("confirm.conversation.delete_detail")),
+            Risk::High,
+        ),
         // A send that is uploading is in the daemon already: cancelling it
         // deletes it for everyone.
         // A send the client stopped itself is not uploading any more.

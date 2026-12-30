@@ -296,8 +296,26 @@ impl Store {
             | DomainEvent::MlsReactOutcome { .. }
             | DomainEvent::AgentGroupOutcome { .. } => self.mls_reduce(at, event, changes)?,
             DomainEvent::ContextUpserted(context) => self.upsert_context(context, changes),
-            DomainEvent::ContextSettingsChanged { context_id, pinned, muted, disappearing } => {
-                self.context_settings(context_id, *pinned, *muted, *disappearing, changes)?;
+            DomainEvent::ContextSettingsChanged {
+                context_id,
+                pinned,
+                muted,
+                disappearing,
+                archived,
+                hidden,
+            } => {
+                self.context_settings(
+                    context_id,
+                    *pinned,
+                    *muted,
+                    *disappearing,
+                    *archived,
+                    *hidden,
+                    changes,
+                )?;
+            }
+            DomainEvent::ContextPurged { context_id } => {
+                self.purge_context(context_id, changes)?;
             }
             DomainEvent::ContextRemoved { context_id } => {
                 self.remove_context(context_id, changes)?;
@@ -309,6 +327,9 @@ impl Store {
             }
             DomainEvent::MomentReactionToggled { moment_id, token, remove } => {
                 self.toggle_moment_reaction(moment_id, token, *remove, changes);
+            }
+            DomainEvent::SurfaceReactionsUpdated { moment_id, reactions } => {
+                self.update_surface_reactions(moment_id, reactions, changes);
             }
             DomainEvent::VoiceNotePlayed { context_id, moment_id } => {
                 self.mark_voice_note_played(context_id, moment_id, changes);
@@ -905,6 +926,7 @@ impl Store {
             changes.avatars = true;
         }
         self.voice_played.clear();
+        self.pending_surface_reactions.clear();
         self.clear_call_translations(changes);
         self.drop_request_content(changes);
     }
@@ -978,12 +1000,15 @@ impl Store {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn context_settings(
         &mut self,
         context_id: &ContextId,
         pinned: Option<bool>,
         muted: Option<bool>,
         disappearing: Option<Disappearing>,
+        archived: Option<bool>,
+        hidden: Option<bool>,
         changes: &mut Changes,
     ) -> Result<(), ApplyError> {
         let context = self
@@ -999,9 +1024,72 @@ impl Store {
                 Disappearing::After(secs) => Some(secs),
             };
         }
+        if let Some(archived) = archived {
+            context.archived = archived;
+        }
+        if let Some(hidden) = hidden {
+            context.hidden = hidden;
+        }
         if let Some(pinned) = pinned {
             context.pinned = pinned;
             self.sync_pin_order(context_id, pinned, changes);
+        }
+        if (archived.is_some() || hidden.is_some())
+            && let Some(group_id) = crate::model::mls_group::group_of(context_id)
+        {
+            self.mls_sync_list_flags(group_id, archived, hidden, changes);
+        }
+        changes.contexts.insert(context_id.clone());
+        Ok(())
+    }
+
+    fn purge_context(
+        &mut self,
+        context_id: &ContextId,
+        changes: &mut Changes,
+    ) -> Result<(), ApplyError> {
+        if !self.contexts.contains_key(context_id) {
+            return Err(ApplyError::UnknownContext(context_id.clone()));
+        }
+        let removed: Vec<MomentId> = self
+            .index
+            .timeline
+            .get(context_id)
+            .into_iter()
+            .flatten()
+            .map(|(_, _, id)| id.clone())
+            .collect();
+        for id in removed {
+            if let Some(moment) = self.moments.remove(&id) {
+                let since = self.needs_me_since.remove(&id);
+                self.index.remove_moment(&moment, since);
+            }
+            self.bodies.remove(&id);
+            self.voice_played.remove(&id);
+            self.pending_surface_reactions.remove(&id);
+            self.forget_surface(&id);
+            changes.moments.insert(id);
+        }
+        if self.agent_progress.remove(context_id).is_some() {
+            changes.agents = true;
+        }
+        if let Some(group_id) = crate::model::mls_group::group_of(context_id) {
+            self.mls_purge_group(group_id, changes);
+        }
+        let mut unpin = false;
+        if let Some(context) = self.contexts.get_mut(context_id) {
+            context.unread = 0;
+            context.preview = None;
+            context.last_activity = None;
+            context.archived = false;
+            context.hidden = true;
+            if context.pinned {
+                context.pinned = false;
+                unpin = true;
+            }
+        }
+        if unpin {
+            self.sync_pin_order(context_id, false, changes);
         }
         changes.contexts.insert(context_id.clone());
         Ok(())
@@ -1083,41 +1171,56 @@ impl Store {
         let Some(moment) = self.moments.get_mut(moment_id) else {
             return;
         };
-        let MomentKind::Message(payload) = &mut moment.kind else {
-            return;
+        let reactions = match &mut moment.kind {
+            MomentKind::Message(payload) if !payload.tombstone => &mut payload.reactions,
+            MomentKind::AgentSurface(payload) => &mut payload.reactions,
+            _ => return,
         };
-        if payload.tombstone {
-            return;
-        }
         let mut changed = false;
         if remove {
-            if let Some(pos) = payload.reactions.iter().position(|r| r.token == token) {
-                if payload.reactions[pos].mine {
-                    payload.reactions[pos].mine = false;
-                    payload.reactions[pos].count = payload.reactions[pos].count.saturating_sub(1);
+            if let Some(pos) = reactions.iter().position(|r| r.token == token) {
+                if reactions[pos].mine {
+                    reactions[pos].mine = false;
+                    reactions[pos].count = reactions[pos].count.saturating_sub(1);
                     changed = true;
                 }
-                if payload.reactions[pos].count == 0 {
-                    payload.reactions.remove(pos);
+                if reactions[pos].count == 0 {
+                    reactions.remove(pos);
                     changed = true;
                 }
             }
-        } else if let Some(existing) = payload.reactions.iter_mut().find(|r| r.token == token) {
+        } else if let Some(existing) = reactions.iter_mut().find(|r| r.token == token) {
             if !existing.mine {
                 existing.mine = true;
                 existing.count = existing.count.saturating_add(1);
                 changed = true;
             }
         } else {
-            payload.reactions.push(crate::ReactionCount {
-                token: token.to_owned(),
-                count: 1,
-                mine: true,
-            });
+            reactions.push(crate::ReactionCount { token: token.to_owned(), count: 1, mine: true });
             changed = true;
         }
         if changed {
             changes.moments.insert(moment_id.clone());
+        }
+    }
+
+    fn update_surface_reactions(
+        &mut self,
+        moment_id: &MomentId,
+        reactions: &[crate::ReactionCount],
+        changes: &mut Changes,
+    ) {
+        if let Some(moment) = self.moments.get_mut(moment_id) {
+            if let MomentKind::AgentSurface(payload) = &mut moment.kind
+                && payload.reactions != reactions
+            {
+                payload.reactions = reactions.to_vec();
+                changes.moments.insert(moment_id.clone());
+            }
+        } else if reactions.is_empty() {
+            self.pending_surface_reactions.remove(moment_id);
+        } else {
+            self.pending_surface_reactions.insert(moment_id.clone(), reactions.to_vec());
         }
     }
 
@@ -1226,6 +1329,20 @@ impl Store {
         {
             changes.contexts.insert(stored.context_id.clone());
             changes.agents = true;
+        }
+        if matches!(
+            &stored.kind,
+            MomentKind::Message(payload) if !payload.tombstone
+        ) || matches!(&stored.kind, MomentKind::AgentSurface(_))
+        {
+            // New inbound or outbound content unhides a hidden thread while
+            // strictly preserving `archived == true`.
+            if let Some(ctx) = self.contexts.get_mut(&stored.context_id)
+                && ctx.hidden
+            {
+                ctx.hidden = false;
+                changes.contexts.insert(stored.context_id.clone());
+            }
         }
         self.moments.insert(moment.id.clone(), stored);
         Ok(())
@@ -1366,6 +1483,8 @@ mod evict_tests {
                     unread: 0,
                     last_activity: Some(Timestamp(1)),
                     muted: false,
+                    archived: false,
+                    hidden: false,
                     pinned: false,
                     disappearing_secs: None,
                     roles: BTreeMap::new(),

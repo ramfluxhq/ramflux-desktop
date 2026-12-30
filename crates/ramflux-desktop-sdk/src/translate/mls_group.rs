@@ -298,6 +298,8 @@ pub fn summary(value: &Value) -> Option<MlsGroupSummary> {
         head_commit_log_seq: value.get("head_commit_log_seq").and_then(Value::as_u64),
         roster_ready: value.get("roster_ready").and_then(Value::as_bool).unwrap_or(true),
         readiness: readiness(value),
+        archived: flag(value, "archived"),
+        hidden: flag(value, "hidden"),
     })
 }
 

@@ -188,12 +188,17 @@ pub fn contexts_with<'a>(store: &'a Store, participant: &ParticipantId) -> Vec<&
 
 /// Pinned contexts in pin order, then contexts with a `NeedsMe` moment
 /// (ordered by their oldest attention item), de-duplicated, capped at
-/// [`CONTEXT_STACK_CAP`]. Never ordered by recent activity.
+/// [`CONTEXT_STACK_CAP`]. Archived and hidden contexts are excluded.
+/// Never ordered by recent activity.
 pub fn context_stack(store: &Store) -> Vec<ContextId> {
     let mut seen = BTreeSet::new();
-    let pinned =
-        store.pin_order().iter().filter(|id| store.context(id).is_some_and(|c| c.pinned)).cloned();
-    let needing = attention(store).into_iter().map(|item| item.context_id);
+    let visible = |id: &ContextId| store.context(id).is_some_and(|c| !c.archived && !c.hidden);
+    let pinned = store
+        .pin_order()
+        .iter()
+        .filter(|id| store.context(id).is_some_and(|c| c.pinned && !c.archived && !c.hidden))
+        .cloned();
+    let needing = attention(store).into_iter().map(|item| item.context_id).filter(|id| visible(id));
     pinned.chain(needing).filter(|id| seen.insert(id.clone())).take(CONTEXT_STACK_CAP).collect()
 }
 

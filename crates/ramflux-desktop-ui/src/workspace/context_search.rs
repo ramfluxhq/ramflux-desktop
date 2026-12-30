@@ -101,6 +101,7 @@ impl Index {
         for id in changes.moments() {
             self.update_body(store, id);
         }
+        self.prune(store);
     }
     fn update_body(&mut self, store: &Store, id: &MomentId) {
         let body = store.moment(id).and_then(|moment| {

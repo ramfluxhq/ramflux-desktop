@@ -281,8 +281,7 @@ fn voice_note_bubble_unheard_dot_speed_cycle_sequential_autoplay_and_localized_p
     let stack = cx.update(|cx| shell.read(cx).workspace().read(cx).conversation_list().clone());
     in_window(cx, handle, |window, cx| {
         stack.update(cx, |s, cx| {
-            s.set_unread_only(true, cx);
-            s.set_unread_only(false, cx);
+            s.reload(cx);
         });
         window.refresh();
         window.render_frame(cx);
@@ -300,8 +299,7 @@ fn voice_note_bubble_unheard_dot_speed_cycle_sequential_autoplay_and_localized_p
     ramflux_desktop_ui::i18n::set_locale("zh-CN");
     in_window(cx, handle, |window, cx| {
         stack.update(cx, |s, cx| {
-            s.set_unread_only(true, cx);
-            s.set_unread_only(false, cx);
+            s.reload(cx);
         });
         window.refresh();
         window.render_frame(cx);
@@ -335,8 +333,7 @@ fn voice_note_bubble_unheard_dot_speed_cycle_sequential_autoplay_and_localized_p
     ramflux_desktop_ui::i18n::set_locale("en");
     in_window(cx, handle, |window, cx| {
         stack.update(cx, |s, cx| {
-            s.set_unread_only(true, cx);
-            s.set_unread_only(false, cx);
+            s.reload(cx);
         });
         window.refresh();
         window.render_frame(cx);

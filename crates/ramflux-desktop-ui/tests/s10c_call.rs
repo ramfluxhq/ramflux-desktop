@@ -486,6 +486,8 @@ fn a_call_record_sorts_in_the_one_stream_with_messages() {
         pinned: false,
         unread: 0,
         muted: false,
+        archived: false,
+        hidden: false,
         disappearing_secs: None,
         roles: std::collections::BTreeMap::new(),
         epoch: None,

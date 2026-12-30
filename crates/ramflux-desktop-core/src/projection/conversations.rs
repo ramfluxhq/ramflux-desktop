@@ -109,7 +109,65 @@ pub fn conversations_with_activity<'a>(
     Ok(ConversationPage { rows: rows.into_iter().skip(offset).take(limit).collect(), next_offset })
 }
 
-/// Filters once, snapshots each activity once and sorts one complete directory.
+/// Builds a page of archived conversations (`archived && !hidden`) with source directory activity.
+///
+/// # Errors
+/// Returns [`QueryError::TooLong`] for an oversized query.
+pub fn archived_conversations<'a>(
+    store: &'a Store,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<ConversationPage<'a>, QueryError> {
+    archived_conversations_with_activity(store, query, offset, limit, |id| {
+        store.context(id).and_then(|context| context.last_activity)
+    })
+}
+
+/// Builds a page of archived conversations (`archived && !hidden`) with custom activity.
+///
+/// # Errors
+/// Returns [`QueryError::TooLong`] for an oversized query.
+pub fn archived_conversations_with_activity<'a>(
+    store: &'a Store,
+    query: &str,
+    offset: usize,
+    limit: usize,
+    activity: impl Fn(&ContextId) -> Option<Timestamp>,
+) -> Result<ConversationPage<'a>, QueryError> {
+    let rows = ordered_archived_conversations_with_activity(store, query, activity)?;
+    let limit = limit.clamp(1, PAGE_LIMIT);
+    let next_offset = offset.checked_add(limit).filter(|next| *next < rows.len());
+    Ok(ConversationPage { rows: rows.into_iter().skip(offset).take(limit).collect(), next_offset })
+}
+
+/// Filters once, snapshots each activity once and sorts all archived (`archived && !hidden`) conversations.
+///
+/// # Errors
+/// Returns [`QueryError::TooLong`] before normalizing an oversized query.
+pub fn ordered_archived_conversations_with_activity<'a>(
+    store: &'a Store,
+    query: &str,
+    activity: impl Fn(&ContextId) -> Option<Timestamp>,
+) -> Result<Vec<ConversationRow<'a>>, QueryError> {
+    ordered_bucket_with_activity(
+        store,
+        query,
+        |context| context.archived && !context.hidden,
+        activity,
+    )
+}
+
+/// Number of non-hidden archived conversations visible in the current store.
+#[must_use]
+pub fn archived_count(store: &Store) -> usize {
+    if !is_visible(store) {
+        return 0;
+    }
+    store.contexts().filter(|c| c.archived && !c.hidden).count()
+}
+
+/// Filters once, snapshots each activity once and sorts one complete directory (`!archived && !hidden`).
 /// Native virtual lists consume this; paged adapters use [`conversations`].
 ///
 /// # Errors
@@ -117,6 +175,20 @@ pub fn conversations_with_activity<'a>(
 pub fn ordered_conversations_with_activity<'a>(
     store: &'a Store,
     query: &str,
+    activity: impl Fn(&ContextId) -> Option<Timestamp>,
+) -> Result<Vec<ConversationRow<'a>>, QueryError> {
+    ordered_bucket_with_activity(
+        store,
+        query,
+        |context| !context.archived && !context.hidden,
+        activity,
+    )
+}
+
+fn ordered_bucket_with_activity<'a>(
+    store: &'a Store,
+    query: &str,
+    in_bucket: impl Fn(&Context) -> bool,
     activity: impl Fn(&ContextId) -> Option<Timestamp>,
 ) -> Result<Vec<ConversationRow<'a>>, QueryError> {
     if query.len() > QUERY_LIMIT {
@@ -128,7 +200,7 @@ pub fn ordered_conversations_with_activity<'a>(
     let query = query.trim().to_lowercase();
     let mut rows: Vec<_> = store
         .contexts()
-        .filter(|context| matches_query(store, context, &query))
+        .filter(|context| in_bucket(context) && matches_query(store, context, &query))
         .map(|context| row(store, context, activity(&context.id)))
         .collect();
     rows.sort_by(|a, b| {
@@ -521,6 +593,8 @@ mod tests {
             head_commit_log_seq: None,
             roster_ready: true,
             readiness: None,
+            archived: false,
+            hidden: false,
         };
         let no_post = make("g-service", "", None);
         let att_only = make(
@@ -613,6 +687,8 @@ mod tests {
             head_commit_log_seq: None,
             roster_ready: true,
             readiness: None,
+            archived: false,
+            hidden: false,
         };
         apply(
             &mut store,

@@ -341,6 +341,8 @@ mod tests {
             pinned: false,
             unread: 0,
             muted: false,
+            archived: false,
+            hidden: false,
             disappearing_secs: None,
             roles: BTreeMap::new(),
             epoch: None,
@@ -439,6 +441,8 @@ mod tests {
             head_commit_log_seq: None,
             roster_ready: true,
             readiness: None,
+            archived: false,
+            hidden: false,
         };
         apply_with_changes(
             &mut store,
@@ -753,6 +757,8 @@ mod tests {
             head_commit_log_seq: None,
             roster_ready: true,
             readiness: None,
+            archived: false,
+            hidden: false,
         };
         apply_with_changes(
             &mut store,

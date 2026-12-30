@@ -146,7 +146,8 @@ pub enum IntentKind {
         remove: bool,
     },
     /// Delete a message, on this device only or for everyone (needs a
-    /// confirmation). Everyone is limited to this account's own message.
+    /// confirmation). Either participant in a direct conversation may delete
+    /// any message for everyone.
     DeleteMessage {
         /// The message.
         moment_id: MomentId,
@@ -276,6 +277,25 @@ pub enum IntentKind {
         context_id: ContextId,
         /// New state.
         muted: bool,
+    },
+    /// Archive or unarchive a context.
+    ArchiveContext {
+        /// Context.
+        context_id: ContextId,
+        /// New archived state.
+        archived: bool,
+    },
+    /// Hide or unhide a context without deleting its message history.
+    HideContext {
+        /// Context.
+        context_id: ContextId,
+        /// New hidden state.
+        hidden: bool,
+    },
+    /// Permanently erase all messages and downloaded media of a context on this device.
+    PurgeContext {
+        /// Context.
+        context_id: ContextId,
     },
     /// Set or clear the disappearing-message timer.
     SetDisappearing {

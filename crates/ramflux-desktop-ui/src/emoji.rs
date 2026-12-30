@@ -4,14 +4,14 @@
 //! Bundled offline Unicode emoji catalog (~260 common emojis across 6 categories)
 //! and quick-reaction presets for messages.
 
-/// Quick reaction emojis offered in the message context menu (`STICKER-MEDIA-SPEC-01`).
+/// Quick reaction emojis offered in the message context menu (`CONVERSATION-AND-MESSAGE-CONTROLS-SPEC-01`).
 pub const QUICK_REACTIONS: &[&str] = &[
     "\u{1F44D}",        // thumbs up
     "\u{2764}\u{FE0F}", // red heart
     "\u{1F602}",        // joy
-    "\u{1F62E}",        // open mouth
-    "\u{1F622}",        // crying
-    "\u{1F64F}",        // folded hands
+    "\u{1F389}",        // party popper
+    "\u{1F440}",        // eyes
+    "\u{1F525}",        // fire
 ];
 
 /// Emoji category in the composer Expression Popover.
@@ -138,6 +138,9 @@ mod tests {
             assert!(!category.icon_emoji().is_empty());
             assert!(category.label_key().starts_with("composer.expression.cat."));
         }
-        assert_eq!(QUICK_REACTIONS.len(), 6);
+        assert_eq!(
+            QUICK_REACTIONS,
+            &["\u{1F44D}", "\u{2764}\u{FE0F}", "\u{1F602}", "\u{1F389}", "\u{1F440}", "\u{1F525}"]
+        );
     }
 }

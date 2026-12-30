@@ -381,6 +381,8 @@ fn agent_call_buttons_inline_call_bar_subtitles_and_mid_call_approval_coexist(
             pinned: false,
             unread: 0,
             muted: false,
+            archived: false,
+            hidden: false,
             disappearing_secs: None,
             roles: Default::default(),
             epoch: None,

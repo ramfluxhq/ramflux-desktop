@@ -82,6 +82,8 @@ pub fn large_context(messages: usize) -> Scenario {
                 pinned: true,
                 unread: 0,
                 muted: false,
+                archived: false,
+                hidden: false,
                 disappearing_secs: None,
                 roles: BTreeMap::new(),
                 epoch: None,

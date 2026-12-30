@@ -1524,6 +1524,8 @@ fn mls_summary(
         head_commit_log_seq: None,
         roster_ready: true,
         readiness: None,
+        archived: false,
+        hidden: false,
     }
 }
 
@@ -3139,6 +3141,8 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
             ],
             pinned: false,
             muted: false,
+            archived: false,
+            hidden: false,
             disappearing_secs: None,
             unread: 0,
             last_activity: None,
@@ -3156,6 +3160,8 @@ fn matrix_approval_conversation_agent_fallback_dm_reaction_hold_and_mls_fetch() 
             ],
             pinned: false,
             muted: false,
+            archived: false,
+            hidden: false,
             disappearing_secs: None,
             unread: 0,
             last_activity: None,

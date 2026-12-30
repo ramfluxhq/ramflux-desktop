@@ -9,12 +9,13 @@ use crate::app::{ChangeSet, StoreEvent, StoreHandle};
 use crate::i18n::{self, tr, tr_args};
 use crate::ids::domain_id;
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    VirtualListScrollHandle, v_flex, v_virtual_list,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, VirtualListScrollHandle,
+    v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -27,7 +28,7 @@ use ramflux_desktop_core::projection::conversations::{
 use ramflux_desktop_core::{
     ContactLink, ContextId, ContextKind, Listing, ParticipantId, ParticipantKind, Store, selectors,
 };
-use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, back_icon, forward_icon, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_secondary};
 use ramflux_desktop_navigation::{
     row::{AvatarKind, Row},
@@ -48,6 +49,23 @@ pub enum ContextStackEvent {
     NewGroup,
     /// Open incoming requests without accepting anybody.
     Strangers,
+    /// Archive or unarchive a conversation or group.
+    Archive {
+        /// Target context.
+        context_id: ContextId,
+        /// Desired archived state.
+        archived: bool,
+    },
+    /// Hide a conversation or group without deleting history.
+    Hide {
+        /// Target context.
+        context_id: ContextId,
+    },
+    /// Delete a conversation or group locally after confirmation (`conversation.purge` / `group.purge`).
+    Purge {
+        /// Target context.
+        context_id: ContextId,
+    },
 }
 
 /// Which source conversations are shown by a workspace section.
@@ -69,6 +87,7 @@ struct Entry {
     kind: AvatarKind,
     pinned: bool,
     muted: bool,
+    archived: bool,
     needs_me: usize,
     unread: u32,
     /// The peer of a direct conversation has an identity change that waits.
@@ -90,8 +109,8 @@ pub struct ContextStack {
     row_height: Pixels,
     projected: usize,
     query_invalid: bool,
-    /// The "Unread" chip of the message list (design board 02).
-    unread_only: bool,
+    /// Whether the list currently shows the Archived sub-view (`archived && !hidden`).
+    showing_archived: bool,
     scroll: VirtualListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -139,7 +158,7 @@ impl ContextStack {
             row_height: window.rem_size() * theme::ROW_REM,
             projected: 0,
             query_invalid: false,
-            unread_only: false,
+            showing_archived: false,
             scroll: VirtualListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -152,26 +171,19 @@ impl ContextStack {
         let handle = self.store.read(cx);
         self.query_invalid = self.query.read(cx).value().len()
             > ramflux_desktop_core::projection::conversations::QUERY_LIMIT;
-        let mut rows =
-            entries(handle.store(), &self.query.read(cx).value(), self.filter, &self.search);
-        if self.unread_only && self.filter == ListFilter::Messages {
-            rows.retain(|row| row.unread > 0);
-        }
+        let rows = entries(
+            handle.store(),
+            &self.query.read(cx).value(),
+            self.filter,
+            self.showing_archived,
+            &self.search,
+        );
         self.rows = Rc::new(rows);
         self.projected += self.rows.len();
         self.finish_refresh(active, cx);
     }
 
     fn update_rows(&mut self, changes: &ChangeSet, cx: &mut Context<Self>) {
-        if self.unread_only {
-            // The unread view's membership follows every read change, so its
-            // rows are rebuilt (the search index is updated, not reset).
-            let store = self.store.read(cx).store();
-            self.search.prune(store);
-            self.search.apply(store, changes);
-            self.refresh(cx);
-            return;
-        }
         let store = self.store.read(cx).store();
         let Some(ids) = changes.directory_contexts(store) else {
             self.search.reset(store);
@@ -195,6 +207,9 @@ impl ContextStack {
             let Some(context) = store.context(&id) else {
                 continue;
             };
+            if context.hidden || context.archived != self.showing_archived {
+                continue;
+            }
             if !self.search.matches(&id, &query) {
                 continue;
             }
@@ -242,21 +257,30 @@ impl ContextStack {
         cx.notify();
     }
 
-    /// Shows every conversation, or only those with unread messages.
-    pub fn set_unread_only(&mut self, unread_only: bool, cx: &mut Context<Self>) {
-        if self.unread_only != unread_only {
-            self.unread_only = unread_only;
+    /// Rebuilds the projected conversation rows against the current locale and store.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+    }
+
+    /// Whether the list currently shows the Archived sub-view.
+    pub fn is_showing_archived(&self) -> bool {
+        self.showing_archived
+    }
+
+    /// Switches between the primary conversation list and the Archived sub-view.
+    pub fn set_showing_archived(&mut self, archived: bool, cx: &mut Context<Self>) {
+        if self.showing_archived != archived {
+            self.showing_archived = archived;
             self.active = 0;
             self.refresh(cx);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
     /// Selects a navigation section and resets its local scroll/keyboard cursor.
     pub fn set_filter(&mut self, filter: ListFilter, cx: &mut Context<Self>) {
         self.filter = filter;
-        // A section starts with every conversation (the Unread chip is the
-        // message list's own choice).
-        self.unread_only = false;
+        self.showing_archived = false;
         self.active = 0;
         self.refresh(cx);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -298,6 +322,7 @@ fn entries(
     store: &Store,
     query: &str,
     filter: ListFilter,
+    archived_bucket: bool,
     search: &super::context_search::Index,
 ) -> Vec<Rc<Entry>> {
     if query.len() > ramflux_desktop_core::projection::conversations::QUERY_LIMIT
@@ -308,13 +333,32 @@ fn entries(
     let query = query.trim().to_lowercase();
     let mut entries: Vec<_> = store
         .contexts()
-        .filter(|context| search.matches(&context.id, &query))
+        .filter(|context| {
+            !context.hidden
+                && context.archived == archived_bucket
+                && search.matches(&context.id, &query)
+        })
         .filter_map(|context| {
             entry(store, row(store, context, context.last_activity), filter).map(Rc::new)
         })
         .collect();
     entries.sort_by(|a, b| order(a, b));
     entries
+}
+
+fn count_archived_for_filter(store: &Store, filter: ListFilter) -> usize {
+    if !is_visible(store) {
+        return 0;
+    }
+    store
+        .contexts()
+        .filter(|context| {
+            context.archived
+                && !context.hidden
+                && (filter != ListFilter::Groups
+                    || matches!(context.kind, ContextKind::Group | ContextKind::MlsGroup))
+        })
+        .count()
 }
 
 fn order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
@@ -393,6 +437,7 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
         },
         pinned: row.context.pinned,
         muted: row.context.muted,
+        archived: row.context.archived,
         needs_me: row.attention.max(usize::try_from(mls_mentions).unwrap_or(usize::MAX)),
         unread: row.context.unread,
         identity_changed: row.context.kind == ContextKind::Direct && {
@@ -451,14 +496,18 @@ impl Render for ContextStack {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx).store();
         let (request_count, _) = strangers(store);
+        let archived_count = count_archived_for_filter(store, self.filter);
+        let showing_archived = self.showing_archived;
         let placeholder = if self.rows.is_empty() && !self.query_invalid {
             crate::list_state::placeholder(
-                "stack-list-state",
+                if showing_archived { "archived-empty-state" } else { "stack-list-state" },
                 crate::list_state::of(store, Listing::Contexts, true),
-                if self.query.read(cx).value().is_empty() {
-                    "stack.empty"
-                } else {
+                if !self.query.read(cx).value().is_empty() {
                     "navigation.no_matches"
+                } else if showing_archived {
+                    "stack.archived_empty"
+                } else {
+                    "stack.empty"
                 },
                 cx,
             )
@@ -542,9 +591,73 @@ impl Render for ContextStack {
                         } else {
                             crate::style::list_row_border(selected, cx)
                         };
+                        let entry_archived = entry.archived;
+                        let menu_id = id.clone();
+                        let weak_stack = cx.weak_entity();
                         Some(
                             div()
+                                .id(domain_id("stack-row", &id))
+                                .test_support()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
+                                .context_menu(move |menu, _, _| {
+                                    let archive_id = menu_id.clone();
+                                    let archive_weak = weak_stack.clone();
+                                    let hide_id = menu_id.clone();
+                                    let hide_weak = weak_stack.clone();
+                                    let purge_id = menu_id.clone();
+                                    let purge_weak = weak_stack.clone();
+                                    let archive_label = tr(if entry_archived {
+                                        "stack.action.unarchive"
+                                    } else {
+                                        "stack.action.archive"
+                                    });
+                                    let archive_icon = if entry_archived {
+                                        IconName::ArchiveRestore
+                                    } else {
+                                        IconName::Archive
+                                    };
+                                    menu.item(
+                                        PopupMenuItem::new(archive_label)
+                                            .icon(archive_icon)
+                                            .on_click(move |_, _, cx| {
+                                                archive_weak
+                                                    .update(cx, |_, cx| {
+                                                        cx.emit(ContextStackEvent::Archive {
+                                                            context_id: archive_id.clone(),
+                                                            archived: !entry_archived,
+                                                        });
+                                                    })
+                                                    .ok();
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(tr("stack.action.hide"))
+                                            .icon(IconName::EyeOff)
+                                            .on_click(move |_, _, cx| {
+                                                hide_weak
+                                                    .update(cx, |_, cx| {
+                                                        cx.emit(ContextStackEvent::Hide {
+                                                            context_id: hide_id.clone(),
+                                                        });
+                                                    })
+                                                    .ok();
+                                            }),
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(tr("stack.action.delete"))
+                                            .icon(IconName::Trash)
+                                            .on_click(move |_, _, cx| {
+                                                purge_weak
+                                                    .update(cx, |_, cx| {
+                                                        cx.emit(ContextStackEvent::Purge {
+                                                            context_id: purge_id.clone(),
+                                                        });
+                                                    })
+                                                    .ok();
+                                            }),
+                                    )
+                                })
                                 .child(
                                     Button::new(domain_id("stack", &id))
                                         .custom(crate::style::list_row_variant(selected, cx))
@@ -595,17 +708,54 @@ impl Render for ContextStack {
                 h_flex()
                     .px(space(2.))
                     .h(gpui_kit::rems(28.0 / 15.0))
-                    .child(
+                    .items_center()
+                    .gap(space(1.))
+                    .when(showing_archived, |bar| {
+                        bar.child(
+                            Button::new("archived-back")
+                                .ghost()
+                                .small()
+                                .icon(back_icon())
+                                .accessibility_label(tr("navigation.back"))
+                                .tooltip(tr("navigation.back"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_showing_archived(false, cx);
+                                })),
+                        )
+                    })
+                    .child({
+                        let header_title = tr(if showing_archived {
+                            "stack.archived"
+                        } else {
+                            match self.filter {
+                                ListFilter::Messages => "navigation.messages",
+                                ListFilter::Groups => "navigation.groups",
+                            }
+                        });
                         div()
+                            .id("stack-header-title")
+                            .test_support()
+                            .role(gpui_kit::Role::Heading)
+                            .aria_label(header_title.clone())
                             .flex_1()
                             .text_size(gpui_kit::rems(palette.size_title / 15.0))
                             .font_semibold()
-                            .child(tr(match self.filter {
-                                ListFilter::Messages => "navigation.messages",
-                                ListFilter::Groups => "navigation.groups",
-                            })),
-                    )
-                    .child(new_menu),
+                            .child(header_title)
+                    })
+                    .when(!showing_archived, |bar| {
+                        bar.child(
+                            Button::new("stack-archived-toggle")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Archive)
+                                .accessibility_label(tr("stack.archived"))
+                                .tooltip(tr("stack.archived"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_showing_archived(true, cx);
+                                })),
+                        )
+                        .child(new_menu)
+                    }),
             )
             // Design `RF / Search field` with its shortcut: the visible way
             // into the command palette.
@@ -631,71 +781,92 @@ impl Render for ContextStack {
                 ),
                 cx,
             ))
-            .when(self.filter == ListFilter::Messages, |pane| {
-                let chip = |id: &'static str, key: &'static str, on: bool, unread: bool| {
-                    Button::new(id)
-                        .custom(crate::style::filter_chip_variant(on, cx))
-                        .xsmall()
-                        .h(gpui_kit::rems(28.0 / 15.0))
-                        .px(gpui_kit::rems(10.0 / 15.0))
-                        .rounded(gpui_kit::px(palette.radius_chip))
-                        .border_1()
-                        .border_color(crate::style::filter_chip_border(on, cx))
-                        .when(on, |b| b.font_semibold())
-                        .selected(on)
-                        .toggled(on)
-                        .label(tr(key))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.set_unread_only(unread, cx)),
-                        )
-                };
-                pane.child(
-                    h_flex()
-                        .id("stack-filters")
-                        .test_support()
-                        .gap(space(1.))
-                        .child(chip(
-                            "stack-filter-all",
-                            "stack.filter.all",
-                            !self.unread_only,
-                            false,
-                        ))
-                        .child(chip(
-                            "stack-filter-unread",
-                            "stack.filter.unread",
-                            self.unread_only,
-                            true,
-                        )),
-                )
-            })
-            // The strangers entry belongs to the message list only (boards 02, E01).
+            // The strangers entry belongs to the primary message list only (boards 02, E01).
             // Shown only while someone waits for an answer.
-            .when(self.filter == ListFilter::Messages && request_count > 0, |pane| {
-                pane.child({
-                    let mut row = Row::new(
-                        tr("navigation.strangers"),
-                        tr_args(
-                            "navigation.strangers_detail",
-                            &[("count", &request_count.to_string())],
-                        ),
-                    );
-                    row.glyph = Some("?".into());
-                    row.unread = u32::try_from(request_count).unwrap_or(u32::MAX);
-                    Button::new("strangers-entry")
+            .when(
+                !showing_archived && self.filter == ListFilter::Messages && request_count > 0,
+                |pane| {
+                    pane.child({
+                        let mut row = Row::new(
+                            tr("navigation.strangers"),
+                            tr_args(
+                                "navigation.strangers_detail",
+                                &[("count", &request_count.to_string())],
+                            ),
+                        );
+                        row.glyph = Some("?".into());
+                        row.unread = u32::try_from(request_count).unwrap_or(u32::MAX);
+                        Button::new("strangers-entry")
+                            .custom(crate::style::list_row_variant(false, cx))
+                            .w_full()
+                            .h(gpui_kit::rems(theme::ROW_REM))
+                            .px(space(3.))
+                            .rounded(gpui_kit::px(palette.radius_md))
+                            .border_1()
+                            .border_color(crate::style::list_row_border(false, cx))
+                            .accessibility_label(tr_args(
+                                "navigation.strangers_count",
+                                &[("count", &request_count.to_string())],
+                            ))
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ContextStackEvent::Strangers)),
+                            )
+                            .child(row.content(cx))
+                    })
+                },
+            )
+            // Compact Archived folder entry row when the user has archived threads.
+            .when(!showing_archived && archived_count > 0, |pane| {
+                let count_label = SharedString::from(archived_count.to_string());
+                let archived_title = tr("stack.archived");
+                let spoken = i18n::join(&archived_title, &count_label);
+                pane.child(
+                    Button::new("archived-entry")
                         .custom(crate::style::list_row_variant(false, cx))
                         .w_full()
-                        .h(gpui_kit::rems(theme::ROW_REM))
+                        .h(gpui_kit::rems(42.0 / 15.0))
                         .px(space(3.))
                         .rounded(gpui_kit::px(palette.radius_md))
                         .border_1()
                         .border_color(crate::style::list_row_border(false, cx))
-                        .accessibility_label(tr_args(
-                            "navigation.strangers_count",
-                            &[("count", &request_count.to_string())],
-                        ))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ContextStackEvent::Strangers)))
-                        .child(row.content(cx))
-                })
+                        .accessibility_label(spoken)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_showing_archived(true, cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(space(2.5))
+                                .child(
+                                    Icon::new(IconName::Archive)
+                                        .small()
+                                        .text_color(palette.secondary),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text_secondary())
+                                        .font_medium()
+                                        .text_color(palette.text)
+                                        .child(archived_title),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(gpui_kit::rems(palette.size_caption / 15.0))
+                                        .text_color(palette.secondary)
+                                        .child(count_label),
+                                )
+                                .child(
+                                    Icon::new(forward_icon())
+                                        .xsmall()
+                                        .text_color(palette.secondary),
+                                ),
+                        ),
+                )
             })
             .children(placeholder)
             .when(self.query_invalid, |pane| {

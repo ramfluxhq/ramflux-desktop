@@ -41,6 +41,8 @@ pub fn context(id: &str, pinned: bool) -> Context {
         pinned,
         unread: 0,
         muted: false,
+        archived: false,
+        hidden: false,
         disappearing_secs: None,
         roles: std::collections::BTreeMap::new(),
         epoch: None,

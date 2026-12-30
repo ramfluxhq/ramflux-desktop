@@ -109,6 +109,10 @@ pub struct RowRefs {
     pub call_changed: Option<ParticipantId>,
     /// For a posted MLS group moment: its wire `post_id` (used by reactions and deletes).
     pub mls_post_id: Option<String>,
+    /// Whether the local account is an owner or administrator of this MLS group.
+    pub mls_is_admin: bool,
+    /// Whether this MLS group is read-only (dissolved, left, removed, or banned).
+    pub mls_read_only: bool,
     /// For an own post of an MLS group that is being deleted for everyone.
     pub mls_deleting: bool,
     /// For an own post of an MLS group whose delete was refused: the code.
@@ -405,8 +409,8 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
         MomentKind::AgentSurface(p) => {
             if is_mls(moment) {
                 populate_mls_post_refs(store, moment, &mut refs);
-                populate_mutation_gates(store, moment, &mut refs);
             }
+            populate_mutation_gates(store, moment, &mut refs);
             resolve_reply_refs(store, moment, p.reply_to.as_ref(), &mut refs);
             Vec::new()
         }
@@ -678,8 +682,7 @@ impl RenderOnce for MomentView {
             let submitting = row.card.as_ref().and_then(|c| c.record.as_ref()).is_some_and(|r| {
                 r.status == ramflux_desktop_core::CardStatus::PendingSubmit && !r.submit_failed
             });
-            let mls_menu =
-                is_mls(moment).then(|| mls_card_menu(&row, surface_payload, &sink, cx)).flatten();
+            let card_actions = card_actions_bar(&row, surface_payload, &sink, cx);
             let reply_quote = surface_payload
                 .reply_to
                 .as_ref()
@@ -717,14 +720,14 @@ impl RenderOnce for MomentView {
                         })
                         .when(submitting, |r| r.opacity(0.6))
                         .when(focused, |r| r.focus_ring_style(window, cx))
-                        .child(match mls_menu {
-                            Some(menu) => h_flex()
+                        .child(match card_actions {
+                            Some(actions) => h_flex()
                                 .w_full()
                                 .items_center()
                                 .justify_between()
                                 .gap(space(2.))
                                 .child(header(&row, cx))
-                                .child(menu)
+                                .child(actions)
                                 .into_any_element(),
                             None => header(&row, cx).into_any_element(),
                         })
@@ -909,11 +912,13 @@ fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
 }
 
 fn populate_mls_post_refs(store: &Store, moment: &Moment, refs: &mut RowRefs) {
-    if let Some(post) = crate::root::intent_map::mls_post_of(store, &moment.id) {
-        refs.mls_post_id = Some(post.clone());
-        if let Some(group) =
-            moment.context_id.as_str().strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
-        {
+    if let Some(group) =
+        moment.context_id.as_str().strip_prefix(ramflux_desktop_core::mls_group::CONTEXT_PREFIX)
+    {
+        refs.mls_is_admin = store.mls_is_admin(group);
+        refs.mls_read_only = store.mls_read_only(group).is_some();
+        if let Some(post) = crate::root::intent_map::mls_post_of(store, &moment.id) {
+            refs.mls_post_id = Some(post.clone());
             refs.mls_deleting =
                 store.mls_timeline(group).is_some_and(|tl| tl.deleting.contains(&post));
             refs.mls_delete_error = store.mls_delete_failure(&post).map(str::to_owned);
@@ -1059,9 +1064,13 @@ fn surface_reactions(
     sink: &EventSink,
     cx: &App,
 ) -> impl IntoElement {
-    let mls_react_target = is_mls(&row.moment)
+    let mls = is_mls(&row.moment);
+    let mls_react_target = mls
         .then(|| {
-            if !crate::root::intent_map::mls_posted(&row.moment.id) || row.refs.mls_deleting {
+            if !crate::root::intent_map::mls_posted(&row.moment.id)
+                || row.refs.mls_deleting
+                || row.refs.mls_read_only
+            {
                 return None;
             }
             let group_id =
@@ -1070,29 +1079,30 @@ fn surface_reactions(
             Some((group_id, post_id))
         })
         .flatten();
+    let dm_react_enabled = !mls && !row.refs.react_gated && Mutation::React.check().is_ok();
     h_flex().id("surface-reactions").test_support().flex_wrap().gap(space(1.)).children(
         payload.reactions.iter().map(|chip| {
             let count = chip.count.to_string();
             let key =
                 if chip.mine { "moment.message.reaction_mine" } else { "moment.message.reaction" };
             let label = i18n::tr_args(key, &[("token", &chip.token), ("count", &count)]);
-            let react_toggle = mls_react_target.clone().map(|(group_id, post_id)| {
-                let sink = sink.clone();
-                let token = chip.token.clone();
-                let remove = chip.mine;
-                move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                    sink.emit(
-                        UiEventKind::MlsMessageReactPressed {
-                            group_id: group_id.clone(),
-                            post_id: post_id.clone(),
-                            token: token.clone(),
-                            remove,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            });
+            let react_event = if let Some((group_id, post_id)) = mls_react_target.clone() {
+                Some(UiEventKind::MlsMessageReactPressed {
+                    group_id,
+                    post_id,
+                    token: chip.token.clone(),
+                    remove: chip.mine,
+                })
+            } else if dm_react_enabled {
+                Some(UiEventKind::MessageReactPressed {
+                    token: chip.token.clone(),
+                    remove: chip.mine,
+                })
+            } else {
+                None
+            };
+            let sink = sink.clone();
+            let pill_text = format!("{} {}", chip.token, chip.count);
             div()
                 .id(SharedString::from(format!("surface-reaction-{}", chip.token)))
                 .test_support()
@@ -1103,28 +1113,63 @@ fn surface_reactions(
                 .bg(if chip.mine { cx.theme().muted } else { cx.theme().background })
                 .rounded(cx.theme().radius)
                 .text_size(text_caption())
-                .when_some(react_toggle, |el, handler| el.cursor_pointer().on_click(handler))
-                .child(format!("{} {}", chip.token, chip.count))
+                .when_some(react_event, |el, kind| {
+                    el.cursor_pointer().on_click(move |_, window, cx| {
+                        sink.emit(kind.clone(), window, cx);
+                    })
+                })
+                .child(pill_text)
         }),
     )
 }
 
-fn mls_card_menu(
+fn card_actions_bar(
     row: &MomentRow,
     payload: &ramflux_desktop_core::AgentSurfacePayload,
     sink: &EventSink,
     cx: &App,
 ) -> Option<gpui_kit::AnyElement> {
-    let group_id = ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
-    let post_id = row.refs.mls_post_id.clone()?;
-    let posted_any = crate::root::intent_map::mls_posted(&row.moment.id);
-    let can_act = posted_any && !row.refs.mls_deleting;
+    let mls = is_mls(&row.moment);
     let reply_enabled = !row.refs.reply_gated && Mutation::Reply.check().is_ok();
     let mine_reactions: Vec<String> =
         payload.reactions.iter().filter(|r| r.mine).map(|r| r.token.clone()).collect();
-    let menu_sink = sink.clone();
-    Some(
-        Button::new(domain_id("mls-card-menu", &row.moment.id))
+    let liked_by_me = mine_reactions.iter().any(|t| t == "\u{1F44D}");
+    if mls {
+        let group_id =
+            ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
+        let post_id = row.refs.mls_post_id.clone()?;
+        let posted_any = crate::root::intent_map::mls_posted(&row.moment.id);
+        let can_act = posted_any && !row.refs.mls_deleting && !row.refs.mls_read_only;
+        let can_delete = row.outbound || row.refs.mls_is_admin;
+        let like_sink = sink.clone();
+        let like_group = group_id.clone();
+        let like_post = post_id.clone();
+        let like_button = Button::new(domain_id("card-like", &row.moment.id))
+            .ghost()
+            .xsmall()
+            .size(design_px(28.0))
+            .disabled(!can_act)
+            .accessibility_label(i18n::tr("message_ui.like"))
+            .tooltip(i18n::tr("message_ui.like"))
+            .child(Icon::new(IconName::ThumbsUp).small().text_color(if liked_by_me {
+                crate::style::active_accent(cx)
+            } else {
+                cx.theme().muted_foreground
+            }))
+            .on_click(move |_, window, cx| {
+                like_sink.emit(
+                    UiEventKind::MlsMessageReactPressed {
+                        group_id: like_group.clone(),
+                        post_id: like_post.clone(),
+                        token: "\u{1F44D}".to_owned(),
+                        remove: liked_by_me,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        let menu_sink = sink.clone();
+        let menu_button = Button::new(domain_id("mls-card-menu", &row.moment.id))
             .ghost()
             .xsmall()
             .size(design_px(28.0))
@@ -1134,7 +1179,7 @@ fn mls_card_menu(
                 let reply_sink = menu_sink.clone();
                 let mut menu = menu.item(
                     PopupMenuItem::new(i18n::tr("message_ui.reply"))
-                        .disabled(!reply_enabled)
+                        .disabled(!reply_enabled || !can_act)
                         .on_click(move |_, window, cx| {
                             reply_sink.emit(UiEventKind::ReplyPressed, window, cx);
                         }),
@@ -1173,15 +1218,123 @@ fn mls_card_menu(
                     menu = menu
                         .item(PopupMenuItem::new(i18n::tr("group.message.react")).disabled(true));
                 }
-                let delete_sink = menu_sink.clone();
-                menu.item(
-                    PopupMenuItem::new(i18n::tr("group.delete.action"))
-                        .disabled(!can_act)
-                        .on_click(move |_, window, cx| {
-                            delete_sink.emit(UiEventKind::DeleteForEveryonePressed, window, cx);
-                        }),
-                )
-            })
+                if can_delete {
+                    let delete_sink = menu_sink.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(i18n::tr("group.delete.action"))
+                            .disabled(!can_act)
+                            .on_click(move |_, window, cx| {
+                                delete_sink.emit(UiEventKind::DeleteForEveryonePressed, window, cx);
+                            }),
+                    );
+                }
+                menu
+            });
+        return Some(
+            h_flex()
+                .items_center()
+                .gap(space(1.))
+                .child(like_button)
+                .child(menu_button)
+                .into_any_element(),
+        );
+    }
+
+    let can_react = !row.refs.react_gated && Mutation::React.check().is_ok();
+    let can_delete_local = !row.refs.delete_gated && Mutation::DeleteLocal.check().is_ok();
+    let can_delete_everyone = !row.refs.delete_gated && Mutation::DeleteEveryone.check().is_ok();
+    let like_sink = sink.clone();
+    let like_button = Button::new(domain_id("card-like", &row.moment.id))
+        .ghost()
+        .xsmall()
+        .size(design_px(28.0))
+        .disabled(!can_react)
+        .accessibility_label(i18n::tr("message_ui.like"))
+        .tooltip(i18n::tr("message_ui.like"))
+        .child(Icon::new(IconName::ThumbsUp).small().text_color(if liked_by_me {
+            crate::style::active_accent(cx)
+        } else {
+            cx.theme().muted_foreground
+        }))
+        .on_click(move |_, window, cx| {
+            like_sink.emit(
+                UiEventKind::MessageReactPressed {
+                    token: "\u{1F44D}".to_owned(),
+                    remove: liked_by_me,
+                },
+                window,
+                cx,
+            );
+        });
+    let menu_sink = sink.clone();
+    let menu_button = Button::new(domain_id("dm-card-menu", &row.moment.id))
+        .ghost()
+        .xsmall()
+        .size(design_px(28.0))
+        .accessibility_label(i18n::tr("message_ui.actions"))
+        .child(Icon::new(IconName::Ellipsis).small().text_color(cx.theme().muted_foreground))
+        .dropdown_menu(move |menu: PopupMenu, window, cx| {
+            let reply_sink = menu_sink.clone();
+            let mut menu = menu.item(
+                PopupMenuItem::new(i18n::tr("message_ui.reply")).disabled(!reply_enabled).on_click(
+                    move |_, window, cx| {
+                        reply_sink.emit(UiEventKind::ReplyPressed, window, cx);
+                    },
+                ),
+            );
+            if can_react {
+                let react_sink = menu_sink.clone();
+                let mine = mine_reactions.clone();
+                menu = menu.submenu(
+                    i18n::tr("group.message.react"),
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for emoji in crate::emoji::QUICK_REACTIONS {
+                            let already = mine.iter().any(|t| t == emoji);
+                            let react_sink = react_sink.clone();
+                            let kind = UiEventKind::MessageReactPressed {
+                                token: (*emoji).to_owned(),
+                                remove: already,
+                            };
+                            sub = sub.item(
+                                PopupMenuItem::new(SharedString::from(*emoji))
+                                    .checked(already)
+                                    .on_click(move |_, window, cx| {
+                                        react_sink.emit(kind.clone(), window, cx);
+                                    }),
+                            );
+                        }
+                        sub
+                    },
+                );
+            } else {
+                menu =
+                    menu.item(PopupMenuItem::new(i18n::tr("group.message.react")).disabled(true));
+            }
+            let local_sink = menu_sink.clone();
+            menu = menu.item(
+                PopupMenuItem::new(i18n::tr("message_ui.delete_me"))
+                    .disabled(!can_delete_local)
+                    .on_click(move |_, window, cx| {
+                        local_sink.emit(UiEventKind::DeleteForMePressed, window, cx);
+                    }),
+            );
+            let everyone_sink = menu_sink.clone();
+            menu.item(
+                PopupMenuItem::new(i18n::tr("message_ui.delete_everyone"))
+                    .disabled(!can_delete_everyone)
+                    .on_click(move |_, window, cx| {
+                        everyone_sink.emit(UiEventKind::DeleteForEveryonePressed, window, cx);
+                    }),
+            )
+        });
+    Some(
+        h_flex()
+            .items_center()
+            .gap(space(1.))
+            .child(like_button)
+            .child(menu_button)
             .into_any_element(),
     )
 }

@@ -208,35 +208,6 @@ pub fn list_row_border(selected: bool, cx: &App) -> Hsla {
     }
 }
 
-/// Interactive fill/hover/press palette for compact filter chips (`All` / `Unread`).
-pub fn filter_chip_variant(selected: bool, cx: &App) -> ButtonCustomVariant {
-    let p = ramflux_desktop_navigation::palette(cx);
-    let accent = active_accent(cx);
-    let dark = cx.theme().is_dark();
-    if selected {
-        let fill = p.selected;
-        let hover = accent.opacity(if dark { 0.22 } else { 0.14 });
-        ButtonCustomVariant::new(cx).color(fill).hover(hover).active(fill).foreground(accent)
-    } else {
-        ButtonCustomVariant::new(cx)
-            .color(p.nav.opacity(0.0))
-            .hover(p.text.opacity(if dark { 0.08 } else { 0.05 }))
-            .active(p.text.opacity(if dark { 0.14 } else { 0.10 }))
-            .foreground(p.secondary)
-    }
-}
-
-/// Border color for a compact filter chip.
-pub fn filter_chip_border(selected: bool, cx: &App) -> Hsla {
-    let p = ramflux_desktop_navigation::palette(cx);
-    if selected {
-        let dark = cx.theme().is_dark();
-        active_accent(cx).opacity(if dark { 0.24 } else { 0.16 })
-    } else {
-        p.line.opacity(0.0)
-    }
-}
-
 /// The design's button geometry and colours for a Kit [`Button`].
 pub trait DesignButton: Sized {
     /// A prepared design style.
@@ -375,16 +346,6 @@ mod tests {
                     rail_button_border(false, cx).a,
                     0.0,
                     "unselected rail button border stays transparent in {mode:?}"
-                );
-
-                assert!(
-                    filter_chip_border(true, cx).a > 0.0,
-                    "selected filter chip carries a visible hairline border in {mode:?}"
-                );
-                assert_eq!(
-                    filter_chip_border(false, cx).a,
-                    0.0,
-                    "unselected filter chip border stays transparent in {mode:?}"
                 );
             });
         }

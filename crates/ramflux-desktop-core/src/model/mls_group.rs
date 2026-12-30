@@ -392,6 +392,12 @@ pub struct MlsGroupSummary {
     /// Device readiness metadata (`readiness`).
     #[serde(default)]
     pub readiness: Option<GroupReadiness>,
+    /// Archived by the user (`group.archive` / `conversation.archive`).
+    #[serde(default)]
+    pub archived: bool,
+    /// Hidden from the conversation list (`group.hide` / `group.purge`).
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl MlsGroupSummary {

@@ -43,11 +43,13 @@ fn context_settings_change_pin_mute_and_timer_in_place() {
             pinned: Some(true),
             muted: Some(true),
             disappearing: Some(Disappearing::After(86_400)),
+            archived: Some(true),
+            hidden: None,
         },
     );
     assert!(changes.pin_order);
     let context = feed.store.context(&ContextId::new("c-1")).expect("context");
-    assert!(context.pinned && context.muted);
+    assert!(context.pinned && context.muted && context.archived && !context.hidden);
     assert_eq!(context.disappearing_secs, Some(86_400));
     assert_eq!(feed.store.pin_order(), [ContextId::new("c-1")]);
 
@@ -58,10 +60,15 @@ fn context_settings_change_pin_mute_and_timer_in_place() {
             pinned: Some(false),
             muted: None,
             disappearing: Some(Disappearing::Off),
+            archived: Some(false),
+            hidden: Some(true),
         },
     );
     let context = feed.store.context(&ContextId::new("c-1")).expect("context");
-    assert!(!context.pinned && context.muted, "unset fields stay unchanged");
+    assert!(
+        !context.pinned && context.muted && !context.archived && context.hidden,
+        "unset fields stay unchanged"
+    );
     assert_eq!(context.disappearing_secs, None);
     assert!(feed.store.pin_order().is_empty());
 }

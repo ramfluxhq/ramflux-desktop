@@ -271,6 +271,15 @@ fn page_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 text: text.clone(),
             }
         }
+        UiEventKind::ContextArchiveRequested { context_id, archived } => {
+            IntentKind::ArchiveContext { context_id: context_id.clone(), archived: *archived }
+        }
+        UiEventKind::ContextHideRequested { context_id, hidden } => {
+            IntentKind::HideContext { context_id: context_id.clone(), hidden: *hidden }
+        }
+        UiEventKind::ContextPurgeRequested { context_id } => {
+            IntentKind::PurgeContext { context_id: context_id.clone() }
+        }
         UiEventKind::AcceptIdentityPressed { participant_id, new_anchor } => {
             IntentKind::AcceptIdentityChange {
                 participant_id: participant_id.clone(),

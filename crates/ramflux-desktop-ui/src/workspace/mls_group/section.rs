@@ -18,6 +18,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, VirtualListScrollHandle, v_flex,
     v_virtual_list,
@@ -90,7 +91,9 @@ impl MlsGroupsSection {
         let subscriptions = vec![
             cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
                 if let StoreEvent::Changed(changes) = event
-                    && (changes.is_reset() || !changes.domain().mls.is_empty())
+                    && (changes.is_reset()
+                        || !changes.domain().mls.is_empty()
+                        || !changes.domain().contexts.is_empty())
                 {
                     cx.notify();
                 }
@@ -156,6 +159,13 @@ impl MlsGroupsSection {
         store
             .mls_groups()
             .into_iter()
+            .filter(|g| {
+                !g.archived
+                    && !g.hidden
+                    && !store
+                        .context(&mls::context_id(&g.group_id))
+                        .is_some_and(|c| c.archived || c.hidden)
+            })
             .map(|g| {
                 let members = tr_args("group.list.members", &[("count", &g.members.to_string())]);
                 let mut facts = vec![members];
@@ -387,9 +397,63 @@ impl Render for MlsGroupsSection {
                         content.kind = AvatarKind::Group;
                         content.selected = selected;
                         content.avatar_path.clone_from(&entry.avatar_path);
+                        let row_sink = this.sink.clone();
+                        let menu_id = id.clone();
                         Some(
                             div()
+                                .id(domain_id("mls-group-row", &id))
+                                .test_support()
                                 .pb(gpui_kit::rems(16.0 / 15.0))
+                                .context_menu(move |menu, _, _| {
+                                    let archive_sink = row_sink.clone();
+                                    let archive_id = menu_id.clone();
+                                    let hide_sink = row_sink.clone();
+                                    let hide_id = menu_id.clone();
+                                    let purge_sink = row_sink.clone();
+                                    let purge_id = menu_id.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(tr("stack.action.archive"))
+                                            .icon(IconName::Archive)
+                                            .on_click(move |_, window, cx| {
+                                                archive_sink.emit(
+                                                    UiEventKind::ContextArchiveRequested {
+                                                        context_id: archive_id.clone(),
+                                                        archived: true,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(tr("stack.action.hide"))
+                                            .icon(IconName::EyeOff)
+                                            .on_click(move |_, window, cx| {
+                                                hide_sink.emit(
+                                                    UiEventKind::ContextHideRequested {
+                                                        context_id: hide_id.clone(),
+                                                        hidden: true,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(tr("stack.action.delete"))
+                                            .icon(IconName::Trash)
+                                            .on_click(move |_, window, cx| {
+                                                purge_sink.emit(
+                                                    UiEventKind::ContextPurgeRequested {
+                                                        context_id: purge_id.clone(),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                })
                                 .child(
                                     Button::new(domain_id("mls-group", &id))
                                         .custom(crate::style::list_row_variant(selected, cx))

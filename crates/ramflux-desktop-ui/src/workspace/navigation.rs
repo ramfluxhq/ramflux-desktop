@@ -218,10 +218,25 @@ impl Workspace {
             let store = self.store.read(cx).store();
             let dm = store
                 .contexts()
-                .filter(|c| c.kind == ramflux_desktop_core::ContextKind::Direct)
+                .filter(|c| {
+                    c.kind == ramflux_desktop_core::ContextKind::Direct
+                        && !c.archived
+                        && !c.hidden
+                        && !c.muted
+                })
                 .fold(0u32, |acc, c| acc.saturating_add(c.unread));
-            let groups =
-                store.mls_groups().into_iter().fold(0u32, |acc, g| acc.saturating_add(g.unread));
+            let groups = store
+                .mls_groups()
+                .into_iter()
+                .filter(|g| {
+                    !g.archived
+                        && !g.hidden
+                        && g.push != ramflux_desktop_core::mls_group::PushSetting::None
+                        && !store
+                            .context(&ramflux_desktop_core::mls_group::context_id(&g.group_id))
+                            .is_some_and(|c| c.archived || c.hidden || c.muted)
+                })
+                .fold(0u32, |acc, g| acc.saturating_add(g.unread));
             (dm, groups)
         };
         let item = |id: &'static str,

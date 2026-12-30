@@ -211,6 +211,9 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
             return None;
         }
         let context = store.context(&row.context_id)?;
+        if context.archived {
+            return None;
+        }
         return Some(Notice {
             kind: NoticeKind::Erased,
             conversation: Some(row.context_id.clone()),
@@ -227,6 +230,7 @@ pub fn describe(store: &Store, moment: &MomentId) -> Option<Notice> {
     }
     let context = store.context(&row.context_id)?;
     if context.muted
+        || context.archived
         || !matches!(context.kind, ContextKind::Direct | ContextKind::Group | ContextKind::MlsGroup)
     {
         return None;

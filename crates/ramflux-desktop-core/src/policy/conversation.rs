@@ -52,7 +52,7 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             ))
         }),
         IntentKind::ReplyMessage { moment_id, text } => {
-            message_target(p, moment_id).and_then(|(moment, _)| {
+            actionable_moment(p, moment_id).and_then(|moment| {
                 if text.trim().is_empty() {
                     return Err(IntentError::Empty("message text"));
                 }
@@ -78,8 +78,8 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 ))
             })
         }
-        IntentKind::ReactMessage { moment_id, token, remove } => message_target(p, moment_id)
-            .and_then(|(moment, _)| {
+        IntentKind::ReactMessage { moment_id, token, remove } => actionable_moment(p, moment_id)
+            .and_then(|moment| {
                 if token.trim().is_empty() {
                     return Err(IntentError::Empty("reaction token"));
                 }
@@ -99,25 +99,23 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 .store
                 .moment(moment_id)
                 .ok_or_else(|| IntentError::UnknownMoment(moment_id.clone()))?;
-            let crate::MomentKind::Message(payload) = &moment.kind else {
-                return Err(IntentError::NotActionable(moment_id.clone()));
+            let local_failed_text = match &moment.kind {
+                crate::MomentKind::Message(payload) => {
+                    *scope == DeleteScope::Local
+                        && !payload.tombstone
+                        && own(p, moment)
+                        && payload.media.is_empty()
+                        && matches!(payload.receipt, crate::Receipt::Failed { .. })
+                }
+                crate::MomentKind::AgentSurface(_) => false,
+                _ => return Err(IntentError::NotActionable(moment_id.clone())),
             };
-            let local_failed_text = *scope == DeleteScope::Local
-                && !payload.tombstone
-                && own(p, moment)
-                && payload.media.is_empty()
-                && matches!(payload.receipt, crate::Receipt::Failed { .. });
             if !local_failed_text {
-                message_target(p, moment_id)?;
+                actionable_moment(p, moment_id)?;
             }
             let scope = match scope {
                 DeleteScope::Local => "local",
-                DeleteScope::Everyone => {
-                    if !own(p, moment) {
-                        return Err(IntentError::NotActionable(moment_id.clone()));
-                    }
-                    "everyone"
-                }
+                DeleteScope::Everyone => "everyone",
             };
             supported_in(p, &moment.context_id, methods::MESSAGE_DELETE)?;
             Ok(p.gated(
@@ -276,6 +274,37 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 json!({ "context_id": context_id, "muted": muted }),
             ))
         }),
+        IntentKind::ArchiveContext { context_id, archived } => p
+            .human_only("archive a conversation")
+            .and_then(|()| p.context(context_id))
+            .and_then(|_| {
+                supported_in(p, context_id, methods::CONTEXT_ARCHIVE)?;
+                Ok(Decision::Call(
+                    methods::CONTEXT_ARCHIVE,
+                    json!({ "context_id": context_id, "archived": archived }),
+                ))
+            }),
+        IntentKind::HideContext { context_id, hidden } => p
+            .human_only("hide a conversation")
+            .and_then(|()| p.context(context_id))
+            .and_then(|_| {
+                supported_in(p, context_id, methods::CONTEXT_HIDE)?;
+                Ok(Decision::Call(
+                    methods::CONTEXT_HIDE,
+                    json!({ "context_id": context_id, "hidden": hidden }),
+                ))
+            }),
+        IntentKind::PurgeContext { context_id } => p
+            .human_only("delete a conversation")
+            .and_then(|()| p.context(context_id))
+            .and_then(|_| {
+                supported_in(p, context_id, methods::CONTEXT_PURGE)?;
+                Ok(p.gated(
+                    crate::model::Risk::High,
+                    methods::CONTEXT_PURGE,
+                    json!({ "context_id": context_id }),
+                ))
+            }),
         IntentKind::SetDisappearing { context_id, seconds } => {
             p.context(context_id).and_then(|_| {
                 supported_in(p, context_id, methods::CONTEXT_DISAPPEARING)?;
@@ -403,6 +432,37 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
         }),
         _ => return None,
     })
+}
+
+/// A message or direct-conversation surface card that is shown, not deleted,
+/// and already accepted by the node.
+fn actionable_moment<'a>(
+    p: &Policy<'a>,
+    moment_id: &crate::ids::MomentId,
+) -> Result<&'a crate::Moment, IntentError> {
+    let moment =
+        p.store.moment(moment_id).ok_or_else(|| IntentError::UnknownMoment(moment_id.clone()))?;
+    match &moment.kind {
+        crate::MomentKind::Message(payload) => {
+            if payload.tombstone
+                || matches!(
+                    payload.receipt,
+                    crate::Receipt::Sending
+                        | crate::Receipt::Failed { .. }
+                        | crate::Receipt::WaitingForNode { .. }
+                )
+            {
+                return Err(IntentError::NotActionable(moment_id.clone()));
+            }
+            Ok(moment)
+        }
+        crate::MomentKind::AgentSurface(_)
+            if crate::model::mls_group::group_of(&moment.context_id).is_none() =>
+        {
+            Ok(moment)
+        }
+        _ => Err(IntentError::NotActionable(moment_id.clone())),
+    }
 }
 
 /// A message that is shown, not deleted and already accepted by the node

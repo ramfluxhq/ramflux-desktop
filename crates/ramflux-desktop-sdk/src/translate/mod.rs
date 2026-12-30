@@ -244,6 +244,10 @@ pub struct Translator {
     /// In-flight or recently toggled optimistic DM reactions held briefly so
     /// an immediate pre-commit `Fetch::Messages` snapshot cannot wipe them.
     pending_dm_reactions: BTreeMap<(MomentId, String), messages::PendingDmReaction>,
+    /// Mapping from wire `message_id` of a 1:1 `"kind": "surface"` row to `(surface_moment_id, surface_ref)`.
+    surface_row_targets: BTreeMap<String, (MomentId, String)>,
+    /// Last authoritative reactions emitted for each 1:1 surface moment.
+    last_surface_reactions: BTreeMap<MomentId, Vec<ramflux_desktop_core::ReactionCount>>,
     /// Voice note moments marked played monotonically in this session.
     voice_played: BTreeSet<MomentId>,
     /// What a reply, edit or delete names of each listed message: the
@@ -390,6 +394,8 @@ impl Translator {
             superseded_ids: BTreeSet::new(),
             last_dm_reactions: BTreeMap::new(),
             pending_dm_reactions: BTreeMap::new(),
+            surface_row_targets: BTreeMap::new(),
+            last_surface_reactions: BTreeMap::new(),
             voice_played: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),

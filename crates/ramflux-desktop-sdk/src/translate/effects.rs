@@ -209,14 +209,29 @@ impl Translator {
             }
             methods::GRANT_REVOKE => self.revoked(&GrantId::new(text(body, "grant_id"))),
             methods::CONTEXT_MUTE => {
-                self.context_setting(&context(), body["muted"].as_bool(), None)
+                self.context_setting(&context(), body["muted"].as_bool(), None, None, None)
             }
+            methods::CONTEXT_ARCHIVE => {
+                let archived = answer
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    .or_else(|| body["archived"].as_bool());
+                self.context_setting(&context(), None, None, archived, None)
+            }
+            methods::CONTEXT_HIDE => {
+                let hidden = answer
+                    .get("hidden")
+                    .and_then(Value::as_bool)
+                    .or_else(|| body["hidden"].as_bool());
+                self.context_setting(&context(), None, None, None, hidden)
+            }
+            methods::CONTEXT_PURGE => self.context_purged(&context()),
             methods::CONTEXT_DISAPPEARING => {
                 let timer = body["seconds"]
                     .as_u64()
                     .and_then(|s| u32::try_from(s).ok())
                     .map_or(Disappearing::Off, Disappearing::After);
-                self.context_setting(&context(), None, Some(timer))
+                self.context_setting(&context(), None, Some(timer), None, None)
             }
             methods::CONTACT_ADD => self.added_contact(answer, false),
             methods::CONTACT_CARD_IMPORT => self.added_contact(answer, true),

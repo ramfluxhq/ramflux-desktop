@@ -227,6 +227,8 @@ pub struct Store {
     journal_snapshot: Option<u64>,
     /// Moments whose voice messages have been marked played monotonically in this session.
     voice_played: BTreeSet<MomentId>,
+    /// Authoritative surface card reactions received via `message.read` before `surface.get` creates the moment.
+    pending_surface_reactions: BTreeMap<MomentId, Vec<crate::model::ReactionCount>>,
 }
 
 impl Store {

@@ -357,6 +357,40 @@ pub(crate) fn render(
     let mls_group_id =
         ramflux_desktop_core::mls_group::group_of(&row.moment.context_id).map(str::to_owned);
     let mls_post_id = row.refs.mls_post_id.clone();
+    let mls_react = posted_any
+        && !row.refs.mls_deleting
+        && !row.refs.mls_read_only
+        && mls_group_id.is_some()
+        && mls_post_id.is_some();
+    let mls_can_show_delete = own || row.refs.mls_is_admin;
+    let mls_delete =
+        mls_can_show_delete && posted_any && !row.refs.mls_deleting && !row.refs.mls_read_only;
+    let mine_reactions: Vec<String> =
+        payload.reactions.iter().filter(|r| r.mine).map(|r| r.token.clone()).collect();
+    let liked_by_me = mine_reactions.iter().any(|t| t == "\u{1F44D}");
+    let quick_like_event = if mls {
+        mls_react
+            .then(|| {
+                if let (Some(group_id), Some(post_id)) = (&mls_group_id, &mls_post_id) {
+                    Some(UiEventKind::MlsMessageReactPressed {
+                        group_id: group_id.clone(),
+                        post_id: post_id.clone(),
+                        token: "\u{1F44D}".to_owned(),
+                        remove: liked_by_me,
+                    })
+                } else {
+                    None
+                }
+            })
+            .flatten()
+    } else if !deleted && accepted && !row.refs.react_gated && Mutation::React.check().is_ok() {
+        Some(UiEventKind::MessageReactPressed {
+            token: "\u{1F44D}".to_owned(),
+            remove: liked_by_me,
+        })
+    } else {
+        None
+    };
     let actions = MenuActions {
         sink: sink.clone(),
         copy_enabled,
@@ -369,21 +403,49 @@ pub(crate) fn render(
             && payload.voice_note.is_none(),
         editable,
         mls,
-        mls_delete: posted_any && !row.refs.mls_deleting,
-        mls_edit: posted && editable && !row.refs.mls_deleting,
+        mls_react,
+        mls_can_show_delete,
+        mls_delete,
+        mls_edit: posted && editable && !row.refs.mls_deleting && !row.refs.mls_read_only,
         mls_group_id,
         mls_post_id,
-        mine_reactions: payload
-            .reactions
-            .iter()
-            .filter(|r| r.mine)
-            .map(|r| r.token.clone())
-            .collect(),
+        mine_reactions,
         reply_gated: row.refs.reply_gated,
         edit_gated: row.refs.edit_gated,
         react_gated: row.refs.react_gated,
         delete_gated: row.refs.delete_gated,
     };
+    let quick_like_button = quick_like_event.map(|like_kind| {
+        let like_sink = sink.clone();
+        gpui_kit::base::Button::new("message-like")
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .size(design_px(28.0))
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(if liked_by_me {
+                crate::style::active_accent(cx).opacity(0.28)
+            } else {
+                cx.theme().transparent
+            })
+            .when(liked_by_me, |btn| btn.bg(theme.selected))
+            .hover(|style| style.bg(cx.theme().secondary_hover))
+            .focus_visible(|style| style.border_color(cx.theme().ring))
+            .accessibility_label(tr("message_ui.like"))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tr("message_ui.like")).build(window, cx)
+            })
+            .on_click(move |_, window, cx| {
+                like_sink.emit(like_kind.clone(), window, cx);
+            })
+            .child(Icon::new(IconName::ThumbsUp).small().text_color(if liked_by_me {
+                crate::style::active_accent(cx)
+            } else {
+                cx.theme().muted_foreground
+            }))
+    });
     let menu_focus = state.menu_focus.clone();
     let trigger = gpui_kit::base::Button::new("message-menu")
         .when_some(menu_focus.as_ref(), |button, focus| button.track_focus(focus))
@@ -496,10 +558,13 @@ pub(crate) fn render(
                 )
                 // Design 02: the message actions appear on hover or focus.
                 .child(
-                    div()
+                    h_flex()
+                        .items_center()
+                        .gap(space(0.5))
                         .when(!menu_shown, |slot| {
                             slot.opacity(0.).group_hover("moment-row", |style| style.opacity(1.))
                         })
+                        .children(quick_like_button)
                         .child(menu),
                 ),
         )
@@ -521,6 +586,10 @@ struct MenuActions {
     editable: bool,
     /// The message is a post of an MLS group.
     mls: bool,
+    /// A post of an MLS group that can receive reactions now.
+    mls_react: bool,
+    /// Whether this viewer is allowed to see "Delete for everyone" in an MLS group (`own || is_admin`).
+    mls_can_show_delete: bool,
     /// A post of an MLS group that can be deleted for everyone now.
     mls_delete: bool,
     /// An own post of an MLS group that can be edited now.
@@ -571,7 +640,7 @@ impl MenuActions {
                 menu = item(menu, "group.message.edit", self.mls_edit, UiEventKind::EditPressed);
             }
             if let (Some(group_id), Some(post_id)) = (&self.mls_group_id, &self.mls_post_id) {
-                if self.mls_delete {
+                if self.mls_react {
                     let group_id = group_id.clone();
                     let post_id = post_id.clone();
                     let sink = self.sink.clone();
@@ -605,12 +674,15 @@ impl MenuActions {
                     menu = menu.item(PopupMenuItem::new(tr("group.message.react")).disabled(true));
                 }
             }
-            return item(
-                menu,
-                "group.delete.action",
-                self.mls_delete,
-                UiEventKind::DeleteForEveryonePressed,
-            );
+            if self.mls_can_show_delete {
+                menu = item(
+                    menu,
+                    "group.delete.action",
+                    self.mls_delete,
+                    UiEventKind::DeleteForEveryonePressed,
+                );
+            }
+            return menu;
         }
         if self.own {
             menu = item(
@@ -655,14 +727,12 @@ impl MenuActions {
                 && Mutation::DeleteLocal.check().is_ok(),
             UiEventKind::DeleteForMePressed,
         );
-        if self.own {
-            menu = item(
-                menu,
-                "message_ui.delete_everyone",
-                self.accepted && !self.delete_gated && Mutation::DeleteEveryone.check().is_ok(),
-                UiEventKind::DeleteForEveryonePressed,
-            );
-        }
+        menu = item(
+            menu,
+            "message_ui.delete_everyone",
+            self.accepted && !self.delete_gated && Mutation::DeleteEveryone.check().is_ok(),
+            UiEventKind::DeleteForEveryonePressed,
+        );
         menu
     }
 }

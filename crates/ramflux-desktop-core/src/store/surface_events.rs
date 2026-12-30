@@ -84,7 +84,7 @@ impl Store {
         if snapshot.fallback_text.trim().is_empty() {
             return Err(ApplyError::MissingFallback(surface_id.clone()));
         }
-        let content = AgentSurfacePayload {
+        let mut content = AgentSurfacePayload {
             surface_id: surface_id.clone(),
             fallback_text: snapshot.fallback_text.clone(),
             actions: snapshot.actions.clone(),
@@ -118,6 +118,10 @@ impl Store {
                     .moments
                     .get_mut(&moment_id)
                     .ok_or_else(|| ApplyError::UnknownMoment(moment_id.clone()))?;
+                if let MomentKind::AgentSurface(existing) = &moment.kind {
+                    content.reply_to.clone_from(&existing.reply_to);
+                    content.reactions.clone_from(&existing.reactions);
+                }
                 moment.kind = MomentKind::AgentSurface(content);
                 let record = SurfaceRecord {
                     version: snapshot.version,
@@ -130,6 +134,10 @@ impl Store {
                 changes.moments.insert(moment_id);
             }
             None => {
+                if let Some(reactions) = self.pending_surface_reactions.remove(&snapshot.moment_id)
+                {
+                    content.reactions = reactions;
+                }
                 let moment = Moment {
                     journal: None,
                     order: snapshot.order.clone(),

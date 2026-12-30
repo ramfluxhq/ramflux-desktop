@@ -108,10 +108,7 @@ impl Translator {
         let mut listed = Vec::new();
         for row in &rows {
             let Some(id) = field(row, "id").map(ContextId::new) else { continue };
-            if self.left.contains(&id)
-                || row["archived"].as_bool().unwrap_or(false)
-                || row["hidden"].as_bool().unwrap_or(false)
-            {
+            if self.left.contains(&id) {
                 continue;
             }
             let (context, named) = self.context_from_row(&id, row);
@@ -119,6 +116,7 @@ impl Translator {
                 out.events.extend(self.named(&name));
             }
             let kind = context.kind;
+            let hidden = context.hidden;
             if kind == ContextKind::Direct
                 && let Some(capable) = row
                     .get("voice_call_capable")
@@ -130,6 +128,7 @@ impl Translator {
             }
             out.events.extend(self.put_context(context));
             if kind != ContextKind::Group
+                && !hidden
                 && (self.pins.contains(&id) || self.focus.as_ref() == Some(&id))
             {
                 out.follow.push(self.message_read(&id));
@@ -245,6 +244,8 @@ impl Translator {
                 .as_u64()
                 .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
             muted: row["muted"].as_bool().unwrap_or(false),
+            archived: row["archived"].as_bool().unwrap_or(false),
+            hidden: row["hidden"].as_bool().unwrap_or(false),
             disappearing_secs: row["disappearing"]["timer_seconds"]
                 .as_u64()
                 .and_then(|s| u32::try_from(s).ok())
@@ -298,6 +299,8 @@ impl Translator {
             pinned: Some(pinned),
             muted: None,
             disappearing: None,
+            archived: None,
+            hidden: None,
         }]
     }
 
@@ -307,24 +310,85 @@ impl Translator {
         context: &ContextId,
         muted: Option<bool>,
         disappearing: Option<ramflux_desktop_core::Disappearing>,
+        archived: Option<bool>,
+        hidden: Option<bool>,
     ) -> Vec<DomainEvent> {
-        let Some(mut ctx) = self.contexts.get(context).cloned() else { return Vec::new() };
-        if let Some(muted) = muted {
-            ctx.muted = muted;
+        let is_mls = ramflux_desktop_core::mls_group::group_of(context).is_some();
+        if let Some(mut ctx) = self.contexts.get(context).cloned() {
+            if let Some(muted) = muted {
+                ctx.muted = muted;
+            }
+            if let Some(timer) = disappearing {
+                ctx.disappearing_secs = match timer {
+                    ramflux_desktop_core::Disappearing::Off => None,
+                    ramflux_desktop_core::Disappearing::After(secs) => Some(secs),
+                };
+            }
+            if let Some(archived) = archived {
+                ctx.archived = archived;
+            }
+            if let Some(hidden) = hidden {
+                ctx.hidden = hidden;
+            }
+            self.contexts.insert(context.clone(), ctx);
+        } else if !is_mls {
+            return Vec::new();
         }
-        if let Some(timer) = disappearing {
-            ctx.disappearing_secs = match timer {
-                ramflux_desktop_core::Disappearing::Off => None,
-                ramflux_desktop_core::Disappearing::After(secs) => Some(secs),
-            };
-        }
-        self.contexts.insert(context.clone(), ctx);
         vec![DomainEvent::ContextSettingsChanged {
             context_id: context.clone(),
             pinned: None,
             muted,
             disappearing,
+            archived,
+            hidden,
         }]
+    }
+
+    /// Clears cached read-model and surface state for a purged conversation or group
+    /// and emits [`DomainEvent::ContextPurged`].
+    pub(super) fn context_purged(&mut self, context: &ContextId) -> Vec<DomainEvent> {
+        let is_mls = ramflux_desktop_core::mls_group::group_of(context).is_some();
+        if !self.contexts.contains_key(context) && !is_mls {
+            return Vec::new();
+        }
+        self.forget_read_cursor(context);
+        let msg_prefix = message_moment_id(context, "");
+        let surf_prefix = format!("surface:{context}:");
+        let matches_ctx = |mid: &MomentId| {
+            mid.as_str().starts_with(msg_prefix.as_str()) || mid.as_str().starts_with(&surf_prefix)
+        };
+        self.moments.retain(|mid, rep| &rep.context_id != context && !matches_ctx(mid));
+        self.message_targets.retain(|mid, _| !matches_ctx(mid));
+        self.last_dm_reactions.retain(|mid, _| !matches_ctx(mid));
+        self.last_surface_reactions.retain(|mid, _| !matches_ctx(mid));
+        self.pending_dm_reactions.retain(|(mid, _), _| !matches_ctx(mid));
+        self.surface_row_targets.retain(|_, (mid, _)| !matches_ctx(mid));
+        self.voice_played.retain(|mid| !matches_ctx(mid));
+        self.newest_peer.remove(context);
+        self.own_messages.remove(context);
+        self.read_sent.remove(context);
+        self.read_retry_on_focus.remove(context);
+        self.read_fallback.remove(context);
+        self.refused_call_reads.remove(context);
+        self.surfaces.retain(|_, s| s.target.conversation_id != context.as_str());
+        if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context) {
+            self.seen_mls_posts.retain(|(g, _)| g != group_id);
+            self.mls_staged_sends.retain(|(g, _), _| g != group_id);
+        }
+        if self.pins.contains(context) {
+            self.pins.retain(|id| id != context);
+            self.pins_changed = true;
+        }
+        if let Some(mut ctx) = self.contexts.get(context).cloned() {
+            ctx.pinned = false;
+            ctx.archived = false;
+            ctx.hidden = true;
+            ctx.unread = 0;
+            ctx.preview = None;
+            ctx.last_activity = None;
+            self.contexts.insert(context.clone(), ctx);
+        }
+        vec![DomainEvent::ContextPurged { context_id: context.clone() }]
     }
 
     /// Resolves the remote peer `ParticipantId` of a direct conversation row,
@@ -363,11 +427,6 @@ impl Translator {
         let Some(rows) = self.conversation_rows.clone() else { return Vec::new() };
         let mut events = Vec::new();
         for row in &rows {
-            if row["archived"].as_bool().unwrap_or(false)
-                || row["hidden"].as_bool().unwrap_or(false)
-            {
-                continue;
-            }
             let Some(capable) = row
                 .get("voice_call_capable")
                 .or_else(|| row.get("voiceCallCapable"))

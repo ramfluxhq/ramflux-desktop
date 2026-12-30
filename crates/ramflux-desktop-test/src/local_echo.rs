@@ -24,26 +24,37 @@ pub fn local_echo(effect: &Effect) -> Vec<DomainEvent> {
     };
     let context = || body.get("context_id").and_then(JsonValue::as_str).map(ContextId::new);
     let node = || body.get("node_id").and_then(JsonValue::as_str).map(NodeId::new);
-    let settings = |pinned, muted, disappearing| {
+    let settings = |pinned, muted, disappearing, archived, hidden| {
         context().map(|context_id| DomainEvent::ContextSettingsChanged {
             context_id,
             pinned,
             muted,
             disappearing,
+            archived,
+            hidden,
         })
     };
     let event = match method {
-        methods::CONTEXT_PIN => settings(Some(true), None, None),
-        methods::CONTEXT_UNPIN => settings(Some(false), None, None),
+        methods::CONTEXT_PIN => settings(Some(true), None, None, None, None),
+        methods::CONTEXT_UNPIN => settings(Some(false), None, None, None, None),
         methods::CONTEXT_MUTE => {
-            settings(None, body.get("muted").and_then(JsonValue::as_bool), None)
+            settings(None, body.get("muted").and_then(JsonValue::as_bool), None, None, None)
+        }
+        methods::CONTEXT_ARCHIVE => {
+            settings(None, None, None, body.get("archived").and_then(JsonValue::as_bool), None)
+        }
+        methods::CONTEXT_HIDE => {
+            settings(None, None, None, None, body.get("hidden").and_then(JsonValue::as_bool))
+        }
+        methods::CONTEXT_PURGE => {
+            context().map(|context_id| DomainEvent::ContextPurged { context_id })
         }
         methods::CONTEXT_DISAPPEARING => {
             let timer = match body.get("seconds").and_then(JsonValue::as_u64) {
                 Some(secs) => Disappearing::After(u32::try_from(secs).unwrap_or(u32::MAX)),
                 None => Disappearing::Off,
             };
-            settings(None, None, Some(timer))
+            settings(None, None, Some(timer), None, None)
         }
         methods::NODE_SET_DEFAULT => node().map(|node_id| DomainEvent::NodeSettingsChanged {
             node_id,
@@ -84,12 +95,19 @@ pub fn audit_echo(effect: &Effect, at: Timestamp) -> Option<DomainEvent> {
         .get("proposed_by")
         .and_then(|value| serde_json::from_value::<Actor>(value.clone()).ok())
         .unwrap_or(Actor::Human);
-    let subject =
-        ["moment_id", "grant_id", "approval_id", "device_id", "node_id", "participant_id"]
-            .into_iter()
-            .find_map(|key| body.get(key).and_then(JsonValue::as_str))
-            .unwrap_or_default()
-            .to_owned();
+    let subject = [
+        "moment_id",
+        "grant_id",
+        "approval_id",
+        "device_id",
+        "node_id",
+        "participant_id",
+        "context_id",
+    ]
+    .into_iter()
+    .find_map(|key| body.get(key).and_then(JsonValue::as_str))
+    .unwrap_or_default()
+    .to_owned();
     Some(DomainEvent::AuditAppended(AuditEntry {
         at,
         action: method.to_owned(),
@@ -120,6 +138,8 @@ mod tests {
                 pinned: None,
                 muted: Some(true),
                 disappearing: None,
+                archived: None,
+                hidden: None,
             }]
         );
         let off =

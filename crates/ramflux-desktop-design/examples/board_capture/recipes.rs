@@ -441,7 +441,7 @@ pub fn plan(key: &str) -> Option<Plan> {
         "02" | "I24" => capture!(
             S02,
             "board_zh, c-product open",
-            ["navigation-rail", "stack-filters", "conversation-header", "composer"],
+            ["navigation-rail", "conversation-header", "composer"],
             daily_product
         ),
         "02L" => capture!(

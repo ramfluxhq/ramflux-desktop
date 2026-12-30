@@ -94,6 +94,12 @@ pub const CONTEXT_PIN: &str = "context.pin";
 pub const CONTEXT_UNPIN: &str = "context.unpin";
 /// Mute or unmute a context.
 pub const CONTEXT_MUTE: &str = "conversation.mute";
+/// Archive or unarchive a context (`conversation.archive` / `group.archive`).
+pub const CONTEXT_ARCHIVE: &str = "conversation.archive";
+/// Hide or unhide a context (`conversation.hide` / `group.hide`).
+pub const CONTEXT_HIDE: &str = "conversation.hide";
+/// Permanently erase all messages and downloaded media of a context (`conversation.purge` / `group.purge`).
+pub const CONTEXT_PURGE: &str = "conversation.purge";
 /// Set the disappearing-message timer.
 pub const CONTEXT_DISAPPEARING: &str = "conversation.disappearing.set";
 /// Add a contact by the id they shared.

@@ -113,7 +113,24 @@ fn the_account_scope_maps_the_directories_messages_and_grants() {
     );
     assert_eq!(dm.unread, 1);
     assert!(!dm.pinned, "the daemon reports no pins");
-    assert!(store.context(&ContextId::new("dm-old")).is_none(), "archived conversations stay out");
+    let dm_old = store.context(&ContextId::new("dm-old")).cloned().expect("archived dm-old stored");
+    assert!(dm_old.archived && !dm_old.hidden, "archived flag preserved on Context");
+    assert!(
+        !ramflux_desktop_core::projection::conversations::conversations(store, "", 0, 100)
+            .expect("primary projection")
+            .rows
+            .iter()
+            .any(|r| r.context.id == ContextId::new("dm-old")),
+        "archived conversations stay out of primary projection"
+    );
+    assert!(
+        ramflux_desktop_core::projection::conversations::archived_conversations(store, "", 0, 100)
+            .expect("archived projection")
+            .rows
+            .iter()
+            .any(|r| r.context.id == ContextId::new("dm-old")),
+        "archived conversations appear in archived projection"
+    );
     let group = store.context(&ContextId::new("thread-team")).cloned().expect("group conversation");
     assert_eq!(group.kind, ContextKind::Group);
     assert_eq!(group.title, "Team");

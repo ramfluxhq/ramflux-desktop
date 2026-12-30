@@ -179,6 +179,13 @@ pub enum DomainEvent {
         /// Whether this account removed (`true`) or added (`false`) the reaction.
         remove: bool,
     },
+    /// Authoritative reaction counts updated on a direct-conversation surface card moment from `message.read`.
+    SurfaceReactionsUpdated {
+        /// Surface moment (`surface:<context>:<surface_ref>`).
+        moment_id: MomentId,
+        /// Aggregated reaction chips.
+        reactions: Vec<crate::model::ReactionCount>,
+    },
     /// Monotonic played state recorded for a voice message.
     VoiceNotePlayed {
         /// Context containing the voice message.
@@ -299,6 +306,17 @@ pub enum DomainEvent {
         /// New disappearing timer.
         #[serde(default)]
         disappearing: Option<Disappearing>,
+        /// New archived state.
+        #[serde(default)]
+        archived: Option<bool>,
+        /// New hidden state.
+        #[serde(default)]
+        hidden: Option<bool>,
+    },
+    /// All stored messages, media and unread counters of a context were locally purged (`conversation.purge` / `group.purge`).
+    ContextPurged {
+        /// Context.
+        context_id: ContextId,
     },
     /// An account was locked or unlocked.
     AccountLockChanged {

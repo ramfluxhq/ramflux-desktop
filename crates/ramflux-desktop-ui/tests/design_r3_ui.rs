@@ -68,19 +68,37 @@ fn the_identity_popover_switches_accounts_and_the_palette_has_a_visible_entry(
 }
 
 #[gpui_kit::test]
-fn the_unread_chip_lists_only_unread_conversations_until_the_section_changes(
+fn conversation_list_header_omits_unread_filter_pills_while_preserving_unread_badges(
     cx: &mut TestAppContext,
 ) {
     let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 3_000);
-    assert!(exists(cx, handle, "stack-c-team"));
-    click(cx, handle, "stack-filter-unread");
-    assert!(exists(cx, handle, "stack-c-lena"), "Lena has unread messages");
-    assert!(!exists(cx, handle, "stack-c-team"), "a read conversation is not listed");
+    for locale in ["en", "zh-CN"] {
+        ramflux_desktop_ui::i18n::set_locale(locale);
+        let stack = cx.update(|cx| shell.read(cx).workspace().read(cx).conversation_list().clone());
+        in_window(cx, handle, |window, cx| {
+            stack.update(cx, |s, cx| s.reload(cx));
+            window.refresh();
+            window.render_frame(cx);
+        });
+        assert!(
+            !exists(cx, handle, "stack-filters")
+                && !exists(cx, handle, "stack-filter-all")
+                && !exists(cx, handle, "stack-filter-unread"),
+            "Unread filter tag bar must be absent in locale {locale}"
+        );
+        assert!(exists(cx, handle, "stack-c-team"), "read conversation stays listed in {locale}");
+        assert!(exists(cx, handle, "stack-c-lena"), "unread conversation stays listed in {locale}");
+        assert!(
+            exists(cx, handle, "nav-messages-badge"),
+            "Messages navigation rail unread total remains intact in {locale}"
+        );
+    }
+    ramflux_desktop_ui::i18n::set_locale("en");
     navigate(cx, handle, &shell, WorkspaceRoute::Groups);
     navigate(cx, handle, &shell, WorkspaceRoute::Messages);
-    assert!(exists(cx, handle, "stack-c-team"), "a new visit starts with every conversation");
+    assert!(exists(cx, handle, "stack-c-team"));
 }
 
 #[gpui_kit::test]
@@ -240,6 +258,8 @@ fn rail_shows_live_unread_badges_for_direct_messages_and_mls_groups(cx: &mut Tes
         head_commit_log_seq: None,
         roster_ready: true,
         readiness: None,
+        archived: false,
+        hidden: false,
     };
     scenario.timeline.push((
         3_100,

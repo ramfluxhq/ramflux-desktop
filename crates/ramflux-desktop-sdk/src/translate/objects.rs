@@ -456,6 +456,8 @@ impl Translator {
                 pinned: false,
                 unread: 0,
                 muted: false,
+                archived: false,
+                hidden: false,
                 disappearing_secs: None,
                 roles: std::collections::BTreeMap::new(),
                 epoch: None,

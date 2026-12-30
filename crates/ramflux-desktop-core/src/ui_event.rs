@@ -115,7 +115,7 @@ pub enum UiEventKind {
     },
     /// Delete for me (this device only) chosen in a message's menu.
     DeleteForMePressed,
-    /// Delete for everyone chosen in an own message's menu.
+    /// Delete for everyone chosen in a message's menu.
     DeleteForEveryonePressed,
     /// The composer submitted a reply to `target`.
     SubmitReply {
@@ -276,6 +276,25 @@ pub enum UiEventKind {
     MuteToggled {
         /// New muted state.
         muted: bool,
+    },
+    /// Archive or unarchive requested for a conversation or group row.
+    ContextArchiveRequested {
+        /// Context.
+        context_id: ContextId,
+        /// New archived state.
+        archived: bool,
+    },
+    /// Hide or unhide requested for a conversation or group row.
+    ContextHideRequested {
+        /// Context.
+        context_id: ContextId,
+        /// New hidden state.
+        hidden: bool,
+    },
+    /// Delete conversation (purge local history and media) requested for a conversation or group row.
+    ContextPurgeRequested {
+        /// Context.
+        context_id: ContextId,
     },
     /// A disappearing-message timer was chosen.
     DisappearingChosen {
