@@ -458,20 +458,17 @@ pub(crate) fn render(
         })
     });
     let menu_focus = state.menu_focus.clone();
+    let action_tint = super::reaction_bar::hover_action_tint(cx);
     let trigger = gpui_kit::base::Button::new("message-menu")
         .when_some(menu_focus.as_ref(), |button, focus| button.track_focus(focus))
         .flex()
         .items_center()
         .justify_center()
         .flex_none()
-        .size(design_px(30.0))
+        .size(design_px(super::reaction_bar::TRIGGER_CIRCLE_PX))
         .rounded_full()
-        .bg(theme.overlay)
-        .border_1()
-        .border_color(theme.line)
-        .shadow_xs()
-        .hover(|style| style.bg(cx.theme().secondary_hover))
-        .focus_visible(|style| style.border_color(cx.theme().ring))
+        .hover(move |style| style.bg(action_tint))
+        .focus_visible(|style| style.border_1().border_color(cx.theme().ring))
         .accessibility_label(tr("message_ui.actions"))
         .tooltip(|window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tr("message_ui.actions")).build(window, cx)
@@ -490,6 +487,24 @@ pub(crate) fn render(
         || state.highlighted
         || state.menu_focus.as_ref().is_some_and(|f| f.is_focused(window));
     let indicator = failed_indicator(payload, row, sink, cx);
+    // Design 02 + WA/TG reaction bar, as one elevated capsule (D4). It sits
+    // on the inner side of the bubble (left of an own message, right of a
+    // peer's), so it never collides with the scrollbar, and level with the
+    // bubble's first line.
+    let action_slot = h_flex()
+        .flex_none()
+        .pt(design_px(4.0))
+        .when(!menu_shown, |slot| {
+            slot.opacity(0.).group_hover("moment-row", |style| style.opacity(1.))
+        })
+        .child(
+            super::reaction_bar::hover_action_bar(cx)
+                .children(react_button)
+                .children(save_button)
+                .child(menu),
+        );
+    let (lead_actions, trail_actions) =
+        if row.outbound { (Some(action_slot), None) } else { (None, Some(action_slot)) };
     v_flex()
         .id(domain_id("moment", &row.moment.id))
         .group("moment-row")
@@ -520,6 +535,7 @@ pub(crate) fn render(
                 .items_start()
                 .gap(space(2.))
                 .when(row.outbound, |line| line.justify_row_end())
+                .children(lead_actions)
                 .when(!row.outbound, |line| {
                     line.child(
                         div()
@@ -569,18 +585,7 @@ pub(crate) fn render(
                         .children(receipt_line(payload, row, sink, cx))
                         .children(mls_receipt_line(payload, row, sink, cx)),
                 )
-                // Design 02 + WA/TG reaction bar: circular message hover actions.
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(space(1.))
-                        .when(!menu_shown, |slot| {
-                            slot.opacity(0.).group_hover("moment-row", |style| style.opacity(1.))
-                        })
-                        .children(react_button)
-                        .children(save_button)
-                        .child(menu),
-                ),
+                .children(trail_actions),
         )
         .into_any_element()
 }

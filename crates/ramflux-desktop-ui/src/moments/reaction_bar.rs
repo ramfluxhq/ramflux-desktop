@@ -32,7 +32,8 @@ use crate::stickers::RecentList;
 const PICKER_WIDTH_PX: f32 = 340.0;
 const PICKER_HEIGHT_PX: f32 = 340.0;
 const PICKER_CELL_PX: f32 = 36.0;
-const TRIGGER_CIRCLE_PX: f32 = 30.0;
+/// One button of the message hover action bar.
+pub const TRIGGER_CIRCLE_PX: f32 = 28.0;
 const QUICK_CELL_PX: f32 = 34.0;
 const QUICK_PLUS_PX: f32 = 30.0;
 
@@ -197,7 +198,31 @@ impl ReactionOverlayState {
     }
 }
 
-/// Circular 30 px hover action button style matching WhatsApp / Telegram desktop bubbles.
+/// The pointer tint of a hover action button.
+pub fn hover_action_tint(cx: &App) -> gpui_kit::Hsla {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    palette.text.opacity(if cx.theme().is_dark() { 0.10 } else { 0.06 })
+}
+
+/// The message hover action bar (D4): one elevated capsule on the overlay
+/// surface with a hairline and a soft shadow that holds the react, save and
+/// menu buttons side by side, instead of separate floating circles.
+pub fn hover_action_bar(cx: &App) -> gpui_kit::Div {
+    let palette = ramflux_desktop_navigation::palette(cx);
+    h_flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded_full()
+        .bg(palette.overlay)
+        .border_1()
+        .border_color(palette.overlay_border)
+        .shadow_sm()
+}
+
+/// A 28 px borderless button inside the hover action bar; the bar carries
+/// the edge and the elevation.
 pub fn hover_circle_button(
     id: impl Into<gpui_kit::ElementId>,
     label: SharedString,
@@ -206,6 +231,7 @@ pub fn hover_circle_button(
 ) -> gpui_kit::base::Button {
     let palette = ramflux_desktop_navigation::palette(cx);
     let tip = label.clone();
+    let tint = hover_action_tint(cx);
     gpui_kit::base::Button::new(id)
         .flex()
         .items_center()
@@ -213,12 +239,8 @@ pub fn hover_circle_button(
         .flex_none()
         .size(design_px(TRIGGER_CIRCLE_PX))
         .rounded_full()
-        .bg(palette.overlay)
-        .border_1()
-        .border_color(palette.line)
-        .shadow_xs()
-        .hover(|style| style.bg(cx.theme().secondary_hover))
-        .focus_visible(|style| style.border_color(cx.theme().ring))
+        .hover(move |style| style.bg(tint))
+        .focus_visible(move |style| style.border_1().border_color(palette.focus))
         .accessibility_label(label)
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -243,14 +265,7 @@ pub fn hover_react_popover(
         .p_0()
         .size(design_px(TRIGGER_CIRCLE_PX))
         .rounded_full()
-        .bg(if has_mine { palette.selected } else { palette.overlay })
-        .border_1()
-        .border_color(if has_mine {
-            crate::style::active_accent(cx).opacity(0.45)
-        } else {
-            palette.line
-        })
-        .shadow_xs()
+        .when(has_mine, |b| b.bg(palette.selected))
         .accessibility_label(label.clone())
         .tooltip(label)
         .child(Icon::new(IconName::FaceSlightlySmiling).small().text_color(if has_mine {
@@ -302,7 +317,6 @@ fn render_quick_pill_in_popover(
 ) -> AnyElement {
     let palette = ramflux_desktop_navigation::palette(cx);
     let hover_bg = cx.theme().secondary_hover;
-    let accent = crate::style::active_accent(cx);
     let emojis = quick_pill_emojis(&target.mine_reactions);
     let more_overlay = overlay.clone();
     let more_moment = target.moment_id.clone();
@@ -333,7 +347,7 @@ fn render_quick_pill_in_popover(
                 .items_center()
                 .justify_center()
                 .when(active, |el| {
-                    el.bg(palette.selected).border_1().border_color(accent.opacity(0.5))
+                    el.bg(palette.selected).border_1().border_color(palette.line_strong)
                 })
                 .hover(move |s| s.bg(hover_bg))
                 .text_size(px(20.0))
@@ -455,7 +469,6 @@ fn render_picker_body(
 ) -> AnyElement {
     let palette = ramflux_desktop_navigation::palette(cx);
     let hover_bg = cx.theme().secondary_hover;
-    let accent = crate::style::active_accent(cx);
     let state = overlay.read(cx);
     let has_recents = !state.recents.is_empty();
     let active_cat = state.category;
@@ -595,7 +608,7 @@ fn render_picker_body(
                     .items_center()
                     .justify_center()
                     .when(active, |el| {
-                        el.bg(palette.selected).border_1().border_color(accent.opacity(0.5))
+                        el.bg(palette.selected).border_1().border_color(palette.line_strong)
                     })
                     .hover(move |s| s.bg(hover_bg))
                     .text_size(px(20.0))
@@ -648,7 +661,6 @@ pub fn prepend_menu_reaction_row(
     menu.item(PopupMenuItem::element(move |_, cx| {
         let palette = ramflux_desktop_navigation::palette(cx);
         let hover_bg = cx.theme().secondary_hover;
-        let accent = crate::style::active_accent(cx);
         let more_target = target.clone();
         let row_target = target.clone();
         let more_menu = weak_menu.clone();
@@ -678,7 +690,7 @@ pub fn prepend_menu_reaction_row(
                     .items_center()
                     .justify_center()
                     .when(active, |el| {
-                        el.bg(palette.selected).border_1().border_color(accent.opacity(0.5))
+                        el.bg(palette.selected).border_1().border_color(palette.line_strong)
                     })
                     .hover(move |s| s.bg(hover_bg))
                     .text_size(px(18.0))
@@ -718,6 +730,32 @@ pub fn prepend_menu_reaction_row(
     .separator()
 }
 
+/// The height of a reaction chip.
+pub const CHIP_HEIGHT_PX: f32 = 24.0;
+
+/// The colours of a reaction chip (RVT-2 component rule 2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChipColours {
+    /// Chip fill.
+    pub fill: gpui_kit::Hsla,
+    /// Hairline edge.
+    pub edge: gpui_kit::Hsla,
+    /// Emoji and count ink.
+    pub count: gpui_kit::Hsla,
+}
+
+/// Not mine: `rf-surface-white` with a `rf-line-soft` hairline and the count
+/// in `rf-secondary`. Mine: `rf-selected` with a `rf-line-strong` hairline
+/// and the count in `rf-text` (semibold). Never an ink outline.
+pub fn chip_colours(mine: bool, cx: &App) -> ChipColours {
+    let p = ramflux_desktop_navigation::palette(cx);
+    if mine {
+        ChipColours { fill: p.selected, edge: p.line_strong, count: p.text }
+    } else {
+        ChipColours { fill: p.surface_white, edge: p.line_soft, count: p.secondary }
+    }
+}
+
 /// Parameters for rendering reaction chips beneath a message bubble or surface card.
 pub struct ReactionChipsSpec<'a> {
     pub container_id: &'static str,
@@ -734,10 +772,8 @@ pub struct ReactionChipsSpec<'a> {
 pub fn render_reaction_chips(spec: ReactionChipsSpec<'_>, cx: &App) -> impl IntoElement + use<> {
     let ReactionChipsSpec { container_id, chip_prefix, reactions, reactors, can_toggle, target } =
         spec;
-    let palette = ramflux_desktop_navigation::palette(cx);
-    let accent = crate::style::active_accent(cx);
-    let hover_bg = cx.theme().secondary_hover;
-    h_flex().id(container_id).test_support().flex_wrap().gap(design_px(6.0)).children(
+    let hover_bg = hover_action_tint(cx);
+    h_flex().id(container_id).test_support().flex_wrap().gap(design_px(4.0)).children(
         reactions.iter().map(|chip| {
             let count = chip.count.to_string();
             let base_key =
@@ -759,18 +795,21 @@ pub fn render_reaction_chips(spec: ReactionChipsSpec<'_>, cx: &App) -> impl Into
             let pill_text = SharedString::from(format!("{} {}", chip.token, chip.count));
             let click_target = target.clone().filter(|_| can_toggle);
             let token = chip.token.clone();
+            let colours = chip_colours(chip.mine, cx);
             div()
                 .id(SharedString::from(format!("{chip_prefix}-{}", chip.token)))
                 .test_support()
                 .aria_label(a11y_label)
+                .flex()
+                .items_center()
+                .h(design_px(CHIP_HEIGHT_PX))
                 .px(design_px(8.0))
-                .py(design_px(2.0))
                 .rounded_full()
                 .border_1()
-                .border_color(if chip.mine { accent.opacity(0.55) } else { palette.line })
-                .bg(if chip.mine { palette.selected } else { palette.surface })
+                .border_color(colours.edge)
+                .bg(colours.fill)
                 .text_size(text_caption())
-                .text_color(palette.text)
+                .text_color(colours.count)
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
                         .build(window, cx)
@@ -783,12 +822,52 @@ pub fn render_reaction_chips(spec: ReactionChipsSpec<'_>, cx: &App) -> impl Into
                     )
                 })
                 .child(
-                    div()
+                    h_flex()
                         .id(SharedString::from(format!("{chip_prefix}-text-{}", chip.token)))
                         .test_support()
-                        .aria_label(pill_text.clone())
-                        .child(pill_text),
+                        .aria_label(pill_text)
+                        .items_center()
+                        .gap(design_px(4.0))
+                        .child(div().child(chip.token.clone()))
+                        .child(
+                            div()
+                                .when(chip.mine, |count| {
+                                    count.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                })
+                                .child(chip.count.to_string()),
+                        ),
                 )
         }),
     )
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::{Theme, ThemeMode};
+
+    #[gpui_kit::test]
+    fn reaction_chips_tint_mine_and_never_draw_an_ink_outline(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                Theme::change(mode, None, cx);
+                let p = ramflux_desktop_navigation::palette(cx);
+                let mine = chip_colours(true, cx);
+                let other = chip_colours(false, cx);
+                assert_eq!(mine.fill, p.selected, "{mode:?} mine fill");
+                assert_eq!(mine.edge, p.line_strong, "{mode:?} mine hairline");
+                assert_eq!(mine.count, p.text, "{mode:?} mine count ink");
+                assert_eq!(other.fill, p.surface_white, "{mode:?} other fill");
+                assert_eq!(other.edge, p.line_soft, "{mode:?} other hairline");
+                assert_eq!(other.count, p.secondary, "{mode:?} other count ink");
+                // Negative controls: mine must read differently from not-mine,
+                // and neither edge may be the ink/accent outline of R4.
+                assert_ne!(mine.fill, other.fill, "{mode:?} mine is tinted");
+                assert_ne!(mine.edge, p.primary, "{mode:?} no ink outline on mine");
+                assert_ne!(other.edge, p.primary, "{mode:?} no ink outline");
+            });
+        }
+    }
 }

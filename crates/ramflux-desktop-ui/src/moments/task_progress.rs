@@ -27,7 +27,6 @@
 
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
@@ -39,7 +38,9 @@ use ramflux_desktop_core::{
     TaskStep, UiEventKind,
 };
 use ramflux_desktop_navigation::direction::{DirectionalExt as _, forward_icon, h_flex};
-use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
+use ramflux_desktop_navigation::scale::{
+    DesignText as _, design_px, space, style, text_caption, text_secondary,
+};
 
 use super::{RowRefs, RowState};
 use crate::bubble::EventSink;
@@ -77,6 +78,10 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
     let percent = if total == 0 { 0.0 } else { done as f32 / total as f32 * 100.0 };
     let attention = matches!(task.state, TaskState::NeedsMe | TaskState::Proposed);
     let stalled = task.flags.stalled && !task.state.is_terminal();
+    // RVT-2 rule 6: a white card at the card radius with a soft hairline
+    // (the warning tone while it needs someone), 12 px inside.
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let (_, tone) = state_tone(task.state, cx);
     v_flex()
         .id("task-progress")
         .w_full()
@@ -85,9 +90,9 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
         .gap(space(2.))
         .p(space(3.))
         .border_1()
-        .border_color(if attention { cx.theme().warning } else { cx.theme().border })
-        .rounded(cx.theme().radius_lg)
-        .bg(cx.theme().group_box)
+        .border_color(if attention { palette.warning.opacity(0.55) } else { palette.line_soft })
+        .rounded(design_px(palette.radius_card))
+        .bg(palette.surface_white)
         .child(header(&task, &assignee, cx))
         .when(proposal, |col| {
             col.child(
@@ -100,7 +105,11 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
         // A cancelled task did not get through its skipped steps: no bar.
         .when(!proposal && task.state != TaskState::Cancelled, |col| {
             col.child(
-                Progress::new("task-bar").value(percent).accessibility_label(task.title.clone()),
+                Progress::new("task-bar")
+                    .xsmall()
+                    .color(tone)
+                    .value(percent)
+                    .accessibility_label(task.title.clone()),
             )
         })
         .when(stalled, |col| col.child(super::task_status::stalled(&assignee, mine, cx)))
@@ -148,15 +157,31 @@ fn ending(task: &Task, refs: &RowRefs, cx: &App) -> Option<AnyElement> {
 }
 
 fn header(task: &Task, assignee: &SharedString, cx: &App) -> impl IntoElement {
-    let state_color = state_color(task.state, cx);
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let (pill_bg, pill_ink) = state_tone(task.state, cx);
+    // A tool name (one token, no spaces) reads in the mono face.
+    let tool_like = !task.title.trim().is_empty() && !task.title.contains(char::is_whitespace);
     h_flex()
         .gap(space(2.))
-        .child(Icon::new(IconName::Bot).small().text_color(cx.theme().muted_foreground))
+        .items_start()
+        .child(
+            div().pt(design_px(2.0)).child(
+                Icon::new(IconName::Bot).size(design_px(16.0)).text_color(palette.secondary),
+            ),
+        )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(text_secondary()).font_medium().child(task.title.clone()))
+                .gap(design_px(2.0))
+                .child(
+                    div()
+                        .truncate()
+                        .design_text(style::button().weight(gpui_kit::FontWeight::SEMIBOLD))
+                        .when(tool_like, |title| title.font_family(palette.font_mono))
+                        .text_color(palette.text)
+                        .child(task.title.clone()),
+                )
                 .child(
                     h_flex()
                         .id("task-state")
@@ -172,10 +197,14 @@ fn header(task: &Task, assignee: &SharedString, cx: &App) -> impl IntoElement {
                             task.assignee_kind_verified(),
                             cx,
                         ))
-                        .child(div().text_color(cx.theme().muted_foreground).child("·"))
                         .child(
                             div()
-                                .text_color(card_text(state_color, cx))
+                                .flex_none()
+                                .px(design_px(7.0))
+                                .rounded_full()
+                                .bg(pill_bg)
+                                .text_color(pill_ink)
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
                                 .child(i18n::task_state(task.state)),
                         )
                         .test_support(),
@@ -194,6 +223,18 @@ fn header(task: &Task, assignee: &SharedString, cx: &App) -> impl IntoElement {
                 ),
             )
         })
+}
+
+/// A task state's status pill: fill and ink (done: success, needs me:
+/// warning, failed: danger, otherwise neutral).
+fn state_tone(state: TaskState, cx: &App) -> (Hsla, Hsla) {
+    let p = ramflux_desktop_navigation::palette(cx);
+    match state {
+        TaskState::Done => (p.success_bg, p.success),
+        TaskState::NeedsMe | TaskState::Proposed => (p.warning_bg, p.warning),
+        TaskState::Failed => (p.danger_bg, p.danger),
+        _ => (p.surface, p.secondary),
+    }
 }
 
 /// A status color made readable as text on the card's background.
@@ -244,6 +285,7 @@ fn footer(
                 Button::new("task-steps")
                     .ghost()
                     .xsmall()
+                    .text_color(ramflux_desktop_navigation::palette(cx).secondary)
                     .icon(if expanded { IconName::ChevronDown } else { forward_icon() })
                     .label(tr(if expanded {
                         "moment.task.hide_steps"

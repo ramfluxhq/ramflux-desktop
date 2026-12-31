@@ -927,7 +927,7 @@ impl Render for Composer {
                             Button::new("composer-mode")
                                 .design_secondary(cx)
                                 .xsmall()
-                                .border_color(palette.text)
+                                .border_color(palette.line)
                                 .selected(task)
                                 .toggled(task)
                                 .design_label(tr(if task {
@@ -1080,10 +1080,11 @@ impl Render for Composer {
             let (label, quote) = match action {
                 MessageAction::Reply { author, excerpt, .. } => (
                     tr_args("composer.reply.to", &[("name", author)]),
-                    Some(ramflux_desktop_navigation::generated::catalog::quote_excerpt(
+                    Some(crate::moments::reply_quote::reply_quote(
                         author.clone(),
                         excerpt.clone(),
-                        palette,
+                        false,
+                        cx,
                     )),
                 ),
                 MessageAction::Edit { .. } => (tr("composer.edit.label"), None),

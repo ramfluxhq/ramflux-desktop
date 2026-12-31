@@ -16,6 +16,22 @@ pub const NOTEPAD_ICON_PATH: &str = "icons/notepad.svg";
 /// Asset path of the authored conversation Pin vector SVG icon.
 pub const PIN_ICON_PATH: &str = "icons/pin.svg";
 
+/// Corner radius of an agent or Notepad squircle, as a share of its edge
+/// (RVT-2: people and groups are circles, agents and Notepad squircles).
+pub const SQUIRCLE_RATIO: f32 = 0.28;
+
+/// The squircle corner radius for an avatar `size` pixels across.
+#[must_use]
+pub fn squircle_radius(size: f32) -> f32 {
+    size * SQUIRCLE_RATIO
+}
+
+/// Whether an avatar of `kind` is drawn as a squircle (otherwise a circle).
+#[must_use]
+pub fn is_squircle(kind: AvatarKind) -> bool {
+    matches!(kind, AvatarKind::Agent | AvatarKind::Notepad)
+}
+
 /// Avatar shape is a source identity-kind fact, never a trust assertion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarKind {
@@ -101,7 +117,7 @@ impl Row {
         let (background, foreground) = match self.kind {
             AvatarKind::Person | AvatarKind::Group => (colors.avatar, colors.on_avatar),
             AvatarKind::Agent => (colors.agent, colors.on_agent),
-            AvatarKind::Notepad => (palette.selected, palette.accent),
+            AvatarKind::Notepad => (palette.surface, palette.text),
         };
         let rem = |px: f32| rems(px / 15.0);
         h_flex()
@@ -109,9 +125,8 @@ impl Row {
             .min_w_0()
             .gap(space(3.))
             .when(self.avatar, |row| {
-                let radius = if matches!(self.kind, AvatarKind::Agent | AvatarKind::Notepad) {
-                    // The design's rounded-square avatar: a 10 px corner on 40 px.
-                    rem(crate::geometry::AVATAR / 4.0)
+                let radius = if is_squircle(self.kind) {
+                    rem(squircle_radius(crate::geometry::AVATAR))
                 } else {
                     rem(palette.radius_full)
                 };
@@ -125,26 +140,30 @@ impl Row {
                             .justify_center()
                             .rounded(radius)
                             .border_1()
-                            .border_color(palette.accent.opacity(0.28))
+                            .border_color(palette.line_soft)
                             .bg(background)
                             .child(
-                                gpui_kit::svg()
-                                    .path(NOTEPAD_ICON_PATH)
-                                    .size(rem(20.0))
-                                    .text_color(foreground),
+                                gpui_kit::component::Icon::new(
+                                    gpui_kit::assets::IconName::Bookmark,
+                                )
+                                .size(rem(18.0))
+                                .text_color(foreground),
                             ),
                     )
                 } else if let Some(path) = self.avatar_path.as_deref().filter(|p| !p.is_empty()) {
+                    // The image takes the corner itself: a parent's
+                    // `overflow_hidden` clips to a rectangle, which drew
+                    // square group photos in a list of circles.
                     row.child(
                         div()
                             .flex_none()
                             .size(rem(crate::geometry::AVATAR))
-                            .overflow_hidden()
                             .rounded(radius)
                             .bg(background)
                             .child(
                                 gpui_kit::img(std::path::PathBuf::from(path))
                                     .size_full()
+                                    .rounded(radius)
                                     .object_fit(gpui_kit::ObjectFit::Cover),
                             ),
                     )

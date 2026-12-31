@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Hsla, IntoElement, SharedString, div};
 use ramflux_desktop_core::{Call, CallDirection, CallOutcome, CallState};
 use ramflux_desktop_navigation::direction::h_flex;
-use ramflux_desktop_navigation::scale::{space, text_secondary};
+use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style};
 
 use super::RowRefs;
 use crate::bubble::EventSink;
@@ -80,7 +80,12 @@ pub fn summary(call: &Call) -> (SharedString, Option<SharedString>, IconName, bo
 }
 
 /// Renders a call record.
-pub fn render(refs: &RowRefs, sink: &EventSink, cx: &App) -> impl IntoElement {
+pub fn render(
+    refs: &RowRefs,
+    at: ramflux_desktop_core::Timestamp,
+    sink: &EventSink,
+    cx: &App,
+) -> impl IntoElement {
     let Some(call) = refs.call.as_ref() else {
         return div().id("call-record").into_any_element();
     };
@@ -89,34 +94,61 @@ pub fn render(refs: &RowRefs, sink: &EventSink, cx: &App) -> impl IntoElement {
         Some(detail) => crate::i18n::clause(&title, detail),
         None => title.clone(),
     };
-    let color: Hsla = if missed { cx.theme().danger } else { cx.theme().muted_foreground };
+    let color: Hsla = if missed {
+        crate::tone::text(cx.theme().danger, cx)
+    } else {
+        ramflux_desktop_navigation::palette(cx).secondary
+    };
     let call_back = call.state.is_ended().then(|| {
         // The same gate as the header's Call button.
         let on_click = crate::identity::call_gate(refs.call_changed.clone(), sink.clone());
         Button::new("call-back")
-            .small()
+            .xsmall()
             .ghost()
             .icon(IconName::Phone)
             .label(tr("moment.call.call_back"))
             .disabled(!refs.call_back)
             .on_click(on_click)
     });
+    // RVT-2 rule 7: a compact centred chip on `rf-surface` with the
+    // direction icon, the title, the detail and the time on one line; Call
+    // back follows as a small text button.
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let dot = || div().size(design_px(3.0)).rounded_full().bg(palette.secondary.opacity(0.65));
+    let time: Option<SharedString> = (at.0 > 0).then(|| crate::i18n::time_of_day(at).into());
     h_flex()
-        .id("call-record")
-        .aria_label(spoken)
-        .gap(space(2.))
-        .text_size(text_secondary())
-        .child(Icon::new(icon).small().text_color(color))
+        .w_full()
+        .justify_center()
+        .items_center()
+        .gap(space(1.))
         .child(
-            div()
-                .text_color(if missed { cx.theme().danger } else { cx.theme().foreground })
-                .child(title),
+            h_flex()
+                .id("call-record")
+                .aria_label(spoken)
+                .flex_none()
+                .items_center()
+                .gap(space(1.5))
+                .h(design_px(24.0))
+                .px(space(2.5))
+                .rounded_full()
+                .bg(palette.surface)
+                .design_text(style::meta())
+                .child(Icon::new(icon).size(design_px(14.0)).text_color(color))
+                .child(
+                    div()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(if missed { color } else { palette.text })
+                        .child(title),
+                )
+                .when_some(detail, |row, detail| {
+                    row.child(dot()).child(div().text_color(palette.secondary).child(detail))
+                })
+                .when_some(time, |row, time| {
+                    row.child(dot()).child(div().text_color(palette.secondary).child(time))
+                })
+                .test_support(),
         )
-        .when_some(detail, |row, detail| {
-            row.child(div().text_color(cx.theme().muted_foreground).child(detail))
-        })
         .when_some(call_back, |row, button| row.child(button))
-        .test_support()
         .into_any_element()
 }
 

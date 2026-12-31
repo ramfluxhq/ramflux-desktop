@@ -12,10 +12,10 @@
 //! | Button | Fill | Label | Edge |
 //! |---|---|---|---|
 //! | Primary | `rf-primary` | `rf-on-primary` | – |
-//! | Secondary | `rf-surface-white` | `rf-text` | 1 px `rf-text` |
+//! | Secondary | `rf-surface-white` | `rf-text` | 1 px `rf-line` |
 //! | Danger | `rf-danger` | `rf-on-danger` | – |
 //! | Danger / Quiet | `rf-danger-bg` | `rf-danger` | – |
-//! | Quiet | `rf-surface` | `rf-text` | – |
+//! | Quiet (tonal) | `rf-surface` | `rf-text` | – |
 //! | Text | none | `rf-text` | – |
 //! | Disabled (any) | `rf-surface` | `rf-control` | – |
 //!
@@ -78,8 +78,10 @@ fn colours(kind: ButtonKind, cx: &App) -> Colours {
             };
             Colours { fill: p.primary, label: p.on_primary, hover, edge: None }
         }
+        // A hairline in the line colour, never the text colour: an ink edge
+        // reads as an unstyled wireframe box (RVT-2 component rule 1).
         ButtonKind::Secondary => {
-            Colours { fill: p.surface_white, label: p.text, hover: p.selected, edge: Some(p.text) }
+            Colours { fill: p.surface_white, label: p.text, hover: p.selected, edge: Some(p.line) }
         }
         ButtonKind::Danger => {
             let hover = Hsla {
@@ -274,7 +276,11 @@ impl DesignButton for Button {
     }
 
     fn design_secondary_compact(self) -> Self {
-        self.outline().h(design_px(HEIGHT_PX)).px(space(3.))
+        // Kit's secondary outline draws its edge in the theme's border
+        // colour, which the RF themes set to `rf-line`: the same hairline as
+        // a secondary design button (the default outline takes the darker
+        // input edge).
+        self.secondary().outline().h(design_px(HEIGHT_PX)).px(space(3.))
     }
 
     fn design_label(self, label: impl Into<SharedString>) -> Self {
@@ -293,6 +299,130 @@ impl DesignButton for Button {
     }
 }
 
+/// The edge colour of a design button kind, if it draws one.
+#[must_use]
+pub fn button_edge(kind: ButtonKind, cx: &App) -> Option<Hsla> {
+    colours(kind, cx).edge
+}
+
+/// The fill of a grouped settings card on the inspector drawer's overlay
+/// surface: a soft tint of `rf-surface`, so tonal buttons inside it still
+/// read as controls.
+#[must_use]
+pub fn grouped_card_fill(cx: &App) -> Hsla {
+    let p = ramflux_desktop_navigation::palette(cx);
+    if cx.theme().is_dark() { p.surface.opacity(0.7) } else { p.surface.opacity(0.55) }
+}
+
+/// A grouped settings card: the soft card fill, a `rf-line-soft` hairline
+/// and the card radius.
+pub fn grouped_card(cx: &App) -> gpui_kit::Div {
+    let p = ramflux_desktop_navigation::palette(cx);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(p.radius_card))
+        .border_1()
+        .border_color(p.line_soft)
+        .bg(grouped_card_fill(cx))
+}
+
+/// The track of a segmented control: the tonal fill around equal segments.
+pub fn segmented_track(cx: &App) -> gpui_kit::Div {
+    let p = ramflux_desktop_navigation::palette(cx);
+    ramflux_desktop_navigation::direction::h_flex()
+        .w_full()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(p.radius_button))
+        .bg(p.surface)
+}
+
+/// One segment of a segmented control. The selected segment is a raised
+/// `rf-surface-white` chip with the label in `rf-text` semibold; the others
+/// are flat with the label in `rf-secondary`.
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> gpui_kit::base::Button {
+    let p = ramflux_desktop_navigation::palette(cx);
+    let label = label.into();
+    let hover = p.text.opacity(if cx.theme().is_dark() { 0.08 } else { 0.05 });
+    gpui_kit::base::Button::new(id)
+        .selected(selected)
+        .flex()
+        // Segments share the track by their labels' widths, so a long
+        // label ("Mentions and replies") is not cut to fit a third.
+        .flex_auto()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .h(design_px(28.0))
+        .px(design_px(8.0))
+        .rounded(px((p.radius_button - 2.0).max(4.0)))
+        .when(selected, |b| b.bg(p.surface_white).shadow_xs())
+        .when(!selected, |b| b.hover(move |s| s.bg(hover)))
+        .text_color(if selected { p.text } else { p.secondary })
+        .focus_visible(|s| s.border_1().border_color(p.focus))
+        .child(
+            div()
+                .truncate()
+                .design_text(text_style::secondary().weight(if selected {
+                    gpui_kit::FontWeight::SEMIBOLD
+                } else {
+                    gpui_kit::FontWeight::MEDIUM
+                }))
+                .child(label),
+        )
+}
+
+/// A grouped settings row that opens something: an optional leading icon,
+/// the label, and a trailing chevron. 40 px high, full width; the host adds
+/// the click handler and accessibility label.
+pub fn nav_row(
+    id: impl Into<ElementId>,
+    icon: Option<gpui_kit::assets::IconName>,
+    label: impl Into<SharedString>,
+    chevron: bool,
+    cx: &App,
+) -> gpui_kit::base::Button {
+    use gpui_kit::component::{Icon, Sizable as _};
+    let p = ramflux_desktop_navigation::palette(cx);
+    let label = label.into();
+    let hover = p.text.opacity(if cx.theme().is_dark() { 0.07 } else { 0.045 });
+    use ramflux_desktop_navigation::direction::DirectionalExt as _;
+    let row = gpui_kit::base::Button::new(id)
+        .flex()
+        .flex_row_start()
+        .w_full()
+        .items_center()
+        .gap(space(2.5))
+        .h(design_px(40.0))
+        .px(space(3.))
+        .rounded(px(p.radius_card - 2.0))
+        .text_color(p.text)
+        .hover(move |s| s.bg(hover))
+        .focus_visible(|s| s.border_1().border_color(p.focus))
+        .accessibility_label(label.clone());
+    row.when_some(icon, |row, icon| row.child(Icon::new(icon).small().text_color(p.secondary)))
+        .child(div().flex_1().min_w_0().truncate().design_text(text_style::button()).child(label))
+        .when(chevron, |row| {
+            row.child(
+                Icon::new(ramflux_desktop_navigation::direction::forward_icon())
+                    .small()
+                    .text_color(p.control),
+            )
+        })
+}
+
+/// A hairline between grouped rows, inset to the label.
+pub fn row_divider(cx: &App) -> gpui_kit::Div {
+    let p = ramflux_desktop_navigation::palette(cx);
+    div().h(px(1.)).mx(space(3.)).bg(p.line_soft)
+}
+
 /// A design primary button.
 pub fn primary_button(id: impl Into<ElementId>, cx: &App) -> Button {
     Button::new(id).design_primary(cx)
@@ -308,6 +438,27 @@ mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{Theme, ThemeMode};
+
+    #[gpui_kit::test]
+    fn secondary_buttons_take_a_line_hairline_never_the_text_colour(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                Theme::change(mode, None, cx);
+                let p = ramflux_desktop_navigation::palette(cx);
+                let edge = button_edge(ButtonKind::Secondary, cx);
+                assert_eq!(edge, Some(p.line), "{mode:?} secondary edge is rf-line");
+                // Negative control: the black wireframe edge (R3) is the
+                // text colour, which must differ from the line colour.
+                assert_ne!(p.line, p.text, "{mode:?} line and text differ");
+                assert_ne!(edge, Some(p.text), "{mode:?} no ink outline");
+                // Tonal (quiet) and primary buttons carry no edge at all.
+                assert_eq!(button_edge(ButtonKind::Quiet, cx), None);
+                assert_eq!(button_edge(ButtonKind::Primary, cx), None);
+                assert!((p.radius_button - 10.0).abs() < f32::EPSILON, "RVT-2 button radius");
+            });
+        }
+    }
 
     #[gpui_kit::test]
     fn pill_selection_borders_and_surfaces_distinguish_active_state_in_both_themes(

@@ -151,15 +151,20 @@ pub trait DirectionalExt: Styled + Sized {
         self
     }
 
-    /// A one-pixel border on the start edge.
-    fn border_start_1(mut self) -> Self {
-        let width = Some(px(1.).into());
+    /// A border of `width` on the start edge.
+    fn border_start(mut self, width: impl Into<AbsoluteLength>) -> Self {
+        let width = Some(width.into());
         if is_rtl() {
             self.style().border_widths.right = width;
         } else {
             self.style().border_widths.left = width;
         }
         self
+    }
+
+    /// A one-pixel border on the start edge.
+    fn border_start_1(self) -> Self {
+        self.border_start(px(1.))
     }
 
     /// A one-pixel border on the end edge (a sidebar's divider).

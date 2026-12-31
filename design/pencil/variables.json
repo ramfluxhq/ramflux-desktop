@@ -11,7 +11,7 @@
    "name": "rf-bg",
    "type": "color",
    "themed": true,
-   "light": "#F7F8FA",
+   "light": "#F4F5F8",
    "dark": "#0A0B0E"
   },
   {
@@ -200,29 +200,29 @@
    "name": "rf-incoming",
    "type": "color",
    "themed": true,
-   "light": "#ECEFF4",
-   "dark": "#181B22"
+   "light": "#FFFFFF",
+   "dark": "#1A1E27"
   },
   {
    "name": "rf-incoming-meta",
    "type": "color",
    "themed": true,
-   "light": "#5C6373",
+   "light": "#646B7B",
    "dark": "#8F98A8"
   },
   {
    "name": "rf-incoming-quote",
    "type": "color",
    "themed": true,
-   "light": "#DFE4ED",
-   "dark": "#232833"
+   "light": "#F0F2F6",
+   "dark": "#262B36"
   },
   {
    "name": "rf-outgoing",
    "type": "color",
    "themed": true,
-   "light": "#161920",
-   "dark": "#252A36"
+   "light": "#2B3550",
+   "dark": "#2E3A5C"
   },
   {
    "name": "rf-outgoing-text",
@@ -235,15 +235,15 @@
    "name": "rf-outgoing-meta",
    "type": "color",
    "themed": true,
-   "light": "#A7AEBC",
-   "dark": "#9CA4B3"
+   "light": "#B4BDD2",
+   "dark": "#B4BED6"
   },
   {
    "name": "rf-outgoing-quote",
    "type": "color",
    "themed": true,
-   "light": "#242934",
-   "dark": "#343B4B"
+   "light": "#38425F",
+   "dark": "#36426A"
   },
   {
    "name": "rf-agent-av",
@@ -634,64 +634,64 @@
    "name": "rf-radius-bubble",
    "type": "number",
    "themed": false,
-   "light": 14.0,
-   "dark": 14.0
+   "light": 18.0,
+   "dark": 18.0
   },
   {
    "name": "rf-radius-bubble-joined",
    "type": "number",
    "themed": false,
-   "light": 4.0,
-   "dark": 4.0
+   "light": 6.0,
+   "dark": 6.0
   },
   {
    "name": "rf-radius-card",
+   "type": "number",
+   "themed": false,
+   "light": 12.0,
+   "dark": 12.0
+  },
+  {
+   "name": "rf-radius-button",
    "type": "number",
    "themed": false,
    "light": 10.0,
    "dark": 10.0
   },
   {
-   "name": "rf-radius-button",
-   "type": "number",
-   "themed": false,
-   "light": 8.0,
-   "dark": 8.0
-  },
-  {
    "name": "rf-radius-input",
    "type": "number",
    "themed": false,
-   "light": 8.0,
-   "dark": 8.0
+   "light": 10.0,
+   "dark": 10.0
   },
   {
    "name": "rf-radius-chip",
    "type": "number",
    "themed": false,
-   "light": 8.0,
-   "dark": 8.0
+   "light": 999.0,
+   "dark": 999.0
   },
   {
    "name": "rf-radius-menu",
    "type": "number",
    "themed": false,
-   "light": 12.0,
-   "dark": 12.0
+   "light": 14.0,
+   "dark": 14.0
   },
   {
    "name": "rf-radius-dialog",
    "type": "number",
    "themed": false,
-   "light": 12.0,
-   "dark": 12.0
+   "light": 20.0,
+   "dark": 20.0
   },
   {
    "name": "rf-radius-sheet",
    "type": "number",
    "themed": false,
-   "light": 12.0,
-   "dark": 12.0
+   "light": 20.0,
+   "dark": 20.0
   },
   {
    "name": "rf-bubble-max",
@@ -704,8 +704,8 @@
    "name": "rf-mobile-bubble-max",
    "type": "number",
    "themed": false,
-   "light": 300.0,
-   "dark": 300.0
+   "light": 320.0,
+   "dark": 320.0
   },
   {
    "name": "rf-column-max",

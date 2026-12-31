@@ -7,18 +7,16 @@
 //! Names are bidi-isolated, a missing name reads "Member" (never the
 //! anchor), and the local account reads "You".
 
-use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, IntoElement, SharedString, div};
 use ramflux_desktop_core::ContextId;
 use ramflux_desktop_core::UiEventKind;
 use ramflux_desktop_core::mls_group::{MlsName, MlsPanel, MlsServiceLine, UndoOffer};
 use ramflux_desktop_navigation::direction::h_flex;
-use ramflux_desktop_navigation::scale::{space, text_caption};
+use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style};
 
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_args, tr_count};
@@ -136,18 +134,33 @@ pub fn render(
     };
     let text = crate::workspace::mls_group::tidy(sentence(inner));
     let group = ramflux_desktop_core::mls_group::group_of(context).unwrap_or_default().to_owned();
-    let muted = cx.theme().muted_foreground;
+    let palette = ramflux_desktop_navigation::palette(cx);
+    let muted = palette.secondary;
     let action = match undo {
         UndoOffer::No => None,
         UndoOffer::Offer { log_seq } | UndoOffer::Busy { log_seq } => {
             let sink = sink.clone();
             let busy = matches!(undo, UndoOffer::Busy { .. });
+            // A small inline link at the caption's size (D5), not a 32 px
+            // button that outweighs the sentence it belongs to.
+            let label = tr("group.void.action");
+            let link = palette.text;
             Some(
-                Button::new("mls-undo-change")
-                    .design_quiet(cx)
-                    .design_label(tr("group.void.action"))
-                    .design_disabled(busy, cx)
+                gpui_kit::base::Button::new("mls-undo-change")
+                    .accessibility_label(label.clone())
+                    .disabled(busy)
+                    .flex_none()
+                    .px(design_px(4.0))
+                    .rounded(design_px(4.0))
+                    .design_text(style::meta().weight(gpui_kit::FontWeight::MEDIUM))
+                    .text_color(if busy { muted } else { link })
+                    .when(!busy, |b| b.cursor_pointer().underline())
+                    .focus_visible(move |s| s.border_1().border_color(palette.focus))
+                    .child(label)
                     .on_click(move |_, window, cx| {
+                        if busy {
+                            return;
+                        }
                         sink.emit(
                             UiEventKind::MlsPanelRequested {
                                 panel: MlsPanel::ConfirmVoid { group_id: group.clone(), log_seq },
@@ -177,8 +190,10 @@ pub fn render(
         })
         .w_full()
         .justify_center()
-        .gap(space(2.))
-        .text_size(text_caption())
+        .items_center()
+        .gap(space(1.5))
+        // RVT-2 rule 7: a centred 12 px line in `rf-secondary`.
+        .design_text(style::meta())
         .text_color(muted)
         .child(Icon::new(icon(inner)).xsmall())
         .child(div().min_w_0().child(text))

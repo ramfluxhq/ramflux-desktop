@@ -754,7 +754,7 @@ impl EntryPage {
                                                     .text_color(palette.on_primary)
                                             })
                                             .when(!current, |chip| {
-                                                chip.border_color(palette.text)
+                                                chip.border_color(palette.line)
                                                     .text_color(palette.text)
                                             })
                                             .child(label)

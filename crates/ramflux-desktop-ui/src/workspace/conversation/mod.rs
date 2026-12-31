@@ -1447,7 +1447,14 @@ impl Render for Conversation {
                         state.joined_next = rows
                             .get(ix + 1)
                             .is_some_and(|next| crate::moments::message_bubble::joins(row, next));
-                        let row_gap = if state.joined_next { space(1.) } else { space(3.) };
+                        // Joined turns and runs of event lines stack 4 px
+                        // apart; anything else keeps the 12 px turn gap.
+                        let event_run = crate::moments::is_timeline_event(&row.moment.kind)
+                            && rows.get(ix + 1).is_some_and(|next| {
+                                crate::moments::is_timeline_event(&next.moment.kind)
+                            });
+                        let row_gap =
+                            if state.joined_next || event_run { space(1.) } else { space(4.) };
                         state.focus = is_highlighted.then(|| highlight_focus.clone());
                         let sink = Self::moment_sink(this.clone(), &context_sink, id);
                         // Design board 02: rows sit in a centred 880 px
@@ -1468,6 +1475,10 @@ impl Render for Conversation {
                     },
                 )
                 .with_jump_button_label(tr("conversation.jump_latest"))
+                // The rows own their spacing (4 px inside a turn or a run of
+                // events, 16 px between turns); Kit's default 32 px gap after
+                // every row pulled grouped bubbles and events far apart.
+                .with_row_style(gpui_kit::StyleRefinement::default().pb(gpui_kit::px(0.)))
                 .flex_1()
                 .min_h_0()
                 .into_any_element()

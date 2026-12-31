@@ -7,6 +7,16 @@ Versioning.
 
 ## [Unreleased]
 
+- Refresh the visual system (RVT-2 tokens, shared with the mobile clients) and polish the conversation, group info and card surfaces:
+  - Apply the RVT-2 values to the token snapshot, both themes, the generated palette and the Pencil variables: a softer `#F4F5F8` canvas, white incoming bubbles (`#1A1E27` in dark), slate-indigo outgoing bubbles (`#2B3550` / `#2E3A5C`) with matching meta and quote tints, and larger radii (bubble 18, joined 6, button and input 10, card 12, menu 14, dialog and sheet 20, chips as capsules). The design manifests carry the new digests.
+  - Draw secondary buttons with a `rf-line` hairline instead of a text-colour outline (also in the generated catalog style), and use tonal buttons, a segmented notification control and grouped rows with chevrons in the group info drawer.
+  - Render reply quotes as a full-width tinted block with an accent bar and a two-line clamp, so long excerpts are no longer centred and clipped on both sides.
+  - Make person and group avatars circles (including photos, which were drawn square), agents 0.28 squircles, and the Notepad tile a surface squircle with a bookmark glyph.
+  - Gather the message hover actions into one elevated capsule placed on the inner side of the bubble.
+  - Stack timeline events 4 px apart in a 12 px secondary line, turn "Undo this change" into a small inline link, and show call records as compact centred chips with the time.
+  - Restyle reaction chips (capsule, tinted when mine, no ink outline), voice-note controls (40 px play button, 2.5 px bars pooled to fit, borderless 24 px pills, a hairline transcript divider) and task cards (white card, state pill, thin tone-coloured progress bar).
+  - Stop slanting tombstone, not-loaded and forwarded captions, which rendered CJK text with a synthetic italic.
+
 - Bump core SDK pin to 93ae3bf88e0c (cas-pin/93ae3bf88e0c), sync card trust fixtures and lockfile baseline, and add on-device voice-note speech-to-text alongside MLS group avatar replacement and encrypted group descriptions:
   - Add on-device offline voice-note transcription (`conversation.transcribe_voice`, `voice.transcript.updated`, `voice_transcript` read-model hydration across `message.read` / `message.changes` and `group.history`): add the inline `->A` transcribe / collapse chevron button on voice bubbles and context-menu `Transcribe`, `Hide transcript` / `Show transcript`, and `Copy transcript` actions across 1:1 direct, AI agent, personal Notepad, and MLS group conversations, with phase-specific progress indicators, selectable inline transcript text below a hairline divider, local collapse/expand without extra RPCs, `no_speech` and `Retry` (`force: true`) states, and complete translations across all 15 locale catalogues.
   - Fix MLS group photo setting and replacement (`MLS_GROUP_AVATAR_SET`): crop and downscale user-picked PNG/JPEG/WebP/GIF images to `<= 40,960 B` square sRGB PNGs with EXIF orientation normalization, stage uploads via `attachment.prepare.*` (`kind: "group"`), dispatch `group.avatar.set { group_id, image: prepare_id }`, and key `AvatarCache` local file paths by `avatar_id` with automatic follow-up `group.avatar.get` invalidation so replacing an existing group avatar updates Group Info, chat headers, and sidebar rows immediately without restart.

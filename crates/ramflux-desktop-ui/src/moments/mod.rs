@@ -32,6 +32,7 @@ mod notice;
 mod object_transfer;
 mod privacy;
 pub mod reaction_bar;
+pub(crate) mod reply_quote;
 mod task_event;
 mod task_progress;
 mod task_status;
@@ -46,9 +47,7 @@ use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Entity, FocusHandle, IntoElement, Role, SharedString, Window, div};
 use ramflux_desktop_core::projection::messages::Mutation;
@@ -616,7 +615,7 @@ impl RenderOnce for MomentView {
             MomentKind::System(p) => notice::system(p, &sink, cx).into_any_element(),
             MomentKind::Fallback(p) => notice::fallback(p, cx).into_any_element(),
             MomentKind::TaskEvent(p) => task_event::render(p, &row, cx).into_any_element(),
-            MomentKind::Call(_) => call::render(&row.refs, &sink, cx).into_any_element(),
+            MomentKind::Call(_) => call::render(&row.refs, moment.at, &sink, cx).into_any_element(),
             MomentKind::NameChange(p) => name_change::render(p, &row, cx).into_any_element(),
             MomentKind::MlsService(line) => {
                 mls_group::render(line, &moment.context_id, &sink, cx).into_any_element()
@@ -765,7 +764,8 @@ impl RenderOnce for MomentView {
                     .min_w_0()
                     .gap(space(1.))
                     .px(space(2.))
-                    .py(space(1.))
+                    .when(compact, |col| col.py(design_px(1.)))
+                    .when(!compact, |col| col.py(space(1.)))
                     .rounded(cx.theme().radius)
                     .when(state.highlighted, |r| r.bg(cx.theme().muted))
                     .when(focused, |r| r.focus_ring_style(window, cx))
@@ -795,7 +795,15 @@ fn is_compact(kind: &MomentKind) -> bool {
             | MomentKind::MlsService(_)
             | MomentKind::IdentityChange(_)
             | MomentKind::SecurityNotice(_)
+            | MomentKind::Call(_)
     )
+}
+
+/// Whether a row is a timeline event line (a service record, a name change,
+/// a task event, a call record): consecutive events stack tightly, 4 px
+/// apart, instead of the 12 px between conversation turns (X3 / D5).
+pub(crate) fn is_timeline_event(kind: &MomentKind) -> bool {
+    is_compact(kind)
 }
 
 /// What assistive technology announces for a row: its kind, author, time
@@ -1045,26 +1053,29 @@ fn surface_reply_quote(
     };
     let jump = sink.clone();
     let target_id = target.message_id.clone();
-    Button::new("surface-reply")
-        .ghost()
-        .h_auto()
+    let available = refs.reply_available;
+    div()
+        .id("surface-reply")
+        .role(Role::Button)
+        .aria_label(spoken)
+        .test_support()
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .p_0()
-        .accessibility_label(spoken)
-        .disabled(!refs.reply_available)
-        .on_click(move |_, window, cx| {
-            jump.emit(
-                UiEventKind::FocusMomentRequested { moment_id: target_id.clone() },
-                window,
-                cx,
-            )
+        .when(available, |quote| {
+            quote.cursor_pointer().on_click(move |_, window, cx| {
+                jump.emit(
+                    UiEventKind::FocusMomentRequested { moment_id: target_id.clone() },
+                    window,
+                    cx,
+                )
+            })
         })
-        .child(ramflux_desktop_navigation::generated::catalog::quote_excerpt(
+        .child(reply_quote::reply_quote(
             refs.reply_author.clone().unwrap_or_else(|| i18n::tr("message_ui.quoted")),
             label,
-            ramflux_desktop_navigation::palette(cx),
+            false,
+            cx,
         ))
 }
 
@@ -1283,7 +1294,6 @@ fn card_actions_bar(
     let reply_enabled = !row.refs.reply_gated && Mutation::Reply.check().is_ok();
     let mine_reactions: Vec<String> =
         payload.reactions.iter().filter(|r| r.mine).map(|r| r.token.clone()).collect();
-    let palette = ramflux_desktop_navigation::palette(cx);
     if mls {
         let group_id =
             ramflux_desktop_core::mls_group::group_of(&row.moment.context_id)?.to_owned();
@@ -1325,12 +1335,8 @@ fn card_actions_bar(
             .ghost()
             .small()
             .p_0()
-            .size(design_px(30.0))
+            .size(design_px(reaction_bar::TRIGGER_CIRCLE_PX))
             .rounded_full()
-            .bg(palette.overlay)
-            .border_1()
-            .border_color(palette.line)
-            .shadow_xs()
             .accessibility_label(i18n::tr("message_ui.actions"))
             .child(Icon::new(IconName::Ellipsis).small().text_color(cx.theme().muted_foreground))
             .dropdown_menu(move |menu: PopupMenu, _, menu_cx| {
@@ -1370,9 +1376,7 @@ fn card_actions_bar(
                 menu
             });
         return Some(
-            h_flex()
-                .items_center()
-                .gap(space(1.))
+            reaction_bar::hover_action_bar(cx)
                 .children(react_button)
                 .children(save_button)
                 .child(menu_button)
@@ -1416,12 +1420,8 @@ fn card_actions_bar(
         .ghost()
         .small()
         .p_0()
-        .size(design_px(30.0))
+        .size(design_px(reaction_bar::TRIGGER_CIRCLE_PX))
         .rounded_full()
-        .bg(palette.overlay)
-        .border_1()
-        .border_color(palette.line)
-        .shadow_xs()
         .accessibility_label(i18n::tr("message_ui.actions"))
         .child(Icon::new(IconName::Ellipsis).small().text_color(cx.theme().muted_foreground))
         .dropdown_menu(move |menu: PopupMenu, _, menu_cx| {
@@ -1464,9 +1464,7 @@ fn card_actions_bar(
             )
         });
     Some(
-        h_flex()
-            .items_center()
-            .gap(space(1.))
+        reaction_bar::hover_action_bar(cx)
             .children(react_button)
             .children(save_button)
             .child(menu_button)

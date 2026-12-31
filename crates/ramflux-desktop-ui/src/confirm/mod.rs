@@ -268,7 +268,7 @@ impl Render for ConfirmStrip {
                     .items_center()
                     .gap(space(1.))
                     .border_1()
-                    .border_color(palette.text)
+                    .border_color(palette.line)
                     .bg(palette.surface_white)
                     .rounded(cx.theme().radius)
                     .text_size(text_secondary())

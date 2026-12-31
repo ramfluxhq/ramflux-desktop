@@ -336,7 +336,10 @@ fn result_row(
                 .py(gpui_kit::px(2.))
                 .rounded(rems(palette.radius_button / 15.0))
                 .border_1()
-                .border_color(if selected { palette.primary } else { palette.text })
+                // An idle verb is a secondary chip with a line hairline (RVT-2
+                // rule 1), never a text-colour outline.
+                .border_color(if selected { palette.primary } else { palette.line })
+                .when(!selected, |chip| chip.bg(palette.surface_white))
                 .when(selected, |chip| chip.bg(palette.primary).text_color(palette.on_primary))
                 .text_size(rems(palette.size_button / 15.0))
                 .child(tr(verb)),

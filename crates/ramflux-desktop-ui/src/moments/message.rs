@@ -17,10 +17,8 @@
 //! row offers the contacts dock to exchange contact cards.
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, v_flex,
-};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, IntoElement, SharedString, Window, div};
 use ramflux_desktop_core::{
@@ -57,14 +55,11 @@ pub fn render(
         // One rule for both sides: the text says who deleted it.
         let text =
             tr(if outbound { "moment.message.deleted_own" } else { "moment.message.deleted" });
-        return v_flex()
-            .id("message-body")
-            .text_size(text_secondary())
-            .italic()
-            .text_color(muted)
-            .child(
-                div().id("message-deleted").aria_label(text.clone()).child(text).test_support(),
-            );
+        // Upright: CJK faces have no italic, and a synthetic slant on CJK
+        // tombstones reads as a rendering fault (X5).
+        return v_flex().id("message-body").text_size(text_secondary()).text_color(muted).child(
+            div().id("message-deleted").aria_label(text.clone()).child(text).test_support(),
+        );
     }
     let attachment = payload
         .attachment
@@ -146,26 +141,31 @@ pub fn render(
         };
         let jump = sink.clone();
         let target = target.message_id.clone();
-        Button::new("message-reply")
-            .ghost()
-            .h_auto()
+        // A plain clickable block rather than a Kit button: the button
+        // centres its content, which clipped long excerpts on both sides.
+        let available = refs.reply_available;
+        div()
+            .id("message-reply")
+            .role(gpui_kit::Role::Button)
+            .aria_label(spoken)
+            .test_support()
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .p_0()
-            .accessibility_label(spoken)
-            .disabled(!refs.reply_available)
-            .on_click(move |_, window, cx| {
-                jump.emit(
-                    UiEventKind::FocusMomentRequested { moment_id: target.clone() },
-                    window,
-                    cx,
-                )
+            .when(available, |quote| {
+                quote.cursor_pointer().on_click(move |_, window, cx| {
+                    jump.emit(
+                        UiEventKind::FocusMomentRequested { moment_id: target.clone() },
+                        window,
+                        cx,
+                    )
+                })
             })
-            .child(ramflux_desktop_navigation::generated::catalog::quote_excerpt(
+            .child(super::reply_quote::reply_quote(
                 refs.reply_author.clone().unwrap_or_else(|| tr("message_ui.quoted")),
                 label,
-                ramflux_desktop_navigation::palette(cx),
+                outbound,
+                cx,
             ))
     });
     let is_notepad = ramflux_desktop_core::is_notepad_id(&row.moment.context_id);
@@ -196,7 +196,6 @@ pub fn render(
                     .id("message-forward")
                     .aria_label(label.clone())
                     .text_size(text_caption())
-                    .italic()
                     .text_color(muted)
                     .child(label)
                     .test_support(),
@@ -285,7 +284,6 @@ pub fn render(
             col.child(
                 div()
                     .id("message-not-loaded")
-                    .italic()
                     .text_color(muted)
                     .child(tr("moment.message.not_loaded"))
                     .test_support(),

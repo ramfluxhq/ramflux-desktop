@@ -4,7 +4,7 @@
   "font.family": "Hanken Grotesk",
   "mono_font.family": "JetBrains Mono",
   "font.size": 15,
-  "radius": 8,
+  "radius": 10,
   "radius.lg": 12,
   "colors": {
     "background": "#0A0B0EFF",

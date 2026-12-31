@@ -23,7 +23,7 @@ use ramflux_desktop_core::{
     BlockId, MessagePayload, ObjectAction, Scope, TransferState, UiEventKind, VoiceNoteView,
     VoiceTranscriptPhase, VoiceTranscriptView, format_voice_duration, normalize_waveform_bars,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style, text_caption};
 
 use super::MomentRow;
@@ -35,13 +35,39 @@ use crate::voice_playback::{
 
 /// Minimum intrinsic bubble body width reserved for voice messages.
 pub const VOICE_BUBBLE_WIDTH_PX: f32 = 284.0;
-const PLAY_BUTTON_PX: f32 = 36.0;
+const PLAY_BUTTON_PX: f32 = 40.0;
 const WAVEFORM_HEIGHT_PX: f32 = 24.0;
 const BAR_MIN_HEIGHT_PX: f32 = 3.0;
 const BAR_SPAN_HEIGHT_PX: f32 = 19.0;
-const BAR_WIDTH_PX: f32 = 2.0;
-const BAR_GAP_PX: f32 = 1.5;
+/// RVT-2 rule 5: 2.5 px bars, 2 px apart, fully rounded.
+const BAR_WIDTH_PX: f32 = 2.5;
+const BAR_GAP_PX: f32 = 2.0;
+/// The bars drawn: the 64 stored amplitudes pooled down so 2.5 px bars with
+/// 2 px gaps fit the bubble's waveform track.
+pub(crate) const DISPLAY_BARS: usize = 44;
+/// The height of the speed and transcription pills.
+const PILL_PX: f32 = 24.0;
 const UNHEARD_DOT_PX: f32 = 7.0;
+
+/// Pools `bars` (amplitudes `0..=100` on an absolute scale) into `count`
+/// display bars, each the loudest of its slice. The scale is kept: a quiet
+/// clip stays a row of low dots and is never stretched to the clip's own
+/// peak (the R2 brick).
+pub(crate) fn display_bars(bars: &[u8], count: usize) -> Vec<u8> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if bars.is_empty() {
+        return vec![0; count];
+    }
+    (0..count)
+        .map(|i| {
+            let start = i * bars.len() / count;
+            let end = ((i + 1) * bars.len() / count).max(start + 1).min(bars.len());
+            bars[start..end].iter().copied().max().unwrap_or(0).min(100)
+        })
+        .collect()
+}
 
 /// Renders the dedicated voice message control block for `vn`.
 pub fn render(
@@ -68,31 +94,30 @@ pub fn render(
 
     // Contrast-verified semantic tokens for Light and Dark themes on both
     // outgoing (`palette.outgoing`, dark slate) and incoming (`palette.incoming`) shells:
-    let (play_bg, play_fg, bar_played, bar_unplayed, meta_fg, pill_bg, pill_border, pill_fg) =
-        if outbound {
-            (
-                palette.outgoing_text,
-                palette.outgoing,
-                palette.outgoing_text,
-                palette.outgoing_meta.opacity(0.62),
-                palette.outgoing_meta,
-                palette.outgoing_quote,
-                palette.outgoing_meta.opacity(0.45),
-                palette.outgoing_text,
-            )
-        } else {
-            (
-                palette.primary,
-                palette.on_primary,
-                palette.primary,
-                palette.incoming_meta.opacity(0.55),
-                palette.incoming_meta,
-                palette.incoming_quote,
-                palette.line,
-                palette.text,
-            )
-        };
+    // The pills are tonal (no edge): the quote tint of the bubble side.
+    let (play_bg, play_fg, bar_played, bar_unplayed, meta_fg, pill_bg, pill_fg) = if outbound {
+        (
+            palette.outgoing_text,
+            palette.outgoing,
+            palette.outgoing_text,
+            palette.outgoing_meta.opacity(0.62),
+            palette.outgoing_meta,
+            palette.outgoing_quote,
+            palette.outgoing_text,
+        )
+    } else {
+        (
+            palette.primary,
+            palette.on_primary,
+            palette.primary,
+            palette.incoming_meta.opacity(0.55),
+            palette.incoming_meta,
+            palette.incoming_quote,
+            palette.text,
+        )
+    };
 
+    let pill_hover = if outbound { palette.outgoing_quote.opacity(0.82) } else { palette.selected };
     let play_a11y = if loading {
         tr("moment.voice_note.loading")
     } else if snap.playing {
@@ -164,10 +189,17 @@ pub fn render(
                     );
                 }
             })
-            .child(Icon::new(play_icon).small().text_color(play_fg))
+            // The play triangle's mass sits left of its box: nudge it so it
+            // reads centred in the disc.
+            .child(
+                div()
+                    .when(matches!(play_icon, IconName::Play), |glyph| glyph.pad_start(px(2.0)))
+                    .child(Icon::new(play_icon).small().text_color(play_fg)),
+            )
     };
 
-    let bars = normalize_waveform_bars(&vn.waveform);
+    let bars = display_bars(&normalize_waveform_bars(&vn.waveform), DISPLAY_BARS);
+    let bar_count = bars.len().max(1) as f32;
     let progress = snap.progress.clamp(0.0, 1.0);
     let bounds_cell: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
     let bounds_capture = bounds_cell.clone();
@@ -251,7 +283,7 @@ pub fn render(
         )
         .child(h_flex().size_full().items_center().justify_between().gap(px(BAR_GAP_PX)).children(
             bars.into_iter().enumerate().map(|(ix, amp)| {
-                let bar_pos = (ix as f32 + 0.5) / 64.0;
+                let bar_pos = (ix as f32 + 0.5) / bar_count;
                 let played = snap.is_current && progress > 0.0 && bar_pos <= progress;
                 let h = BAR_MIN_HEIGHT_PX + (f32::from(amp) / 100.0) * BAR_SPAN_HEIGHT_PX;
                 div().w(px(BAR_WIDTH_PX)).h(design_px(h)).rounded_full().bg(if played {
@@ -283,15 +315,14 @@ pub fn render(
         .flex_none()
         .items_center()
         .justify_center()
-        .h(design_px(21.0))
-        .px(design_px(6.0))
+        .h(design_px(PILL_PX))
+        .min_w(design_px(30.0))
+        .px(design_px(7.0))
         .rounded_full()
         .bg(pill_bg)
-        .border_1()
-        .border_color(pill_border)
         .text_color(pill_fg)
-        .font_family(palette.font_mono)
-        .design_text(style::caption().line(16.0))
+        .design_text(style::caption().weight(gpui_kit::FontWeight::MEDIUM).line(16.0))
+        .hover(move |s| s.bg(pill_hover))
         .cursor_pointer()
         .accessibility_label(speed_a11y.clone())
         .tooltip(move |window, cx| {
@@ -318,16 +349,14 @@ pub fn render(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .h(design_px(21.0))
-                .min_w(design_px(28.0))
-                .px(design_px(6.5))
+                .h(design_px(PILL_PX))
+                .min_w(design_px(30.0))
+                .px(design_px(7.0))
                 .rounded_full()
                 .bg(pill_bg)
-                .border_1()
-                .border_color(pill_border)
                 .text_color(pill_fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                .hover(move |s| s.bg(pill_hover))
                 .focus_visible(|s| s.border_2().border_color(palette.focus))
                 .accessibility_label(transcribe_a11y.clone())
                 .tooltip(move |window, cx| {
@@ -352,13 +381,11 @@ pub fn render(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .h(design_px(21.0))
-                .min_w(design_px(28.0))
-                .px(design_px(6.5))
+                .h(design_px(PILL_PX))
+                .min_w(design_px(30.0))
+                .px(design_px(7.0))
                 .rounded_full()
                 .bg(pill_bg)
-                .border_1()
-                .border_color(pill_border)
                 .text_color(pill_fg)
                 .accessibility_label(loading_a11y.clone())
                 .tooltip(move |window, cx| {
@@ -380,16 +407,14 @@ pub fn render(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .h(design_px(21.0))
-                .min_w(design_px(28.0))
-                .px(design_px(6.0))
+                .h(design_px(PILL_PX))
+                .min_w(design_px(30.0))
+                .px(design_px(7.0))
                 .rounded_full()
                 .bg(pill_bg)
-                .border_1()
-                .border_color(pill_border)
                 .text_color(pill_fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                .hover(move |s| s.bg(pill_hover))
                 .focus_visible(|s| s.border_2().border_color(palette.focus))
                 .accessibility_label(toggle_a11y.clone())
                 .tooltip(move |window, cx| {
@@ -462,14 +487,15 @@ pub fn render(
                         col.child(
                             h_flex().items_center().child(
                                 div()
-                                    .px(design_px(5.0))
+                                    .px(design_px(6.0))
                                     .py(design_px(1.0))
                                     .rounded_full()
                                     .bg(pill_bg)
-                                    .border_1()
-                                    .border_color(pill_border)
-                                    .font_family(palette.font_mono)
-                                    .design_text(style::caption().line(14.0))
+                                    .design_text(
+                                        style::caption()
+                                            .weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .line(14.0),
+                                    )
                                     .text_color(meta_fg)
                                     .child(code),
                             ),
@@ -520,12 +546,10 @@ pub fn render(
                             .py(design_px(1.5))
                             .rounded_full()
                             .bg(pill_bg)
-                            .border_1()
-                            .border_color(pill_border)
                             .text_color(pill_fg)
                             .design_text(style::caption().line(16.0))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                            .hover(move |s| s.bg(pill_hover))
                             .focus_visible(|s| s.border_2().border_color(palette.focus))
                             .accessibility_label(retry_copy.clone())
                             .on_click(move |_, window, cx| {
@@ -576,12 +600,10 @@ pub fn render(
                             .py(design_px(1.5))
                             .rounded_full()
                             .bg(pill_bg)
-                            .border_1()
-                            .border_color(pill_border)
                             .text_color(pill_fg)
                             .design_text(style::caption().line(16.0))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                            .hover(move |s| s.bg(pill_hover))
                             .focus_visible(|s| s.border_2().border_color(palette.focus))
                             .accessibility_label(retry_copy.clone())
                             .on_click(move |_, window, cx| {
@@ -669,7 +691,8 @@ pub fn render(
             ),
         )
         .when_some(transcript_block, |col, block| {
-            col.child(div().w_full().h(px(1.0)).my(design_px(6.0)).bg(bar_unplayed.opacity(0.32)))
+            // RVT-2 rule 5: a 0.5 px hairline in the meta colour at 30 %.
+            col.child(div().w_full().h(px(0.5)).my(design_px(6.0)).bg(meta_fg.opacity(0.3)))
                 .child(block)
         })
         .when_some(error_text, |col, err| {
@@ -690,4 +713,43 @@ pub fn render(
 #[must_use]
 pub fn store_has_live_call(store: &ramflux_desktop_core::Store) -> bool {
     has_live_call(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The R2 failure mode: stretching a clip to its own peak.
+    fn peak_normalised(bars: &[u8]) -> Vec<u8> {
+        let peak = bars.iter().copied().max().unwrap_or(0).max(1);
+        bars.iter().map(|&b| (u32::from(b) * 100 / u32::from(peak)) as u8).collect()
+    }
+
+    #[test]
+    fn quiet_clips_stay_low_and_loud_clips_reach_the_top() {
+        // Near silence (room noise at 2..6 %) and speech (60..95 %).
+        let quiet: Vec<u8> = (0..64).map(|i| 2 + (i % 5) as u8).collect();
+        let loud: Vec<u8> = (0..64).map(|i| 60 + ((i * 7) % 36) as u8).collect();
+        let quiet_bars = display_bars(&normalize_waveform_bars(&quiet), DISPLAY_BARS);
+        let loud_bars = display_bars(&normalize_waveform_bars(&loud), DISPLAY_BARS);
+        assert_eq!(quiet_bars.len(), DISPLAY_BARS);
+        assert!(quiet_bars.iter().all(|&b| b < 15), "quiet stays below 15 %: {quiet_bars:?}");
+        assert!(loud_bars.iter().copied().max().unwrap_or(0) >= 70, "loud reaches 70 %");
+        // Negative control: the peak-normalised rendering this guards against
+        // turns the same silence into a full-height brick, so the bound above
+        // does discriminate.
+        let brick = peak_normalised(&quiet);
+        assert!(brick.iter().copied().max().unwrap_or(0) >= 70, "control must fail the bound");
+    }
+
+    #[test]
+    fn pooling_keeps_peaks_and_handles_edges() {
+        assert_eq!(display_bars(&[], 4), vec![0, 0, 0, 0]);
+        assert!(display_bars(&[10, 20], 0).is_empty());
+        let mut spiky = vec![1u8; 64];
+        spiky[33] = 90;
+        let pooled = display_bars(&spiky, DISPLAY_BARS);
+        assert_eq!(pooled.iter().filter(|&&b| b == 90).count(), 1, "a peak survives once");
+        assert_eq!(display_bars(&[200, 0], 2), vec![100, 0], "amplitudes clamp to 100");
+    }
 }

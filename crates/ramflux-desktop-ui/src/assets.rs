@@ -19,7 +19,7 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     MessageSquare, UserPlus, ListChecks, ShieldCheck, Reply, Flag, Pencil,
     Paperclip, Clock, CheckCheck, ScrollText, FileCode,
     AtSign, Link, LockKeyhole, Trash, FaceSlightlySmiling, Sticker,
-    Archive, ArchiveRestore, ChevronUp,
+    Archive, ArchiveRestore, ChevronUp, Bookmark,
 ]);
 
 /// GPUI Kit's default icons and [`ExtraIcons`].
@@ -64,8 +64,9 @@ pub fn transcribe_a_svg(width_px: f32, height_px: f32, color: gpui_kit::Hsla) ->
         .text_color(color)
 }
 
-/// Renders a rounded-square tinted Personal Notepad icon badge (`px_box` square,
-/// `px_icon` vector icon inside).
+/// Renders the Personal Notepad avatar tile (`px_box` square): the RVT-2
+/// squircle on `rf-surface` with a `rf-line-soft` ring and the bookmark glyph
+/// (`px_icon`), the same tile as the conversation list row.
 pub fn notepad_badge(px_box: f32, px_icon: f32, cx: &gpui_kit::App) -> gpui_kit::Div {
     use gpui_kit::prelude::*;
     let palette = ramflux_desktop_navigation::palette(cx);
@@ -76,11 +77,15 @@ pub fn notepad_badge(px_box: f32, px_icon: f32, cx: &gpui_kit::App) -> gpui_kit:
         .flex()
         .items_center()
         .justify_center()
-        .rounded(rem(px_box / 4.0))
+        .rounded(rem(ramflux_desktop_navigation::row::squircle_radius(px_box)))
         .border_1()
-        .border_color(palette.accent.opacity(0.28))
-        .bg(palette.selected)
-        .child(notepad_svg(px_icon, palette.accent))
+        .border_color(palette.line_soft)
+        .bg(palette.surface)
+        .child(
+            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Bookmark)
+                .size(rem(px_icon))
+                .text_color(palette.text),
+        )
 }
 
 impl AssetSource for AppAssets {
@@ -199,6 +204,7 @@ mod tests {
             I::AtSign,
             I::Ban,
             I::Bell,
+            I::Bookmark,
             I::Bot,
             I::Building2,
             I::Check,

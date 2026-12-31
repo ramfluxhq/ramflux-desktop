@@ -392,7 +392,7 @@ impl Render for MlsInfo {
                 .child(
                     Button::new("mls-info-avatar-change")
                         .small()
-                        .design_secondary(cx)
+                        .design_quiet(cx)
                         .design_label(avatar_action_label.clone())
                         .design_disabled(avatar_busy, cx)
                         .on_click({
@@ -405,7 +405,7 @@ impl Render for MlsInfo {
                 .children(has_avatar.then(|| {
                     Button::new("mls-info-avatar-clear")
                         .small()
-                        .design_secondary(cx)
+                        .design_quiet(cx)
                         .design_label(tr("group.avatar.clear"))
                         .design_disabled(avatar_busy, cx)
                         .on_click({
@@ -433,7 +433,7 @@ impl Render for MlsInfo {
             group_initial(&summary.name),
             ramflux_desktop_navigation::generated::catalog::AvatarKind::Group,
             avatar_path.as_deref(),
-            48.0,
+            56.0,
             palette,
         );
         let avatar_element = if can_edit_group {
@@ -502,15 +502,11 @@ impl Render for MlsInfo {
             None
         };
 
-        let hero_card = v_flex()
+        let hero_card = crate::style::grouped_card(cx)
             .id("mls-info-hero")
             .test_support()
             .gap(space(3.))
-            .p(space(3.))
-            .rounded(gpui_kit::rems(palette.radius_card / 15.0))
-            .border_1()
-            .border_color(palette.line)
-            .bg(palette.surface)
+            .p(space(4.))
             .child(
                 h_flex().gap(space(3.)).items_center().child(avatar_element).child(
                     v_flex()
@@ -564,13 +560,9 @@ impl Render for MlsInfo {
                     .child(text)
             }));
 
-        let details_content = v_flex()
+        let details_content = crate::style::grouped_card(cx)
             .gap(space(3.))
-            .p(space(3.))
-            .rounded(gpui_kit::rems(palette.radius_card / 15.0))
-            .border_1()
-            .border_color(palette.line)
-            .bg(palette.surface)
+            .p(space(4.))
             .children(host_ip.then(|| {
                 div().id("mls-info-host").test_support().text_size(text_secondary()).child(tr_args(
                     "group.warning.host_ip_visible",
@@ -603,33 +595,29 @@ impl Render for MlsInfo {
                                 .text_color(muted)
                                 .child(tr("group.push.help")),
                         )
-                        .child(h_flex().gap(space(2.)).flex_wrap().children(
+                        // A segmented control (D6): one track, three equal
+                        // segments, the current mode raised. Pressing the
+                        // current mode calls nothing; while a change saves,
+                        // the other choices are off.
+                        .child(crate::style::segmented_track(cx).mt(space(1.)).children(
                             choices.into_iter().enumerate().map(|(ix, (choice, key))| {
                                 let chosen = push_current == choice;
                                 let saving = push_saving.as_ref() == Some(&choice);
                                 let group = group.clone();
                                 let label = if saving { tr("group.push.saving") } else { tr(key) };
-                                let button = Button::new(gpui_kit::SharedString::from(format!(
-                                    "mls-info-push-{ix}"
-                                )));
-                                // The current mode reads selected (filled, with
-                                // a check), never disabled; pressing it calls
-                                // nothing. While a change saves, the other
-                                // choices are off.
-                                let button = if chosen {
-                                    button
-                                        .design_primary(cx)
-                                        .icon(gpui_kit::assets::IconName::Check)
-                                } else {
-                                    button.design_secondary(cx)
-                                };
                                 let busy = push_saving.is_some();
                                 let selected = i18n::clause(&label, &tr("group.push.selected"));
-                                button
-                                    .design_label(label)
-                                    .when(chosen, |b| b.accessibility_label(selected))
-                                    .design_disabled(busy && !chosen, cx)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                crate::style::segment(
+                                    gpui_kit::SharedString::from(format!("mls-info-push-{ix}")),
+                                    label.clone(),
+                                    chosen,
+                                    cx,
+                                )
+                                .accessibility_label(if chosen { selected } else { label })
+                                .disabled(busy && !chosen)
+                                .when(busy && !chosen, |b| b.opacity(0.5))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
                                         if chosen || busy {
                                             return;
                                         }
@@ -641,7 +629,8 @@ impl Render for MlsInfo {
                                             window,
                                             cx,
                                         );
-                                    }))
+                                    },
+                                ))
                             }),
                         ))
                         .children(push_failed.then(|| {
@@ -691,7 +680,8 @@ impl Render for MlsInfo {
                                             .gap(space(2.))
                                             .children(admin.then(|| {
                                                 Button::new("mls-info-hint-invite")
-                                                    .design_secondary(cx)
+                                                    .small()
+                                                    .design_quiet(cx)
                                                     .design_label(tr("group.hint.agent.invite"))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
@@ -707,7 +697,8 @@ impl Render for MlsInfo {
                                             }))
                                             .child(
                                                 Button::new("mls-info-hint-agents")
-                                                    .design_secondary(cx)
+                                                    .small()
+                                                    .design_quiet(cx)
                                                     .design_label(tr(
                                                         "group.hint.agent.open_agents",
                                                     ))
@@ -743,72 +734,76 @@ impl Render for MlsInfo {
                     .text_size(text_secondary())
                     .text_color(danger)
                     .child(label)
-            }))
+            }));
+        // Members, Refresh and Manage agents as grouped rows (D1): an
+        // opening row has a chevron, an action row none.
+        let show_member_agents =
+            !admin && read_only.is_none() && summary.agents > 0 && has_hosted_agents;
+        let entries_card = crate::style::grouped_card(cx)
+            .id("mls-info-entries")
+            .test_support()
+            .p(space(1.))
             .child(
-                h_flex()
-                    .gap(space(2.))
-                    .flex_wrap()
-                    .child(
-                        Button::new("mls-info-members")
-                            .small()
-                            .design_secondary(cx)
-                            .icon(gpui_kit::assets::IconName::Users)
-                            .design_label(tr("group.info.members_entry"))
-                            .on_click({
-                                let group = group.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    this.panel(
-                                        mls::MlsPanel::Members { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            }),
-                    )
-                    .child(
-                        Button::new("mls-info-refresh")
-                            .small()
-                            .design_secondary(cx)
-                            .icon(gpui_kit::assets::IconName::RefreshCw)
-                            .design_label(tr("group.info.refresh"))
-                            .design_disabled(read_only.is_some(), cx)
-                            .on_click({
-                                let group = group.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    this.sink.emit(
-                                        UiEventKind::MlsRefreshPressed { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                    this.sink.emit(
-                                        UiEventKind::MlsInfoRequested { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            }),
-                    )
-                    .children(
-                        (!admin && read_only.is_none() && summary.agents > 0 && has_hosted_agents)
-                            .then(|| {
-                                Button::new("mls-info-agents")
-                                    .small()
-                                    .design_secondary(cx)
-                                    .design_label(tr("group.agent.manage"))
-                                    .on_click({
-                                        let group = group.clone();
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.panel(
-                                                mls::MlsPanel::AgentGroup {
-                                                    group_id: group.clone(),
-                                                },
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                    })
-                            }),
-                    ),
+                crate::style::nav_row(
+                    "mls-info-members",
+                    Some(gpui_kit::assets::IconName::Users),
+                    tr("group.info.members_entry"),
+                    true,
+                    cx,
+                )
+                .on_click({
+                    let group = group.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        this.panel(mls::MlsPanel::Members { group_id: group.clone() }, window, cx);
+                    })
+                }),
+            )
+            .children(show_member_agents.then(|| crate::style::row_divider(cx)))
+            .children(show_member_agents.then(|| {
+                crate::style::nav_row(
+                    "mls-info-agents",
+                    Some(gpui_kit::assets::IconName::Bot),
+                    tr("group.agent.manage"),
+                    true,
+                    cx,
+                )
+                .on_click({
+                    let group = group.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        this.panel(
+                            mls::MlsPanel::AgentGroup { group_id: group.clone() },
+                            window,
+                            cx,
+                        );
+                    })
+                })
+            }))
+            .child(crate::style::row_divider(cx))
+            .child(
+                crate::style::nav_row(
+                    "mls-info-refresh",
+                    Some(gpui_kit::assets::IconName::RefreshCw),
+                    tr("group.info.refresh"),
+                    false,
+                    cx,
+                )
+                .disabled(read_only.is_some())
+                .when(read_only.is_some(), |row| row.opacity(0.5))
+                .on_click({
+                    let group = group.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        this.sink.emit(
+                            UiEventKind::MlsRefreshPressed { group_id: group.clone() },
+                            window,
+                            cx,
+                        );
+                        this.sink.emit(
+                            UiEventKind::MlsInfoRequested { group_id: group.clone() },
+                            window,
+                            cx,
+                        );
+                    })
+                }),
             );
         let details_section = v_flex()
             .id("mls-info-section-details")
@@ -821,16 +816,11 @@ impl Render for MlsInfo {
                     .text_color(muted)
                     .child(tr("group.info.section.details")),
             )
-            .child(details_content);
+            .child(details_content)
+            .child(entries_card);
 
         let admin_section = admin.then(|| {
-            let mut controls = v_flex()
-                .gap(space(2.))
-                .p(space(3.))
-                .rounded(gpui_kit::rems(palette.radius_card / 15.0))
-                .border_1()
-                .border_color(palette.line)
-                .bg(palette.surface);
+            let mut controls = crate::style::grouped_card(cx).p(space(1.));
             if let Some((count, more, failed)) = summary.approval.then_some(requests).flatten() {
                 let label = match (count, more, failed) {
                     (_, _, true) => Some(tr("group.requests.title")),
@@ -843,90 +833,102 @@ impl Render for MlsInfo {
                 if let Some(label) = label {
                     let group = group.clone();
                     controls = controls.child(
-                        Button::new("mls-info-requests")
-                            .small()
-                            .w_full()
-                            .design_secondary(cx)
-                            .design_label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        crate::style::nav_row(
+                            "mls-info-requests",
+                            Some(gpui_kit::assets::IconName::UserPlus),
+                            label,
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.panel(
                                     mls::MlsPanel::Requests { group_id: group.clone() },
                                     window,
                                     cx,
                                 );
-                            })),
+                            },
+                        )),
                     );
+                    controls = controls.child(crate::style::row_divider(cx));
                 }
             }
             controls = controls.child(
-                Button::new("mls-info-settings")
-                    .small()
-                    .w_full()
-                    .design_secondary(cx)
-                    .design_label(tr("group.settings.entry"))
-                    .on_click({
-                        let group = group.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            this.panel(
-                                mls::MlsPanel::Settings { group_id: group.clone() },
-                                window,
-                                cx,
-                            );
-                        })
-                    }),
+                crate::style::nav_row(
+                    "mls-info-settings",
+                    Some(gpui_kit::assets::IconName::Settings),
+                    tr("group.settings.entry"),
+                    true,
+                    cx,
+                )
+                .on_click({
+                    let group = group.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        this.panel(mls::MlsPanel::Settings { group_id: group.clone() }, window, cx);
+                    })
+                }),
             );
             if read_only.is_none() {
                 controls = controls
+                    .child(crate::style::row_divider(cx))
                     .child(
-                        Button::new("mls-info-invites")
-                            .small()
-                            .w_full()
-                            .design_secondary(cx)
-                            .design_label(tr("group.invite.list"))
-                            .on_click({
-                                let group = group.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    this.panel(
-                                        mls::MlsPanel::Invites { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            }),
+                        crate::style::nav_row(
+                            "mls-info-invites",
+                            Some(gpui_kit::assets::IconName::Link),
+                            tr("group.invite.list"),
+                            true,
+                            cx,
+                        )
+                        .on_click({
+                            let group = group.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                this.panel(
+                                    mls::MlsPanel::Invites { group_id: group.clone() },
+                                    window,
+                                    cx,
+                                );
+                            })
+                        }),
                     )
+                    .child(crate::style::row_divider(cx))
                     .child(
-                        Button::new("mls-info-bans")
-                            .small()
-                            .w_full()
-                            .design_secondary(cx)
-                            .design_label(tr("group.bans.title"))
-                            .on_click({
-                                let group = group.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    this.panel(
-                                        mls::MlsPanel::Bans { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            }),
+                        crate::style::nav_row(
+                            "mls-info-bans",
+                            Some(gpui_kit::assets::IconName::Ban),
+                            tr("group.bans.title"),
+                            true,
+                            cx,
+                        )
+                        .on_click({
+                            let group = group.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                this.panel(
+                                    mls::MlsPanel::Bans { group_id: group.clone() },
+                                    window,
+                                    cx,
+                                );
+                            })
+                        }),
                     )
+                    .child(crate::style::row_divider(cx))
                     .child(
-                        Button::new("mls-info-agents")
-                            .small()
-                            .w_full()
-                            .design_secondary(cx)
-                            .design_label(tr("group.agent.manage"))
-                            .on_click({
-                                let group = group.clone();
-                                cx.listener(move |this, _, window, cx| {
-                                    this.panel(
-                                        mls::MlsPanel::AgentGroup { group_id: group.clone() },
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            }),
+                        crate::style::nav_row(
+                            "mls-info-agents",
+                            Some(gpui_kit::assets::IconName::Bot),
+                            tr("group.agent.manage"),
+                            true,
+                            cx,
+                        )
+                        .on_click({
+                            let group = group.clone();
+                            cx.listener(move |this, _, window, cx| {
+                                this.panel(
+                                    mls::MlsPanel::AgentGroup { group_id: group.clone() },
+                                    window,
+                                    cx,
+                                );
+                            })
+                        }),
                     );
             }
             v_flex()
@@ -955,13 +957,10 @@ impl Render for MlsInfo {
                     .child(tr("group.info.section.danger")),
             )
             .child(
-                v_flex()
+                crate::style::grouped_card(cx)
                     .gap(space(2.))
                     .p(space(3.))
-                    .rounded(gpui_kit::rems(palette.radius_card / 15.0))
-                    .border_1()
-                    .border_color(danger.opacity(0.35))
-                    .bg(palette.surface)
+                    .border_color(danger.opacity(0.22))
                     .children(leave_text.map(|text| {
                         div()
                             .id("mls-info-leave-error")

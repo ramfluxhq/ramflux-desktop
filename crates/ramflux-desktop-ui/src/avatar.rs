@@ -17,6 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Div, div};
 use ramflux_desktop_navigation::generated::catalog::{self, AvatarKind};
 use ramflux_desktop_navigation::generated::rf_tokens::RFTheme;
+use ramflux_desktop_navigation::row::squircle_radius;
 use ramflux_desktop_navigation::scale::design_px;
 
 /// The avatar of an account that has no display name: the person disc with
@@ -67,16 +68,25 @@ pub fn avatar_with_image(
     let Some(path) = image_path.filter(|p| !p.is_empty()) else {
         return avatar(initial, kind, theme);
     };
-    let container =
-        div().flex_none().size(design_px(40.0)).overflow_hidden().bg(theme.avatar_person);
-    let container = if matches!(kind, AvatarKind::Agent) {
-        container.rounded(design_px(10.0))
-    } else {
-        container.rounded_full()
-    };
-    container.child(
+    image_frame(path, kind, 40.0, theme)
+}
+
+/// The corner radius of an avatar of `kind`, `size_px` across: a circle for
+/// people and groups, the RVT-2 squircle for agents.
+#[must_use]
+pub fn corner_px(kind: AvatarKind, size_px: f32) -> f32 {
+    if matches!(kind, AvatarKind::Agent) { squircle_radius(size_px) } else { size_px / 2.0 }
+}
+
+/// A cached avatar image `size_px` across. The image takes the corner itself:
+/// GPUI clips a parent's `overflow_hidden` to a rectangle, which painted
+/// group photos as squares among circles.
+fn image_frame(path: &str, kind: AvatarKind, size_px: f32, theme: RFTheme) -> Div {
+    let radius = design_px(corner_px(kind, size_px));
+    div().flex_none().size(design_px(size_px)).rounded(radius).bg(theme.avatar_person).child(
         gpui_kit::img(std::path::PathBuf::from(path))
             .size_full()
+            .rounded(radius)
             .object_fit(gpui_kit::ObjectFit::Cover),
     )
 }
@@ -90,19 +100,15 @@ pub fn avatar_sized_with_image(
     size_px: f32,
     theme: RFTheme,
 ) -> Div {
+    if let Some(path) = image_path.filter(|p| !p.is_empty()) {
+        return image_frame(path, kind, size_px, theme);
+    }
     let base = div().flex_none().size(design_px(size_px)).overflow_hidden();
     let base = if matches!(kind, AvatarKind::Agent) {
-        base.rounded(design_px((size_px * 0.25).max(6.0)))
+        base.rounded(design_px(squircle_radius(size_px)))
     } else {
         base.rounded_full()
     };
-    if let Some(path) = image_path.filter(|p| !p.is_empty()) {
-        return base.bg(theme.avatar_person).child(
-            gpui_kit::img(std::path::PathBuf::from(path))
-                .size_full()
-                .object_fit(gpui_kit::ObjectFit::Cover),
-        );
-    }
     let (bg, fg) = if matches!(kind, AvatarKind::Agent) {
         (theme.agent_av, theme.on_agent_av)
     } else {
@@ -114,4 +120,23 @@ pub fn avatar_sized_with_image(
         initial.into_any_element()
     };
     base.flex().items_center().justify_center().bg(bg).text_color(fg).font_semibold().child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_and_groups_are_circles_and_agents_squircles() {
+        for size in [24.0_f32, 32.0, 40.0, 56.0] {
+            assert!((corner_px(AvatarKind::Person, size) - size / 2.0).abs() < 1e-4);
+            assert!((corner_px(AvatarKind::Group, size) - size / 2.0).abs() < 1e-4);
+            let agent = corner_px(AvatarKind::Agent, size);
+            assert!((agent - size * 0.28).abs() < 1e-4, "agent squircle 0.28 x {size}");
+            // Negative control: the squircle is visibly not a circle and not
+            // the old 0.25 corner.
+            assert!(agent < size / 2.0 - 1.0, "squircle is not a circle at {size}");
+            assert!((agent - size * 0.25).abs() > 1e-3, "not the pre-RVT-2 corner");
+        }
+    }
 }

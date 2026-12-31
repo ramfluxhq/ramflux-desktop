@@ -125,7 +125,11 @@ pub fn chromeless_message_shell(
 pub fn message_avatar(initial: gpui_kit::SharedString, agent: bool, cx: &App) -> impl IntoElement {
     let theme = ramflux_desktop_navigation::palette(cx);
     let (fill, ink, radius) = if agent {
-        (theme.agent_av, theme.on_agent_av, theme.radius_md)
+        (
+            theme.agent_av,
+            theme.on_agent_av,
+            ramflux_desktop_navigation::row::squircle_radius(AVATAR_PX),
+        )
     } else {
         (theme.avatar_person, theme.on_avatar_person, theme.radius_full)
     };
