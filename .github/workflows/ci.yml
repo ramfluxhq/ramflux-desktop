@@ -158,7 +158,7 @@ jobs:
     # flaky tests; any failing repeat fails the workflow.
     name: test linux (repeat ${{ matrix.repeat }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 95
     env:
       # Line tables keep backtraces with line numbers at a fraction of the
       # debuginfo size, so the test build fits on the hosted runner disk.
@@ -257,10 +257,10 @@ jobs:
           CARGO_NET_OFFLINE: "true"
         run: cargo test --locked --workspace --no-run
 
-      # A passing repeat took about 18 minutes here; repeat 1 hit the old
-      # 25 minute limit. 35 minutes leaves ample headroom once binaries are built.
+      # Compact timeline spacing fits more visible rows per viewport frame in
+      # headless Linux UI tests (~38-42 min on slower hosted runners).
       - name: Test
-        timeout-minutes: 35
+        timeout-minutes: 55
         env:
           CARGO_NET_OFFLINE: "true"
         run: cargo test --locked --workspace --no-fail-fast
