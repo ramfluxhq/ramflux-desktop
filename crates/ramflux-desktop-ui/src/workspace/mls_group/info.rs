@@ -154,8 +154,7 @@ impl MlsInfo {
             let wanted = store.mls_is_admin(&group_id)
                 && store.mls_group(&group_id).is_some_and(|g| g.approval)
                 && store.mls_requests(&group_id).is_none_or(|p| !p.loaded && !p.loading);
-            let need_avatar = store.mls_group(&group_id).is_some_and(|g| g.avatar.is_some())
-                && store.mls_avatar_path(&group_id).is_none();
+            let need_avatar = store.mls_avatar_needs_fetch(&group_id);
             (wanted, need_avatar, store.mls_avatar_mutation_seq(&group_id))
         };
         self.avatar_baseline_seq = baseline_seq;
@@ -199,6 +198,84 @@ impl MlsInfo {
 
     fn panel(&mut self, panel: mls::MlsPanel, window: &mut Window, cx: &mut Context<Self>) {
         self.sink.emit(UiEventKind::MlsPanelRequested { panel }, window, cx);
+    }
+
+    fn pick_group_avatar(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.avatar_busy {
+            return;
+        }
+        self.avatar_picking = true;
+        self.avatar_error = None;
+        cx.notify();
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let sink = self.sink.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let picked = chosen.await;
+            let src = match picked {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(src) = src else {
+                let _ = weak.update(cx, |this, cx| {
+                    this.avatar_picking = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.avatar_picking = false;
+                this.avatar_busy = true;
+                this.avatar_error = None;
+                this.avatar_baseline_seq =
+                    this.store.read(cx).store().mls_avatar_mutation_seq(&group_id);
+                cx.notify();
+            });
+            let staged = cx
+                .background_executor()
+                .spawn(async move {
+                    ramflux_desktop_sdk::importer::avatar::write_temp_square_avatar_png(&src)
+                })
+                .await;
+            match staged {
+                Ok(dest) => {
+                    let mut emitted = false;
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        if this.group.as_deref() == Some(group_id.as_str()) {
+                            this.clear_staged_avatar();
+                            this.avatar_staged_path = Some(dest.clone());
+                            let path = dest.to_string_lossy().into_owned();
+                            sink.emit(
+                                UiEventKind::MlsAvatarSetPressed { group_id, path },
+                                window,
+                                cx,
+                            );
+                            emitted = true;
+                        }
+                    });
+                    if !emitted {
+                        ramflux_desktop_sdk::importer::avatar::remove_temp_avatar_file(&dest);
+                    }
+                }
+                Err(err) => {
+                    let key = if err.contains("maximum size") {
+                        "avatar.error.too_large"
+                    } else {
+                        "avatar.error.invalid_image"
+                    };
+                    let _ = weak.update(cx, |this, cx| {
+                        this.avatar_busy = false;
+                        this.avatar_error = Some(tr(key));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
 }
 
@@ -305,7 +382,10 @@ impl Render for MlsInfo {
             }
             facts
         });
-        let avatar_controls = (admin && read_only.is_none()).then(|| {
+        let can_edit_group = admin && read_only.is_none();
+        let avatar_action_label =
+            tr(if has_avatar { "group.avatar.replace" } else { "group.avatar.change" });
+        let avatar_controls = can_edit_group.then(|| {
             h_flex()
                 .gap(space(2.))
                 .flex_wrap()
@@ -313,94 +393,12 @@ impl Render for MlsInfo {
                     Button::new("mls-info-avatar-change")
                         .small()
                         .design_secondary(cx)
-                        .design_label(tr("group.avatar.change"))
+                        .design_label(avatar_action_label.clone())
                         .design_disabled(avatar_busy, cx)
                         .on_click({
                             let group = group.clone();
                             cx.listener(move |this, _, window, cx| {
-                                if this.avatar_busy {
-                                    return;
-                                }
-                                this.avatar_picking = true;
-                                this.avatar_error = None;
-                                cx.notify();
-                                let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                                    files: true,
-                                    directories: false,
-                                    multiple: false,
-                                    prompt: None,
-                                });
-                                let group_id = group.clone();
-                                let sink = this.sink.clone();
-                                cx.spawn_in(window, async move |weak, cx| {
-                                    let picked = chosen.await;
-                                    let src = match picked {
-                                        Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                                        _ => None,
-                                    };
-                                    let Some(src) = src else {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.avatar_picking = false;
-                                            cx.notify();
-                                        });
-                                        return;
-                                    };
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.avatar_picking = false;
-                                        this.avatar_busy = true;
-                                        this.avatar_error = None;
-                                        this.avatar_baseline_seq = this
-                                            .store
-                                            .read(cx)
-                                            .store()
-                                            .mls_avatar_mutation_seq(&group_id);
-                                        cx.notify();
-                                    });
-                                    let staged = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            ramflux_desktop_sdk::importer::avatar::write_temp_square_avatar_png(&src)
-                                        })
-                                        .await;
-                                    match staged {
-                                        Ok(dest) => {
-                                            let mut emitted = false;
-                                            let _ = weak.update_in(cx, |this, window, cx| {
-                                                if this.group.as_deref() == Some(group_id.as_str())
-                                                {
-                                                    this.clear_staged_avatar();
-                                                    this.avatar_staged_path = Some(dest.clone());
-                                                    let path = dest.to_string_lossy().into_owned();
-                                                    sink.emit(
-                                                        UiEventKind::MlsAvatarSetPressed {
-                                                            group_id,
-                                                            path,
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    emitted = true;
-                                                }
-                                            });
-                                            if !emitted {
-                                                ramflux_desktop_sdk::importer::avatar::remove_temp_avatar_file(&dest);
-                                            }
-                                        }
-                                        Err(err) => {
-                                            let key = if err.contains("maximum size") {
-                                                "avatar.error.too_large"
-                                            } else {
-                                                "avatar.error.invalid_image"
-                                            };
-                                            let _ = weak.update(cx, |this, cx| {
-                                                this.avatar_busy = false;
-                                                this.avatar_error = Some(tr(key));
-                                                cx.notify();
-                                            });
-                                        }
-                                    }
-                                })
-                                .detach();
+                                this.pick_group_avatar(group.clone(), window, cx);
                             })
                         }),
                 )
@@ -431,6 +429,79 @@ impl Render for MlsInfo {
                 }))
         });
 
+        let avatar_disc = crate::avatar::avatar_sized_with_image(
+            group_initial(&summary.name),
+            ramflux_desktop_navigation::generated::catalog::AvatarKind::Group,
+            avatar_path.as_deref(),
+            48.0,
+            palette,
+        );
+        let avatar_element = if can_edit_group {
+            let group_click = group.clone();
+            div()
+                .id("mls-info-avatar")
+                .test_support()
+                .flex_none()
+                .rounded_full()
+                .cursor_pointer()
+                .aria_label(avatar_action_label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_group_avatar(group_click.clone(), window, cx);
+                }))
+                .child(avatar_disc)
+                .into_any_element()
+        } else {
+            div()
+                .id("mls-info-avatar")
+                .test_support()
+                .flex_none()
+                .child(avatar_disc)
+                .into_any_element()
+        };
+
+        let trimmed_description = summary.description.trim();
+        let description_element = if !trimmed_description.is_empty() {
+            let full_desc = SharedString::from(trimmed_description.to_owned());
+            Some(
+                v_flex()
+                    .id("mls-info-description")
+                    .test_support()
+                    .aria_label(full_desc)
+                    .gap(space(0.5))
+                    .text_size(text_secondary())
+                    .text_color(palette.text)
+                    .children(trimmed_description.split('\n').map(|line| {
+                        div().min_h(space(3.)).child(if line.is_empty() {
+                            SharedString::from(" ")
+                        } else {
+                            i18n::bidi::isolate(line).into()
+                        })
+                    }))
+                    .into_any_element(),
+            )
+        } else if can_edit_group {
+            let group_add_desc = group.clone();
+            Some(
+                h_flex()
+                    .child(
+                        Button::new("mls-info-add-description")
+                            .small()
+                            .design_quiet(cx)
+                            .design_label(tr("group.info.add_description"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.panel(
+                                    mls::MlsPanel::Settings { group_id: group_add_desc.clone() },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         let hero_card = v_flex()
             .id("mls-info-hero")
             .test_support()
@@ -441,40 +512,26 @@ impl Render for MlsInfo {
             .border_color(palette.line)
             .bg(palette.surface)
             .child(
-                h_flex()
-                    .gap(space(3.))
-                    .items_center()
-                    .child(div().id("mls-info-avatar").test_support().flex_none().child(
-                        crate::avatar::avatar_sized_with_image(
-                            group_initial(&summary.name),
-                            ramflux_desktop_navigation::generated::catalog::AvatarKind::Group,
-                            avatar_path.as_deref(),
-                            48.0,
-                            palette,
+                h_flex().gap(space(3.)).items_center().child(avatar_element).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(space(1.))
+                        .child(
+                            div()
+                                .id("mls-info-name")
+                                .test_support()
+                                .truncate()
+                                .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
+                                .font_semibold()
+                                .child(group_name(&summary.name)),
+                        )
+                        .child(
+                            div().text_size(text_secondary()).text_color(muted).child(member_facts),
                         ),
-                    ))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(space(1.))
-                            .child(
-                                div()
-                                    .id("mls-info-name")
-                                    .test_support()
-                                    .truncate()
-                                    .text_size(gpui_kit::rems(palette.size_subheading / 15.0))
-                                    .font_semibold()
-                                    .child(group_name(&summary.name)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text_secondary())
-                                    .text_color(muted)
-                                    .child(member_facts),
-                            ),
-                    ),
+                ),
             )
+            .children(description_element)
             .children((!summary.is_ready()).then(|| {
                 div()
                     .id("mls-info-readiness")

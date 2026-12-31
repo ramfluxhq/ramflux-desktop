@@ -15,7 +15,7 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, v_flex};
 use gpui_kit::prelude::*;
@@ -25,11 +25,12 @@ use gpui_kit::{
 };
 use ramflux_desktop_core::mls_group::{self as mls, error_key};
 use ramflux_desktop_core::{Scope, UiEventKind};
+use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
-use crate::i18n::{self, tr};
+use crate::i18n::{self, tr, tr_args};
 
 /// Reported to the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,7 @@ pub struct MlsCreate {
     sink: EventSink,
     open: bool,
     name: Entity<InputState>,
+    description: Entity<TextareaState>,
     approval: bool,
     phase: Phase,
     focus: FocusHandle,
@@ -71,6 +73,10 @@ impl MlsCreate {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = i18n::localized_input("group.create.name", window, cx, |input| input);
+        let description =
+            i18n::localized_textarea("group.create.description_placeholder", window, cx, |input| {
+                input.auto_grow(2, 5)
+            });
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
                 if matches!(event, StoreEvent::Changed(_)) {
@@ -87,12 +93,21 @@ impl MlsCreate {
                 }
                 _ => {}
             }),
+            cx.subscribe_in(&description, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if matches!(this.phase, Phase::Failed(_)) {
+                        this.phase = Phase::Editing;
+                    }
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_create".to_owned())),
             open: false,
             name,
+            description,
             approval: true,
             phase: Phase::Editing,
             focus: cx.focus_handle(),
@@ -105,6 +120,7 @@ impl MlsCreate {
         self.open = true;
         self.approval = true;
         self.phase = Phase::Editing;
+        self.description.update(cx, |desc, cx| desc.set_value("", window, cx));
         self.name.update(cx, |name, cx| {
             name.set_value("", window, cx);
             name.focus(window, cx);
@@ -133,18 +149,29 @@ impl MlsCreate {
         }
         let name = self.name.read(cx).value().to_string();
         let trimmed = name.trim();
+        let raw_desc = self.description.read(cx).value().to_string();
+        let normalized_desc = raw_desc.replace("\r\n", "\n").replace('\r', "\n");
+        let desc_chars = normalized_desc.trim().chars().count();
         if trimmed.is_empty() {
             self.phase = Phase::Failed(tr("group.create.name_required"));
         } else if !mls::check_name(trimmed) {
             self.phase = Phase::Failed(tr("group.create.name_too_long"));
-        } else {
+        } else if desc_chars > mls::MAX_DESCRIPTION_LEN {
+            self.phase = Phase::Failed(tr("group.description.too_long"));
+        } else if let Some(cleaned_desc) = mls::clean_description(&raw_desc) {
             let seq = self.store.read(cx).store().mls_create().seq;
             self.phase = Phase::Creating(seq);
             self.sink.emit(
-                UiEventKind::MlsCreatePressed { name: trimmed.to_owned(), approval: self.approval },
+                UiEventKind::MlsCreatePressed {
+                    name: trimmed.to_owned(),
+                    description: cleaned_desc,
+                    approval: self.approval,
+                },
                 window,
                 cx,
             );
+        } else {
+            self.phase = Phase::Failed(tr("group.description.invalid"));
         }
         cx.notify();
     }
@@ -181,9 +208,16 @@ impl Render for MlsCreate {
         let muted = theme.muted_foreground;
         let danger = crate::tone::text(theme.danger, cx);
         let creating = matches!(self.phase, Phase::Creating(_));
+        let raw_desc = self.description.read(cx).value().to_string();
+        let normalized_desc = raw_desc.replace("\r\n", "\n").replace('\r', "\n");
+        let desc_len = normalized_desc.trim().chars().count();
+        let desc_too_long = desc_len > mls::MAX_DESCRIPTION_LEN;
+        let desc_bad_ctrl = normalized_desc.chars().any(|c| c.is_control() && c != '\n');
         let status = match &self.phase {
             Phase::Creating(_) => Some((tr("group.create.creating"), muted)),
             Phase::Failed(reason) => Some((reason.clone(), danger)),
+            Phase::Editing if desc_too_long => Some((tr("group.description.too_long"), danger)),
+            Phase::Editing if desc_bad_ctrl => Some((tr("group.description.invalid"), danger)),
             Phase::Editing => None,
         };
         let help = if self.approval {
@@ -196,13 +230,17 @@ impl Render for MlsCreate {
             .design_primary(cx)
             .design_label(tr("group.create.submit"))
             .loading(creating)
-            .design_disabled(creating, cx)
+            .design_disabled(creating || desc_too_long || desc_bad_ctrl, cx)
             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
         let cancel = Button::new("mls-create-cancel")
             .design_secondary(cx)
             .design_label(tr("common.cancel"))
             .design_disabled(creating, cx)
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let desc_counter = tr_args(
+            "group.description.counter",
+            &[("count", &desc_len.to_string()), ("max", &mls::MAX_DESCRIPTION_LEN.to_string())],
+        );
         let form = v_flex()
             .id("mls-create-form")
             .test_support()
@@ -215,6 +253,38 @@ impl Render for MlsCreate {
                         Input::new(&self.name)
                             .id("mls-create-name")
                             .aria_label(tr("group.create.name")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(space(1.))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(space(2.))
+                            .child(
+                                div()
+                                    .text_size(text_secondary())
+                                    .child(tr("group.create.description")),
+                            )
+                            .child(
+                                div()
+                                    .id("mls-create-description-count")
+                                    .test_support()
+                                    .aria_label(desc_counter.clone())
+                                    .text_size(text_caption())
+                                    .text_color(if desc_too_long { danger } else { muted })
+                                    .child(desc_counter),
+                            ),
+                    )
+                    .child(
+                        div().id("mls-create-description").test_support().w_full().child(
+                            Textarea::new(&self.description)
+                                .aria_label(tr("group.create.description"))
+                                .w_full()
+                                .disabled(creating),
+                        ),
                     ),
             )
             .child(

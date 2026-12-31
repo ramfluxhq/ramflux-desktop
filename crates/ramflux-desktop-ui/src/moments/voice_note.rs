@@ -21,7 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, IntoElement, MouseButton, Pixels, Role, SharedString, div, px};
 use ramflux_desktop_core::{
     BlockId, MessagePayload, ObjectAction, Scope, TransferState, UiEventKind, VoiceNoteView,
-    format_voice_duration, normalize_waveform_bars,
+    VoiceTranscriptPhase, VoiceTranscriptView, format_voice_duration, normalize_waveform_bars,
 };
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{DesignText as _, design_px, space, style, text_caption};
@@ -283,8 +283,8 @@ pub fn render(
         .flex_none()
         .items_center()
         .justify_center()
+        .h(design_px(21.0))
         .px(design_px(6.0))
-        .py(design_px(1.0))
         .rounded_full()
         .bg(pill_bg)
         .border_1()
@@ -303,6 +303,300 @@ pub fn render(
             });
         })
         .child(speed_label);
+
+    let transcript_collapsed = row.refs.voice_transcript_collapsed;
+    let transcribe_control = match payload.voice_transcript.as_deref() {
+        None | Some(VoiceTranscriptView::NoSpeech) | Some(VoiceTranscriptView::Failed { .. }) => {
+            let force = matches!(
+                payload.voice_transcript.as_deref(),
+                Some(VoiceTranscriptView::NoSpeech | VoiceTranscriptView::Failed { .. })
+            );
+            let transcribe_a11y = tr("moment.voice_note.transcribe");
+            let transcribe_sink = sink.clone();
+            gpui_kit::base::Button::new("voice-note-transcribe")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(design_px(21.0))
+                .min_w(design_px(28.0))
+                .px(design_px(6.5))
+                .rounded_full()
+                .bg(pill_bg)
+                .border_1()
+                .border_color(pill_border)
+                .text_color(pill_fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                .focus_visible(|s| s.border_2().border_color(palette.focus))
+                .accessibility_label(transcribe_a11y.clone())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(transcribe_a11y.clone())
+                        .build(window, cx)
+                })
+                .on_click(move |_, window, cx| {
+                    transcribe_sink.emit(UiEventKind::TranscribeVoice { force }, window, cx);
+                })
+                .child(crate::assets::transcribe_svg(16.0, 11.5, pill_fg))
+                .into_any_element()
+        }
+        Some(VoiceTranscriptView::Loading { phase, .. }) => {
+            let loading_a11y = if *phase == VoiceTranscriptPhase::DownloadingModel {
+                tr("moment.voice_note.preparing_model")
+            } else {
+                tr("moment.voice_note.transcribing")
+            };
+            gpui_kit::base::Button::new("voice-note-transcribe")
+                .disabled(true)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(design_px(21.0))
+                .min_w(design_px(28.0))
+                .px(design_px(6.5))
+                .rounded_full()
+                .bg(pill_bg)
+                .border_1()
+                .border_color(pill_border)
+                .text_color(pill_fg)
+                .accessibility_label(loading_a11y.clone())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(loading_a11y.clone())
+                        .build(window, cx)
+                })
+                .child(Icon::new(IconName::LoaderCircle).xsmall().text_color(pill_fg))
+                .into_any_element()
+        }
+        Some(VoiceTranscriptView::Ready { .. }) => {
+            let toggle_a11y = if transcript_collapsed {
+                tr("moment.voice_note.show_transcript")
+            } else {
+                tr("moment.voice_note.hide_transcript")
+            };
+            let toggle_sink = sink.clone();
+            gpui_kit::base::Button::new("voice-note-transcript-toggle")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .h(design_px(21.0))
+                .min_w(design_px(28.0))
+                .px(design_px(6.0))
+                .rounded_full()
+                .bg(pill_bg)
+                .border_1()
+                .border_color(pill_border)
+                .text_color(pill_fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                .focus_visible(|s| s.border_2().border_color(palette.focus))
+                .accessibility_label(toggle_a11y.clone())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(toggle_a11y.clone())
+                        .build(window, cx)
+                })
+                .on_click(move |_, window, cx| {
+                    toggle_sink.emit(UiEventKind::ToggleVoiceTranscript, window, cx);
+                })
+                .child(if transcript_collapsed {
+                    h_flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(
+                            Icon::new(gpui_kit::assets::IconName::ChevronDown)
+                                .xsmall()
+                                .text_color(pill_fg),
+                        )
+                        .child(crate::assets::transcribe_a_svg(8.5, 11.0, pill_fg))
+                        .into_any_element()
+                } else {
+                    Icon::new(gpui_kit::assets::IconName::ChevronUp)
+                        .xsmall()
+                        .text_color(pill_fg)
+                        .into_any_element()
+                })
+                .into_any_element()
+        }
+    };
+
+    let transcript_block = match payload.voice_transcript.as_deref() {
+        None => None,
+        Some(VoiceTranscriptView::Ready { .. }) if transcript_collapsed => None,
+        Some(VoiceTranscriptView::Loading { phase, .. }) => {
+            let caption = if *phase == VoiceTranscriptPhase::DownloadingModel {
+                tr("moment.voice_note.preparing_model")
+            } else {
+                tr("moment.voice_note.transcribing")
+            };
+            Some(
+                div()
+                    .id("voice-note-transcript-loading")
+                    .role(Role::Status)
+                    .aria_label(caption.clone())
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_size(text_caption())
+                    .text_color(meta_fg)
+                    .child(caption)
+                    .into_any_element(),
+            )
+        }
+        Some(VoiceTranscriptView::Ready { text, language, .. }) => {
+            let transcript_fg = if outbound { palette.outgoing_text } else { palette.text };
+            let transcript_copy = SharedString::from(text.clone());
+            let lang_tag = language
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| s.split(['-', '_']).next())
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_ascii_uppercase()));
+            Some(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space(1.))
+                    .when_some(lang_tag, |col, code| {
+                        col.child(
+                            h_flex().items_center().child(
+                                div()
+                                    .px(design_px(5.0))
+                                    .py(design_px(1.0))
+                                    .rounded_full()
+                                    .bg(pill_bg)
+                                    .border_1()
+                                    .border_color(pill_border)
+                                    .font_family(palette.font_mono)
+                                    .design_text(style::caption().line(14.0))
+                                    .text_color(meta_fg)
+                                    .child(code),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("voice-note-transcript-text")
+                            .aria_label(transcript_copy.clone())
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .design_text(style::body().line(21.0))
+                            .text_color(transcript_fg)
+                            .child(transcript_copy),
+                    )
+                    .into_any_element(),
+            )
+        }
+        Some(VoiceTranscriptView::NoSpeech) => {
+            let empty_copy = tr("moment.voice_note.no_speech");
+            let retry_copy = tr("moment.voice_note.retry");
+            let retry_sink = sink.clone();
+            Some(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(space(2.))
+                    .child(
+                        div()
+                            .id("voice-note-transcript-empty")
+                            .role(Role::Status)
+                            .aria_label(empty_copy.clone())
+                            .test_support()
+                            .min_w_0()
+                            .text_size(text_caption())
+                            .text_color(meta_fg)
+                            .child(empty_copy),
+                    )
+                    .child(
+                        gpui_kit::base::Button::new("voice-note-transcript-retry")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .px(design_px(7.0))
+                            .py(design_px(1.5))
+                            .rounded_full()
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(pill_border)
+                            .text_color(pill_fg)
+                            .design_text(style::caption().line(16.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                            .focus_visible(|s| s.border_2().border_color(palette.focus))
+                            .accessibility_label(retry_copy.clone())
+                            .on_click(move |_, window, cx| {
+                                retry_sink.emit(
+                                    UiEventKind::TranscribeVoice { force: true },
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .child(retry_copy),
+                    )
+                    .into_any_element(),
+            )
+        }
+        Some(VoiceTranscriptView::Failed { .. }) => {
+            let failed_copy = tr("moment.voice_note.transcribe_failed");
+            let retry_copy = tr("moment.voice_note.retry");
+            let failed_fg = if outbound {
+                palette.outgoing_text
+            } else {
+                crate::tone::text(cx.theme().danger, cx)
+            };
+            let retry_sink = sink.clone();
+            Some(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(space(2.))
+                    .child(
+                        div()
+                            .id("voice-note-transcript-error")
+                            .role(Role::Alert)
+                            .aria_label(failed_copy.clone())
+                            .test_support()
+                            .min_w_0()
+                            .text_size(text_caption())
+                            .text_color(failed_fg)
+                            .child(failed_copy),
+                    )
+                    .child(
+                        gpui_kit::base::Button::new("voice-note-transcript-retry")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .px(design_px(7.0))
+                            .py(design_px(1.5))
+                            .rounded_full()
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(pill_border)
+                            .text_color(pill_fg)
+                            .design_text(style::caption().line(16.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pill_bg.opacity(0.82)))
+                            .focus_visible(|s| s.border_2().border_color(palette.focus))
+                            .accessibility_label(retry_copy.clone())
+                            .on_click(move |_, window, cx| {
+                                retry_sink.emit(
+                                    UiEventKind::TranscribeVoice { force: true },
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .child(retry_copy),
+                    )
+                    .into_any_element(),
+            )
+        }
+    };
 
     let send_fail_reason = object.and_then(|o| match &o.transfer {
         TransferState::Failed { reason } if !reason.trim().is_empty() => {
@@ -364,10 +658,20 @@ pub fn render(
                                     )
                                 }),
                         )
-                        .child(speed_pill),
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(space(1.))
+                                .child(speed_pill)
+                                .child(transcribe_control),
+                        ),
                 ),
             ),
         )
+        .when_some(transcript_block, |col, block| {
+            col.child(div().w_full().h(px(1.0)).my(design_px(6.0)).bg(bar_unplayed.opacity(0.32)))
+                .child(block)
+        })
         .when_some(error_text, |col, err| {
             col.child(
                 div()

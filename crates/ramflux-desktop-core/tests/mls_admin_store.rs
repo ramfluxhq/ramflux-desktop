@@ -394,7 +394,12 @@ fn a_requests_page_of_an_older_generation_is_dropped() {
         5,
         PostKind::Settings,
         PostBody::Settings {
-            change: SettingsChange { name: None, approval: Some(false), avatar: None },
+            change: SettingsChange {
+                name: None,
+                description: None,
+                approval: Some(false),
+                avatar: None,
+            },
             by: None,
         },
     );
@@ -441,7 +446,12 @@ fn the_head_commit_is_the_newest_commit_row_and_never_a_void_row() {
             250,
             PostKind::Settings,
             PostBody::Settings {
-                change: SettingsChange { name: Some("Team".into()), approval: None, avatar: None },
+                change: SettingsChange {
+                    name: Some("Team".into()),
+                    description: None,
+                    approval: None,
+                    avatar: None,
+                },
                 by: None,
             },
         ),
@@ -490,7 +500,12 @@ fn no_head_commit_while_the_window_is_cut_at_the_newest_end() {
         700,
         PostKind::Settings,
         PostBody::Settings {
-            change: SettingsChange { name: Some("Team".into()), approval: None, avatar: None },
+            change: SettingsChange {
+                name: Some("Team".into()),
+                description: None,
+                approval: None,
+                avatar: None,
+            },
             by: None,
         },
     ));
@@ -604,7 +619,12 @@ fn an_old_settings_row_in_history_never_changes_the_group_but_a_live_event_does(
             log_seq,
             PostKind::Settings,
             PostBody::Settings {
-                change: SettingsChange { name: Some(name.to_owned()), approval, avatar: None },
+                change: SettingsChange {
+                    name: Some(name.to_owned()),
+                    description: None,
+                    approval,
+                    avatar: None,
+                },
                 by: None,
             },
         )
@@ -726,6 +746,7 @@ fn a_commit_arriving_as_a_post_resolves_the_action_in_either_order_and_only_in_i
         PostBody::Settings {
             change: SettingsChange {
                 name: Some("Renamed".to_owned()),
+                description: None,
                 approval: None,
                 avatar: None,
             },

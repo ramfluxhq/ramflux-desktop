@@ -35,6 +35,21 @@ use serde_json::{Value, json};
 use super::{Plan, call, refuse_invalid, text};
 use crate::bus::BusRequest;
 
+/// Multi-step MLS group avatar staging + `group.avatar.set` job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupAvatarJob {
+    /// Target local account id.
+    pub account: String,
+    /// Target MLS group id.
+    pub group_id: String,
+    /// User-selected or staged source image path.
+    pub path: String,
+}
+
+fn clean_wire_description(raw: &str) -> Result<String, &'static str> {
+    ramflux_desktop_core::mls_group::clean_description(raw).ok_or("invalid group description")
+}
+
 /// Plans one MLS group (or hosted-agent group membership) method.
 pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
     let group = || text(body, "group_id");
@@ -55,10 +70,23 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             request("group.list", json!({ "cursor": body["cursor"], "limit": body["limit"] }))
         }
         methods::MLS_GROUP_INFO => request("group.info", json!({ "group_id": group() })),
-        methods::MLS_GROUP_CREATE => request(
-            "group.create",
-            json!({ "name": text(body, "name"), "tier": body["tier"], "approval": body["approval"] }),
-        ),
+        methods::MLS_GROUP_CREATE => {
+            let mut wire = json!({
+                "name": text(body, "name"),
+                "tier": body["tier"],
+                "approval": body["approval"],
+            });
+            if let Some(raw_desc) = body.get("description").and_then(Value::as_str) {
+                let desc = match clean_wire_description(raw_desc) {
+                    Ok(cleaned) => cleaned,
+                    Err(msg) => return refuse_invalid(msg),
+                };
+                if !desc.is_empty() {
+                    wire["description"] = json!(desc);
+                }
+            }
+            request("group.create", wire)
+        }
         methods::MLS_GROUP_INVITE_CREATE => request(
             "group.invite.create",
             json!({ "group_id": group(), "max_uses": body["max_uses"], "ttl_s": body["ttl_s"] }),
@@ -152,14 +180,31 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             json!({ "group_id": group(), "anchor": text(body, "anchor") }),
         ),
         methods::MLS_GROUP_DISSOLVE => op_request("group.dissolve", json!({ "group_id": group() })),
-        // One field per call.
+        // One field per call: name XOR description XOR approval XOR push.
         methods::MLS_GROUP_SETTINGS_SET => {
             let mut wire = json!({ "group_id": group() });
-            for field in ["name", "approval", "push"] {
+            let mut matched = 0usize;
+            for field in ["name", "description", "approval", "push"] {
                 if let Some(value) = body.get(field).filter(|v| !v.is_null()) {
-                    wire[field] = value.clone();
-                    break;
+                    matched += 1;
+                    if matched == 1 {
+                        if field == "description" {
+                            let Some(raw) = value.as_str() else {
+                                return refuse_invalid("description must be a string");
+                            };
+                            let desc = match clean_wire_description(raw) {
+                                Ok(cleaned) => cleaned,
+                                Err(msg) => return refuse_invalid(msg),
+                            };
+                            wire[field] = json!(desc);
+                        } else {
+                            wire[field] = value.clone();
+                        }
+                    }
                 }
+            }
+            if matched != 1 {
+                return refuse_invalid("group.settings.set requires exactly one field");
             }
             request("group.settings.set", wire)
         }
@@ -177,7 +222,19 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             request("group.avatar.get", json!({ "group_id": group() }))
         }
         methods::MLS_GROUP_AVATAR_SET => {
-            request("group.avatar.set", json!({ "group_id": group(), "path": text(body, "path") }))
+            let Some(account) = acct.filter(|a| !a.is_empty()) else {
+                return refuse_invalid("this action needs an unlocked account");
+            };
+            let group_id = group();
+            let path = text(body, "path");
+            if group_id.is_empty() || path.is_empty() {
+                return refuse_invalid("avatar_invalid_image");
+            }
+            Plan::GroupAvatarSet(Box::new(GroupAvatarJob {
+                account: account.to_owned(),
+                group_id: group_id.to_owned(),
+                path: path.to_owned(),
+            }))
         }
         methods::MLS_GROUP_AVATAR_CLEAR => {
             request("group.avatar.clear", json!({ "group_id": group() }))
@@ -222,5 +279,105 @@ pub(super) fn plan(acct: Option<&str>, method: &str, body: &Value) -> Plan {
             json!({ "agent_id": text(body, "agent_id"), "group_id": group() }),
         )),
         _ => refuse_invalid("no daemon counterpart"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatar_set_plans_staged_group_avatar_job_never_raw_path_call() {
+        let planned = plan(
+            Some("acct-1"),
+            methods::MLS_GROUP_AVATAR_SET,
+            &json!({ "group_id": "g-1", "path": "/tmp/photo.jpg" }),
+        );
+        match planned {
+            Plan::GroupAvatarSet(job) => {
+                assert_eq!(job.account, "acct-1");
+                assert_eq!(job.group_id, "g-1");
+                assert_eq!(job.path, "/tmp/photo.jpg");
+            }
+            other => panic!("expected Plan::GroupAvatarSet, got {other:?}"),
+        }
+        assert!(matches!(
+            plan(None, methods::MLS_GROUP_AVATAR_SET, &json!({ "group_id": "g-1", "path": "/a" })),
+            Plan::Refuse { .. }
+        ));
+        assert!(matches!(
+            plan(Some("acct-1"), methods::MLS_GROUP_AVATAR_SET, &json!({ "group_id": "g-1" })),
+            Plan::Refuse { .. }
+        ));
+    }
+
+    #[test]
+    fn create_and_settings_set_enforce_multiline_description_and_one_field_xor() {
+        let Plan::Call { request: create_req, .. } = plan(
+            Some("acct-1"),
+            methods::MLS_GROUP_CREATE,
+            &json!({
+                "name": "Core",
+                "description": "  Line 1\r\nLine 2  ",
+                "tier": 1000,
+                "approval": true
+            }),
+        ) else {
+            panic!("expected Plan::Call");
+        };
+        assert_eq!(
+            create_req.body,
+            json!({
+                "name": "Core",
+                "description": "Line 1\nLine 2",
+                "tier": 1000,
+                "approval": true
+            })
+        );
+
+        let Plan::Call { request: set_desc_req, .. } = plan(
+            Some("acct-1"),
+            methods::MLS_GROUP_SETTINGS_SET,
+            &json!({ "group_id": "g-1", "description": "Hello\nWorld" }),
+        ) else {
+            panic!("expected Plan::Call");
+        };
+        assert_eq!(set_desc_req.body, json!({ "group_id": "g-1", "description": "Hello\nWorld" }));
+
+        // Clearing description to "" is valid.
+        let Plan::Call { request: clear_desc_req, .. } = plan(
+            Some("acct-1"),
+            methods::MLS_GROUP_SETTINGS_SET,
+            &json!({ "group_id": "g-1", "description": "" }),
+        ) else {
+            panic!("expected Plan::Call");
+        };
+        assert_eq!(clear_desc_req.body, json!({ "group_id": "g-1", "description": "" }));
+
+        // Negative controls: multiple fields, > 512 chars, or NUL control char fail closed.
+        assert!(matches!(
+            plan(
+                Some("acct-1"),
+                methods::MLS_GROUP_SETTINGS_SET,
+                &json!({ "group_id": "g-1", "name": "A", "description": "B" }),
+            ),
+            Plan::Refuse { .. }
+        ));
+        assert!(matches!(
+            plan(
+                Some("acct-1"),
+                methods::MLS_GROUP_SETTINGS_SET,
+                &json!({ "group_id": "g-1", "description": "x".repeat(513) }),
+            ),
+            Plan::Refuse { .. }
+        ));
+        assert!(matches!(
+            plan(
+                Some("acct-1"),
+                methods::MLS_GROUP_SETTINGS_SET,
+                &json!({ "group_id": "g-1", "description": "bad\0char" }),
+            ),
+            Plan::Refuse { .. }
+        ));
     }
 }

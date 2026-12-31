@@ -1496,6 +1496,7 @@ fn mls_summary(
     MlsGroupSummary {
         group_id: group_id.to_owned(),
         name: "Core Eng".to_owned(),
+        description: String::new(),
         tier: 1000,
         members: 3,
         leaves: 0,

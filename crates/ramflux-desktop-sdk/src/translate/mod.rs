@@ -179,6 +179,8 @@ pub struct Translator {
     group_roles: BTreeMap<String, String>,
     /// Active MLS large group ids known to this account (`group.list`, `group.create`, `group.join`, `group.info`).
     mls_groups: BTreeSet<String>,
+    /// `avatar_id` last cached in `AvatarCache` per MLS `group_id`.
+    mls_avatar_ids: BTreeMap<String, String>,
     /// MLS group `(group_id, post_id)` pairs already projected via `MlsHistoryPage` or `MlsGroupEvent::Post`.
     seen_mls_posts: BTreeSet<(String, String)>,
     /// Completed local MLS attachment staging jobs `(group_id, post_id) -> (context_id, local_message_id, staged_objects)`
@@ -255,6 +257,10 @@ pub struct Translator {
     evicted_agent_approvals: BTreeMap<String, std::time::Instant>,
     /// Voice note moments marked played monotonically in this session.
     voice_played: BTreeSet<MomentId>,
+    /// Hydrated or live-updated voice transcripts keyed by `(context_id, id)`.
+    voice_transcripts: BTreeMap<(ContextId, String), ramflux_desktop_core::VoiceTranscriptView>,
+    /// Voice note targets currently awaiting an active `conversation.transcribe_voice` RPC reply.
+    transcribing_in_flight: BTreeSet<(ContextId, String)>,
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
@@ -378,6 +384,7 @@ impl Translator {
             group_rows: Vec::new(),
             group_roles: BTreeMap::new(),
             mls_groups: BTreeSet::new(),
+            mls_avatar_ids: BTreeMap::new(),
             seen_mls_posts: BTreeSet::new(),
             mls_staged_sends: BTreeMap::new(),
             erase_requests: BTreeMap::new(),
@@ -414,6 +421,8 @@ impl Translator {
             last_surface_reactions: BTreeMap::new(),
             evicted_agent_approvals: BTreeMap::new(),
             voice_played: BTreeSet::new(),
+            voice_transcripts: BTreeMap::new(),
+            transcribing_in_flight: BTreeSet::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
             own_messages: BTreeMap::new(),
@@ -640,6 +649,9 @@ impl Translator {
                     Translated::default()
                 }
             }
+            Fetch::GroupAvatar(group_id) => {
+                Translated::events(self.mls_group_avatar_get_read(group_id, value))
+            }
             Fetch::UsernameStatus(_) => {
                 let mut events = account::username_status(value);
                 if let Some(id) = self.scope.account() {
@@ -773,7 +785,8 @@ impl Translator {
             Paged::Groups => {
                 let mut events = self.groups(rows, now);
                 events.extend(self.all_rename_moments());
-                Translated::events(events)
+                let follow = self.mls_avatar_fetches(&events);
+                Translated { events, follow }
             }
             Paged::Conversations => {
                 let mut translated = self.conversations(rows);
@@ -790,6 +803,8 @@ impl Translator {
     /// message content is dropped (it is read again once the gate opens).
     pub fn drop_message_state(&mut self) {
         self.plaintext.clear();
+        self.voice_transcripts.clear();
+        self.transcribing_in_flight.clear();
         self.v1.drop_text();
         self.media_refused.clear();
     }

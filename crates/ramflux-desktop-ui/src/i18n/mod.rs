@@ -38,7 +38,7 @@ pub mod pseudo;
 
 use std::borrow::Cow;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Window};
 use ramflux_desktop_core::{EffectFailure, Store};
 use ramflux_desktop_navigation::direction;
@@ -225,6 +225,23 @@ pub fn localized_input(
         })
         .detach();
         configure(InputState::new(window, cx).placeholder(tr(key)))
+    })
+}
+
+/// A multiline textarea whose placeholder is the translation of `key`,
+/// updated automatically across every locale switch.
+pub fn localized_textarea(
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    configure: impl FnOnce(TextareaState) -> TextareaState,
+) -> Entity<TextareaState> {
+    cx.new(|cx| {
+        observe_locale(window, cx, move |input: &mut TextareaState, window, cx| {
+            input.set_placeholder(tr(key), window, cx);
+        })
+        .detach();
+        configure(TextareaState::new(window, cx).placeholder(tr(key)))
     })
 }
 

@@ -80,6 +80,16 @@ pub fn local_echo(effect: &Effect) -> Vec<DomainEvent> {
                     .map(ramflux_desktop_core::MomentId::new),
             )
             .map(|(context_id, moment_id)| DomainEvent::VoiceNotePlayed { context_id, moment_id }),
+        methods::VOICE_TRANSCRIPT_TOGGLE => context()
+            .zip(
+                body.get("moment_id")
+                    .and_then(JsonValue::as_str)
+                    .map(ramflux_desktop_core::MomentId::new),
+            )
+            .map(|(context_id, moment_id)| DomainEvent::VoiceTranscriptToggled {
+                context_id,
+                moment_id,
+            }),
         methods::AGENT_APPROVAL_DECIDE => body
             .get("approval_id")
             .and_then(JsonValue::as_str)

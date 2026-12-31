@@ -99,6 +99,9 @@ pub struct MessagePayload {
     /// Monotonic played flag for voice messages (`true` once played on any device).
     #[serde(default, skip_serializing_if = "is_false")]
     pub voice_played: bool,
+    /// On-device speech-to-text transcript state for a voice message, when hydrated or in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_transcript: Option<Box<super::voice_note::VoiceTranscriptView>>,
     /// Scope of the delete that produced the tombstone.
     #[serde(default)]
     pub delete_scope: Option<DeleteScope>,

@@ -204,6 +204,12 @@ impl Task {
             let events = self.translator.optimistic_voice_played(&body);
             self.emit(events);
         }
+        if method == ramflux_desktop_core::methods::CONVERSATION_TRANSCRIBE_VOICE
+            && !matches!(planned.plan, Plan::Refuse { .. })
+        {
+            let events = self.translator.optimistic_voice_transcribe(&body);
+            self.emit(events);
+        }
         let operation = match planned.plan {
             // A direct send is tracked by a local id (shown at once, resent
             // after a pre-acceptance refusal); an MLS `group.send` runs as a
@@ -252,13 +258,22 @@ impl Task {
                 self.emit(crate::translate::card_session::not_sent(&method, &body));
             }
             Plan::Refuse { code, message } => {
-                let context_id = self.translator.effect_context_id(&method, &body);
-                self.emit(vec![DomainEvent::EffectFailed(EffectFailure {
-                    method,
-                    code,
-                    message,
-                    context_id,
-                })]);
+                if method == ramflux_desktop_core::methods::CONVERSATION_TRANSCRIBE_VOICE {
+                    let error_code = match &code {
+                        FailureCode::Daemon(c) if !c.is_empty() => Some(c.clone()),
+                        _ => Some(message),
+                    };
+                    let events = self.translator.voice_transcribe_failed_code(&body, error_code);
+                    self.emit(events);
+                } else {
+                    let context_id = self.translator.effect_context_id(&method, &body);
+                    self.emit(vec![DomainEvent::EffectFailed(EffectFailure {
+                        method,
+                        code,
+                        message,
+                        context_id,
+                    })]);
+                }
             }
             Plan::Media(job) => self.media(job),
             Plan::CardImage(mut job) => {
@@ -351,6 +366,8 @@ impl Task {
     ) {
         if methods::is_mls_group(method) {
             let mut events = crate::translate::mls_group::outcome(method, body, &result);
+            let avatar_fetches =
+                self.translator.process_mls_avatar_events(&mut events, result.as_ref().ok());
             let media_events = self.translator.register_mls_events(&events);
             if !media_events.is_empty() {
                 let mut combined = media_events;
@@ -359,6 +376,9 @@ impl Task {
             }
             let lost = matches!(&result, Err(error) if error.is_connection_lost());
             self.emit(events);
+            if !lost && !avatar_fetches.is_empty() {
+                self.spawn_fetches(avatar_fetches);
+            }
             if lost {
                 self.lost();
             }
@@ -783,6 +803,12 @@ impl Task {
                 // to the controls that sent it; neither is a status-strip
                 // error as well.
                 let on_task = self.translator.task_refused(method, body, &code, &message);
+                let on_voice =
+                    if method == ramflux_desktop_core::methods::CONVERSATION_TRANSCRIBE_VOICE {
+                        self.translator.voice_transcribe_refused(body, &error)
+                    } else {
+                        Vec::new()
+                    };
                 let mut events = if method == ramflux_desktop_core::methods::SURFACE_REQUEST_RESYNC
                     || (method == ramflux_desktop_core::methods::AGENT_CATALOG
                         && is_account_backpressure(&error))
@@ -796,6 +822,8 @@ impl Task {
                     ) && is_unknown_method(&error))
                 {
                     Vec::new()
+                } else if !on_voice.is_empty() {
+                    on_voice
                 } else if on_task.is_empty() {
                     let context_id = self.translator.effect_context_id(method, body);
                     let failure =
@@ -945,6 +973,7 @@ async fn perform(
         }
         Plan::Calls { requests, refresh } => (in_order(client, requests).await, refresh),
         Plan::CardImage(job) => (super::card_image::load(client, &job).await, Vec::new()),
+        Plan::GroupAvatarSet(job) => (perform_group_avatar_set(client, *job).await, Vec::new()),
         Plan::PrxHost { action, provider, model, key, confirmed_path } => {
             let result =
                 crate::prx_host::run(action, &provider, &model, key, confirmed_path.as_deref())
@@ -970,6 +999,7 @@ fn header_account(plan: &Plan) -> Option<ramflux_desktop_core::AccountId> {
         Plan::Call { request, .. } => request.account.clone(),
         Plan::Calls { requests, .. } => requests.first().and_then(|r| r.account.clone()),
         Plan::Username(job) => Some(job.account.clone()),
+        Plan::GroupAvatarSet(job) => Some(job.account.clone()),
         _ => None,
     };
     account.map(ramflux_desktop_core::AccountId::new)
@@ -1158,6 +1188,161 @@ async fn write_diagnostics(client: &BusClient, path: &str) -> Result<Value, BusE
     let text = crate::diagnostics::bundle(&status, &nodes);
     std::fs::write(path, text).map_err(|error| BusError::daemon("io", error.to_string()))?;
     Ok(json!({ "path": path }))
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Center-crops & downscales `job.path` to a static square sRGB PNG (`64..=512 px`,
+/// `<= 40,960 B`, EXIF/metadata stripped), stages it via `attachment.prepare.*`
+/// (`kind: "group"`), and calls `group.avatar.set { "group_id", "image": "<prepare_id>" }`.
+async fn perform_group_avatar_set(
+    client: &BusClient,
+    job: crate::plan::mls_group::GroupAvatarJob,
+) -> Result<Value, BusError> {
+    let source_path = std::path::PathBuf::from(&job.path);
+    let encoded = tokio::task::spawn_blocking(move || {
+        crate::importer::avatar::encode_square_avatar_png_with_edge(&source_path)
+    })
+    .await
+    .map_err(|e| BusError::daemon("avatar_invalid_image", e.to_string()))?;
+    let (png_bytes, edge) = match encoded {
+        Ok(pair) => pair,
+        Err(err) => {
+            let code = if err.contains("maximum size") {
+                "avatar_too_large"
+            } else {
+                "avatar_invalid_image"
+            };
+            return Err(BusError::daemon(code, err));
+        }
+    };
+
+    // Pin attachment authority if not already pinned (`duplicate_operation` or
+    // unmocked `UnknownMethod` in minimal FakeBus harnesses is non-fatal).
+    let enable_req = BusRequest::new(
+        Some(&job.account),
+        "account",
+        "attachment.enable",
+        json!({ "from_node": true }),
+    );
+    match client.call(&enable_req).await {
+        Ok(_) => {}
+        Err(error)
+            if error.reason_code() == Some("duplicate_operation")
+                || error.message().contains("duplicate_operation")
+                || is_unknown_method(&error) => {}
+        Err(error) => return Err(error),
+    }
+
+    let op_id = idempotency::fresh_key().map_err(|e| BusError::daemon("internal", e))?;
+    let begin_req = BusRequest::new(
+        Some(&job.account),
+        "account",
+        "attachment.prepare.begin",
+        json!({
+            "operation_id": format!("{op_id}:avatar"),
+            "kind": "group",
+            "group_id": job.group_id,
+            "file_name": "group-avatar.png",
+            "mime": "image/png",
+        }),
+    );
+    let begun = client.call(&begin_req).await?;
+    let prepare_id = begun["prepare_id"].as_str().unwrap_or_default().to_owned();
+    if prepare_id.is_empty() {
+        return Err(BusError::daemon("layout_invalid", "prepare_id missing"));
+    }
+    let generation = begun["generation"].as_u64().unwrap_or(1);
+    let max_chunk = begun["max_chunk"]
+        .as_u64()
+        .and_then(|c| usize::try_from(c).ok())
+        .filter(|&c| c > 0)
+        .map_or(crate::plan::media::CHUNK, |c| c.min(crate::plan::media::CHUNK));
+
+    if begun["state"].as_str().unwrap_or("accepting") == "accepting" {
+        let accepted = begun["accepted_through"].as_u64().unwrap_or(0);
+        let mut digester = ramflux_sdk::PlaintextDigester::new();
+        let mut offset = 0_u64;
+        for slice in png_bytes.chunks(max_chunk) {
+            digester.update(slice);
+            let end = offset + slice.len() as u64;
+            if end > accepted {
+                let skip = usize::try_from(accepted.saturating_sub(offset)).unwrap_or(0);
+                let start = offset + skip as u64;
+                let chunk_req = BusRequest::new(
+                    Some(&job.account),
+                    "account",
+                    "attachment.prepare.chunk",
+                    json!({
+                        "prepare_id": prepare_id,
+                        "generation": generation,
+                        "offset": start,
+                        "data_base64": ramflux_protocol::encode_base64url(&slice[skip..]),
+                    }),
+                );
+                let res = client.call(&chunk_req).await;
+                wipe(chunk_req.body);
+                if let Err(err) = res {
+                    let cancel_req = BusRequest::new(
+                        Some(&job.account),
+                        "account",
+                        "attachment.prepare.cancel",
+                        json!({ "prepare_id": prepare_id, "generation": generation }),
+                    );
+                    let _ = client.call(&cancel_req).await;
+                    return Err(err);
+                }
+            }
+            offset = end;
+        }
+
+        let finish_req = BusRequest::new(
+            Some(&job.account),
+            "account",
+            "attachment.prepare.finish",
+            json!({
+                "prepare_id": prepare_id,
+                "generation": generation,
+                "plaintext_length": png_bytes.len() as u64,
+                "plaintext_digest": hex_bytes(&digester.finalize()),
+                "width": edge,
+                "height": edge,
+            }),
+        );
+        if let Err(err) = client.call(&finish_req).await {
+            let cancel_req = BusRequest::new(
+                Some(&job.account),
+                "account",
+                "attachment.prepare.cancel",
+                json!({ "prepare_id": prepare_id, "generation": generation }),
+            );
+            let _ = client.call(&cancel_req).await;
+            return Err(err);
+        }
+    }
+
+    let mut set_req = BusRequest::new(
+        Some(&job.account),
+        "group",
+        "group.avatar.set",
+        json!({
+            "group_id": job.group_id,
+            "image": prepare_id,
+        }),
+    );
+    if let Ok(set_op) = idempotency::fresh_key() {
+        set_req = set_req.with_operation_id(set_op);
+    }
+    let res = client.call(&set_req).await;
+    wipe(set_req.body);
+    res
 }
 
 impl Task {

@@ -30,6 +30,9 @@ pub enum Weight {
     /// `device.pair.join`: 60 s for the attended account-code setup prompt plus
     /// network round trips and key derivation (150 s, PAIR-01-desktop §A.1).
     PairingJoin,
+    /// On-device speech-to-text (`conversation.transcribe_voice`): may download
+    /// and verify a first-time ~43 MB speech model pack before running inference.
+    Transcribe,
     /// Locks or switches the active account.
     Session,
     /// Changes local daemon state only.
@@ -169,6 +172,8 @@ pub fn weight(method: &str) -> Weight {
         Weight::Attended
     } else if matches!(method, "device.pair.join" | "device.pair.join_qr.accept") {
         Weight::PairingJoin
+    } else if method == "conversation.transcribe_voice" {
+        Weight::Transcribe
     } else if matches!(method, "account.lock" | "account.switch") {
         Weight::Session
     } else if MLS_OP.contains(&method) {
@@ -193,6 +198,8 @@ pub struct Deadlines {
     pub attended: Duration,
     /// `device.pair.join` (60 s attended setup prompt + network).
     pub pairing_join: Duration,
+    /// First-time speech model fetch + local voice transcription.
+    pub transcribe: Duration,
     /// Account lock and switch.
     pub session: Duration,
     /// Local changes.
@@ -213,6 +220,7 @@ impl Deadlines {
             unlock: Duration::from_secs(10),
             attended: Duration::from_secs(90),
             pairing_join: Duration::from_secs(150),
+            transcribe: Duration::from_secs(180),
             session: Duration::from_secs(5),
             local: Duration::from_secs(20),
             network: Duration::from_secs(60),
@@ -228,6 +236,7 @@ impl Deadlines {
             unlock: budget,
             attended: budget,
             pairing_join: budget,
+            transcribe: budget,
             session: budget,
             local: budget,
             network: budget,
@@ -243,6 +252,7 @@ impl Deadlines {
             Weight::Unlock => self.unlock,
             Weight::Attended => self.attended,
             Weight::PairingJoin => self.pairing_join,
+            Weight::Transcribe => self.transcribe,
             Weight::Session => self.session,
             Weight::Local => self.local,
             Weight::Network => self.network,

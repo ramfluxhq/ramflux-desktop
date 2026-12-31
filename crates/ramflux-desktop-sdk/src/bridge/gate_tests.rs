@@ -489,6 +489,7 @@ const INVENTORY: &[(&str, bool)] = &[
     ("conversation.send.pending", true),
     ("conversation.send.status", true),
     ("conversation.start", true),
+    ("conversation.transcribe_voice", true),
     ("daemon.status", false),
     ("device.list", false),
     ("device.pair.approve", false),
@@ -1760,9 +1761,10 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
         ("card_image.rs", 5, 0, 0),
         // Planned effect dispatch (including one-shot `account.presence.note`
         // mint + retry on `presence_required`, task-step resolution, local-network
-        // node lookup retry, and home-node probe on `home_profile_stale`), all
-        // through the gated `BusClient::call`.
-        ("effects.rs", 9, 0, 0),
+        // node lookup retry, home-node probe on `home_profile_stale`, and MLS
+        // group avatar staging `attachment.enable` + `attachment.prepare.*` +
+        // `group.avatar.set`), all through the gated `BusClient::call`.
+        ("effects.rs", 16, 0, 0),
         // Attachments: enable, the prepare steps and the message send, the
         // import steps, the cancels, and the transfer pause, resume and
         // listing; each an object- or message-class request gated at the

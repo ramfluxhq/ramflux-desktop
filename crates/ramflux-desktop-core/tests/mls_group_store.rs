@@ -1051,6 +1051,7 @@ fn core_group_event_reaction_summary_post_edited_membership_and_settings_wire_pa
         body: PostBody::Settings {
             change: SettingsChange {
                 name: Some("Renamed Room".to_owned()),
+                description: None,
                 approval: Some(true),
                 avatar: None,
             },

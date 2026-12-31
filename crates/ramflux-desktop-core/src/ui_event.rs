@@ -204,6 +204,16 @@ pub enum UiEventKind {
     },
     /// Playback started on an unplayed incoming voice message.
     VoiceNotePlayed,
+    /// Run on-device speech-to-text transcription on the scoped voice message.
+    TranscribeVoice {
+        /// Re-run inference even if a cached transcript or `no_speech` result exists.
+        #[serde(default)]
+        force: bool,
+    },
+    /// Toggle local collapse/expand state of a `Ready` voice message transcript.
+    ToggleVoiceTranscript,
+    /// Copy the current `Ready` voice message transcript text to the local clipboard.
+    CopyVoiceTranscriptPressed,
     /// A surface action was invoked. The moment level fills `values` from
     /// the surface's view-local form state (rule B3).
     ActionInvoked {
@@ -426,6 +436,9 @@ pub enum UiEventKind {
     MlsCreatePressed {
         /// The name.
         name: String,
+        /// Optional group description (`0..=512` characters, `\n` allowed).
+        #[serde(default)]
+        description: String,
         /// Whether new members need approval.
         approval: bool,
     },

@@ -150,6 +150,34 @@ fn moment_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
                 message_id: moment_id,
             }
         }
+        UiEventKind::TranscribeVoice { force } => {
+            let MomentKind::Message(payload) = &moment.kind else { return None };
+            payload.voice_note.as_ref()?;
+            let message_id_or_post_id =
+                if ramflux_desktop_core::mls_group::group_of(&moment.context_id).is_some() {
+                    Some(mls_post_of(store, &moment_id)?)
+                } else {
+                    None
+                };
+            IntentKind::TranscribeVoice {
+                context_id: moment.context_id.clone(),
+                moment_id,
+                message_id_or_post_id,
+                ui_locale: crate::i18n::locale::current().tag.to_owned(),
+                force: *force,
+            }
+        }
+        UiEventKind::ToggleVoiceTranscript => {
+            let MomentKind::Message(payload) = &moment.kind else { return None };
+            if !payload
+                .voice_transcript
+                .as_deref()
+                .is_some_and(ramflux_desktop_core::VoiceTranscriptView::is_ready)
+            {
+                return None;
+            }
+            IntentKind::ToggleVoiceTranscript { context_id: moment.context_id.clone(), moment_id }
+        }
         UiEventKind::DeleteForMePressed => {
             IntentKind::DeleteMessage { moment_id, scope: DeleteScope::Local }
         }
@@ -522,8 +550,12 @@ fn mls_group_intent(event: &UiEvent, store: &Store) -> Option<IntentKind> {
         UiEventKind::MlsMarkReadRequested { group_id, log_seq } => {
             IntentKind::MlsGroupMarkRead { group_id: group_id.clone(), log_seq: *log_seq }
         }
-        UiEventKind::MlsCreatePressed { name, approval } => {
-            IntentKind::MlsGroupCreate { name: name.clone(), approval: *approval }
+        UiEventKind::MlsCreatePressed { name, description, approval } => {
+            IntentKind::MlsGroupCreate {
+                name: name.clone(),
+                description: description.clone(),
+                approval: *approval,
+            }
         }
         UiEventKind::MlsInviteCreatePressed { group_id, max_uses, ttl_s } => {
             IntentKind::MlsInviteCreate {

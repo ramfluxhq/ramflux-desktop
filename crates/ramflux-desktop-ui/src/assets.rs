@@ -19,7 +19,7 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     MessageSquare, UserPlus, ListChecks, ShieldCheck, Reply, Flag, Pencil,
     Paperclip, Clock, CheckCheck, ScrollText, FileCode,
     AtSign, Link, LockKeyhole, Trash, FaceSlightlySmiling, Sticker,
-    Archive, ArchiveRestore,
+    Archive, ArchiveRestore, ChevronUp,
 ]);
 
 /// GPUI Kit's default icons and [`ExtraIcons`].
@@ -29,6 +29,10 @@ pub struct AppAssets;
 /// The brand signature (design `RF / Signature`), drawn as a mask in the
 /// text colour.
 pub const SIGNATURE: &str = "brand/signature.svg";
+/// Authored geometric `->A` voice transcription vector icon.
+pub const TRANSCRIBE_ICON_PATH: &str = "icons/transcribe.svg";
+/// Authored geometric `A` companion glyph for collapsed voice transcript toggles.
+pub const TRANSCRIBE_A_ICON_PATH: &str = "icons/transcribe-a.svg";
 
 pub use ramflux_desktop_navigation::row::{NOTEPAD_ICON_PATH, PIN_ICON_PATH};
 
@@ -40,6 +44,24 @@ pub fn notepad_svg(px_size: f32, color: gpui_kit::Hsla) -> gpui_kit::Svg {
 /// Renders the authored Pin vector SVG icon at `px_size` in `color`.
 pub fn pin_svg(px_size: f32, color: gpui_kit::Hsla) -> gpui_kit::Svg {
     gpui_kit::svg().path(PIN_ICON_PATH).size(gpui_kit::rems(px_size / 15.0)).text_color(color)
+}
+
+/// Renders the authored `->A` voice transcription vector SVG icon (`width_px` x `height_px`) in `color`.
+pub fn transcribe_svg(width_px: f32, height_px: f32, color: gpui_kit::Hsla) -> gpui_kit::Svg {
+    gpui_kit::svg()
+        .path(TRANSCRIBE_ICON_PATH)
+        .w(gpui_kit::rems(width_px / 15.0))
+        .h(gpui_kit::rems(height_px / 15.0))
+        .text_color(color)
+}
+
+/// Renders the authored `A` glyph SVG icon (`width_px` x `height_px`) in `color`.
+pub fn transcribe_a_svg(width_px: f32, height_px: f32, color: gpui_kit::Hsla) -> gpui_kit::Svg {
+    gpui_kit::svg()
+        .path(TRANSCRIBE_A_ICON_PATH)
+        .w(gpui_kit::rems(width_px / 15.0))
+        .h(gpui_kit::rems(height_px / 15.0))
+        .text_color(color)
 }
 
 /// Renders a rounded-square tinted Personal Notepad icon badge (`px_box` square,
@@ -73,6 +95,12 @@ impl AssetSource for AppAssets {
             PIN_ICON_PATH => {
                 return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/pin.svg"))));
             }
+            TRANSCRIBE_ICON_PATH => {
+                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/transcribe.svg"))));
+            }
+            TRANSCRIBE_A_ICON_PATH => {
+                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/transcribe-a.svg"))));
+            }
             _ => {}
         }
         match ExtraIcons.load(path)? {
@@ -87,6 +115,8 @@ impl AssetSource for AppAssets {
         if path == "icons" || path == "icons/" {
             all.push(NOTEPAD_ICON_PATH.into());
             all.push(PIN_ICON_PATH.into());
+            all.push(TRANSCRIBE_ICON_PATH.into());
+            all.push(TRANSCRIBE_A_ICON_PATH.into());
         }
         Ok(all)
     }
@@ -175,6 +205,7 @@ mod tests {
             I::CheckCheck,
             I::ChevronDown,
             I::ChevronRight,
+            I::ChevronUp,
             I::CircleAlert,
             I::CircleCheck,
             I::CircleUser,
@@ -257,7 +288,13 @@ mod tests {
             let path = icon.path();
             assert!(AppAssets.load(&path).ok().flatten().is_some(), "{path}");
         }
-        for custom in [SIGNATURE, NOTEPAD_ICON_PATH, PIN_ICON_PATH] {
+        for custom in [
+            SIGNATURE,
+            NOTEPAD_ICON_PATH,
+            PIN_ICON_PATH,
+            TRANSCRIBE_ICON_PATH,
+            TRANSCRIBE_A_ICON_PATH,
+        ] {
             assert!(AppAssets.load(custom).ok().flatten().is_some(), "{custom}");
         }
     }

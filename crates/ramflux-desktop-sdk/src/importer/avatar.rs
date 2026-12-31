@@ -7,9 +7,13 @@
 use std::io::{BufReader, Write as _};
 use std::path::{Path, PathBuf};
 
+use image::codecs::gif::GifDecoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::imageops::FilterType as ResizeFilter;
-use image::{ColorType, ImageEncoder as _, ImageReader, Limits};
+use image::{
+    AnimationDecoder as _, ColorType, DynamicImage, ImageDecoder as _, ImageEncoder as _,
+    ImageFormat, ImageReader, Limits,
+};
 
 /// Minimum side length of a prepared square avatar, in pixels.
 pub const AVATAR_MIN_SIDE: u32 = 64;
@@ -20,7 +24,7 @@ pub const AVATAR_MAX_BYTES: usize = 40_960;
 
 const MAX_DECODE_SIDE: u32 = 65_535;
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
-const CANDIDATE_SIDES: [u32; 6] = [512, 384, 256, 192, 128, 64];
+const CANDIDATE_SIDES: [u32; 7] = [512, 384, 256, 192, 128, 96, 64];
 
 fn decode_limits() -> Limits {
     let mut limits = Limits::default();
@@ -30,20 +34,47 @@ fn decode_limits() -> Limits {
     limits
 }
 
-/// Decodes `source`, center-crops to a square, strips all EXIF/XMP/metadata,
-/// and encodes a static PNG sized `64..=512 px` and `<= 40,960` bytes.
+fn decode_first_frame(source: &Path) -> Result<DynamicImage, String> {
+    let file = std::fs::File::open(source).map_err(|e| format!("open avatar source: {e}"))?;
+    let reader = ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
+        .map_err(|e| format!("read avatar format: {e}"))?;
+    if reader.format() == Some(ImageFormat::Gif) {
+        let gif_file =
+            std::fs::File::open(source).map_err(|e| format!("open gif avatar source: {e}"))?;
+        let mut decoder = GifDecoder::new(BufReader::new(gif_file))
+            .map_err(|e| format!("decode gif avatar header: {e}"))?;
+        decoder.set_limits(decode_limits()).map_err(|e| format!("gif avatar limits: {e}"))?;
+        let frame = decoder
+            .into_frames()
+            .next()
+            .ok_or_else(|| "empty gif image".to_owned())?
+            .map_err(|e| format!("decode gif avatar frame: {e}"))?;
+        return Ok(DynamicImage::ImageRgba8(frame.into_buffer()));
+    }
+    let mut reader = reader;
+    reader.limits(decode_limits());
+    let mut decoder =
+        reader.into_decoder().map_err(|e| format!("decode avatar image header: {e}"))?;
+    let orientation = decoder.orientation().ok();
+    let mut decoded =
+        DynamicImage::from_decoder(decoder).map_err(|e| format!("decode avatar image: {e}"))?;
+    if let Some(orientation) = orientation {
+        decoded.apply_orientation(orientation);
+    }
+    Ok(decoded)
+}
+
+/// Decodes `source` (`PNG`, `JPEG`, `WebP`, or `GIF` first frame), center-crops
+/// to a `1:1` square, strips all EXIF/XMP/metadata, and encodes a static sRGB
+/// PNG sized `64..=512 px` and `<= 40,960` bytes, returning `(png_bytes, edge)`.
 ///
 /// # Errors
 ///
 /// Returns an error string when the source cannot be decoded or cannot fit
 /// within `AVATAR_MAX_BYTES` even at `AVATAR_MIN_SIDE`.
-pub fn encode_square_avatar_png(source: &Path) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(source).map_err(|e| format!("open avatar source: {e}"))?;
-    let mut reader = ImageReader::new(BufReader::new(file))
-        .with_guessed_format()
-        .map_err(|e| format!("read avatar format: {e}"))?;
-    reader.limits(decode_limits());
-    let decoded = reader.decode().map_err(|e| format!("decode avatar image: {e}"))?;
+pub fn encode_square_avatar_png_with_edge(source: &Path) -> Result<(Vec<u8>, u32), String> {
+    let decoded = decode_first_frame(source)?;
 
     let (w, h) = (decoded.width(), decoded.height());
     if w == 0 || h == 0 {
@@ -71,10 +102,21 @@ pub fn encode_square_avatar_png(source: &Path) -> Result<Vec<u8>, String> {
             .write_image(rgb.as_raw(), edge, edge, ColorType::Rgb8.into())
             .map_err(|e| format!("encode avatar png: {e}"))?;
         if out.len() <= AVATAR_MAX_BYTES {
-            return Ok(out);
+            return Ok((out, edge));
         }
     }
     Err("avatar exceeds maximum size even at 64x64".to_owned())
+}
+
+/// Decodes `source`, center-crops to a square, strips all EXIF/XMP/metadata,
+/// and encodes a static PNG sized `64..=512 px` and `<= 40,960` bytes.
+///
+/// # Errors
+///
+/// Returns an error string when the source cannot be decoded or cannot fit
+/// within `AVATAR_MAX_BYTES` even at `AVATAR_MIN_SIDE`.
+pub fn encode_square_avatar_png(source: &Path) -> Result<Vec<u8>, String> {
+    encode_square_avatar_png_with_edge(source).map(|(bytes, _)| bytes)
 }
 
 /// Encodes `source` with [`encode_square_avatar_png`] and writes the resulting
@@ -89,7 +131,7 @@ pub fn write_square_avatar_png(source: &Path, dest: &Path) -> Result<usize, Stri
     Ok(bytes.len())
 }
 
-fn private_avatar_staging_dir() -> Result<PathBuf, String> {
+pub(crate) fn private_avatar_staging_dir() -> Result<PathBuf, String> {
     let dir = crate::local::platform_dirs::resolve(
         crate::local::platform_dirs::Platform::current(),
         &crate::local::platform_dirs::Env::from_process(),
@@ -220,6 +262,52 @@ mod tests {
         remove_temp_avatar_file(&second);
         assert!(!first.exists(), "first staged file removed");
         assert!(!second.exists(), "second staged file removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decodes_gif_first_frame_and_webp_and_refuses_corrupt_files() {
+        use image::codecs::gif::GifEncoder;
+        use image::{Delay, Frame, Rgba, RgbaImage};
+
+        let dir = std::env::temp_dir().join(format!("rf-avatar-gif-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // 2-frame non-square GIF (160x100): frame 0 red, frame 1 blue -> must extract frame 0 center square!
+        let gif_path = dir.join("anim.gif");
+        {
+            let mut file = std::fs::File::create(&gif_path).expect("create gif");
+            let mut enc = GifEncoder::new(&mut file);
+            let f0 = RgbaImage::from_fn(160, 100, |_, _| Rgba([220, 20, 30, 255]));
+            let f1 = RgbaImage::from_fn(160, 100, |_, _| Rgba([20, 30, 220, 255]));
+            enc.encode_frames([
+                Frame::from_parts(f0, 0, 0, Delay::from_numer_denom_ms(100, 1)),
+                Frame::from_parts(f1, 0, 0, Delay::from_numer_denom_ms(100, 1)),
+            ])
+            .expect("encode gif");
+        }
+        let (gif_png, edge) = encode_square_avatar_png_with_edge(&gif_path).expect("encode gif");
+        assert_eq!(edge, 100);
+        assert!(gif_png.len() <= AVATAR_MAX_BYTES);
+        let decoded = image::load_from_memory(&gif_png).expect("decode gif png").to_rgb8();
+        assert_eq!(decoded.dimensions(), (100, 100));
+        assert!(decoded.get_pixel(50, 50)[0] > 180, "frame 0 red channel preserved");
+
+        // Non-square WebP (200x120) -> 120x120 square PNG.
+        let webp_path = dir.join("sample.webp");
+        let webp_img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_fn(200, 120, |x, y| Rgb([(x % 200) as u8, (y % 120) as u8, 90]));
+        webp_img.save(&webp_path).expect("save webp");
+        let (webp_png, webp_edge) =
+            encode_square_avatar_png_with_edge(&webp_path).expect("encode webp");
+        assert_eq!(webp_edge, 120);
+        assert!(webp_png.len() <= AVATAR_MAX_BYTES);
+
+        // Negative control: corrupt payload fails closed.
+        let bad_path = dir.join("corrupt.png");
+        std::fs::write(&bad_path, b"not-an-image").expect("write bad");
+        assert!(encode_square_avatar_png(&bad_path).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -73,6 +73,10 @@ pub const SEND_CHANGED_TOPIC: &str = "conversation.send.changed";
 /// thinking / tool / terminal state per run without mutating message history.
 pub const AGENT_PROGRESS_TOPIC: &str = "agent.progress";
 
+/// Live on-device voice transcription progress & completion topic
+/// (`voice.transcript.updated`).
+pub const VOICE_TRANSCRIPT_UPDATED_TOPIC: &str = "voice.transcript.updated";
+
 /// Approval and tool topics the stream carries as pushed events (their
 /// bodies are translated directly, besides the reads they call for).
 pub const PUSHED_TOPICS: [&str; 6] = [
@@ -99,6 +103,7 @@ pub fn topics() -> Vec<&'static str> {
             super::history_erase::TOPIC,
             SEND_CHANGED_TOPIC,
             AGENT_PROGRESS_TOPIC,
+            VOICE_TRANSCRIPT_UPDATED_TOPIC,
         ])
         .collect()
 }
@@ -196,6 +201,15 @@ impl Translator {
         {
             events.push(event);
         }
+        if topic == VOICE_TRANSCRIPT_UPDATED_TOPIC {
+            let (vt_events, vt_follow) = self.streamed_voice_transcript(body);
+            events.extend(vt_events);
+            for fetch in vt_follow {
+                if !follow.contains(&fetch) {
+                    follow.push(fetch);
+                }
+            }
+        }
         if topic == CALL_TRANSLATION_TOPIC
             && let Some(event) = super::calls::call_translation_subtitle(body)
         {
@@ -217,6 +231,11 @@ impl Translator {
             }
             if let Some(event) = super::mls_group::group_event(&enriched) {
                 let extra = self.register_mls_events(std::slice::from_ref(&event));
+                for fetch in self.mls_avatar_fetches(std::slice::from_ref(&event)) {
+                    if !follow.contains(&fetch) {
+                        follow.push(fetch);
+                    }
+                }
                 events.extend(extra);
                 events.push(event);
             }

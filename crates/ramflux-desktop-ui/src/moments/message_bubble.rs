@@ -119,8 +119,17 @@ pub(crate) fn render(
                     .map(ramflux_desktop_navigation::row::list_text);
                 let author = ramflux_desktop_navigation::row::list_text(&row.author);
                 let attachment = attachment.map(ramflux_desktop_navigation::row::list_text);
+                let expanded_transcript = (!row.refs.voice_transcript_collapsed)
+                    .then(|| {
+                        payload
+                            .voice_transcript
+                            .as_deref()
+                            .and_then(ramflux_desktop_core::VoiceTranscriptView::ready_text)
+                    })
+                    .flatten();
                 for line in body
                     .split('\n')
+                    .chain(expanded_transcript.into_iter().flat_map(|t| t.split('\n')))
                     .chain(std::iter::once(author.as_ref()))
                     .chain(quote.as_deref())
                     .chain(attachment.as_deref())
@@ -385,6 +394,20 @@ pub(crate) fn render(
         mine_reactions: mine_reactions.clone(),
         outbound: row.outbound,
     };
+    let voice_menu =
+        payload.voice_note.is_some().then_some(match payload.voice_transcript.as_deref() {
+            None => VoiceMenuState::Untried { force: false },
+            Some(
+                ramflux_desktop_core::VoiceTranscriptView::NoSpeech
+                | ramflux_desktop_core::VoiceTranscriptView::Failed { .. },
+            ) => VoiceMenuState::Untried { force: true },
+            Some(ramflux_desktop_core::VoiceTranscriptView::Loading { .. }) => {
+                VoiceMenuState::Loading
+            }
+            Some(ramflux_desktop_core::VoiceTranscriptView::Ready { .. }) => {
+                VoiceMenuState::Ready { collapsed: row.refs.voice_transcript_collapsed }
+            }
+        });
     let actions = MenuActions {
         moment_id: row.moment.id.clone(),
         sink: sink.clone(),
@@ -408,6 +431,7 @@ pub(crate) fn render(
         mls_group_id,
         mls_post_id,
         mine_reactions,
+        voice_menu,
         reply_gated: row.refs.reply_gated,
         edit_gated: row.refs.edit_gated,
         react_gated: row.refs.react_gated,
@@ -561,10 +585,17 @@ pub(crate) fn render(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VoiceMenuState {
+    Untried { force: bool },
+    Loading,
+    Ready { collapsed: bool },
+}
+
 /// What a message's menu offers (the actions button and the context menu
-/// show the same): quick reaction pill + `+`, copy, reply, Save to Notepad,
-/// edit (own messages), delete for me, and delete for everyone. Each emits
-/// its event on the moment's sink.
+/// show the same): quick reaction pill + `+`, copy, voice transcription,
+/// reply, Save to Notepad, edit (own messages), delete for me, and delete
+/// for everyone. Each emits its event on the moment's sink.
 #[derive(Clone)]
 struct MenuActions {
     moment_id: ramflux_desktop_core::MomentId,
@@ -595,6 +626,8 @@ struct MenuActions {
     mls_post_id: Option<String>,
     /// Reaction tokens the local account has already added on this message.
     mine_reactions: Vec<String>,
+    /// Voice-note transcription menu state, when this bubble is a voice message.
+    voice_menu: Option<VoiceMenuState>,
     reply_gated: bool,
     edit_gated: bool,
     react_gated: bool,
@@ -654,6 +687,45 @@ impl MenuActions {
             None => menu,
         };
         menu = item(menu, "message_ui.copy", self.copy_enabled, UiEventKind::CopyMessagePressed);
+        if let Some(voice_state) = self.voice_menu {
+            let can_act = if self.mls { self.mls_posted_any } else { self.accepted };
+            match voice_state {
+                VoiceMenuState::Untried { force } => {
+                    menu = item(
+                        menu,
+                        "moment.voice_note.transcribe",
+                        can_act,
+                        UiEventKind::TranscribeVoice { force },
+                    );
+                }
+                VoiceMenuState::Loading => {
+                    menu = item(
+                        menu,
+                        "moment.voice_note.transcribe",
+                        false,
+                        UiEventKind::TranscribeVoice { force: false },
+                    );
+                }
+                VoiceMenuState::Ready { collapsed } => {
+                    menu = item(
+                        menu,
+                        if collapsed {
+                            "moment.voice_note.show_transcript"
+                        } else {
+                            "moment.voice_note.hide_transcript"
+                        },
+                        true,
+                        UiEventKind::ToggleVoiceTranscript,
+                    );
+                    menu = item(
+                        menu,
+                        "moment.voice_note.copy_transcript",
+                        true,
+                        UiEventKind::CopyVoiceTranscriptPressed,
+                    );
+                }
+            }
+        }
         if self.retry_text {
             menu = item(menu, "moment.message.retry", true, UiEventKind::RetryMessagePressed);
         }

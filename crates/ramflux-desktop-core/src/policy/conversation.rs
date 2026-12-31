@@ -257,6 +257,89 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 }
             })
         }
+        IntentKind::TranscribeVoice {
+            context_id,
+            moment_id,
+            message_id_or_post_id,
+            ui_locale,
+            force,
+        } => p.context(context_id).and_then(|_| {
+            non_empty(moment_id.as_str(), "moment_id")?;
+            let moment = p.moment(moment_id)?;
+            if &moment.context_id != context_id {
+                return Err(IntentError::NotActionable(moment_id.clone()));
+            }
+            let crate::MomentKind::Message(payload) = &moment.kind else {
+                return Err(IntentError::NotActionable(moment_id.clone()));
+            };
+            if payload.tombstone || payload.voice_note.is_none() {
+                return Err(IntentError::NotActionable(moment_id.clone()));
+            }
+            let locale = {
+                let trimmed = ui_locale.trim();
+                if trimmed.is_empty() { "en" } else { trimmed }
+            };
+            if let Some(group_id) = crate::model::mls_group::group_of(context_id) {
+                let post_id = message_id_or_post_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| try_resolve_mls_post_id(p, group_id, moment_id))
+                    .ok_or_else(|| IntentError::NotActionable(moment_id.clone()))?;
+                Ok(Decision::Call(
+                    methods::CONVERSATION_TRANSCRIBE_VOICE,
+                    json!({
+                        "context_id": context_id,
+                        "group_id": group_id,
+                        "moment_id": moment_id,
+                        "post_id": post_id,
+                        "message_id": post_id,
+                        "ui_locale": locale,
+                        "force": force,
+                    }),
+                ))
+            } else {
+                let mut body = json!({
+                    "context_id": context_id,
+                    "moment_id": moment_id,
+                    "ui_locale": locale,
+                    "force": force,
+                });
+                if let Some(mid) =
+                    message_id_or_post_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    body["message_id"] = json!(mid);
+                }
+                Ok(Decision::Call(methods::CONVERSATION_TRANSCRIBE_VOICE, body))
+            }
+        }),
+        IntentKind::ToggleVoiceTranscript { context_id, moment_id } => {
+            p.context(context_id).and_then(|_| {
+                let moment = p.moment(moment_id)?;
+                if &moment.context_id != context_id {
+                    return Err(IntentError::NotActionable(moment_id.clone()));
+                }
+                let crate::MomentKind::Message(payload) = &moment.kind else {
+                    return Err(IntentError::NotActionable(moment_id.clone()));
+                };
+                if payload.tombstone
+                    || !payload
+                        .voice_transcript
+                        .as_deref()
+                        .is_some_and(crate::VoiceTranscriptView::is_ready)
+                {
+                    return Err(IntentError::NotActionable(moment_id.clone()));
+                }
+                Ok(Decision::Call(
+                    methods::VOICE_TRANSCRIPT_TOGGLE,
+                    json!({
+                        "context_id": context_id,
+                        "moment_id": moment_id,
+                    }),
+                ))
+            })
+        }
         IntentKind::PinContext { context_id } | IntentKind::UnpinContext { context_id } => {
             let pin = matches!(kind, IntentKind::PinContext { .. });
             p.context(context_id).and_then(|context| {
@@ -703,21 +786,33 @@ fn resolve_attach_target(
     Ok(Some((peer_id, title)))
 }
 
-fn resolve_mls_post_id(p: &Policy<'_>, group_id: &str, moment_id: &crate::ids::MomentId) -> String {
+fn try_resolve_mls_post_id(
+    p: &Policy<'_>,
+    group_id: &str,
+    moment_id: &crate::ids::MomentId,
+) -> Option<String> {
     let raw = moment_id.as_str();
     let prefix = format!("mls:{group_id}:");
     if let Some(rest) = raw.strip_prefix(&prefix) {
         if let Some(pid) = rest.strip_prefix("p:") {
-            return pid.to_owned();
+            let trimmed = pid.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
-        if let Ok(ls) = rest.parse::<u64>()
-            && let Some(tl) = p.store.mls_timeline(group_id)
-            && let Some(post) = tl.posted.get(&ls)
-        {
-            return post.post_id.clone();
+        if let Ok(ls) = rest.parse::<u64>() {
+            return p
+                .store
+                .mls_timeline(group_id)
+                .and_then(|tl| tl.posted.get(&ls))
+                .map(|post| post.post_id.clone())
+                .filter(|s| !s.trim().is_empty());
         }
+        return None;
     }
-    raw.to_owned()
+    (!raw.trim().is_empty()).then(|| raw.trim().to_owned())
+}
+
+fn resolve_mls_post_id(p: &Policy<'_>, group_id: &str, moment_id: &crate::ids::MomentId) -> String {
+    try_resolve_mls_post_id(p, group_id, moment_id).unwrap_or_else(|| moment_id.as_str().to_owned())
 }
 
 fn resolve_reply_or_post_id(

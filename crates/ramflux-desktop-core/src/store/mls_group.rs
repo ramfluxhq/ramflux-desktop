@@ -92,6 +92,12 @@ pub(crate) struct MlsState {
     bans: BTreeMap<String, Vec<mls::BannedRow>>,
     /// Cached local avatar paths per group (`group.avatar.get`).
     avatars: BTreeMap<String, String>,
+    /// `avatar_id` matching the currently cached `avatars` entry per group.
+    avatar_ids: BTreeMap<String, String>,
+    /// Groups whose `group.avatar.get` needs to be fetched or re-fetched.
+    avatar_wanted: BTreeSet<String>,
+    /// Groups whose `group.avatar.get` request is currently in flight.
+    avatar_in_flight: BTreeSet<String>,
     /// Last group avatar error code per group (`group.avatar.{get,set,clear}`).
     avatar_errors: BTreeMap<String, String>,
     /// Monotonic counter incremented when a group avatar mutation settles
@@ -289,6 +295,27 @@ impl Store {
         self.mls.avatars.get(group_id).map(String::as_str)
     }
 
+    /// The `avatar_id` associated with the cached local avatar path of `group_id`.
+    pub fn mls_avatar_id(&self, group_id: &str) -> Option<&str> {
+        self.mls.avatar_ids.get(group_id).map(String::as_str)
+    }
+
+    /// Whether `group_id` has an active avatar whose cached path is missing or
+    /// belongs to an older `avatar_id`.
+    pub fn mls_avatar_needs_fetch(&self, group_id: &str) -> bool {
+        let Some(expected) = self
+            .mls
+            .groups
+            .get(group_id)
+            .and_then(|g| g.avatar.as_ref())
+            .map(|a| a.avatar_id.as_str())
+            .filter(|id| !id.is_empty())
+        else {
+            return false;
+        };
+        self.mls_avatar_path(group_id).is_none() || self.mls_avatar_id(group_id) != Some(expected)
+    }
+
     /// The last recorded group avatar error code for `group_id`, if any.
     pub fn mls_avatar_error(&self, group_id: &str) -> Option<&str> {
         self.mls.avatar_errors.get(group_id).map(String::as_str)
@@ -428,6 +455,99 @@ impl Store {
             p.voice_played = true;
         }
         if updated {
+            changes.mls.insert(group_id.to_owned());
+        }
+    }
+
+    pub(super) fn mls_update_voice_transcript(
+        &mut self,
+        group_id: &str,
+        message_id: &str,
+        transcript: &crate::model::VoiceTranscriptView,
+        changes: &mut Changes,
+    ) {
+        let context_id = mls::context_id(group_id);
+        let prefix = format!("mls:{group_id}:");
+        let mut matched_moment_ids: Vec<MomentId> = Vec::new();
+        let mut matched_post_id: Option<String> = None;
+
+        if let Some(tl) = self.mls.timelines.get_mut(group_id) {
+            if let Some(rest) = message_id.strip_prefix(&prefix) {
+                if let Some(pid) = rest.strip_prefix("p:") {
+                    matched_post_id = Some(pid.to_owned());
+                    for (ls, post) in &mut tl.posted {
+                        if post.post_id == pid
+                            && let PostBody::Attachment { attachments, .. } = &mut post.body
+                        {
+                            for att in attachments.iter_mut().filter(|a| a.voice_note) {
+                                att.voice_transcript = Some(transcript.clone());
+                            }
+                            matched_moment_ids.push(MomentId::new(format!("mls:{group_id}:{ls}")));
+                        }
+                    }
+                } else if let Ok(ls) = rest.parse::<u64>()
+                    && let Some(post) = tl.posted.get_mut(&ls)
+                {
+                    matched_post_id = Some(post.post_id.clone());
+                    if let PostBody::Attachment { attachments, .. } = &mut post.body {
+                        for att in attachments.iter_mut().filter(|a| a.voice_note) {
+                            att.voice_transcript = Some(transcript.clone());
+                        }
+                    }
+                    matched_moment_ids.push(MomentId::new(format!("mls:{group_id}:{ls}")));
+                }
+            } else {
+                matched_post_id = Some(message_id.to_owned());
+                for (ls, post) in &mut tl.posted {
+                    if post.post_id == message_id
+                        && let PostBody::Attachment { attachments, .. } = &mut post.body
+                    {
+                        for att in attachments.iter_mut().filter(|a| a.voice_note) {
+                            att.voice_transcript = Some(transcript.clone());
+                        }
+                        matched_moment_ids.push(MomentId::new(format!("mls:{group_id}:{ls}")));
+                    }
+                }
+            }
+        } else {
+            matched_post_id = Some(message_id.to_owned());
+        }
+
+        self.voice_transcripts
+            .insert((context_id.clone(), message_id.to_owned()), transcript.clone());
+        if let Some(pid) = matched_post_id {
+            self.voice_transcripts.insert((context_id.clone(), pid), transcript.clone());
+        }
+        for mid in &matched_moment_ids {
+            self.voice_transcripts
+                .insert((context_id.clone(), mid.as_str().to_owned()), transcript.clone());
+            if let Some(proj) = self.mls.projected.get_mut(group_id)
+                && let Some(m) = proj.get_mut(mid)
+                && let MomentKind::Message(p) = &mut m.kind
+            {
+                p.voice_transcript = Some(Box::new(transcript.clone()));
+            }
+            if let Some(moment) = self.moments.get_mut(mid)
+                && let MomentKind::Message(payload) = &mut moment.kind
+                && !payload.tombstone
+                && payload.voice_note.is_some()
+            {
+                let was_ready = payload
+                    .voice_transcript
+                    .as_deref()
+                    .is_some_and(crate::model::VoiceTranscriptView::is_ready);
+                if payload.voice_transcript.as_deref() != Some(transcript) {
+                    payload.voice_transcript = Some(Box::new(transcript.clone()));
+                    changes.moments.insert(mid.clone());
+                }
+                if (!was_ready || !transcript.is_ready())
+                    && self.collapsed_voice_transcripts.remove(&(context_id.clone(), mid.clone()))
+                {
+                    changes.moments.insert(mid.clone());
+                }
+            }
+        }
+        if !matched_moment_ids.is_empty() {
             changes.mls.insert(group_id.to_owned());
         }
     }
@@ -596,6 +716,12 @@ impl Store {
                 out.push(IntentKind::MlsGroupInfo { group_id: group.clone() });
             }
         }
+        for group in &self.mls.avatar_wanted {
+            if !self.mls.avatar_in_flight.contains(group) && !self.mls.read_only.contains_key(group)
+            {
+                out.push(IntentKind::MlsAvatarGet { group_id: group.clone() });
+            }
+        }
         out
     }
 
@@ -755,12 +881,12 @@ impl Store {
             DomainEvent::MlsGroupEvent { seq, group_id, kind, .. } => {
                 self.mls_group_event(at, *seq, group_id, kind, changes);
             }
-            DomainEvent::MlsCreated { group_id, name, approval, invite } => {
+            DomainEvent::MlsCreated { group_id, name, description, approval, invite } => {
                 self.mls.create.in_flight = false;
                 self.mls.create.seq += 1;
                 self.mls.create.outcome = Some(Ok(group_id.clone()));
                 if !self.mls.groups.contains_key(group_id) {
-                    let summary = placeholder_summary(group_id, name, *approval, at);
+                    let summary = placeholder_summary(group_id, name, description, *approval, at);
                     self.mls_upsert_group(summary, changes);
                 }
                 self.mls.invites.insert(group_id.clone(), vec![invite.clone()]);
@@ -877,13 +1003,29 @@ impl Store {
                 changes.mls.insert(group_id.clone());
             }
             DomainEvent::MlsAvatarOutcome { group_id, result } => {
+                self.mls.avatar_in_flight.remove(group_id);
                 match result {
-                    mls::AvatarResult::Path { path: Some(path), .. } => {
+                    mls::AvatarResult::Path { avatar_id, path: Some(path) } => {
                         self.mls.avatars.insert(group_id.clone(), path.clone());
+                        let resolved_id = avatar_id.clone().or_else(|| {
+                            self.mls
+                                .groups
+                                .get(group_id)
+                                .and_then(|g| g.avatar.as_ref())
+                                .map(|a| a.avatar_id.clone())
+                        });
+                        if let Some(id) = resolved_id.filter(|id| !id.is_empty()) {
+                            self.mls.avatar_ids.insert(group_id.clone(), id);
+                        }
+                        if !self.mls_avatar_needs_fetch(group_id) {
+                            self.mls.avatar_wanted.remove(group_id);
+                        }
                         self.mls.avatar_errors.remove(group_id);
                     }
                     mls::AvatarResult::Path { path: None, .. } => {
                         self.mls.avatars.remove(group_id);
+                        self.mls.avatar_ids.remove(group_id);
+                        self.mls.avatar_wanted.remove(group_id);
                         self.mls.avatar_errors.remove(group_id);
                     }
                     mls::AvatarResult::Set { avatar, .. } => {
@@ -892,12 +1034,18 @@ impl Store {
                         {
                             summary.avatar = avatar.clone();
                         }
+                        if self.mls_avatar_needs_fetch(group_id) || avatar.as_ref().is_none() {
+                            self.mls.avatar_wanted.insert(group_id.clone());
+                        }
+                        self.mls.info_wanted.insert(group_id.clone());
                         self.mls.avatar_errors.remove(group_id);
                         let seq = self.mls.avatar_mutation_seq.entry(group_id.clone()).or_insert(0);
                         *seq = seq.wrapping_add(1);
                     }
                     mls::AvatarResult::Cleared { .. } => {
                         self.mls.avatars.remove(group_id);
+                        self.mls.avatar_ids.remove(group_id);
+                        self.mls.avatar_wanted.remove(group_id);
                         if let Some(summary) = self.mls.groups.get_mut(group_id) {
                             summary.avatar = None;
                         }
@@ -906,6 +1054,7 @@ impl Store {
                         *seq = seq.wrapping_add(1);
                     }
                     mls::AvatarResult::Failed { code } => {
+                        self.mls.avatar_wanted.remove(group_id);
                         self.mls.avatar_errors.insert(group_id.clone(), code.clone());
                         let seq = self.mls.avatar_mutation_seq.entry(group_id.clone()).or_insert(0);
                         *seq = seq.wrapping_add(1);
@@ -1134,6 +1283,10 @@ impl Store {
                 self.mls.info_wanted.remove(group_id);
                 self.mls.info_at.insert(group_id.clone(), at);
             }
+            MlsStart::AvatarGet { group_id } => {
+                self.mls.avatar_wanted.remove(group_id);
+                self.mls.avatar_in_flight.insert(group_id.clone());
+            }
             other => self.mls_admin_started(at, other, changes),
         }
     }
@@ -1270,6 +1423,25 @@ impl Store {
             let author = author.clone();
             self.mls_learn_author(&group, &author);
         }
+        match summary.avatar.as_ref().map(|a| a.avatar_id.as_str()).filter(|id| !id.is_empty()) {
+            Some(expected_id) => {
+                let stale =
+                    self.mls.avatar_ids.get(&group).map(String::as_str) != Some(expected_id);
+                if stale || !self.mls.avatars.contains_key(&group) {
+                    if stale {
+                        self.mls.avatar_in_flight.remove(&group);
+                    }
+                    self.mls.avatar_wanted.insert(group.clone());
+                }
+            }
+            None => {
+                if self.mls.avatars.remove(&group).is_some() {
+                    changes.mls.insert(group.clone());
+                }
+                self.mls.avatar_ids.remove(&group);
+                self.mls.avatar_wanted.remove(&group);
+            }
+        }
         if self.mls.groups.get(&group) != Some(&summary) {
             self.mls.groups.insert(group.clone(), summary);
             changes.mls.insert(group.clone());
@@ -1320,6 +1492,9 @@ impl Store {
                 self.remove_projected(id, changes);
             }
         }
+        let ctx = mls::context_id(group);
+        self.voice_transcripts.retain(|(cid, _), _| cid != &ctx);
+        self.collapsed_voice_transcripts.retain(|(cid, _)| cid != &ctx);
         self.mls.timelines.remove(group);
         self.mls.parked.remove(group);
         self.mls.activity.remove(group);
@@ -1374,6 +1549,11 @@ impl Store {
             && let Some(group) = group
         {
             changes.mls_mark_read_failed.insert(group.to_owned());
+        }
+        if method == crate::intent::methods::MLS_GROUP_AVATAR_GET
+            && let Some(group) = group
+        {
+            self.mls.avatar_in_flight.remove(group);
         }
         changes.mls.insert(group.unwrap_or_default().to_owned());
         changes.mls.insert(String::new());
@@ -1795,11 +1975,30 @@ impl Store {
                 if let Some(name) = change.name.as_ref().filter(|n| !n.trim().is_empty()) {
                     summary.name = name.clone();
                 }
+                if let Some(description) = &change.description {
+                    summary.description.clone_from(description);
+                }
                 if let Some(approval) = change.approval {
                     summary.approval = approval;
                 }
                 if let Some(avatar) = &change.avatar {
                     summary.avatar = avatar.clone();
+                    match avatar.as_ref().map(|a| a.avatar_id.as_str()).filter(|id| !id.is_empty())
+                    {
+                        Some(new_id) => {
+                            if self.mls.avatar_ids.get(group).map(String::as_str) != Some(new_id)
+                                || !self.mls.avatars.contains_key(group)
+                            {
+                                self.mls.avatar_in_flight.remove(group);
+                                self.mls.avatar_wanted.insert(group.to_owned());
+                            }
+                        }
+                        None => {
+                            self.mls.avatars.remove(group);
+                            self.mls.avatar_ids.remove(group);
+                            self.mls.avatar_wanted.remove(group);
+                        }
+                    }
                 }
                 changes.mls.insert(group.to_owned());
                 changes.mls.insert(String::new());
@@ -1984,6 +2183,12 @@ impl Store {
             post.surface_id = None;
         }
         tl.own.retain(|i| i.post_id.as_deref() != Some(post_id));
+        let ctx = mls::context_id(group);
+        self.voice_transcripts.remove(&(ctx.clone(), post_id.to_owned()));
+        if let Some(ls) = key {
+            let mid = MomentId::new(format!("mls:{group}:{ls}"));
+            self.scrub_moment_voice_transcript(&ctx, &mid);
+        }
         self.mls_reproject(group, changes);
     }
 
@@ -2521,6 +2726,19 @@ impl Store {
                     });
                     let voice_played = voice_item.is_some_and(|(_, item)| item.voice_played)
                         || self.voice_played.contains(&id);
+                    let group_ctx = mls::context_id(group);
+                    let voice_transcript = voice_item
+                        .and_then(|(_, item)| item.voice_transcript.clone())
+                        .or_else(|| {
+                            self.voice_transcripts
+                                .get(&(group_ctx.clone(), post.post_id.clone()))
+                                .cloned()
+                        })
+                        .or_else(|| {
+                            self.voice_transcripts
+                                .get(&(group_ctx, id.as_str().to_owned()))
+                                .cloned()
+                        });
                     let media = if voice_note.is_some() && attachments.len() == 1 {
                         Vec::new()
                     } else {
@@ -2567,6 +2785,7 @@ impl Store {
                             media,
                             voice_note,
                             voice_played,
+                            voice_transcript: voice_transcript.map(Box::new),
                             revision: ui_revision,
                             reactions,
                             ..Default::default()
@@ -2829,10 +3048,17 @@ fn summary_activity(post: &Post, at: Timestamp) -> Option<Timestamp> {
     post.appended_at.filter(|ts| ts.0 > 0).or_else(|| (at.0 > 0).then_some(at))
 }
 
-fn placeholder_summary(group: &str, name: &str, approval: bool, at: Timestamp) -> MlsGroupSummary {
+fn placeholder_summary(
+    group: &str,
+    name: &str,
+    description: &str,
+    approval: bool,
+    at: Timestamp,
+) -> MlsGroupSummary {
     MlsGroupSummary {
         group_id: group.to_owned(),
         name: name.to_owned(),
+        description: description.to_owned(),
         tier: 1000,
         members: 1,
         leaves: 0,
@@ -2979,7 +3205,20 @@ fn merge_post(tl: &mut MlsTimeline, post: Post, my: Option<&str>, clock: Timesta
         match tl.posted.get_mut(&ls) {
             Some(existing) if existing.state == PostState::Deleted => {}
             Some(existing) => {
+                let mut post = post;
                 let keep_deleted = post.state == PostState::Deleted;
+                if !keep_deleted
+                    && let (
+                        PostBody::Attachment { attachments: old_atts, .. },
+                        PostBody::Attachment { attachments: new_atts, .. },
+                    ) = (&existing.body, &mut post.body)
+                {
+                    for (old_att, new_att) in old_atts.iter().zip(new_atts.iter_mut()) {
+                        if new_att.voice_transcript.is_none() {
+                            new_att.voice_transcript = old_att.voice_transcript.clone();
+                        }
+                    }
+                }
                 *existing = post;
                 if keep_deleted {
                     existing.body = PostBody::Opaque;

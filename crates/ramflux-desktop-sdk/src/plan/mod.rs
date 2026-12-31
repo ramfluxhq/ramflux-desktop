@@ -171,6 +171,9 @@ pub enum Plan {
     /// The read of an image slot's bytes through the object API (see
     /// [`card_image`]).
     CardImage(Box<card_image::Job>),
+    /// Normalizes a local image to a square PNG (`<= 40 KiB`), stages it via
+    /// `attachment.prepare.*` (`kind: "group"`), and calls `group.avatar.set`.
+    GroupAvatarSet(Box<mls_group::GroupAvatarJob>),
     /// A desktop-local preference; the translator echoes it.
     Local,
     /// A username claim or change, run as a job (see [`username`]).
@@ -741,6 +744,86 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
                     "post_id": post_id,
                 }),
             ))
+        }
+        methods::VOICE_TRANSCRIPT_TOGGLE => Plan::Local,
+        methods::CONVERSATION_TRANSCRIBE_VOICE => {
+            let ctx = ContextId::new(text(body, "context_id"));
+            let ui_locale = {
+                let raw = text(body, "ui_locale");
+                if raw.is_empty() { "en" } else { raw }
+            };
+            let force = body["force"].as_bool().unwrap_or(false);
+            let group_id = {
+                let explicit = text(body, "group_id");
+                if explicit.is_empty() {
+                    ramflux_desktop_core::mls_group::group_of(&ctx).unwrap_or_default()
+                } else {
+                    explicit
+                }
+            };
+            if !group_id.is_empty() {
+                let post_id = {
+                    let p = text(body, "post_id");
+                    if p.is_empty() { text(body, "message_id") } else { p }
+                };
+                if post_id.is_empty() {
+                    return refuse_invalid("missing post_id");
+                }
+                call(BusRequest::new(
+                    acct,
+                    "conversation",
+                    "conversation.transcribe_voice",
+                    json!({
+                        "conversation_id": format!("mls:{group_id}"),
+                        "group_id": group_id,
+                        "message_id": post_id,
+                        "post_id": post_id,
+                        "language_hint": "auto",
+                        "ui_locale": ui_locale,
+                        "force": force,
+                    }),
+                ))
+            } else {
+                if known.context_kind(&ctx).is_none() && !ramflux_desktop_core::is_notepad_id(&ctx)
+                {
+                    return refuse_invalid("unknown conversation");
+                }
+                let moment = MomentId::new(text(body, "moment_id"));
+                let prefix = format!("msg:{}:", ctx.as_str());
+                let explicit_mid = text(body, "message_id");
+                let wire_id = if !explicit_mid.is_empty() {
+                    let stripped = explicit_mid.strip_prefix(&prefix).unwrap_or(explicit_mid);
+                    known
+                        .message_target(&MomentId::new(format!("{prefix}{stripped}")))
+                        .map_or_else(|| stripped.to_owned(), |t| t.daemon_id.clone())
+                } else {
+                    known.message_target(&moment).map_or_else(
+                        || {
+                            moment
+                                .as_str()
+                                .strip_prefix(&prefix)
+                                .unwrap_or(moment.as_str())
+                                .to_owned()
+                        },
+                        |t| t.daemon_id.clone(),
+                    )
+                };
+                if wire_id.is_empty() {
+                    return refuse_invalid("missing message_id");
+                }
+                call(BusRequest::new(
+                    acct,
+                    "conversation",
+                    "conversation.transcribe_voice",
+                    json!({
+                        "conversation_id": ctx.as_str(),
+                        "message_id": wire_id,
+                        "language_hint": "auto",
+                        "ui_locale": ui_locale,
+                        "force": force,
+                    }),
+                ))
+            }
         }
         methods::PRX_HISTORY_ERASE_RETRY => message::erase_retry(body, known),
         methods::USERNAME_CONTACT_ADD => contact::username_add(acct, body),

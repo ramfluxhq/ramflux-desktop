@@ -579,6 +579,7 @@ mod tests {
         let make = |id: &str, name: &str, last_post: Option<LastPost>| MlsGroupSummary {
             group_id: id.to_owned(),
             name: name.to_owned(),
+            description: String::new(),
             tier: 1000,
             members: 2,
             leaves: 0,
@@ -675,6 +676,7 @@ mod tests {
         let empty_group = MlsGroupSummary {
             group_id: "g-floor-only".to_owned(),
             name: "Quiet Floor".to_owned(),
+            description: String::new(),
             tier: 1000,
             members: 1,
             leaves: 0,

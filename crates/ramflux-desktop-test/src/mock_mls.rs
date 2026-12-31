@@ -238,6 +238,7 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
                     PostBody::Settings {
                         change: SettingsChange {
                             name: Some("Design team".to_owned()),
+                            description: None,
                             approval: None,
                             avatar: None,
                         },
@@ -271,6 +272,7 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
                     PostBody::Settings {
                         change: SettingsChange {
                             name: Some("Design studio".to_owned()),
+                            description: None,
                             approval: None,
                             avatar: None,
                         },
@@ -315,6 +317,7 @@ fn post_at(group: &str, log_seq: u64, now: Timestamp) -> Post {
             PostBody::Settings {
                 change: SettingsChange {
                     name: Some("Stale head".to_owned()),
+                    description: None,
                     approval: None,
                     avatar: None,
                 },
@@ -341,6 +344,7 @@ fn summary(group: &str, now: Timestamp, extra_unread: bool) -> MlsGroupSummary {
     MlsGroupSummary {
         group_id: group.to_owned(),
         name: name_of(group),
+        description: String::new(),
         tier: 1000,
         members,
         leaves: 0,
@@ -1049,7 +1053,12 @@ impl MockMls {
                     appended_at: Some(now),
                     kind: PostKind::Settings,
                     body: PostBody::Settings {
-                        change: SettingsChange { name: None, approval: Some(false), avatar: None },
+                        change: SettingsChange {
+                            name: None,
+                            description: None,
+                            approval: Some(false),
+                            avatar: None,
+                        },
                         by: ana,
                     },
                     reply_to: None,
@@ -1089,6 +1098,8 @@ impl MockMls {
 
     fn create(&mut self, body: &JsonValue, now: Timestamp) -> Vec<Answer> {
         let name = body.get("name").and_then(JsonValue::as_str).unwrap_or_default().to_owned();
+        let description =
+            body.get("description").and_then(JsonValue::as_str).unwrap_or_default().to_owned();
         let approval = body.get("approval").and_then(JsonValue::as_bool).unwrap_or(true);
         // A name that reads "full" shows the typed refusal.
         if name.to_lowercase().contains("refuse") {
@@ -1098,12 +1109,16 @@ impl MockMls {
             )];
         }
         let group = format!("g-created-{}", self.created.len() + 1);
+        if !description.is_empty() {
+            self.admin.descriptions.insert(group.clone(), description.clone());
+        }
         self.created.push((group.clone(), name.clone(), approval));
         vec![(
             600,
             DomainEvent::MlsCreated {
                 group_id: group.clone(),
                 name,
+                description,
                 approval,
                 invite: Invite {
                     uses_left: Some(100),

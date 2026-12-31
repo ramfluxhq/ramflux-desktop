@@ -42,6 +42,8 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::AgentApprovalEvicted { .. } => "AgentApprovalEvicted",
         DomainEvent::ReactionActorsUpdated { .. } => "ReactionActorsUpdated",
         DomainEvent::VoiceNotePlayed { .. } => "VoiceNotePlayed",
+        DomainEvent::VoiceTranscriptUpdated { .. } => "VoiceTranscriptUpdated",
+        DomainEvent::VoiceTranscriptToggled { .. } => "VoiceTranscriptToggled",
         DomainEvent::Surface(_) => "Surface",
         DomainEvent::Card(_) => "Card",
         DomainEvent::ObjectUpserted(_) => "ObjectUpserted",
@@ -149,7 +151,7 @@ fn domain_event_name(event: &DomainEvent) -> &'static str {
         DomainEvent::CallTranslationSubtitleReceived(_) => "CallTranslationSubtitleReceived",
     }
 }
-const DOMAIN_EVENT_VARIANTS: usize = 125;
+const DOMAIN_EVENT_VARIANTS: usize = 127;
 
 fn moment_kind_name(kind: &MomentKind) -> &'static str {
     match kind {
@@ -192,6 +194,8 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
         IntentKind::SendSticker { .. } => "SendSticker",
         IntentKind::SendVoiceNote { .. } => "SendVoiceNote",
         IntentKind::MarkVoiceNotePlayed { .. } => "MarkVoiceNotePlayed",
+        IntentKind::TranscribeVoice { .. } => "TranscribeVoice",
+        IntentKind::ToggleVoiceTranscript { .. } => "ToggleVoiceTranscript",
         IntentKind::SurfaceAction { .. } => "SurfaceAction",
         IntentKind::RequestSurfaceUpdate { .. } => "RequestSurfaceUpdate",
         IntentKind::CardOpen { .. } => "CardOpen",
@@ -353,7 +357,7 @@ fn intent_kind_name(kind: &IntentKind) -> &'static str {
     }
 }
 /// Serializable intent variants (all but the eight secret-carrying kinds).
-const SERIALIZABLE_INTENT_VARIANTS: usize = 163;
+const SERIALIZABLE_INTENT_VARIANTS: usize = 165;
 
 fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
     match kind {
@@ -377,6 +381,9 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::SendSticker { .. } => "SendSticker",
         UiEventKind::SendVoiceNote { .. } => "SendVoiceNote",
         UiEventKind::VoiceNotePlayed => "VoiceNotePlayed",
+        UiEventKind::TranscribeVoice { .. } => "TranscribeVoice",
+        UiEventKind::ToggleVoiceTranscript => "ToggleVoiceTranscript",
+        UiEventKind::CopyVoiceTranscriptPressed => "CopyVoiceTranscriptPressed",
         UiEventKind::ActionInvoked { .. } => "ActionInvoked",
         UiEventKind::SurfaceUpdateRequested => "SurfaceUpdateRequested",
         UiEventKind::CardInteracted { .. } => "CardInteracted",
@@ -481,7 +488,7 @@ fn ui_event_kind_name(kind: &UiEventKind) -> &'static str {
         UiEventKind::RemoveLocalAccountPressed { .. } => "RemoveLocalAccountPressed",
     }
 }
-const UI_EVENT_KIND_VARIANTS: usize = 122;
+const UI_EVENT_KIND_VARIANTS: usize = 125;
 
 fn all_moment_kinds() -> Vec<MomentKind> {
     let mut all = all_moment_kinds_base();
@@ -1166,6 +1173,20 @@ fn all_domain_events_base() -> Vec<DomainEvent> {
             context_id: ContextId::new("c-1"),
             moment_id: MomentId::new("m-1"),
         },
+        DomainEvent::VoiceTranscriptUpdated {
+            context_id: ContextId::new("c-1"),
+            message_id: "m-1".to_owned(),
+            transcript: VoiceTranscriptView::Ready {
+                text: "Hello offline world".to_owned(),
+                language: Some("en".to_owned()),
+                model_pack: Some("en-ru-uk".to_owned()),
+                transcribed_at_ms: Some(1_798_700_000_123),
+            },
+        },
+        DomainEvent::VoiceTranscriptToggled {
+            context_id: ContextId::new("c-1"),
+            moment_id: MomentId::new("m-1"),
+        },
         DomainEvent::ContactRequestFloorsUpdated(ramflux_desktop_core::RequestFloors {
             retained: 4096,
             clearable: 12,
@@ -1491,6 +1512,17 @@ fn all_intent_kinds_base() -> Vec<IntentKind> {
             context: ContextId::new("c-1"),
             message_id: MomentId::new("m-1"),
         },
+        IntentKind::TranscribeVoice {
+            context_id: ContextId::new("c-1"),
+            moment_id: MomentId::new("m-1"),
+            message_id_or_post_id: Some("wire-1".into()),
+            ui_locale: "en".into(),
+            force: false,
+        },
+        IntentKind::ToggleVoiceTranscript {
+            context_id: ContextId::new("c-1"),
+            moment_id: MomentId::new("m-1"),
+        },
         IntentKind::RevokeGrant { grant_id: GrantId::new("g-1") },
         IntentKind::RevokeStandingApproval { approval_id: StandingApprovalId::new("sa-1") },
         IntentKind::AddNode { url: "https://node.example.test".into() },
@@ -1683,6 +1715,9 @@ fn all_ui_event_kinds_base() -> Vec<UiEventKind> {
             reply_to: None,
         },
         UiEventKind::VoiceNotePlayed,
+        UiEventKind::TranscribeVoice { force: false },
+        UiEventKind::ToggleVoiceTranscript,
+        UiEventKind::CopyVoiceTranscriptPressed,
         UiEventKind::ActionInvoked {
             action_id: "run".into(),
             values: json!(null),

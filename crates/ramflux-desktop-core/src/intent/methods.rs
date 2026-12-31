@@ -21,6 +21,10 @@ pub const MESSAGE_DELETE: &str = "message.delete";
 pub const MESSAGE_VOICE_PLAYED: &str = "message.voice_played";
 /// Mark an incoming MLS group voice message as played (`group.voice_played`).
 pub const GROUP_VOICE_PLAYED: &str = "group.voice_played";
+/// Transcribe a voice message locally (`conversation.transcribe_voice`).
+pub const CONVERSATION_TRANSCRIBE_VOICE: &str = "conversation.transcribe_voice";
+/// Toggle local collapse/expand state of a voice message transcript (0 RPCs).
+pub const VOICE_TRANSCRIPT_TOGGLE: &str = "voice.transcript.toggle";
 /// Ask PRX again to erase its copy of a conversation after the daemon gave
 /// up (`prx.history.erase.changed` `failed_final`): the delete for everyone
 /// that started the erase is sent again under its own retry key, which

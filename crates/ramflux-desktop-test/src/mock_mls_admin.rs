@@ -67,6 +67,7 @@ pub struct AdminState {
     /// Whether page 2 of the queue failed once already.
     queue_page_failed: bool,
     names: BTreeMap<String, String>,
+    pub(crate) descriptions: BTreeMap<String, String>,
     approvals: BTreeMap<String, bool>,
     push: BTreeMap<String, PushSetting>,
     /// The role this account has now where the fixture changed it.
@@ -88,6 +89,9 @@ impl AdminState {
         let group = summary.group_id.clone();
         if let Some(name) = self.names.get(&group) {
             summary.name.clone_from(name);
+        }
+        if let Some(description) = self.descriptions.get(&group) {
+            summary.description.clone_from(description);
         }
         if let Some(approval) = self.approvals.get(&group) {
             summary.approval = *approval;
@@ -585,9 +589,13 @@ impl MockMls {
     ) -> Vec<Answer> {
         *self.admin.commits.entry(group.to_owned()).or_default() += 1;
         let name = body.get("name").and_then(JsonValue::as_str).map(str::to_owned);
+        let description = body.get("description").and_then(JsonValue::as_str).map(str::to_owned);
         let approval = body.get("approval").and_then(JsonValue::as_bool);
         if let Some(name) = &name {
             self.admin.names.insert(group.to_owned(), name.clone());
+        }
+        if let Some(description) = &description {
+            self.admin.descriptions.insert(group.to_owned(), description.clone());
         }
         if let Some(approval) = approval {
             self.admin.approvals.insert(group.to_owned(), approval);
@@ -596,7 +604,7 @@ impl MockMls {
             group,
             PostKind::Settings,
             PostBody::Settings {
-                change: SettingsChange { name, approval, avatar: None },
+                change: SettingsChange { name, description, approval, avatar: None },
                 by: Some(Self::me()),
             },
             now,

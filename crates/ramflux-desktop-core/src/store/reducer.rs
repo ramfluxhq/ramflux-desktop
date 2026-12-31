@@ -347,6 +347,12 @@ impl Store {
             DomainEvent::VoiceNotePlayed { context_id, moment_id } => {
                 self.mark_voice_note_played(context_id, moment_id, changes);
             }
+            DomainEvent::VoiceTranscriptUpdated { context_id, message_id, transcript } => {
+                self.update_voice_transcript(context_id, message_id, transcript, changes);
+            }
+            DomainEvent::VoiceTranscriptToggled { context_id, moment_id } => {
+                self.toggle_voice_transcript(context_id, moment_id, changes);
+            }
             DomainEvent::Surface(event) => self.surface_event(at, event, changes)?,
             DomainEvent::Card(event) => self.card_event(event, changes),
             DomainEvent::ObjectUpserted(object) => {
@@ -946,6 +952,8 @@ impl Store {
             changes.avatars = true;
         }
         self.voice_played.clear();
+        self.voice_transcripts.clear();
+        self.collapsed_voice_transcripts.clear();
         self.pending_surface_reactions.clear();
         self.reaction_actors.clear();
         self.clear_call_translations(changes);
@@ -1099,6 +1107,7 @@ impl Store {
             }
             self.bodies.remove(&id);
             self.voice_played.remove(&id);
+            self.scrub_moment_voice_transcript(context_id, &id);
             self.pending_surface_reactions.remove(&id);
             self.reaction_actors.remove(&id);
             self.forget_surface(&id);
@@ -1168,6 +1177,8 @@ impl Store {
             changes.moments.insert(id);
         }
         self.index.remove_context(context_id, &context.participants);
+        self.voice_transcripts.retain(|(cid, _), _| cid != context_id);
+        self.collapsed_voice_transcripts.retain(|(cid, _)| cid != context_id);
         let calls: Vec<_> = self
             .calls
             .values()
@@ -1195,6 +1206,7 @@ impl Store {
             let since = self.needs_me_since.remove(id);
             self.index.remove_moment(&moment, since);
             self.bodies.remove(id);
+            self.scrub_moment_voice_transcript(&moment.context_id, id);
             self.forget_surface(id);
             changes.moments.insert(id.clone());
         }
@@ -1286,6 +1298,148 @@ impl Store {
         }
     }
 
+    pub(super) fn scrub_moment_voice_transcript(
+        &mut self,
+        context_id: &ContextId,
+        moment_id: &MomentId,
+    ) {
+        self.collapsed_voice_transcripts.remove(&(context_id.clone(), moment_id.clone()));
+        self.voice_transcripts.remove(&(context_id.clone(), moment_id.as_str().to_owned()));
+        let dm_prefix = format!("msg:{}:", context_id.as_str());
+        if let Some(wire_id) = moment_id.as_str().strip_prefix(&dm_prefix) {
+            self.voice_transcripts.remove(&(context_id.clone(), wire_id.to_owned()));
+        }
+    }
+
+    fn sync_payload_voice_transcript(
+        &mut self,
+        context_id: &ContextId,
+        moment_id: &MomentId,
+        payload: &mut crate::model::MessagePayload,
+    ) {
+        if payload.tombstone {
+            payload.voice_transcript = None;
+            self.scrub_moment_voice_transcript(context_id, moment_id);
+            return;
+        }
+        if payload.voice_note.is_none() {
+            return;
+        }
+        let dm_prefix = format!("msg:{}:", context_id.as_str());
+        let wire_key = moment_id.as_str().strip_prefix(&dm_prefix).map(str::to_owned);
+        if let Some(transcript) = payload.voice_transcript.as_deref() {
+            self.voice_transcripts
+                .insert((context_id.clone(), moment_id.as_str().to_owned()), transcript.clone());
+            if let Some(wire) = wire_key {
+                self.voice_transcripts.insert((context_id.clone(), wire), transcript.clone());
+            }
+        } else if let Some(cached) = self
+            .voice_transcripts
+            .get(&(context_id.clone(), moment_id.as_str().to_owned()))
+            .or_else(|| {
+                wire_key
+                    .as_ref()
+                    .and_then(|w| self.voice_transcripts.get(&(context_id.clone(), w.clone())))
+            })
+            .cloned()
+        {
+            payload.voice_transcript = Some(Box::new(cached));
+        }
+    }
+
+    fn update_voice_transcript(
+        &mut self,
+        raw_context_id: &ContextId,
+        message_id: &str,
+        transcript: &crate::model::VoiceTranscriptView,
+        changes: &mut Changes,
+    ) {
+        let trimmed_mid = message_id.trim();
+        if raw_context_id.as_str().is_empty() || trimmed_mid.is_empty() {
+            return;
+        }
+        let normalized_context = raw_context_id
+            .as_str()
+            .strip_prefix("group:")
+            .map_or_else(|| raw_context_id.clone(), crate::model::mls_group::context_id);
+        if let Some(group_id) = crate::model::mls_group::group_of(&normalized_context) {
+            self.mls_update_voice_transcript(group_id, trimmed_mid, transcript, changes);
+            return;
+        }
+
+        let direct_id = MomentId::new(trimmed_mid);
+        let prefixed_id = MomentId::new(format!("msg:{}:{trimmed_mid}", normalized_context));
+        let matched_id = if self.moments.contains_key(&direct_id) {
+            Some(direct_id.clone())
+        } else if self.moments.contains_key(&prefixed_id) {
+            Some(prefixed_id.clone())
+        } else {
+            None
+        };
+
+        self.voice_transcripts
+            .insert((normalized_context.clone(), trimmed_mid.to_owned()), transcript.clone());
+        self.voice_transcripts.insert(
+            (normalized_context.clone(), prefixed_id.as_str().to_owned()),
+            transcript.clone(),
+        );
+        if let Some(mid) = &matched_id {
+            self.voice_transcripts
+                .insert((normalized_context.clone(), mid.as_str().to_owned()), transcript.clone());
+            if let Some(moment) = self.moments.get_mut(mid)
+                && let MomentKind::Message(payload) = &mut moment.kind
+                && !payload.tombstone
+                && payload.voice_note.is_some()
+            {
+                let was_ready = payload
+                    .voice_transcript
+                    .as_deref()
+                    .is_some_and(crate::model::VoiceTranscriptView::is_ready);
+                if payload.voice_transcript.as_deref() != Some(transcript) {
+                    payload.voice_transcript = Some(Box::new(transcript.clone()));
+                    changes.moments.insert(mid.clone());
+                }
+                if (!was_ready || !transcript.is_ready())
+                    && self
+                        .collapsed_voice_transcripts
+                        .remove(&(normalized_context.clone(), mid.clone()))
+                {
+                    changes.moments.insert(mid.clone());
+                }
+            }
+        }
+    }
+
+    fn toggle_voice_transcript(
+        &mut self,
+        context_id: &ContextId,
+        moment_id: &MomentId,
+        changes: &mut Changes,
+    ) {
+        let Some(moment) = self.moments.get(moment_id) else {
+            return;
+        };
+        if &moment.context_id != context_id {
+            return;
+        }
+        let MomentKind::Message(payload) = &moment.kind else {
+            return;
+        };
+        if payload.tombstone
+            || !payload
+                .voice_transcript
+                .as_deref()
+                .is_some_and(crate::model::VoiceTranscriptView::is_ready)
+        {
+            return;
+        }
+        let key = (context_id.clone(), moment_id.clone());
+        if !self.collapsed_voice_transcripts.remove(&key) {
+            self.collapsed_voice_transcripts.insert(key);
+        }
+        changes.moments.insert(moment_id.clone());
+    }
+
     /// Bounded sliding-window eviction for inactive direct-message timelines:
     /// trims every non-MLS conversation other than `active` down to its newest
     /// `keep` moments (preserving `NeedsMe` and `InProgress` items).
@@ -1349,10 +1503,13 @@ impl Store {
         if let Some(since) = since {
             self.needs_me_since.insert(moment.id.clone(), since);
         }
-        if let MomentKind::Message(payload) = &mut stored.kind
-            && self.voice_played.contains(&stored.id)
-        {
-            payload.voice_played = true;
+        if let MomentKind::Message(payload) = &mut stored.kind {
+            if self.voice_played.contains(&stored.id) {
+                payload.voice_played = true;
+            }
+            let ctx_id = stored.context_id.clone();
+            let mid = stored.id.clone();
+            self.sync_payload_voice_transcript(&ctx_id, &mid, payload);
         }
         keep_body(&mut self.bodies, &stored.id, &mut stored.kind);
         self.track_surface(&moment.id, &stored.kind);
@@ -1446,10 +1603,12 @@ impl Store {
         }
         if let Some(kind) = kind {
             let mut kind = kind.clone();
-            if let MomentKind::Message(payload) = &mut kind
-                && self.voice_played.contains(moment_id)
-            {
-                payload.voice_played = true;
+            let ctx_id = moment.context_id.clone();
+            if let MomentKind::Message(payload) = &mut kind {
+                if self.voice_played.contains(moment_id) {
+                    payload.voice_played = true;
+                }
+                self.sync_payload_voice_transcript(&ctx_id, moment_id, payload);
             }
             keep_body(&mut self.bodies, moment_id, &mut kind);
             self.track_surface(moment_id, &kind);

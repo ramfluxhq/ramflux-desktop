@@ -228,6 +228,11 @@ pub struct Store {
     journal_snapshot: Option<u64>,
     /// Moments whose voice messages have been marked played monotonically in this session.
     voice_played: BTreeSet<MomentId>,
+    /// Hydrated or live-updated voice message transcripts keyed by `(context_id, key)`,
+    /// where `key` is the moment id (`msg:<cid>:<mid>`, `<mid>`) or MLS `post_id`.
+    voice_transcripts: BTreeMap<(ContextId, String), crate::model::VoiceTranscriptView>,
+    /// Local UI collapse toggle for `Ready` voice message transcripts (`(context_id, moment_id)`).
+    collapsed_voice_transcripts: BTreeSet<(ContextId, MomentId)>,
     /// Authoritative surface card reactions received via `message.read` before `surface.get` creates the moment.
     pending_surface_reactions: BTreeMap<MomentId, Vec<crate::model::ReactionCount>>,
     /// Reactor identifiers or display labels per emoji token on direct moments (`message.read` `actors`/`by`).
@@ -250,6 +255,17 @@ impl Store {
     #[must_use]
     pub fn reaction_actors(&self, moment_id: &MomentId, token: &str) -> Option<&[String]> {
         self.reaction_actors.get(moment_id).and_then(|m| m.get(token)).map(Vec::as_slice)
+    }
+
+    /// Returns whether the `Ready` voice message transcript of `(context_id, moment_id)`
+    /// is currently collapsed by the user in this session.
+    #[must_use]
+    pub fn is_voice_transcript_collapsed(
+        &self,
+        context_id: &ContextId,
+        moment_id: &MomentId,
+    ) -> bool {
+        self.collapsed_voice_transcripts.contains(&(context_id.clone(), moment_id.clone()))
     }
 
     /// Creates an empty store.

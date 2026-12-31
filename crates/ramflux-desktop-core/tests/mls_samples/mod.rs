@@ -15,6 +15,7 @@ pub fn summary() -> MlsGroupSummary {
     MlsGroupSummary {
         group_id: "g-1".to_owned(),
         name: "Design".to_owned(),
+        description: String::new(),
         tier: 1000,
         members: 12,
         leaves: 0,
@@ -151,6 +152,7 @@ pub fn events() -> Vec<DomainEvent> {
         DomainEvent::MlsCreated {
             group_id: "g-1".to_owned(),
             name: "Design".to_owned(),
+            description: String::new(),
             approval: true,
             invite: invite(),
         },
@@ -279,7 +281,11 @@ pub fn intents() -> Vec<IntentKind> {
         },
         IntentKind::MlsGroupRefresh { group_id: "g-1".to_owned() },
         IntentKind::MlsGroupMarkRead { group_id: "g-1".to_owned(), log_seq: 3 },
-        IntentKind::MlsGroupCreate { name: "Design".to_owned(), approval: true },
+        IntentKind::MlsGroupCreate {
+            name: "Design".to_owned(),
+            description: String::new(),
+            approval: true,
+        },
         IntentKind::MlsInviteCreate { group_id: "g-1".to_owned(), max_uses: 10, ttl_s: 86_400 },
         IntentKind::MlsInviteList { group_id: "g-1".to_owned() },
         IntentKind::MlsInviteRevoke { group_id: "g-1".to_owned(), invite_id: "i-1".to_owned() },
@@ -357,7 +363,11 @@ pub fn ui_events() -> Vec<UiEventKind> {
         },
         UiEventKind::MlsRefreshPressed { group_id: "g-1".to_owned() },
         UiEventKind::MlsMarkReadRequested { group_id: "g-1".to_owned(), log_seq: 3 },
-        UiEventKind::MlsCreatePressed { name: "Design".to_owned(), approval: false },
+        UiEventKind::MlsCreatePressed {
+            name: "Design".to_owned(),
+            description: String::new(),
+            approval: false,
+        },
         UiEventKind::MlsInviteCreatePressed {
             group_id: "g-1".to_owned(),
             max_uses: 1,

@@ -1650,3 +1650,639 @@ fn initial_hydration_live_networking_without_stream_delta_settles_prepare_author
     let _ = std::fs::remove_dir_all(&scratch);
     fake_unrouted.shutdown();
 }
+
+#[test]
+fn voice_transcribe_hydration_dm_notepad_mls_stream_progress_toggle_and_negative_controls() {
+    use ramflux_desktop_core::{VoiceTranscriptPhase, VoiceTranscriptView};
+    use std::sync::atomic::AtomicUsize;
+
+    const NOTEPAD_CID: &str = "notepad:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    let dm_mode = Arc::new(AtomicUsize::new(0));
+    let dm_mode_bus = Arc::clone(&dm_mode);
+    let metadata_hydrated = Arc::new(AtomicBool::new(false));
+    let metadata_hydrated_bus = Arc::clone(&metadata_hydrated);
+    let hold_dm_rpc = Arc::new(AtomicBool::new(true));
+    let hold_dm_rpc_bus = Arc::clone(&hold_dm_rpc);
+
+    let bus_path = socket_path("vn-transcribe-e2e");
+    let fake = FakeBus::start(&bus_path, move |method, _, body| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "conversation.directory" => {
+            let mut dir = frames()["conversation.directory"].clone();
+            dir["conversations"].as_array_mut().expect("conversations").push(json!({
+                "id": NOTEPAD_CID,
+                "kind": "direct",
+                "title": "Notepad",
+                "is_notepad": true,
+                "participants": ["principal-me"],
+                "self_principal_id": "principal-me",
+                "archived": false,
+                "hidden": false,
+                "unread_count": 0,
+                "is_unread": false,
+                "muted": true,
+                "disappearing": null
+            }));
+            Reply::Ok(dir)
+        }
+        "message.read" if body["conversation_id"] == "dm-ana" => {
+            let mut page = frames()["message.read"].clone();
+            let base = page["messages"][1].clone();
+
+            let mut hydrated = base.clone();
+            hydrated["id"] = json!("m-vn-hydrated");
+            hydrated["text"] = json!("");
+            hydrated["hlc_ms"] = json!(1_790_000_500_000_u64);
+            hydrated["voice_played"] = json!(true);
+            hydrated["voice_note"] = json!({
+                "object_id": "obj-vn-hydrated",
+                "mime_type": "audio/ogg",
+                "size": 2048,
+                "duration_ms": 3400,
+                "waveform": [20, 60, 80, 35]
+            });
+            hydrated["voice_transcript"] = json!({
+                "status": "ready",
+                "text": "Hydrated offline DM transcript.",
+                "language": "en",
+                "model_pack": "en-ru-uk",
+                "transcribed_at_ms": 1_798_700_000_100_i64
+            });
+
+            let mut live = base.clone();
+            live["id"] = json!("m-vn-live");
+            live["text"] = json!("");
+            live["hlc_ms"] = json!(1_790_000_600_000_u64);
+            live["voice_played"] = json!(false);
+            live["voice_note"] = json!({
+                "object_id": "obj-vn-live",
+                "mime_type": "audio/mp4",
+                "size": 4096,
+                "duration_ms": 4200,
+                "waveform": [10, 40, 90, 25]
+            });
+
+            let mut meta_only = base;
+            meta_only["id"] = json!("m-vn-meta");
+            meta_only["text"] = json!("");
+            meta_only["hlc_ms"] = json!(1_790_000_700_000_u64);
+            meta_only["voice_played"] = json!(false);
+            meta_only["voice_note"] = json!({
+                "object_id": "obj-vn-meta",
+                "mime_type": "audio/ogg",
+                "size": 2048,
+                "duration_ms": 2100,
+                "waveform": [15, 55, 70, 30]
+            });
+            if metadata_hydrated_bus.load(Ordering::SeqCst) {
+                meta_only["voice_transcript"] = json!({
+                    "status": "ready",
+                    "text": "Hydrated after metadata-only stream frame.",
+                    "language": "en",
+                    "model_pack": "en-ru-uk",
+                    "transcribed_at_ms": 1_798_700_000_999_i64
+                });
+            }
+
+            page["messages"] = json!([meta_only, live, hydrated]);
+            page["snapshot_sequence"] = json!(8);
+            Reply::Ok(page)
+        }
+        "message.read" if body["conversation_id"] == NOTEPAD_CID => {
+            let mut page = frames()["message.read"].clone();
+            let mut note = page["messages"][0].clone();
+            note["id"] = json!("m-note-vn-1");
+            note["conversation_id"] = json!(NOTEPAD_CID);
+            note["is_own"] = json!(true);
+            note["text"] = json!("");
+            note["hlc_ms"] = json!(1_790_000_800_000_u64);
+            note["voice_note"] = json!({
+                "object_id": "obj-note-vn-1",
+                "mime_type": "audio/ogg",
+                "size": 2048,
+                "duration_ms": 1900,
+                "waveform": [25, 65, 85, 40]
+            });
+            page["conversation_id"] = json!(NOTEPAD_CID);
+            page["messages"] = json!([note]);
+            page["snapshot_sequence"] = json!(9);
+            Reply::Ok(page)
+        }
+        "group.list" => Reply::Ok(json!({
+            "groups": [{
+                "group_id": "g-asr",
+                "name": "ASR Room",
+                "tier": 1000,
+                "members": 3,
+                "leaves": 0,
+                "agents": 0,
+                "approval": false,
+                "my_role": "member",
+                "host_node": "vd2-rf.sylvode.org:8443",
+                "push": "all",
+                "catch_up": null,
+                "privacy_delay": { "send_after": null },
+                "quota": null,
+                "last_log_seq": 11,
+                "warnings": [],
+                "last_activity_at": 1_790_000_900_000_u64,
+                "unread": 0,
+                "unread_mentions": 0,
+                "read_log_seq": 11,
+                "last_post": null
+            }],
+            "next_cursor": null
+        })),
+        "group.history" => Reply::Ok(json!({
+            "group_id": "g-asr",
+            "posts": [
+                {
+                    "log_seq": 10,
+                    "post_id": "post-mls-hydrated",
+                    "author": { "anchor": "a-bo", "display": "Bo", "ai_flag": false, "is_me": false },
+                    "kind": "attachment",
+                    "body": "",
+                    "mentions": [],
+                    "state": "sent",
+                    "appended_at": 1_790_000_850_000_u64,
+                    "voice_transcript": {
+                        "status": "ready",
+                        "text": "Hydrated MLS voice post.",
+                        "language": "zh",
+                        "model_pack": "zh",
+                        "transcribed_at_ms": 1_798_700_000_200_i64
+                    },
+                    "attachments": [{
+                        "attachment_id": "att-mls-h",
+                        "name": "voice-h.ogg",
+                        "mime": "audio/ogg",
+                        "size": 2048,
+                        "duration_ms": 2600,
+                        "voice_note": true,
+                        "voice_played": true,
+                        "waveform": [30, 70, 50]
+                    }]
+                },
+                {
+                    "log_seq": 11,
+                    "post_id": "post-mls-live",
+                    "author": { "anchor": "a-bo", "display": "Bo", "ai_flag": false, "is_me": false },
+                    "kind": "attachment",
+                    "body": "",
+                    "mentions": [],
+                    "state": "sent",
+                    "appended_at": 1_790_000_900_000_u64,
+                    "attachments": [{
+                        "attachment_id": "att-mls-l",
+                        "name": "voice-l.m4a",
+                        "mime": "audio/mp4",
+                        "size": 3072,
+                        "duration_ms": 3800,
+                        "voice_note": true,
+                        "voice_played": false,
+                        "waveform": [40, 85, 60]
+                    }]
+                }
+            ],
+            "floor_log_seq": 1,
+            "last_log_seq": 11,
+            "more": false
+        })),
+        "conversation.transcribe_voice" => {
+            let cid = body["conversation_id"].as_str().unwrap_or_default();
+            let mid = body["message_id"].as_str().unwrap_or_default();
+            if cid == "dm-ana" && mid == "m-vn-live" {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while hold_dm_rpc_bus.load(Ordering::SeqCst) && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                match dm_mode_bus.load(Ordering::SeqCst) {
+                    // 0 -> ready
+                    0 => Reply::Ok(json!({
+                        "conversation_id": "dm-ana",
+                        "group_id": null,
+                        "message_id": "m-vn-live",
+                        "status": "ready",
+                        "text": "Offline E2EE speech transcription works.",
+                        "language": "en",
+                        "model_pack": "en-ru-uk",
+                        "duration_ms": 4200,
+                        "transcribed_at_ms": 1_798_700_000_500_i64,
+                        "cached": false
+                    })),
+                    // 1 -> no_speech negative control
+                    1 => Reply::Ok(json!({
+                        "conversation_id": "dm-ana",
+                        "group_id": null,
+                        "message_id": "m-vn-live",
+                        "status": "no_speech",
+                        "text": "",
+                        "language": null,
+                        "model_pack": null
+                    })),
+                    // 2 -> typed RPC refusal negative control
+                    _ => Reply::Error(
+                        "voice_audio_invalid",
+                        "voice_audio_invalid: malformed container".to_owned(),
+                    ),
+                }
+            } else if cid == NOTEPAD_CID && mid == "m-note-vn-1" {
+                Reply::Ok(json!({
+                    "conversation_id": NOTEPAD_CID,
+                    "message_id": "m-note-vn-1",
+                    "status": "ready",
+                    "text": "Personal notepad voice memo transcript.",
+                    "language": "en",
+                    "model_pack": "en-ru-uk",
+                    "transcribed_at_ms": 1_798_700_000_600_i64
+                }))
+            } else if cid == "mls:g-asr" && mid == "post-mls-live" {
+                Reply::Ok(json!({
+                    "conversation_id": "mls:g-asr",
+                    "group_id": "g-asr",
+                    "message_id": "post-mls-live",
+                    "status": "ready",
+                    "text": "MLS group voice post transcript.",
+                    "language": "en",
+                    "model_pack": "en-ru-uk",
+                    "transcribed_at_ms": 1_798_700_000_700_i64
+                }))
+            } else {
+                Reply::Error("InvalidArgument", format!("unexpected target {cid} / {mid}"))
+            }
+        }
+        _ => fixture(method),
+    });
+    fake.enable_stream();
+
+    let hub = hub(&bus_path);
+    let mut account = Fed::new(hub.account_source(AccountId::new("acct-main")));
+    let dm_ctx = ContextId::new("dm-ana");
+    let notepad_ctx = ContextId::new(NOTEPAD_CID);
+    let mls_ctx = mls::context_id("g-asr");
+
+    account.source.focus(Some(&dm_ctx));
+    account.until("dm moments and stream ready", |s, _| {
+        s.moment(&MomentId::new("msg:dm-ana:m-vn-hydrated")).is_some()
+            && s.moment(&MomentId::new("msg:dm-ana:m-vn-live")).is_some()
+            && s.moment(&MomentId::new("msg:dm-ana:m-vn-meta")).is_some()
+            && s.context(&notepad_ctx).is_some()
+            && fake.streaming("acct-main")
+    });
+
+    // Load Notepad and MLS Group timelines.
+    account.source.focus(Some(&notepad_ctx));
+    account.until("notepad voice note loaded", |s, _| {
+        s.moment(&MomentId::new(format!("msg:{NOTEPAD_CID}:m-note-vn-1"))).is_some()
+    });
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MlsGroupList { cursor: None }),
+        Timestamp(1_000),
+    )
+    .expect("list groups")
+    {
+        account.source.submit(effect);
+    }
+    account.until("mls group listed", |s, _| s.context(&mls_ctx).is_some());
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::MlsGroupHistory {
+            group_id: "g-asr".to_owned(),
+            direction: mls::HistoryDirection::Newest,
+        }),
+        Timestamp(1_100),
+    )
+    .expect("load mls history")
+    {
+        account.source.submit(effect);
+    }
+    account.until("mls voice posts loaded", |s, _| {
+        s.moment(&MomentId::new("mls:g-asr:10")).is_some()
+            && s.moment(&MomentId::new("mls:g-asr:11")).is_some()
+    });
+
+    // 1. HYDRATION CONTROL: both DM and MLS hydrated voice transcripts are Ready with 0 RPC calls!
+    assert_eq!(
+        fake.seen().iter().filter(|r| r.method == "conversation.transcribe_voice").count(),
+        0,
+        "hydration must trigger ZERO conversation.transcribe_voice RPCs"
+    );
+    assert!(
+        fake.seen()
+            .iter()
+            .find(|r| r.method == "bus.subscribe" && r.account.as_deref() == Some("acct-main"))
+            .and_then(|r| r.body["topics"].as_array())
+            .is_some_and(|t| t.contains(&json!("voice.transcript.updated"))),
+        "bus.subscribe must subscribe to voice.transcript.updated"
+    );
+    let dm_hydrated =
+        account.store.moment(&MomentId::new("msg:dm-ana:m-vn-hydrated")).expect("dm hydrated");
+    let MomentKind::Message(dm_h_payload) = &dm_hydrated.kind else { panic!("Message") };
+    assert_eq!(
+        dm_h_payload.voice_transcript.as_deref().and_then(VoiceTranscriptView::ready_text),
+        Some("Hydrated offline DM transcript.")
+    );
+    let mls_hydrated = account.store.moment(&MomentId::new("mls:g-asr:10")).expect("mls hydrated");
+    let MomentKind::Message(mls_h_payload) = &mls_hydrated.kind else { panic!("Message") };
+    assert_eq!(
+        mls_h_payload.voice_transcript.as_deref().and_then(VoiceTranscriptView::ready_text),
+        Some("Hydrated MLS voice post.")
+    );
+
+    // 2. POSITIVE CONTROL (1:1 DM): optimistic Loading -> stream `downloading_model` -> Ready + Toggle with 0 RPCs!
+    let live_dm_mid = MomentId::new("msg:dm-ana:m-vn-live");
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::TranscribeVoice {
+            context_id: dm_ctx.clone(),
+            moment_id: live_dm_mid.clone(),
+            message_id_or_post_id: None,
+            ui_locale: "zh-CN".to_owned(),
+            force: false,
+        }),
+        Timestamp(1_200),
+    )
+    .expect("transcribe dm voice")
+    {
+        account.source.submit(effect);
+    }
+
+    account.until("optimistic loading emitted and request received", |s, _| {
+        fake.seen().iter().any(|r| r.method == "conversation.transcribe_voice")
+            && s.moment(&live_dm_mid).is_some_and(|m| {
+                matches!(
+                    &m.kind,
+                    MomentKind::Message(p)
+                        if matches!(
+                            p.voice_transcript.as_deref(),
+                            Some(VoiceTranscriptView::Loading { .. })
+                        )
+                )
+            })
+    });
+
+    // Stream progress frame `downloading_model` updates Loading phase to DownloadingModel!
+    fake.publish(
+        "acct-main",
+        "voice.transcript.updated",
+        json!({
+            "conversation_id": "dm-ana",
+            "message_id": "m-vn-live",
+            "status": "downloading_model",
+            "phase": "downloading_model",
+            "progress_pct": 42
+        }),
+    );
+    account.until("downloading_model phase reflected in Store", |s, _| {
+        s.moment(&live_dm_mid).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref()
+                        == Some(&VoiceTranscriptView::Loading {
+                            phase: VoiceTranscriptPhase::DownloadingModel,
+                            progress_pct: Some(42),
+                        })
+            )
+        })
+    });
+
+    // Release RPC to return Ready!
+    hold_dm_rpc.store(false, Ordering::SeqCst);
+    account.until("dm transcript Ready", |s, _| {
+        s.moment(&live_dm_mid).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref().and_then(VoiceTranscriptView::ready_text)
+                        == Some("Offline E2EE speech transcription works.")
+            )
+        })
+    });
+
+    let dm_req = fake
+        .seen()
+        .into_iter()
+        .find(|r| r.method == "conversation.transcribe_voice")
+        .expect("dm transcribe request");
+    assert_eq!(
+        dm_req.body,
+        json!({
+            "conversation_id": "dm-ana",
+            "message_id": "m-vn-live",
+            "language_hint": "auto",
+            "ui_locale": "zh-CN",
+            "force": false
+        })
+    );
+
+    // Collapse & re-expand locally -> strictly 0 extra RPC calls!
+    let rpcs_before_toggle =
+        fake.seen().iter().filter(|r| r.method == "conversation.transcribe_voice").count();
+    assert!(!account.store.is_voice_transcript_collapsed(&dm_ctx, &live_dm_mid));
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::ToggleVoiceTranscript {
+            context_id: dm_ctx.clone(),
+            moment_id: live_dm_mid.clone(),
+        }),
+        Timestamp(1_300),
+    )
+    .expect("collapse dm transcript")
+    {
+        account.source.submit(effect);
+    }
+    account.until("dm transcript collapsed", |s, _| {
+        s.is_voice_transcript_collapsed(&dm_ctx, &live_dm_mid)
+    });
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::ToggleVoiceTranscript {
+            context_id: dm_ctx.clone(),
+            moment_id: live_dm_mid.clone(),
+        }),
+        Timestamp(1_350),
+    )
+    .expect("expand dm transcript")
+    {
+        account.source.submit(effect);
+    }
+    account.until("dm transcript re-expanded", |s, _| {
+        !s.is_voice_transcript_collapsed(&dm_ctx, &live_dm_mid)
+    });
+    assert_eq!(
+        fake.seen().iter().filter(|r| r.method == "conversation.transcribe_voice").count(),
+        rpcs_before_toggle,
+        "collapsing and expanding Ready transcript must issue ZERO RPCs"
+    );
+
+    // 3. POSITIVE CONTROL (Notepad + MLS Group): verify MLS resolves `post_id` (NOT `log_seq` 11!).
+    let note_mid = MomentId::new(format!("msg:{NOTEPAD_CID}:m-note-vn-1"));
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::TranscribeVoice {
+            context_id: notepad_ctx.clone(),
+            moment_id: note_mid.clone(),
+            message_id_or_post_id: None,
+            ui_locale: "en".to_owned(),
+            force: false,
+        }),
+        Timestamp(1_400),
+    )
+    .expect("transcribe notepad voice")
+    {
+        account.source.submit(effect);
+    }
+    let mls_live_mid = MomentId::new("mls:g-asr:11");
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::TranscribeVoice {
+            context_id: mls_ctx.clone(),
+            moment_id: mls_live_mid.clone(),
+            message_id_or_post_id: None,
+            ui_locale: "en".to_owned(),
+            force: false,
+        }),
+        Timestamp(1_450),
+    )
+    .expect("transcribe mls voice")
+    {
+        account.source.submit(effect);
+    }
+    account.until("notepad and mls transcripts Ready", |s, _| {
+        let note_ok = s.moment(&note_mid).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref().and_then(VoiceTranscriptView::ready_text)
+                        == Some("Personal notepad voice memo transcript.")
+            )
+        });
+        let mls_ok = s.moment(&mls_live_mid).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref().and_then(VoiceTranscriptView::ready_text)
+                        == Some("MLS group voice post transcript.")
+            )
+        });
+        note_ok && mls_ok
+    });
+
+    let mls_req = fake
+        .seen()
+        .into_iter()
+        .find(|r| {
+            r.method == "conversation.transcribe_voice" && r.body["conversation_id"] == "mls:g-asr"
+        })
+        .expect("mls transcribe request");
+    assert_eq!(
+        mls_req.body,
+        json!({
+            "conversation_id": "mls:g-asr",
+            "group_id": "g-asr",
+            "message_id": "post-mls-live",
+            "post_id": "post-mls-live",
+            "language_hint": "auto",
+            "ui_locale": "en",
+            "force": false
+        }),
+        "MLS transcribe must send resolved post_id ('post-mls-live'), never numeric log_seq"
+    );
+
+    // 4. METADATA-ONLY JOURNAL FRAME (`status: "ready"` without `"text"`): triggers targeted `message.read` hydration!
+    metadata_hydrated.store(true, Ordering::SeqCst);
+    fake.publish(
+        "acct-main",
+        "voice.transcript.updated",
+        json!({
+            "conversation_id": "dm-ana",
+            "message_id": "m-vn-meta",
+            "status": "ready",
+            "language": "en",
+            "model_pack": "en-ru-uk"
+        }),
+    );
+    account.until("metadata-only ready frame hydrated full text via message.read", |s, _| {
+        s.moment(&MomentId::new("msg:dm-ana:m-vn-meta")).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref().and_then(VoiceTranscriptView::ready_text)
+                        == Some("Hydrated after metadata-only stream frame.")
+            )
+        })
+    });
+
+    // 5. NEGATIVE CONTROLS: `no_speech` (zero hallucinated text) + `voice_audio_invalid` RPC refusal (`force: true` retries).
+    dm_mode.store(1, Ordering::SeqCst);
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::TranscribeVoice {
+            context_id: dm_ctx.clone(),
+            moment_id: live_dm_mid.clone(),
+            message_id_or_post_id: None,
+            ui_locale: "en".to_owned(),
+            force: true,
+        }),
+        Timestamp(1_600),
+    )
+    .expect("force re-transcribe for no_speech negative control")
+    {
+        account.source.submit(effect);
+    }
+    account.until("dm transcript transitions to NoSpeech", |s, _| {
+        s.moment(&live_dm_mid).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref() == Some(&VoiceTranscriptView::NoSpeech)
+            )
+        })
+    });
+
+    dm_mode.store(2, Ordering::SeqCst);
+    for effect in handle_intent(
+        &account.store,
+        Intent::human(IntentKind::TranscribeVoice {
+            context_id: dm_ctx,
+            moment_id: live_dm_mid.clone(),
+            message_id_or_post_id: None,
+            ui_locale: "en".to_owned(),
+            force: true,
+        }),
+        Timestamp(1_700),
+    )
+    .expect("force re-transcribe for voice_audio_invalid negative control")
+    {
+        account.source.submit(effect);
+    }
+    account.until("dm transcript transitions to Failed(voice_audio_invalid)", |s, _| {
+        s.moment(&live_dm_mid).is_some_and(|m| {
+            matches!(
+                &m.kind,
+                MomentKind::Message(p)
+                    if p.voice_transcript.as_deref()
+                        == Some(&VoiceTranscriptView::Failed {
+                            error_code: Some("voice_audio_invalid".to_owned()),
+                        })
+            )
+        })
+    });
+
+    let retry_reqs: Vec<_> = fake
+        .seen()
+        .into_iter()
+        .filter(|r| {
+            r.method == "conversation.transcribe_voice"
+                && r.body["conversation_id"] == "dm-ana"
+                && r.body["force"] == json!(true)
+        })
+        .collect();
+    assert_eq!(retry_reqs.len(), 2, "both retry attempts must send force: true on wire");
+
+    fake.shutdown();
+}

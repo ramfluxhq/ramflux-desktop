@@ -205,6 +205,22 @@ pub enum DomainEvent {
         /// Moment of the voice message.
         moment_id: MomentId,
     },
+    /// On-device speech-to-text transcript state updated for a voice message.
+    VoiceTranscriptUpdated {
+        /// Context containing the voice message (`<dm_id>`, `notepad:<anchor>`, or `mls:<group_id>`).
+        context_id: ContextId,
+        /// Moment id (`msg:<cid>:<mid>`, `<mid>`, `mls:<gid>:<seq>`) or wire `message_id` / `post_id`.
+        message_id: String,
+        /// Updated transcript state (`Loading`, `Ready`, `NoSpeech`, or `Failed`).
+        transcript: crate::model::VoiceTranscriptView,
+    },
+    /// Local collapse/expand state toggled for a `Ready` voice message transcript.
+    VoiceTranscriptToggled {
+        /// Context containing the voice message.
+        context_id: ContextId,
+        /// Moment of the voice message.
+        moment_id: MomentId,
+    },
     /// An agent surface fact (its snapshot and the authority's answers).
     Surface(SurfaceEvent),
     /// A card runtime fact about an agent surface's card.
@@ -703,6 +719,9 @@ pub enum DomainEvent {
         group_id: String,
         /// The name it was created with.
         name: String,
+        /// Optional description it was created with.
+        #[serde(default)]
+        description: String,
         /// Whether new members need approval.
         approval: bool,
         /// The first invite.
@@ -1057,6 +1076,11 @@ pub enum MlsStart {
         /// The catch-up sequence it started from.
         from_seq: u64,
     },
+    /// A group avatar read (`group.avatar.get`).
+    AvatarGet {
+        /// The group.
+        group_id: String,
+    },
 }
 
 impl DomainEvent {
@@ -1139,6 +1163,7 @@ impl DomainEvent {
             m::MLS_GROUP_CATCH_UP => {
                 MlsStart::Skip { group_id: group()?, from_seq: body.get("from_seq")?.as_u64()? }
             }
+            m::MLS_GROUP_AVATAR_GET => MlsStart::AvatarGet { group_id: group()? },
             _ => return None,
         };
         Some(Self::MlsStarted(start))
@@ -1172,7 +1197,13 @@ pub fn admin_of(method: &str, body: &JsonValue) -> Option<(AdminKind, AdminTarge
         }
         m::MLS_GROUP_SETTINGS_SET => (
             AdminKind::Settings,
-            if body.get("name").is_some() { AdminTarget::Name } else { AdminTarget::Approval },
+            if body.get("name").is_some() {
+                AdminTarget::Name
+            } else if body.get("description").is_some() {
+                AdminTarget::Description
+            } else {
+                AdminTarget::Approval
+            },
         ),
         m::MLS_GROUP_VOID => (AdminKind::Void, AdminTarget::LogSeq(body.get("log_seq")?.as_u64()?)),
         m::MLS_GROUP_OWNER_TRANSFER => {

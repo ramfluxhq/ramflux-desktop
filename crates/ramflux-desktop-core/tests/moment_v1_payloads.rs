@@ -50,6 +50,12 @@ fn full_message() -> MessagePayload {
         }],
         voice_note: None,
         voice_played: false,
+        voice_transcript: Some(Box::new(VoiceTranscriptView::Ready {
+            text: "Offline transcript round-trip.".to_owned(),
+            language: Some("en".to_owned()),
+            model_pack: Some("en-ru-uk".to_owned()),
+            transcribed_at_ms: Some(1_798_700_000_123),
+        })),
         delete_scope: Some(DeleteScope::Everyone),
     }
 }

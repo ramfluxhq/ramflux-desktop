@@ -327,6 +327,7 @@ impl Translator {
             methods::MESSAGE_VOICE_PLAYED | methods::GROUP_VOICE_PLAYED => {
                 self.optimistic_voice_played(body)
             }
+            methods::CONVERSATION_TRANSCRIBE_VOICE => self.voice_transcribe_done(body, answer),
             methods::SURFACE_ACTION | methods::SURFACE_REQUEST_RESYNC => {
                 self.surface_effect_done(method, body, answer)
             }
@@ -341,6 +342,10 @@ impl Translator {
         if method == methods::MESSAGE_DELETE {
             let moment_id = ramflux_desktop_core::MomentId::new(text(body, "moment_id"));
             return self.remove_local_failed_moment(&context, &moment_id);
+        }
+        if method == methods::VOICE_TRANSCRIPT_TOGGLE {
+            let moment_id = ramflux_desktop_core::MomentId::new(text(body, "moment_id"));
+            return vec![DomainEvent::VoiceTranscriptToggled { context_id: context, moment_id }];
         }
         self.local_pin(&context, method == methods::CONTEXT_PIN)
     }

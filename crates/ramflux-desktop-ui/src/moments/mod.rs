@@ -136,6 +136,8 @@ pub struct RowRefs {
     pub sticker_bytes_rejected: bool,
     /// Set when an active or connecting 1:1 voice/video call is running.
     pub in_active_call: bool,
+    /// Set when the `Ready` voice message transcript of this row is collapsed locally.
+    pub voice_transcript_collapsed: bool,
     /// Resolved human/AI reactor display labels per emoji token for attribution tooltips.
     pub reaction_actors: BTreeMap<String, Vec<String>>,
 }
@@ -389,6 +391,8 @@ fn refs(store: &Store, moment: &Moment, audit: &AuditIndex<'_>) -> RowRefs {
                 .is_none();
             populate_mutation_gates(store, moment, &mut refs);
             refs.in_active_call = voice_note::store_has_live_call(store);
+            refs.voice_transcript_collapsed =
+                store.is_voice_transcript_collapsed(&moment.context_id, &moment.id);
             if let Some(id) = &p.attachment {
                 object(id, &mut refs);
             }

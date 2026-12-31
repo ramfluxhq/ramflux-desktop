@@ -123,6 +123,8 @@ pub enum Fetch {
     GroupHistory(ContextId),
     /// `group.history` of the page older than log position `before`.
     GroupHistoryBefore(ContextId, u64),
+    /// `group.avatar.get` of one MLS group, by its `group_id`.
+    GroupAvatar(String),
     /// `username.status`: this account's username, or why the directory
     /// cannot be used.
     /// A claim's own operation id asks for that operation's state; `None`
@@ -228,6 +230,12 @@ impl Fetch {
                     json!({ "group_id": group_id, "before_log_seq": before, "limit": GROUP_PAGE_LIMIT }),
                 )
             }
+            Self::GroupAvatar(group_id) => BusRequest::new(
+                account,
+                "group",
+                "group.avatar.get",
+                json!({ "group_id": group_id }),
+            ),
             Self::AgentList => BusRequest::new(
                 account,
                 "agent",

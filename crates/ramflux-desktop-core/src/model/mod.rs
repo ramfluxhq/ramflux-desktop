@@ -148,6 +148,7 @@ pub use task::{
 pub use vault::VaultReason;
 pub use voice_note::{
     DEFAULT_WAVEFORM_SAMPLES, MAX_WAVEFORM_SAMPLES, VOICE_NOTE_AUDIO_MIMES,
-    VOICE_NOTE_MAX_DURATION_MS, VOICE_NOTE_MIN_DURATION_MS, VoiceNoteView, format_voice_duration,
-    is_voice_note_mime, normalize_waveform_bars, parse_duration_text_ms,
+    VOICE_NOTE_MAX_DURATION_MS, VOICE_NOTE_MIN_DURATION_MS, VoiceNoteView, VoiceTranscriptPhase,
+    VoiceTranscriptState, VoiceTranscriptView, format_voice_duration, is_voice_note_mime,
+    normalize_waveform_bars, parse_duration_text_ms,
 };

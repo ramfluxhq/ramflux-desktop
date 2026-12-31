@@ -18,7 +18,7 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
@@ -29,14 +29,14 @@ use gpui_kit::{
 };
 use ramflux_desktop_core::mls_group::{self as mls, AdminKind, AdminTarget, SettingsField};
 use ramflux_desktop_core::{Scope, UiEventKind};
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::InspectorNav;
 
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
-use crate::i18n::{self, tr};
+use crate::i18n::{self, tr, tr_args};
 
 /// The settings form and its view-local state.
 pub struct MlsSettings {
@@ -44,7 +44,8 @@ pub struct MlsSettings {
     sink: EventSink,
     group: Option<String>,
     name: Entity<InputState>,
-    /// A local problem with the name typed (no call was made).
+    description: Entity<TextareaState>,
+    /// A local problem with the name or description typed (no call was made).
     local: Option<SharedString>,
     focus: FocusHandle,
     can_go_back: bool,
@@ -62,6 +63,12 @@ impl MlsSettings {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = i18n::localized_input("group.settings.name", window, cx, |input| input);
+        let description = i18n::localized_textarea(
+            "group.settings.description_placeholder",
+            window,
+            cx,
+            |input| input.auto_grow(3, 6),
+        );
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
                 if matches!(event, StoreEvent::Changed(_)) && this.group.is_some() {
@@ -76,6 +83,12 @@ impl MlsSettings {
                 }
                 _ => {}
             }),
+            cx.subscribe_in(&description, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.local = None;
+                    cx.notify();
+                }
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.close(window, cx);
@@ -87,6 +100,7 @@ impl MlsSettings {
             sink: sink.scoped(Scope::Panel("mls_settings".to_owned())),
             group: None,
             name,
+            description,
             local: None,
             focus: cx.focus_handle(),
             can_go_back: false,
@@ -104,16 +118,17 @@ impl MlsSettings {
         window.focus(&self.focus, cx);
     }
 
-    /// Opens the form of `group_id` with its current name.
+    /// Opens the form of `group_id` with its current name and description.
     pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self
+        let (current, current_description) = self
             .store
             .read(cx)
             .store()
             .mls_group(&group_id)
-            .map(|g| g.name.clone())
+            .map(|g| (g.name.clone(), g.description.clone()))
             .unwrap_or_default();
         self.local = None;
+        self.description.update(cx, |desc, cx| desc.set_value(current_description, window, cx));
         self.name.update(cx, |name, cx| {
             name.set_value(current, window, cx);
             name.focus(window, cx);
@@ -122,11 +137,12 @@ impl MlsSettings {
         cx.notify();
     }
 
-    /// Closes the form (a local error and the typed name go with it).
+    /// Closes the form (a local error and the typed fields go with it).
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.local = None;
         if self.group.take().is_some() {
             self.name.update(cx, |name, cx| name.set_value("", window, cx));
+            self.description.update(cx, |desc, cx| desc.set_value("", window, cx));
             cx.notify();
         }
     }
@@ -145,7 +161,8 @@ impl MlsSettings {
         let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
         let store = self.store.read(cx).store();
         let Some(current) = store.mls_group(&group_id).map(|g| g.name.clone()) else { return };
-        if trimmed == current
+        if !store.mls_is_admin(&group_id)
+            || trimmed == current
             || store.mls_admin_busy(&group_id)
             || store.mls_paced_until(&group_id, now).is_some()
         {
@@ -168,10 +185,48 @@ impl MlsSettings {
         cx.notify();
     }
 
+    /// Save description alone (`group.settings.set` one-field invariant).
+    /// Allows saving multiline `\n` text or clearing to `""`.
+    fn save_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group_id) = self.group.clone() else { return };
+        let typed = self.description.read(cx).value().to_string();
+        let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
+        let store = self.store.read(cx).store();
+        let Some(current_desc) = store.mls_group(&group_id).map(|g| g.description.clone()) else {
+            return;
+        };
+        if !store.mls_is_admin(&group_id)
+            || store.mls_admin_busy(&group_id)
+            || store.mls_paced_until(&group_id, now).is_some()
+        {
+            return;
+        }
+        let normalized = typed.replace("\r\n", "\n").replace('\r', "\n");
+        if normalized.trim().chars().count() > mls::MAX_DESCRIPTION_LEN {
+            self.local = Some(tr("group.description.too_long"));
+        } else if let Some(cleaned) = mls::clean_description(&typed) {
+            if cleaned == current_desc.trim() {
+                return;
+            }
+            self.sink.emit(
+                UiEventKind::MlsSettingsPressed {
+                    group_id,
+                    field: SettingsField::Description(cleaned),
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.local = Some(tr("group.description.invalid"));
+        }
+        cx.notify();
+    }
+
     /// The approval switch: on needs no confirmation, off opens one.
     fn approval(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group_id) = self.group.clone() else { return };
-        if self.store.read(cx).store().mls_admin_busy(&group_id) {
+        let store = self.store.read(cx).store();
+        if !store.mls_is_admin(&group_id) || store.mls_admin_busy(&group_id) {
             return;
         }
         if on {
@@ -198,7 +253,19 @@ impl Render for MlsSettings {
             return div().id("mls-settings").into_any_element();
         };
         let now = self.store.read(cx).session().map(|s| s.now()).unwrap_or_default();
-        let (known, current, approval, saving_name, saving_approval, busy, paced, failure) = {
+        let (
+            known,
+            is_admin,
+            current,
+            current_description,
+            approval,
+            saving_name,
+            saving_description,
+            saving_approval,
+            busy,
+            paced,
+            failure,
+        ) = {
             let store = self.store.read(cx).store();
             let summary = store.mls_group(&group);
             let action = store.mls_admin_action(&group);
@@ -207,9 +274,12 @@ impl Render for MlsSettings {
             };
             (
                 summary.is_some(),
+                store.mls_is_admin(&group),
                 summary.map(|g| g.name.clone()).unwrap_or_default(),
+                summary.map(|g| g.description.clone()).unwrap_or_default(),
                 summary.is_some_and(|g| g.approval),
                 is(AdminTarget::Name),
+                is(AdminTarget::Description),
                 is(AdminTarget::Approval),
                 store.mls_admin_busy(&group),
                 store.mls_paced_until(&group, now),
@@ -254,6 +324,14 @@ impl Render for MlsSettings {
         let changed = typed.trim() != current;
         // A name over the limit is said at once and keeps Save off (no call).
         let too_long = !typed.trim().is_empty() && !mls::check_name(typed.trim());
+        let typed_desc = self.description.read(cx).value().to_string();
+        let normalized_desc = typed_desc.replace("\r\n", "\n").replace('\r', "\n");
+        let desc_len = normalized_desc.trim().chars().count();
+        let desc_too_long = desc_len > mls::MAX_DESCRIPTION_LEN;
+        let desc_bad_ctrl = normalized_desc.chars().any(|c| c.is_control() && c != '\n');
+        let desc_cleaned = mls::clean_description(&typed_desc);
+        let desc_changed =
+            desc_cleaned.as_deref().is_some_and(|cleaned| cleaned != current_description.trim());
         let muted = cx.theme().muted_foreground;
         let danger = crate::tone::text(cx.theme().danger, cx);
         let this_close = cx.weak_entity();
@@ -284,14 +362,38 @@ impl Render for MlsSettings {
             } else {
                 tr("group.settings.save")
             })
-            .design_disabled(!changed || busy || too_long || paced.is_some(), cx)
+            .design_disabled(!is_admin || !changed || busy || too_long || paced.is_some(), cx)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
+        let save_desc = Button::new("mls-settings-save-description")
+            .small()
+            .design_secondary(cx)
+            .design_label(if saving_description {
+                tr("group.settings.saving")
+            } else {
+                tr("group.settings.save_description")
+            })
+            .design_disabled(
+                !is_admin
+                    || !desc_changed
+                    || busy
+                    || desc_too_long
+                    || desc_bad_ctrl
+                    || paced.is_some(),
+                cx,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.save_description(window, cx)));
+        let desc_counter = tr_args(
+            "group.description.counter",
+            &[("count", &desc_len.to_string()), ("max", &mls::MAX_DESCRIPTION_LEN.to_string())],
+        );
         // Paced commits: the live line with the time while it holds; a paced
         // refusal without a time reads the time-less text.
         let text = self
             .local
             .clone()
             .or_else(|| too_long.then(|| tr("group.create.name_too_long")))
+            .or_else(|| desc_too_long.then(|| tr("group.description.too_long")))
+            .or_else(|| desc_bad_ctrl.then(|| tr("group.description.invalid")))
             .or_else(|| {
                 paced.map(|until| {
                     i18n::tr_args("group.error.paced", &[("time", &i18n::time_of_day(until))])
@@ -309,8 +411,46 @@ impl Render for MlsSettings {
                     .child(
                         Input::new(&self.name)
                             .id("mls-settings-name")
-                            .aria_label(tr("group.settings.name")),
+                            .aria_label(tr("group.settings.name"))
+                            .disabled(busy || !is_admin),
                     ),
+            )
+            .child(
+                v_flex()
+                    .gap(space(2.))
+                    .child(
+                        v_flex()
+                            .gap(space(1.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(space(2.))
+                                    .child(
+                                        div()
+                                            .text_size(text_secondary())
+                                            .child(tr("group.settings.description")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("mls-settings-description-count")
+                                            .test_support()
+                                            .aria_label(desc_counter.clone())
+                                            .text_size(text_caption())
+                                            .text_color(if desc_too_long { danger } else { muted })
+                                            .child(desc_counter),
+                                    ),
+                            )
+                            .child(
+                                div().id("mls-settings-description").test_support().w_full().child(
+                                    Textarea::new(&self.description)
+                                        .aria_label(tr("group.settings.description"))
+                                        .w_full()
+                                        .disabled(busy || !is_admin),
+                                ),
+                            ),
+                    )
+                    .child(h_flex().justify_row_end().child(save_desc)),
             )
             .child(
                 v_flex()
@@ -319,7 +459,7 @@ impl Render for MlsSettings {
                         Switch::new("mls-settings-approval")
                             .label(tr("group.settings.approval"))
                             .checked(approval)
-                            .disabled(busy)
+                            .disabled(busy || !is_admin)
                             .on_change(cx.listener(|this, checked: &bool, window, cx| {
                                 this.approval(*checked, window, cx);
                             })),

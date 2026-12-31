@@ -261,6 +261,29 @@ pub enum IntentKind {
         /// Moment id (or wire message/post id) of the voice message.
         message_id: MomentId,
     },
+    /// Run on-device speech-to-text transcription on a voice message (`conversation.transcribe_voice`).
+    TranscribeVoice {
+        /// Conversation or MLS group context (`<dm_id>`, `notepad:<anchor>`, or `mls:<group_id>`).
+        context_id: ContextId,
+        /// Timeline moment of the voice message.
+        moment_id: MomentId,
+        /// Optional resolved wire `message_id` or MLS `post_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id_or_post_id: Option<String>,
+        /// Active UI locale tag (BCP 47, e.g. `"en"`, `"zh-CN"`).
+        #[serde(default)]
+        ui_locale: String,
+        /// Re-run inference even when a cached transcript or `no_speech` result exists.
+        #[serde(default)]
+        force: bool,
+    },
+    /// Toggle local collapse/expand state of a `Ready` voice message transcript.
+    ToggleVoiceTranscript {
+        /// Conversation or MLS group context.
+        context_id: ContextId,
+        /// Timeline moment of the voice message.
+        moment_id: MomentId,
+    },
     /// Pin a context to the stack.
     PinContext {
         /// Context.
@@ -1149,6 +1172,9 @@ pub enum IntentKind {
     MlsGroupCreate {
         /// The name (trimmed, 1 to 64 characters).
         name: String,
+        /// Optional group description (`0..=512` characters, `\n` allowed).
+        #[serde(default)]
+        description: String,
         /// Whether new members need approval.
         approval: bool,
     },

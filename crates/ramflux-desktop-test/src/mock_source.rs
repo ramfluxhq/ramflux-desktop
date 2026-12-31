@@ -234,6 +234,11 @@ impl Source for MockSource {
         let echo =
             if rule.is_none() && ceremony.is_none() { local_echo(&effect) } else { Vec::new() };
         let echoed = !echo.is_empty();
+        let echo_delay = if label == ramflux_desktop_core::methods::VOICE_TRANSCRIPT_TOGGLE {
+            0
+        } else {
+            ECHO_DELAY_MS
+        };
         let body = effect.body().cloned().unwrap_or_default();
         self.effects.push(EffectRecord { at_ms: self.now_ms, label, rule, echoed, body });
         if let Some(index) = rule {
@@ -243,7 +248,7 @@ impl Source for MockSource {
             }
         }
         for event in echo.into_iter().chain(ceremony.into_iter().flatten()) {
-            self.inject(ECHO_DELAY_MS, event);
+            self.inject(echo_delay, event);
         }
         let at = self.epoch.saturating_add_ms(self.now_ms.saturating_add(ECHO_DELAY_MS));
         if let Some(event) = audit_echo(&effect, at) {

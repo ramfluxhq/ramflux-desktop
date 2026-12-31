@@ -465,6 +465,15 @@ impl Translator {
         }
         let kind = match text(row, "state") {
             "tombstone" => {
+                self.voice_transcripts.remove(&(context.clone(), moment_id.as_str().to_owned()));
+                if !daemon_id.is_empty() {
+                    self.voice_transcripts.remove(&(context.clone(), daemon_id.clone()));
+                }
+                self.transcribing_in_flight
+                    .remove(&(context.clone(), moment_id.as_str().to_owned()));
+                if !daemon_id.is_empty() {
+                    self.transcribing_in_flight.remove(&(context.clone(), daemon_id.clone()));
+                }
                 MomentKind::Message(MessagePayload { tombstone: true, ..Default::default() })
             }
             "content" => {
@@ -485,6 +494,40 @@ impl Translator {
                     || row["voice_played"].as_bool().unwrap_or(false)
                     || row["voicePlayed"].as_bool().unwrap_or(false)
                     || self.voice_played.contains(&moment_id);
+                let hydrated_transcript = row
+                    .get("voice_transcript")
+                    .or_else(|| row.get("voiceTranscript"))
+                    .or_else(|| {
+                        row.get("voice_note").or_else(|| row.get("voiceNote")).and_then(|v| {
+                            v.get("voice_transcript").or_else(|| v.get("voiceTranscript"))
+                        })
+                    })
+                    .and_then(ramflux_desktop_core::VoiceTranscriptView::from_wire);
+                let voice_transcript = if voice_note.is_some() {
+                    if let Some(t) = hydrated_transcript {
+                        self.voice_transcripts
+                            .insert((context.clone(), moment_id.as_str().to_owned()), t.clone());
+                        if !daemon_id.is_empty() {
+                            self.voice_transcripts
+                                .insert((context.clone(), daemon_id.clone()), t.clone());
+                        }
+                        Some(t)
+                    } else {
+                        self.voice_transcripts
+                            .get(&(context.clone(), moment_id.as_str().to_owned()))
+                            .or_else(|| {
+                                (!daemon_id.is_empty())
+                                    .then(|| {
+                                        self.voice_transcripts
+                                            .get(&(context.clone(), daemon_id.clone()))
+                                    })
+                                    .flatten()
+                            })
+                            .cloned()
+                    }
+                } else {
+                    None
+                };
                 let (attachment, shown_media) = if voice_note.is_some() && media.len() <= 1 {
                     (None, Vec::new())
                 } else {
@@ -507,6 +550,7 @@ impl Translator {
                     media: shown_media,
                     voice_note,
                     voice_played,
+                    voice_transcript: voice_transcript.map(Box::new),
                     revision: row["revision"].as_u64().unwrap_or(0),
                     reply_to,
                     forward: extract_row_forward(row),
@@ -558,6 +602,225 @@ impl Translator {
             reported.digest = 0;
         }
         vec![DomainEvent::VoiceNotePlayed { context_id, moment_id }]
+    }
+
+    fn transcribe_effect_target(
+        &self,
+        body: &Value,
+    ) -> Option<(ContextId, String, Option<String>)> {
+        let context_raw = text(body, "context_id");
+        if context_raw.is_empty() {
+            return None;
+        }
+        let context_id = ContextId::new(context_raw);
+        let moment_raw = text(body, "moment_id");
+        let post_or_msg = {
+            let p = text(body, "post_id");
+            if p.is_empty() { text(body, "message_id") } else { p }
+        };
+        if ramflux_desktop_core::mls_group::group_of(&context_id).is_some() {
+            let key = if !post_or_msg.is_empty() { post_or_msg } else { moment_raw };
+            if key.is_empty() {
+                return None;
+            }
+            let alt = (!moment_raw.is_empty() && moment_raw != key).then(|| moment_raw.to_owned());
+            Some((context_id, key.to_owned(), alt))
+        } else {
+            let key = if !moment_raw.is_empty() {
+                moment_raw.to_owned()
+            } else if !post_or_msg.is_empty() {
+                message_moment_id(&context_id, self.local_id(post_or_msg)).as_str().to_owned()
+            } else {
+                return None;
+            };
+            let wire_alt = self
+                .message_targets
+                .get(&MomentId::new(&key))
+                .map(|t| t.daemon_id.clone())
+                .or_else(|| (!post_or_msg.is_empty()).then(|| post_or_msg.to_owned()));
+            Some((context_id, key, wire_alt))
+        }
+    }
+
+    fn record_voice_transcript(
+        &mut self,
+        context_id: &ContextId,
+        primary_id: &str,
+        alt_id: Option<&str>,
+        transcript: &ramflux_desktop_core::VoiceTranscriptView,
+    ) {
+        self.voice_transcripts
+            .insert((context_id.clone(), primary_id.to_owned()), transcript.clone());
+        if let Some(alt) = alt_id.filter(|s| !s.is_empty()) {
+            self.voice_transcripts.insert((context_id.clone(), alt.to_owned()), transcript.clone());
+        }
+        if let Some(reported) = self.moments.get_mut(&MomentId::new(primary_id)) {
+            reported.digest = 0;
+        }
+    }
+
+    pub(crate) fn optimistic_voice_transcribe(&mut self, body: &Value) -> Vec<DomainEvent> {
+        let Some((context_id, target_id, alt_id)) = self.transcribe_effect_target(body) else {
+            return Vec::new();
+        };
+        let loading = ramflux_desktop_core::VoiceTranscriptView::Loading {
+            phase: ramflux_desktop_core::VoiceTranscriptPhase::Transcribing,
+            progress_pct: None,
+        };
+        self.transcribing_in_flight.insert((context_id.clone(), target_id.clone()));
+        if let Some(alt) = alt_id.as_deref() {
+            self.transcribing_in_flight.insert((context_id.clone(), alt.to_owned()));
+        }
+        self.record_voice_transcript(&context_id, &target_id, alt_id.as_deref(), &loading);
+        vec![DomainEvent::VoiceTranscriptUpdated {
+            context_id,
+            message_id: target_id,
+            transcript: loading,
+        }]
+    }
+
+    pub(crate) fn voice_transcribe_done(
+        &mut self,
+        body: &Value,
+        answer: &Value,
+    ) -> Vec<DomainEvent> {
+        let Some((context_id, target_id, alt_id)) = self.transcribe_effect_target(body) else {
+            return Vec::new();
+        };
+        self.transcribing_in_flight.remove(&(context_id.clone(), target_id.clone()));
+        if let Some(alt) = alt_id.as_deref() {
+            self.transcribing_in_flight.remove(&(context_id.clone(), alt.to_owned()));
+        }
+        let transcript = ramflux_desktop_core::VoiceTranscriptView::from_wire(answer)
+            .unwrap_or_else(|| ramflux_desktop_core::VoiceTranscriptView::Failed {
+                error_code: Some("invalid_transcript_response".to_owned()),
+            });
+        self.record_voice_transcript(&context_id, &target_id, alt_id.as_deref(), &transcript);
+        vec![DomainEvent::VoiceTranscriptUpdated { context_id, message_id: target_id, transcript }]
+    }
+
+    pub(crate) fn voice_transcribe_refused(
+        &mut self,
+        body: &Value,
+        error: &crate::bus::BusError,
+    ) -> Vec<DomainEvent> {
+        let error_code = match error {
+            crate::bus::BusError::Daemon { reason_code: Some(reason), .. }
+                if !reason.trim().is_empty() =>
+            {
+                Some(reason.clone())
+            }
+            crate::bus::BusError::Daemon { details: Some(details), code, .. } => details
+                .get("reason_code")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| (!code.trim().is_empty()).then(|| code.clone())),
+            crate::bus::BusError::Daemon { code, .. } if !code.trim().is_empty() => {
+                Some(code.clone())
+            }
+            crate::bus::BusError::Timeout => Some("timeout".to_owned()),
+            crate::bus::BusError::Transport(_) => Some("transport".to_owned()),
+            _ => None,
+        };
+        self.voice_transcribe_failed_code(body, error_code)
+    }
+
+    pub(crate) fn voice_transcribe_failed_code(
+        &mut self,
+        body: &Value,
+        error_code: Option<String>,
+    ) -> Vec<DomainEvent> {
+        let Some((context_id, target_id, alt_id)) = self.transcribe_effect_target(body) else {
+            return Vec::new();
+        };
+        self.transcribing_in_flight.remove(&(context_id.clone(), target_id.clone()));
+        if let Some(alt) = alt_id.as_deref() {
+            self.transcribing_in_flight.remove(&(context_id.clone(), alt.to_owned()));
+        }
+        let transcript = ramflux_desktop_core::VoiceTranscriptView::Failed { error_code };
+        self.record_voice_transcript(&context_id, &target_id, alt_id.as_deref(), &transcript);
+        vec![DomainEvent::VoiceTranscriptUpdated { context_id, message_id: target_id, transcript }]
+    }
+
+    pub(crate) fn streamed_voice_transcript(
+        &mut self,
+        body: &Value,
+    ) -> (Vec<DomainEvent>, Vec<Fetch>) {
+        let group_raw = text(body, "group_id");
+        let conv_raw = text(body, "conversation_id");
+        let context_id = if !group_raw.is_empty() {
+            ramflux_desktop_core::mls_group::context_id(group_raw)
+        } else if let Some(gid) =
+            conv_raw.strip_prefix("mls:").or_else(|| conv_raw.strip_prefix("group:"))
+        {
+            ramflux_desktop_core::mls_group::context_id(gid)
+        } else if !conv_raw.is_empty() {
+            ContextId::new(conv_raw)
+        } else {
+            return (Vec::new(), Vec::new());
+        };
+        let raw_mid = {
+            let m = text(body, "message_id");
+            if m.is_empty() { text(body, "post_id") } else { m }
+        };
+        if raw_mid.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let is_mls = ramflux_desktop_core::mls_group::group_of(&context_id).is_some();
+        let target_id = if is_mls {
+            raw_mid.to_owned()
+        } else {
+            message_moment_id(&context_id, self.local_id(raw_mid)).as_str().to_owned()
+        };
+        let status = {
+            let s = text(body, "status");
+            if s.is_empty() { text(body, "phase") } else { s }
+        };
+        let in_flight =
+            self.transcribing_in_flight.contains(&(context_id.clone(), target_id.clone()))
+                || self.transcribing_in_flight.contains(&(context_id.clone(), raw_mid.to_owned()));
+
+        if status == "ready" && body.get("text").and_then(Value::as_str).is_none() {
+            let already_ready = self
+                .voice_transcripts
+                .get(&(context_id.clone(), target_id.clone()))
+                .is_some_and(ramflux_desktop_core::VoiceTranscriptView::is_ready);
+            if already_ready && !in_flight {
+                return (Vec::new(), Vec::new());
+            }
+            if !is_mls && let Some(reported) = self.moments.get_mut(&MomentId::new(&target_id)) {
+                reported.digest = 0;
+            }
+            let fetch =
+                if is_mls { Fetch::GroupHistory(context_id) } else { Fetch::Messages(context_id) };
+            return (Vec::new(), vec![fetch]);
+        }
+
+        let Some(transcript) = ramflux_desktop_core::VoiceTranscriptView::from_wire(body) else {
+            return (Vec::new(), Vec::new());
+        };
+        if matches!(transcript, ramflux_desktop_core::VoiceTranscriptView::Loading { .. }) {
+            let already_ready = self
+                .voice_transcripts
+                .get(&(context_id.clone(), target_id.clone()))
+                .is_some_and(ramflux_desktop_core::VoiceTranscriptView::is_ready);
+            if already_ready && !in_flight {
+                return (Vec::new(), Vec::new());
+            }
+        } else {
+            self.transcribing_in_flight.remove(&(context_id.clone(), target_id.clone()));
+            self.transcribing_in_flight.remove(&(context_id.clone(), raw_mid.to_owned()));
+        }
+        self.record_voice_transcript(&context_id, &target_id, Some(raw_mid), &transcript);
+        (
+            vec![DomainEvent::VoiceTranscriptUpdated {
+                context_id,
+                message_id: target_id,
+                transcript,
+            }],
+            Vec::new(),
+        )
     }
 
     fn extract_dm_voice_note(

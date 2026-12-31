@@ -108,15 +108,19 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
                 json!({ "group_id": group_id, "log_seq": log_seq }),
             ))
         }),
-        IntentKind::MlsGroupCreate { name, approval } => {
+        IntentKind::MlsGroupCreate { name, description, approval } => {
             p.human_only("create a group").and_then(|()| ready(p)).and_then(|()| {
                 if !mls::check_name(name) {
                     return Err(IntentError::MlsNameInvalid);
                 }
-                Ok(call(
-                    methods::MLS_GROUP_CREATE,
-                    json!({ "name": name.trim(), "tier": 1000, "approval": approval }),
-                ))
+                let Some(desc) = mls::clean_description(description) else {
+                    return Err(IntentError::MlsSettingInvalid);
+                };
+                let mut body = json!({ "name": name.trim(), "tier": 1000, "approval": approval });
+                if !desc.is_empty() {
+                    body["description"] = json!(desc);
+                }
+                Ok(call(methods::MLS_GROUP_CREATE, body))
             })
         }
         // Invites are owner/admin only (Core `1d5820e25`).
@@ -464,6 +468,15 @@ fn decide_admin(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decision, In
                                 return Err(IntentError::MlsSettingInvalid);
                             }
                             json!({ "group_id": group_id, "name": name.trim() })
+                        }
+                        SettingsField::Description(description) => {
+                            let Some(cleaned) = mls::clean_description(description) else {
+                                return Err(IntentError::MlsSettingInvalid);
+                            };
+                            if cleaned == summary.description.trim() {
+                                return Err(IntentError::MlsSettingInvalid);
+                            }
+                            json!({ "group_id": group_id, "description": cleaned })
                         }
                         SettingsField::Approval(on) => {
                             if *on == summary.approval {

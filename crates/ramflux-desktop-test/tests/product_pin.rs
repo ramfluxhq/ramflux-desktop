@@ -15,9 +15,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const PINNED_REV: &str = "7f234333be563261de4d0661157183dc118456b8";
+const PINNED_REV: &str = "93ae3bf88e0cd551c0158144f348bf81625a9c5c";
 const PRODUCT_SOURCE: &str = "git+https://github.com/ramfluxhq/ramflux.git";
-const PRODUCT_CRATES: [&str; 15] = [
+const PRODUCT_CRATES: [&str; 16] = [
     "ramflux-card",
     "ramflux-core",
     "ramflux-crypto",
@@ -32,6 +32,7 @@ const PRODUCT_CRATES: [&str; 15] = [
     "ramflux-webrtc",
     "rtc-media",
     "rtc-rtp",
+    "tinyasr",
     "webrtc",
 ];
 const BASELINE: &str = include_str!("fixtures/product_pin_lock_baseline.txt");

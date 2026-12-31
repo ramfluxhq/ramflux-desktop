@@ -190,4 +190,210 @@ impl Translator {
         }
         vec![DomainEvent::ContactAvatarEvicted { contact: ParticipantId::new(contact) }]
     }
+
+    fn group_avatar_cache_root(&self) -> Option<std::path::PathBuf> {
+        self.media_folder
+            .clone()
+            .or_else(|| crate::importer::avatar::private_avatar_staging_dir().ok())
+    }
+
+    fn cache_group_avatar_file(
+        &mut self,
+        group_id: &str,
+        avatar_id_hint: Option<&str>,
+        updated_at: u64,
+        source_path: &str,
+    ) -> (Option<String>, Option<String>) {
+        if group_id.is_empty() || source_path.is_empty() {
+            return (avatar_id_hint.map(str::to_owned), None);
+        }
+        let Ok(png_bytes) = std::fs::read(source_path) else {
+            // Preserve synthetic non-existent test paths as-is.
+            let id = avatar_id_hint.filter(|s| !s.is_empty()).map(str::to_owned);
+            if let Some(ref aid) = id {
+                self.mls_avatar_ids.insert(group_id.to_owned(), aid.clone());
+            }
+            return (id, Some(source_path.to_owned()));
+        };
+        let effective_id = match avatar_id_hint.filter(|s| !s.is_empty()) {
+            Some(id) => id.to_owned(),
+            None => {
+                use sha2::{Digest as _, Sha256};
+                let digest = Sha256::digest(&png_bytes);
+                let mut hex = String::with_capacity(32);
+                for &b in digest.iter().take(16) {
+                    use std::fmt::Write as _;
+                    let _ = write!(hex, "{b:02x}");
+                }
+                hex
+            }
+        };
+        let account_id = self.account_id_str().unwrap_or("default").to_owned();
+        let subject = format!("mls:{group_id}");
+        if let Some(root) = self.group_avatar_cache_root()
+            && let Some(cached) = avatar_cache::store(
+                &root,
+                &account_id,
+                &subject,
+                &effective_id,
+                updated_at,
+                &png_bytes,
+            )
+        {
+            self.mls_avatar_ids.insert(group_id.to_owned(), effective_id.clone());
+            return (Some(effective_id), Some(cached.to_string_lossy().into_owned()));
+        }
+        self.mls_avatar_ids.insert(group_id.to_owned(), effective_id.clone());
+        (Some(effective_id), Some(source_path.to_owned()))
+    }
+
+    fn evict_group_avatar_file(&mut self, group_id: &str) {
+        self.mls_avatar_ids.remove(group_id);
+        if group_id.is_empty() {
+            return;
+        }
+        let account_id = self.account_id_str().unwrap_or("default").to_owned();
+        let subject = format!("mls:{group_id}");
+        if let Some(root) = self.group_avatar_cache_root() {
+            avatar_cache::evict_subject(&root, &account_id, &subject);
+        }
+    }
+
+    /// Translates a `Fetch::GroupAvatar(group_id)` (`group.avatar.get`) read
+    /// and versions the cached PNG path by `avatar_id` in `AvatarCache`.
+    pub fn mls_group_avatar_get_read(&mut self, group_id: &str, reply: &Value) -> Vec<DomainEvent> {
+        let mut events = super::mls_group::outcome(
+            ramflux_desktop_core::methods::MLS_GROUP_AVATAR_GET,
+            &serde_json::json!({ "group_id": group_id }),
+            &Ok(reply.clone()),
+        );
+        let updated_at = reply
+            .get("avatar")
+            .and_then(|a| a.get("updated_at"))
+            .or_else(|| reply.get("updated_at"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        self.rewrite_mls_avatar_outcomes(&mut events, updated_at);
+        events
+    }
+
+    /// Rewrites `MlsAvatarOutcome` events with `avatar_id`-versioned `AvatarCache`
+    /// paths and returns any follow-up `Fetch::GroupAvatar` reads needed when
+    /// an MLS group's `avatar_id` is new or changed.
+    pub fn process_mls_avatar_events(
+        &mut self,
+        events: &mut [DomainEvent],
+        reply: Option<&Value>,
+    ) -> Vec<Fetch> {
+        let updated_at = reply
+            .and_then(|r| {
+                r.get("avatar").and_then(|a| a.get("updated_at")).or_else(|| r.get("updated_at"))
+            })
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        self.rewrite_mls_avatar_outcomes(events, updated_at);
+        self.mls_avatar_fetches(events)
+    }
+
+    fn rewrite_mls_avatar_outcomes(&mut self, events: &mut [DomainEvent], updated_at: u64) {
+        use ramflux_desktop_core::mls_group::AvatarResult;
+        for event in events.iter_mut() {
+            let DomainEvent::MlsAvatarOutcome { group_id, result } = event else {
+                continue;
+            };
+            match result {
+                AvatarResult::Path { avatar_id, path: Some(raw_path) } => {
+                    let (new_id, new_path) = self.cache_group_avatar_file(
+                        group_id,
+                        avatar_id.as_deref(),
+                        updated_at,
+                        raw_path,
+                    );
+                    *avatar_id = new_id;
+                    if let Some(cached) = new_path {
+                        *raw_path = cached;
+                    }
+                }
+                AvatarResult::Path { path: None, .. } | AvatarResult::Cleared { .. } => {
+                    self.evict_group_avatar_file(group_id);
+                }
+                AvatarResult::Set { .. } => {
+                    // Force `mls_avatar_fetches` to re-fetch `group.avatar.get` immediately.
+                    self.mls_avatar_ids.remove(group_id.as_str());
+                }
+                AvatarResult::Failed { .. } => {}
+            }
+        }
+    }
+
+    /// Inspects `events` (`MlsGroupsListed`, `MlsGroupInfoRead`, `MlsGroupEvent`,
+    /// `MlsAvatarOutcome::Set`) and returns `Fetch::GroupAvatar(group_id)` for
+    /// any group whose `avatar_id` is new or changed.
+    pub fn mls_avatar_fetches(&mut self, events: &[DomainEvent]) -> Vec<Fetch> {
+        use ramflux_desktop_core::mls_group::{AvatarResult, GroupEventKind, MlsAvatar, PostBody};
+        let mut follow = Vec::new();
+        let check_avatar = |this: &mut Self,
+                            follow: &mut Vec<Fetch>,
+                            group_id: &str,
+                            avatar: Option<&MlsAvatar>| {
+            if group_id.is_empty() {
+                return;
+            }
+            match avatar.map(|a| a.avatar_id.as_str()).filter(|id| !id.is_empty()) {
+                Some(new_id) => {
+                    if this.mls_avatar_ids.get(group_id).map(String::as_str) != Some(new_id) {
+                        // Record requested `avatar_id` so concurrent listings do not
+                        // queue duplicate fetches before `group.avatar.get` answers.
+                        this.mls_avatar_ids.insert(group_id.to_owned(), new_id.to_owned());
+                        let fetch = Fetch::GroupAvatar(group_id.to_owned());
+                        if !follow.contains(&fetch) {
+                            follow.push(fetch);
+                        }
+                    }
+                }
+                None => {
+                    if this.mls_avatar_ids.contains_key(group_id) {
+                        this.evict_group_avatar_file(group_id);
+                    }
+                }
+            }
+        };
+        for event in events {
+            match event {
+                DomainEvent::MlsGroupsListed { rows, .. } => {
+                    for row in rows {
+                        if !row.dissolved {
+                            check_avatar(self, &mut follow, &row.group_id, row.avatar.as_ref());
+                        }
+                    }
+                }
+                DomainEvent::MlsGroupInfoRead { summary, .. } => {
+                    if !summary.dissolved {
+                        check_avatar(self, &mut follow, &summary.group_id, summary.avatar.as_ref());
+                    }
+                }
+                DomainEvent::MlsGroupEvent {
+                    group_id,
+                    kind: GroupEventKind::Settings(post) | GroupEventKind::Post(post),
+                    ..
+                } => {
+                    if let PostBody::Settings { change, .. } = &post.body
+                        && let Some(ref avatar_change) = change.avatar
+                    {
+                        check_avatar(self, &mut follow, group_id, avatar_change.as_ref());
+                    }
+                }
+                DomainEvent::MlsAvatarOutcome { group_id, result: AvatarResult::Set { .. } }
+                    if !group_id.is_empty() =>
+                {
+                    let fetch = Fetch::GroupAvatar(group_id.clone());
+                    if !follow.contains(&fetch) {
+                        follow.push(fetch);
+                    }
+                }
+                _ => {}
+            }
+        }
+        follow
+    }
 }

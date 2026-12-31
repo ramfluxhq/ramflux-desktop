@@ -669,6 +669,28 @@ impl Conversation {
                     }).ok();
                     None
                 }
+                UiEventKind::CopyVoiceTranscriptPressed => {
+                    this.update(cx, |field, cx| {
+                        let store = field.store.read(cx).store();
+                        if ramflux_desktop_core::projection::conversations::is_visible(store)
+                            && let Some(moment) = store.moment(&moment_id)
+                            && Some(&moment.context_id) == field.context_id.as_ref()
+                            && let ramflux_desktop_core::MomentKind::Message(p) = &moment.kind
+                            && !p.tombstone
+                            && let Some(text) = p
+                                .voice_transcript
+                                .as_deref()
+                                .and_then(ramflux_desktop_core::VoiceTranscriptView::ready_text)
+                            && !text.is_empty()
+                        {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                text.to_owned(),
+                            ));
+                        }
+                    })
+                    .ok();
+                    None
+                }
                 // Deleting an own post of an MLS group asks first: the
                 // confirmation dialog sends the delete.
                 UiEventKind::DeleteForEveryonePressed

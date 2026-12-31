@@ -32,6 +32,8 @@ pub const MAX_NAMES: usize = 500;
 pub const MAX_LINK_LEN: usize = 512;
 /// Longest group name, in characters.
 pub const MAX_NAME_LEN: usize = 64;
+/// Longest group description, in Unicode scalar values.
+pub const MAX_DESCRIPTION_LEN: usize = 512;
 /// Smallest gap between two `group.refresh` calls for one group.
 pub const REFRESH_COALESCE_MS: i64 = 5_000;
 /// Mentions one post may carry.
@@ -109,6 +111,24 @@ pub fn check_link(typed: &str) -> Option<InviteLink> {
 pub fn check_name(name: &str) -> bool {
     let count = name.trim().chars().count();
     (1..=MAX_NAME_LEN).contains(&count)
+}
+
+/// Normalizes `\r\n` and `\r` line endings in `description` to `\n`, trims
+/// leading/trailing whitespace, and returns `Some(cleaned)` when the result
+/// contains no control characters other than `\n` and is `0..=512` characters.
+pub fn clean_description(description: &str) -> Option<String> {
+    let normalized = description.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.chars().any(|c| c.is_control() && c != '\n') {
+        return None;
+    }
+    let trimmed = normalized.trim();
+    (trimmed.chars().count() <= MAX_DESCRIPTION_LEN).then(|| trimmed.to_owned())
+}
+
+/// Whether `description` is a valid group description (`0..=512` Unicode
+/// characters once trimmed, `\n` allowed, other control characters rejected).
+pub fn check_description(description: &str) -> bool {
+    clean_description(description).is_some()
 }
 
 /// A role in a group.
@@ -325,6 +345,9 @@ pub struct MlsGroupSummary {
     pub group_id: String,
     /// Its name.
     pub name: String,
+    /// Its end-to-end encrypted description (`0..=512` characters, `\n` allowed).
+    #[serde(default)]
+    pub description: String,
     /// The size tier.
     pub tier: u32,
     /// Members.
@@ -676,6 +699,9 @@ impl fmt::Debug for MembershipChange {
 pub struct SettingsChange {
     /// The new name.
     pub name: Option<String>,
+    /// The new description (`Some("")` when cleared).
+    #[serde(default)]
+    pub description: Option<String>,
     /// The new approval mode.
     pub approval: Option<bool>,
     /// Whether the avatar changed (`Some(Some(avatar))` = set, `Some(None)` = cleared).
@@ -715,6 +741,9 @@ pub struct MlsAttachment {
     /// Normalized waveform bars (`0..=100`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waveform: Vec<u8>,
+    /// Hydrated or live-updated voice message transcript, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_transcript: Option<crate::model::VoiceTranscriptView>,
 }
 
 /// The body of a post.
@@ -1304,7 +1333,9 @@ pub fn error_key(code: &str) -> &'static str {
         "paced" => "group.error.paced",
         "rate_limited" => "group.error.rate_limited",
         "rejoin_needed" => "group.error.rejoin_needed",
-        "too_large" | "avatar_too_large" => "group.error.too_large",
+        "too_large" => "group.error.too_large",
+        "avatar_too_large" => "avatar.error.too_large",
+        "avatar_invalid_image" => "avatar.error.invalid_image",
         "host_unreachable" => "group.error.host_unreachable",
         "unknown_invite" => "group.error.unknown_invite",
         "request_not_found" | "request_decided" => "group.error.request_not_found",
@@ -1642,6 +1673,8 @@ pub enum AdminTarget {
     },
     /// The group name.
     Name,
+    /// The group description.
+    Description,
     /// The approval mode.
     Approval,
     /// A position in the log.
@@ -1656,6 +1689,7 @@ impl fmt::Debug for AdminTarget {
             Self::Request(_) => "AdminTarget::Request",
             Self::Member { .. } => "AdminTarget::Member",
             Self::Name => "AdminTarget::Name",
+            Self::Description => "AdminTarget::Description",
             Self::Approval => "AdminTarget::Approval",
             Self::LogSeq(_) => "AdminTarget::LogSeq",
             Self::Group => "AdminTarget::Group",
@@ -2191,11 +2225,20 @@ pub fn name_change_valid(new: &str, current: &str) -> bool {
     check_name(new) && new.trim() != current
 }
 
+/// Whether `new` is a valid group description change against `current`
+/// (`0..=512` characters once trimmed, `\n` allowed, other control characters
+/// rejected, and differing from `current.trim()`).
+pub fn description_change_valid(new: &str, current: &str) -> bool {
+    clean_description(new).is_some_and(|cleaned| cleaned != current.trim())
+}
+
 /// The settings field one `group.settings.set` call changes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettingsField {
     /// The name.
     Name(String),
+    /// The description (`0..=512` characters; empty clears it).
+    Description(String),
     /// The approval mode.
     Approval(bool),
 }
@@ -2204,6 +2247,7 @@ impl fmt::Debug for SettingsField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Name(_) => "SettingsField::Name",
+            Self::Description(_) => "SettingsField::Description",
             Self::Approval(_) => "SettingsField::Approval",
         })
     }

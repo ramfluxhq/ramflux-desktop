@@ -230,6 +230,7 @@ fn rail_shows_live_unread_badges_for_direct_messages_and_mls_groups(cx: &mut Tes
     let group = ramflux_desktop_core::mls_group::MlsGroupSummary {
         group_id: "g-titanium".to_owned(),
         name: "Design".to_owned(),
+        description: String::new(),
         tier: 100,
         members: 4,
         leaves: 4,

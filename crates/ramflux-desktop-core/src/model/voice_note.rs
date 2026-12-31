@@ -140,6 +140,179 @@ pub struct VoiceNoteView {
     pub waveform: Vec<u8>,
 }
 
+/// Progress sub-phase of an in-flight on-device voice transcription.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTranscriptPhase {
+    /// Downloading or decrypting the E2EE voice attachment locally.
+    FetchingAudio,
+    /// Fetching and SHA-256 verifying the first-time speech model bundle or language pack.
+    DownloadingModel,
+    /// Running on-device VAD, language identification, and speech-to-text inference.
+    #[default]
+    Transcribing,
+}
+
+impl VoiceTranscriptPhase {
+    /// Parses a wire `"phase"` or `"status"` token into a [`VoiceTranscriptPhase`].
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token.trim() {
+            "fetching_audio" => Some(Self::FetchingAudio),
+            "downloading_model" => Some(Self::DownloadingModel),
+            "transcribing" => Some(Self::Transcribing),
+            _ => None,
+        }
+    }
+}
+
+/// On-device voice message speech-to-text transcript state.
+///
+/// `Debug` redacts `Ready::text` (`text_len`) so transcript plaintext never
+/// leaks into `tracing` or diagnostic logs.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VoiceTranscriptView {
+    /// Transcription is currently running.
+    Loading {
+        /// Current sub-phase (`fetching_audio`, `downloading_model`, or `transcribing`).
+        #[serde(default)]
+        phase: VoiceTranscriptPhase,
+        /// Optional bounded progress percentage (`0..=100`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress_pct: Option<u8>,
+    },
+    /// Completed speech-to-text transcript stored in the encrypted account vault.
+    Ready {
+        /// Transcribed plaintext (never logged in `Debug`).
+        text: String,
+        /// Detected or hinted spoken language code (`"zh"`, `"en"`, etc.).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+        /// Language pack identifier used for inference (`"zh"`, `"en-ru-uk"`, etc.).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_pack: Option<String>,
+        /// Unix timestamp (milliseconds) when the transcript was persisted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcribed_at_ms: Option<i64>,
+    },
+    /// Silero VAD or beam decoding found no intelligible speech in the clip.
+    NoSpeech,
+    /// Transcription failed closed (corrupt audio, offline missing attachment, or digest refusal).
+    Failed {
+        /// Optional typed error code (`"voice_audio_invalid"`, `"attachment_unavailable_offline"`, etc.).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+    },
+}
+
+/// Alias for [`VoiceTranscriptView`] matching state terminology across clients.
+pub type VoiceTranscriptState = VoiceTranscriptView;
+
+impl std::fmt::Debug for VoiceTranscriptView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loading { phase, progress_pct } => f
+                .debug_struct("Loading")
+                .field("phase", phase)
+                .field("progress_pct", progress_pct)
+                .finish(),
+            Self::Ready { text, language, model_pack, transcribed_at_ms } => f
+                .debug_struct("Ready")
+                .field("text_len", &text.len())
+                .field("language", language)
+                .field("model_pack", model_pack)
+                .field("transcribed_at_ms", transcribed_at_ms)
+                .finish(),
+            Self::NoSpeech => f.write_str("NoSpeech"),
+            Self::Failed { error_code } => {
+                f.debug_struct("Failed").field("error_code", error_code).finish()
+            }
+        }
+    }
+}
+
+impl VoiceTranscriptView {
+    /// Returns `true` when this transcript is in the [`Self::Ready`] state.
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    /// Returns the transcribed text when [`Self::Ready`].
+    #[must_use]
+    pub fn ready_text(&self) -> Option<&str> {
+        match self {
+            Self::Ready { text, .. } => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Parses a wire `"voice_transcript"` JSON projection, RPC response, or
+    /// `"voice.transcript.updated"` frame into [`Self`].
+    ///
+    /// Returns `None` when `value` is not an object, carries an unrecognized
+    /// status, or is a metadata-only `"ready"` journal frame that omits `"text"`
+    /// (allowing the stream translator to trigger a targeted read instead of
+    /// clobbering or inventing text).
+    #[must_use]
+    pub fn from_wire(value: &serde_json::Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let status = obj
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| obj.get("phase").and_then(serde_json::Value::as_str))?
+            .trim();
+        let opt_str = |key: &str| {
+            obj.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let progress_pct = obj
+            .get("progress_pct")
+            .or_else(|| obj.get("progressPct"))
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| u8::try_from(n.min(100)).unwrap_or(100));
+        match status {
+            "fetching_audio" | "downloading_model" | "transcribing" | "loading" => {
+                let phase = obj
+                    .get("phase")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(VoiceTranscriptPhase::from_token)
+                    .or_else(|| VoiceTranscriptPhase::from_token(status))
+                    .unwrap_or(VoiceTranscriptPhase::Transcribing);
+                Some(Self::Loading { phase, progress_pct })
+            }
+            "ready" => {
+                let raw_text = obj.get("text")?.as_str()?.trim();
+                if raw_text.is_empty() {
+                    return Some(Self::NoSpeech);
+                }
+                let transcribed_at_ms = obj
+                    .get("transcribed_at_ms")
+                    .or_else(|| obj.get("transcribedAtMs"))
+                    .or_else(|| obj.get("updated_at_ms"))
+                    .and_then(serde_json::Value::as_i64);
+                Some(Self::Ready {
+                    text: raw_text.to_owned(),
+                    language: opt_str("language"),
+                    model_pack: opt_str("model_pack").or_else(|| opt_str("modelPack")),
+                    transcribed_at_ms,
+                })
+            }
+            "no_speech" => Some(Self::NoSpeech),
+            "failed" | "error" => Some(Self::Failed {
+                error_code: opt_str("error_code")
+                    .or_else(|| opt_str("errorCode"))
+                    .or_else(|| opt_str("reason_code")),
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +347,68 @@ mod tests {
         assert!(!is_voice_note_mime("video/mp4"));
         assert!(!is_voice_note_mime("image/webp"));
         assert!(!is_voice_note_mime("application/octet-stream"));
+    }
+
+    #[test]
+    fn voice_transcript_wire_parsing_and_debug_redaction() {
+        use serde_json::json;
+
+        let dl = VoiceTranscriptView::from_wire(&json!({
+            "status": "downloading_model",
+            "phase": "downloading_model",
+            "progress_pct": 45
+        }));
+        assert_eq!(
+            dl,
+            Some(VoiceTranscriptView::Loading {
+                phase: VoiceTranscriptPhase::DownloadingModel,
+                progress_pct: Some(45),
+            })
+        );
+
+        let ready = VoiceTranscriptView::from_wire(&json!({
+            "status": "ready",
+            "text": "  Secret meeting notes at 4pm  ",
+            "language": "en",
+            "model_pack": "en-ru-uk",
+            "transcribed_at_ms": 1_798_700_000_123_i64
+        }))
+        .expect("ready transcript");
+        assert_eq!(ready.ready_text(), Some("Secret meeting notes at 4pm"));
+        let dbg = format!("{ready:?}");
+        assert!(
+            !dbg.contains("Secret meeting notes"),
+            "Debug must redact transcript plaintext: {dbg}"
+        );
+        assert!(dbg.contains("text_len"));
+
+        // Metadata-only journal frame without `"text"` returns None so caller fetches full row.
+        assert_eq!(
+            VoiceTranscriptView::from_wire(&json!({
+                "status": "ready",
+                "language": "zh"
+            })),
+            None
+        );
+
+        // Empty `"ready"` text normalizes to `NoSpeech` (zero fake text).
+        assert_eq!(
+            VoiceTranscriptView::from_wire(&json!({
+                "status": "ready",
+                "text": "   "
+            })),
+            Some(VoiceTranscriptView::NoSpeech)
+        );
+        assert_eq!(
+            VoiceTranscriptView::from_wire(&json!({ "status": "no_speech", "text": "" })),
+            Some(VoiceTranscriptView::NoSpeech)
+        );
+        assert_eq!(
+            VoiceTranscriptView::from_wire(&json!({
+                "status": "failed",
+                "error_code": "voice_audio_invalid"
+            })),
+            Some(VoiceTranscriptView::Failed { error_code: Some("voice_audio_invalid".into()) })
+        );
     }
 }

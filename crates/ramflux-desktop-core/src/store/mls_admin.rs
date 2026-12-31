@@ -726,6 +726,9 @@ impl Store {
                     if let Some(name) = &change.name {
                         next.name.clone_from(name);
                     }
+                    if let Some(description) = &change.description {
+                        next.description.clone_from(description);
+                    }
                     if let Some(approval) = change.approval {
                         next.approval = approval;
                         if !approval {

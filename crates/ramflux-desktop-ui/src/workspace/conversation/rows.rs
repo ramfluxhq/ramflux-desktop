@@ -414,6 +414,7 @@ mod tests {
         let summary = MlsGroupSummary {
             group_id: group.to_owned(),
             name: "Floor Group".to_owned(),
+            description: String::new(),
             tier: 1000,
             members: 2,
             leaves: 0,
@@ -732,6 +733,7 @@ mod tests {
         let summary = MlsGroupSummary {
             group_id: group.to_owned(),
             name: "Promote Group".to_owned(),
+            description: String::new(),
             tier: 1000,
             members: 2,
             leaves: 0,

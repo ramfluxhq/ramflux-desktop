@@ -1814,6 +1814,19 @@ impl Task {
             self.read_recovery.succeeded(fetch);
             return self.emit(vec![DomainEvent::CallAlwaysRelayUpdated(None)]);
         }
+        // A failed group avatar read settles cleanly via `MlsAvatarOutcome`
+        // without triggering global read-recovery spin.
+        if let (Fetch::GroupAvatar(group_id), Err(error)) = (fetch, &result)
+            && !error.is_connection_lost()
+        {
+            self.read_recovery.succeeded(fetch);
+            let events = crate::translate::mls_group::outcome(
+                ramflux_desktop_core::methods::MLS_GROUP_AVATAR_GET,
+                &serde_json::json!({ "group_id": group_id }),
+                &Err(error.clone()),
+            );
+            return self.emit(events);
+        }
         // A daemon that does not expose `aura.host.manage` or refuses status
         // reports an explicit fail-closed `Unready` state without read-recovery spin.
         if let (Fetch::AuraRuntimeStatus, Err(error)) = (fetch, &result)

@@ -187,6 +187,21 @@ pub fn author(value: &Value) -> Option<Author> {
     })
 }
 
+fn sanitize_wire_description(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let cleaned: String = normalized.chars().filter(|&c| !c.is_control() || c == '\n').collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > ramflux_desktop_core::mls_group::MAX_DESCRIPTION_LEN {
+        trimmed.chars().take(ramflux_desktop_core::mls_group::MAX_DESCRIPTION_LEN).collect()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn opt_description(value: &Value) -> Option<String> {
+    value.get("description").and_then(Value::as_str).map(sanitize_wire_description)
+}
+
 fn avatar(value: &Value) -> Option<MlsAvatar> {
     if !value.is_object() {
         return None;
@@ -235,6 +250,7 @@ pub fn summary(value: &Value) -> Option<MlsGroupSummary> {
     Some(MlsGroupSummary {
         group_id,
         name: string(value, "name"),
+        description: opt_description(value).unwrap_or_default(),
         tier: small(value, "tier"),
         members: small(value, "members"),
         leaves: small(value, "leaves"),
@@ -450,6 +466,10 @@ fn attachment_row(value: &Value) -> Option<MlsAttachment> {
         .filter_map(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
         .map(|n| u8::try_from(n.min(100)).unwrap_or(100))
         .collect();
+    let voice_transcript = value
+        .get("voice_transcript")
+        .or_else(|| value.get("voiceTranscript"))
+        .and_then(ramflux_desktop_core::VoiceTranscriptView::from_wire);
     Some(MlsAttachment {
         attachment_id,
         name,
@@ -462,13 +482,23 @@ fn attachment_row(value: &Value) -> Option<MlsAttachment> {
         voice_note,
         voice_played,
         waveform,
+        voice_transcript,
     })
 }
 
 /// A history row (also the body of a `post`, `membership` or `settings` event).
 pub fn post(value: &Value) -> Option<Post> {
-    let parsed_attachments: Vec<MlsAttachment> =
+    let mut parsed_attachments: Vec<MlsAttachment> =
         array(value, "attachments").iter().filter_map(attachment_row).collect();
+    if let Some(top_transcript) = value
+        .get("voice_transcript")
+        .or_else(|| value.get("voiceTranscript"))
+        .and_then(ramflux_desktop_core::VoiceTranscriptView::from_wire)
+        && let Some(voice_att) = parsed_attachments.iter_mut().find(|a| a.voice_note)
+        && voice_att.voice_transcript.is_none()
+    {
+        voice_att.voice_transcript = Some(top_transcript);
+    }
     let kind = match post_kind(str_of(value, "kind").unwrap_or("text")) {
         PostKind::Text if !parsed_attachments.is_empty() => PostKind::Attachment,
         other => other,
@@ -521,6 +551,7 @@ pub fn post(value: &Value) -> Option<Post> {
         PostKind::Settings => PostBody::Settings {
             change: SettingsChange {
                 name: opt_string(service_raw, "name"),
+                description: opt_description(service_raw),
                 approval: service_raw.get("approval").and_then(Value::as_bool),
                 avatar: service_raw.get("avatar").map(avatar),
             },
@@ -747,6 +778,7 @@ pub fn group_event(frame: &Value) -> Option<DomainEvent> {
                 body: PostBody::Settings {
                     change: SettingsChange {
                         name: opt_string(raw, "name"),
+                        description: opt_description(raw),
                         approval: raw.get("approval").and_then(Value::as_bool),
                         avatar: raw.get("avatar").map(avatar),
                     },
@@ -970,6 +1002,9 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
                 (Some(group_id), Some(invite)) => DomainEvent::MlsCreated {
                     group_id,
                     name: string(body, "name"),
+                    description: opt_description(reply)
+                        .or_else(|| opt_description(body))
+                        .unwrap_or_default(),
                     approval: flag(body, "approval"),
                     invite,
                 },
@@ -1156,7 +1191,10 @@ pub fn outcome(method: &str, body: &Value, result: &Result<Value, BusError>) -> 
         methods::MLS_GROUP_AVATAR_GET => DomainEvent::MlsAvatarOutcome {
             group_id: group().unwrap_or_default(),
             result: AvatarResult::Path {
-                avatar_id: opt_string(reply, "avatar_id"),
+                avatar_id: reply
+                    .get("avatar")
+                    .and_then(|a| opt_string(a, "avatar_id"))
+                    .or_else(|| opt_string(reply, "avatar_id")),
                 path: opt_string(reply, "path"),
             },
         },
