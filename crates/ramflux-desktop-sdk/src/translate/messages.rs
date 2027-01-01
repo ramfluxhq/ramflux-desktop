@@ -490,6 +490,11 @@ impl Translator {
                 let (voice_note, extra_voice_events) =
                     self.extract_dm_voice_note(row, message, &daemon_id, own, &media);
                 objects.extend(extra_voice_events);
+                if let Some(vn) = &voice_note
+                    && self.voice_precache_allowed(context, &origin, own)
+                {
+                    self.schedule_voice_precache(&vn.object_id, vn.size);
+                }
                 let voice_played = own
                     || row["voice_played"].as_bool().unwrap_or(false)
                     || row["voicePlayed"].as_bool().unwrap_or(false)
@@ -704,24 +709,43 @@ impl Translator {
         body: &Value,
         error: &crate::bus::BusError,
     ) -> Vec<DomainEvent> {
+        let recognized_message_prefix = |msg: &str| {
+            let head = msg.split([':', ' ']).next().unwrap_or_default().trim();
+            matches!(
+                head.to_ascii_lowercase().as_str(),
+                "attachment_unavailable_offline"
+                    | "networking_pending"
+                    | "networkingpending"
+                    | "offline"
+                    | "authority_unavailable"
+                    | "expired"
+                    | "attachment_expired"
+                    | "voice_audio_invalid"
+            )
+            .then(|| head.to_owned())
+        };
         let error_code = match error {
             crate::bus::BusError::Daemon { reason_code: Some(reason), .. }
                 if !reason.trim().is_empty() =>
             {
                 Some(reason.clone())
             }
-            crate::bus::BusError::Daemon { details: Some(details), code, .. } => details
-                .get("reason_code")
+            crate::bus::BusError::Daemon { details: Some(details), code, message, .. } => details
+                .get("error_code")
+                .or_else(|| details.get("reason_code"))
+                .or_else(|| details.get("code"))
+                .or_else(|| details.get("reason"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
+                .or_else(|| recognized_message_prefix(message))
                 .or_else(|| (!code.trim().is_empty()).then(|| code.clone())),
-            crate::bus::BusError::Daemon { code, .. } if !code.trim().is_empty() => {
-                Some(code.clone())
+            crate::bus::BusError::Daemon { code, message, .. } => {
+                recognized_message_prefix(message)
+                    .or_else(|| (!code.trim().is_empty()).then(|| code.clone()))
             }
             crate::bus::BusError::Timeout => Some("timeout".to_owned()),
             crate::bus::BusError::Transport(_) => Some("transport".to_owned()),
-            _ => None,
         };
         self.voice_transcribe_failed_code(body, error_code)
     }
@@ -906,11 +930,31 @@ impl Translator {
             .unwrap_or(0);
         let waveform = parse_wf(&src["waveform"]);
 
+        let expires_at = src
+            .get("expires_at")
+            .or_else(|| src.get("expiresAt"))
+            .or_else(|| {
+                src.get("large_manifest")
+                    .or_else(|| src.get("largeManifest"))
+                    .and_then(|m| m.get("expires_at").or_else(|| m.get("expiresAt")))
+            })
+            .and_then(parse_u64)
+            .filter(|&at| at > 0);
+        let wire_expired = src.get("state").and_then(Value::as_str) == Some("expired")
+            || expires_at.is_some_and(|at| {
+                let now_s = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                at <= now_s
+            });
+
         let mut extra_events = Vec::new();
         let object_id = if let Some(mv) = media.get(idx) {
             mv.object_id.clone()
         } else {
             let oid = crate::plan::media::object_id(local_message, idx as u64);
+            let canonical_alt = (!daemon_id.is_empty() && daemon_id != local_message)
+                .then(|| crate::plan::media::object_id(daemon_id, idx as u64));
             if !daemon_id.is_empty()
                 && !matches!(self.media.get(&oid), Some(crate::plan::media::MediaRef::Outgoing(_)))
             {
@@ -919,41 +963,70 @@ impl Translator {
                     crate::plan::media::MediaRef::Listed {
                         message_id: daemon_id.to_owned(),
                         index: idx as u64,
-                        expires_at: None,
+                        expires_at,
                     },
                 );
             }
-            if !self.objects.contains_key(&oid) {
-                let local = self.media_files.get(&oid).map(|p| p.display().to_string());
-                let transfer = if local.is_some() || own {
-                    ramflux_desktop_core::TransferState::Complete
-                } else {
-                    ramflux_desktop_core::TransferState::Queued
-                };
-                let ext = if mime_type.contains("ogg") || mime_type.contains("opus") {
-                    "ogg"
-                } else {
-                    "m4a"
-                };
-                let obj = ramflux_desktop_core::Object {
-                    id: oid.clone(),
-                    name: Some(format!("voice.{ext}")),
-                    size: Some(size),
-                    direction: if own {
-                        ramflux_desktop_core::Direction::Outbound
-                    } else {
-                        ramflux_desktop_core::Direction::Inbound
-                    },
-                    transfer,
-                    saved_to: None,
-                    preview: None,
-                    mime: Some(mime_type.clone()),
-                    local_path: local,
-                    playable: false,
-                    safe_open: false,
-                };
-                extra_events.extend(self.put_object(obj));
+            let ext =
+                if mime_type.contains("ogg") || mime_type.contains("opus") { "ogg" } else { "m4a" };
+            let default_name = format!("voice.{ext}");
+            if let Some(existing) = self.media_files.get(&oid).cloned()
+                && !existing.is_file()
+            {
+                self.media_files.remove(&oid);
             }
+            if !self.media_files.contains_key(&oid)
+                && let Some(kept) = self.probe_cached_media_file(
+                    &oid,
+                    canonical_alt.as_ref(),
+                    (size > 0).then_some(size),
+                    Some(&default_name),
+                    Some(&mime_type),
+                    true,
+                )
+            {
+                self.media_files.insert(oid.clone(), kept);
+            }
+            let local = self.media_files.get(&oid).map(|p| p.display().to_string());
+            let known = self.objects.get(&oid);
+            let held = known.filter(|o| {
+                o.transfer.is_under_way()
+                    || o.transfer.is_final()
+                    || (matches!(o.transfer, ramflux_desktop_core::TransferState::Failed { .. })
+                        && local.is_none())
+            });
+            let transfer = match (held, &local) {
+                (Some(object), _) => object.transfer.clone(),
+                (None, Some(_)) => ramflux_desktop_core::TransferState::Complete,
+                (None, None) if wire_expired => ramflux_desktop_core::TransferState::Expired,
+                (None, None) => ramflux_desktop_core::TransferState::Queued,
+            };
+            let safe_open = local.is_some()
+                && self.media_files.get(&oid).is_some_and(|p| {
+                    crate::importer::received::is_safe_open(
+                        p,
+                        Some(&default_name),
+                        Some(&mime_type),
+                    )
+                });
+            let obj = ramflux_desktop_core::Object {
+                id: oid.clone(),
+                name: known.and_then(|o| o.name.clone()).or(Some(default_name)),
+                size: Some(size),
+                direction: if own {
+                    ramflux_desktop_core::Direction::Outbound
+                } else {
+                    ramflux_desktop_core::Direction::Inbound
+                },
+                transfer,
+                saved_to: known.and_then(|o| o.saved_to.clone()),
+                preview: None,
+                mime: Some(mime_type.clone()),
+                local_path: local,
+                playable: false,
+                safe_open,
+            };
+            extra_events.extend(self.put_object(obj));
             oid
         };
 

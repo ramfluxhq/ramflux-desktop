@@ -124,7 +124,7 @@ fn actions(object: &Object, sink: &EventSink, border: gpui_kit::Hsla) -> AnyElem
             .into_any_element();
     }
     let action = match (&object.transfer, object.direction) {
-        (TransferState::Queued, Direction::Inbound) => {
+        (TransferState::Queued, _) if object.local_path.is_none() => {
             Some(("pull", "moment.object.pull", ObjectAction::Pull))
         }
         (TransferState::Complete, Direction::Inbound) if object.saved_to.is_none() => {

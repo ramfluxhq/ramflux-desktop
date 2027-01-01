@@ -410,6 +410,28 @@ impl Translator {
         let matches_ctx = |mid: &MomentId| {
             mid.as_str().starts_with(msg_prefix.as_str()) || mid.as_str().starts_with(&surf_prefix)
         };
+        let mut purged_msg_ids: Vec<String> = self
+            .moments
+            .iter()
+            .filter(|(mid, rep)| &rep.context_id == context || matches_ctx(mid))
+            .filter_map(|(mid, _)| {
+                mid.as_str().strip_prefix(msg_prefix.as_str()).map(str::to_owned)
+            })
+            .collect();
+        for (mid, target) in &self.message_targets {
+            if matches_ctx(mid) && !target.daemon_id.is_empty() {
+                purged_msg_ids.push(target.daemon_id.clone());
+            }
+        }
+        if let Some(own_map) = self.own_messages.get(context) {
+            purged_msg_ids.extend(own_map.keys().cloned());
+        }
+        let mut events = Vec::new();
+        for msg_id in purged_msg_ids {
+            if !msg_id.is_empty() {
+                events.extend(self.purge_message_media(&msg_id));
+            }
+        }
         self.moments.retain(|mid, rep| &rep.context_id != context && !matches_ctx(mid));
         self.message_targets.retain(|mid, _| !matches_ctx(mid));
         self.last_dm_reactions.retain(|mid, _| !matches_ctx(mid));
@@ -418,6 +440,8 @@ impl Translator {
         self.pending_dm_reactions.retain(|(mid, _), _| !matches_ctx(mid));
         self.surface_row_targets.retain(|_, (mid, _)| !matches_ctx(mid));
         self.voice_played.retain(|mid| !matches_ctx(mid));
+        self.voice_transcripts.retain(|(cid, _), _| cid != context);
+        self.transcribing_in_flight.retain(|(cid, _)| cid != context);
         self.newest_peer.remove(context);
         self.own_messages.remove(context);
         self.read_sent.remove(context);
@@ -426,6 +450,28 @@ impl Translator {
         self.refused_call_reads.remove(context);
         self.surfaces.retain(|_, s| s.target.conversation_id != context.as_str());
         if let Some(group_id) = ramflux_desktop_core::mls_group::group_of(context) {
+            let mls_obj_prefix =
+                format!("{}{group_id}:", ramflux_desktop_core::mls_group::CONTEXT_PREFIX);
+            if let Some(folder) = &self.media_folder {
+                crate::local::media_index::purge_prefix(folder, &mls_obj_prefix);
+            }
+            let mls_obj_ids: Vec<ramflux_desktop_core::ObjectId> = self
+                .objects
+                .keys()
+                .filter(|oid| oid.as_str().starts_with(&mls_obj_prefix))
+                .cloned()
+                .collect();
+            for oid in mls_obj_ids {
+                self.media_files.remove(&oid);
+                self.media.remove(&oid);
+                self.voice_precache_candidates.remove(&oid);
+                self.voice_precache_attempted.remove(&oid);
+                if self.objects.remove(&oid).is_some() {
+                    events.push(DomainEvent::ObjectRemoved { object_id: oid });
+                }
+            }
+            self.pending_voice_precaches
+                .retain(|j| !j.object.as_str().starts_with(&mls_obj_prefix));
             self.seen_mls_posts.retain(|(g, _)| g != group_id);
             self.mls_staged_sends.retain(|(g, _), _| g != group_id);
         }
@@ -449,7 +495,8 @@ impl Translator {
             ctx.last_activity = None;
             self.contexts.insert(context.clone(), ctx);
         }
-        vec![DomainEvent::ContextPurged { context_id: context.clone() }]
+        events.push(DomainEvent::ContextPurged { context_id: context.clone() });
+        events
     }
 
     /// Materializes or refreshes the account's deterministic Notepad context from

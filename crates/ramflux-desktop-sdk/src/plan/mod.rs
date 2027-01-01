@@ -769,19 +769,27 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
                 if post_id.is_empty() {
                     return refuse_invalid("missing post_id");
                 }
+                let mls_obj =
+                    ramflux_desktop_core::mls_group::attachment_object_id(group_id, post_id, 0);
+                let mut req_body = json!({
+                    "conversation_id": format!("mls:{group_id}"),
+                    "group_id": group_id,
+                    "message_id": post_id,
+                    "post_id": post_id,
+                    "language_hint": "auto",
+                    "ui_locale": ui_locale,
+                    "force": force,
+                });
+                if let Some(local_path) =
+                    known.media_file(&mls_obj).and_then(canonical_local_audio_path)
+                {
+                    req_body["local_audio_path"] = json!(local_path);
+                }
                 call(BusRequest::new(
                     acct,
                     "conversation",
                     "conversation.transcribe_voice",
-                    json!({
-                        "conversation_id": format!("mls:{group_id}"),
-                        "group_id": group_id,
-                        "message_id": post_id,
-                        "post_id": post_id,
-                        "language_hint": "auto",
-                        "ui_locale": ui_locale,
-                        "force": force,
-                    }),
+                    req_body,
                 ))
             } else {
                 if known.context_kind(&ctx).is_none() && !ramflux_desktop_core::is_notepad_id(&ctx)
@@ -811,17 +819,32 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
                 if wire_id.is_empty() {
                     return refuse_invalid("missing message_id");
                 }
+                let local_suffix = moment
+                    .as_str()
+                    .strip_prefix(&prefix)
+                    .filter(|s| !s.is_empty() && *s != wire_id);
+                let local_audio = known
+                    .media_file(&media::object_id(&wire_id, 0))
+                    .or_else(|| {
+                        local_suffix
+                            .and_then(|local_id| known.media_file(&media::object_id(local_id, 0)))
+                    })
+                    .and_then(canonical_local_audio_path);
+                let mut req_body = json!({
+                    "conversation_id": ctx.as_str(),
+                    "message_id": wire_id,
+                    "language_hint": "auto",
+                    "ui_locale": ui_locale,
+                    "force": force,
+                });
+                if let Some(local_path) = local_audio {
+                    req_body["local_audio_path"] = json!(local_path);
+                }
                 call(BusRequest::new(
                     acct,
                     "conversation",
                     "conversation.transcribe_voice",
-                    json!({
-                        "conversation_id": ctx.as_str(),
-                        "message_id": wire_id,
-                        "language_hint": "auto",
-                        "ui_locale": ui_locale,
-                        "force": force,
-                    }),
+                    req_body,
                 ))
             }
         }
@@ -882,4 +905,21 @@ fn account_call(acct: Option<&str>, method: &str, body: &Value, known: &impl Kno
         method if methods::is_mls_group(method) => mls_group::plan(acct, method, body),
         _ => refuse_invalid("no daemon counterpart"),
     }
+}
+
+fn canonical_local_audio_path(path: &std::path::Path) -> Option<String> {
+    let resolved = std::fs::canonicalize(path).ok()?;
+    if !resolved.is_absolute() || !resolved.is_file() {
+        return None;
+    }
+    let raw = resolved.to_str()?;
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.chars().any(char::is_control)
+        || raw.starts_with("//")
+        || raw.split(['/', '\\']).any(|seg| matches!(seg, "." | ".."))
+    {
+        return None;
+    }
+    Some(raw.to_owned())
 }

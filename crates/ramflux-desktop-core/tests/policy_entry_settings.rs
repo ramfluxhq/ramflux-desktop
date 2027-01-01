@@ -196,10 +196,27 @@ fn store() -> Store {
             TransferState::SendStopped,
         )),
     );
+    let existing_file = std::env::current_exe()
+        .expect("current test binary path exists on disk")
+        .display()
+        .to_string();
     let mut downloaded = object("o-local", Direction::Inbound, TransferState::Complete);
-    downloaded.local_path = Some("/private/media/o-local".to_owned());
+    downloaded.local_path = Some(existing_file);
     downloaded.playable = true;
     feed.ok(9, DomainEvent::ObjectUpserted(downloaded.clone()));
+    // Inbound object marked Complete whose cached file vanished from disk.
+    let mut missing_done = object("o-done-missing", Direction::Inbound, TransferState::Complete);
+    missing_done.local_path = Some("/nonexistent/ramflux-policy-missing-voice.ogg".to_owned());
+    feed.ok(9, DomainEvent::ObjectUpserted(missing_done));
+    // Inbound object waiting in the download queue (for example offline).
+    feed.ok(
+        9,
+        DomainEvent::ObjectUpserted(object(
+            "o-waiting",
+            Direction::Inbound,
+            TransferState::Waiting,
+        )),
+    );
     // Declared a video, but its content did not check out.
     let mut labelled = downloaded.clone();
     labelled.id = ObjectId::new("o-labelled");
@@ -281,8 +298,11 @@ fn object_actions_follow_the_transfer_state() {
     let method = |kind| decide(&store, Intent::human(kind)).map(|e| e.method().map(str::to_owned));
     let pull = |id: &str| IntentKind::PullObject { object_id: ObjectId::new(id) };
     assert_eq!(method(pull("o-queued")), Ok(Some(methods::OBJECT_PULL.to_owned())));
+    assert_eq!(method(pull("o-waiting")), Ok(Some(methods::OBJECT_PULL.to_owned())));
     assert_eq!(method(pull("o-own-remote")), Ok(Some(methods::OBJECT_PULL.to_owned())));
-    assert!(matches!(method(pull("o-done")), Err(IntentError::TransferState { .. })));
+    assert_eq!(method(pull("o-done")), Ok(Some(methods::OBJECT_PULL.to_owned())));
+    assert_eq!(method(pull("o-done-missing")), Ok(Some(methods::OBJECT_PULL.to_owned())));
+    assert!(matches!(method(pull("o-local")), Err(IntentError::TransferState { .. })));
     assert!(matches!(method(pull("o-own")), Err(IntentError::TransferState { .. })));
     let save = IntentKind::SaveObject { object_id: ObjectId::new("o-done"), path: "/tmp/x".into() };
     assert_eq!(method(save), Ok(Some(methods::OBJECT_SAVE.to_owned())));

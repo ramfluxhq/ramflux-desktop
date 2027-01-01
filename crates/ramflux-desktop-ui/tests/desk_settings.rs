@@ -2023,6 +2023,34 @@ fn settings_about_exposes_version_and_legal_support_links(cx: &mut TestAppContex
     let (handle, shell) = open_width(cx, "s09_multi_account_day", 1024.);
     advance(cx, 1000);
     show(cx, &shell, SettingsSection::Account);
+    assert!(
+        !exists(cx, handle, "settings-section-integrations"),
+        "Integrations entry is hidden from the settings navigation sidebar"
+    );
+    for _ in 0..SettingsSection::ALL.len() {
+        in_window(cx, handle, |w, cx| w.press("ctrl-tab", cx));
+        assert_ne!(
+            cx.update(|cx| shell.read(cx).settings().read(cx).section()),
+            SettingsSection::Integrations,
+            "keyboard section cycling skips hidden Integrations section"
+        );
+    }
+    assert!(
+        exists(cx, handle, "settings-section-aura"),
+        "Aura voice runtime has its own dedicated entry in the settings sidebar"
+    );
+    click(cx, handle, "settings-section-aura");
+    assert_eq!(
+        cx.update(|cx| shell.read(cx).settings().read(cx).section()),
+        SettingsSection::Aura,
+        "sidebar Aura entry opens the dedicated Aura section"
+    );
+    assert!(exists(cx, handle, "aura-runtime-card"));
+    show(cx, &shell, SettingsSection::Agents);
+    assert!(
+        !exists(cx, handle, "aura-runtime-card"),
+        "Agents settings page must not embed the Aura voice runtime card"
+    );
     assert!(exists(cx, handle, "settings-section-about"));
     click(cx, handle, "settings-section-about");
     assert_eq!(

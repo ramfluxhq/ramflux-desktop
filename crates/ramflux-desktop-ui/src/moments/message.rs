@@ -487,9 +487,9 @@ fn sticker_section(
 
     // Tap-to-download when queued inbound (both untrusted tap-to-reveal and
     // manual pull while thumbnail is shown).
-    if let Some(obj) = object.filter(|o| {
-        o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
-    }) {
+    if let Some(obj) =
+        object.filter(|o| o.local_path.is_none() && matches!(o.transfer, TransferState::Queued))
+    {
         let action_sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
         let object_id = obj.id.clone();
         visual_el = visual_el.cursor_pointer().on_click(move |_, window, cx| {
@@ -515,9 +515,7 @@ fn sticker_section(
                 | TransferState::Paused { .. }
                 | TransferState::NotDeleted { .. }
                 | TransferState::SendStopped
-        ) || (!has_preview
-            && o.direction == Direction::Inbound
-            && matches!(o.transfer, TransferState::Queued))
+        ) || (!has_preview && o.local_path.is_none() && matches!(o.transfer, TransferState::Queued))
     });
 
     v_flex()
@@ -812,7 +810,7 @@ fn video_pull_action(object: &Object) -> Option<ObjectAction> {
         }
     } else if object.local_path.is_none() {
         match &object.transfer {
-            TransferState::Complete => Some(ObjectAction::Pull),
+            TransferState::Queued | TransferState::Complete => Some(ObjectAction::Pull),
             TransferState::Failed { reason } if !FINAL_REASONS.contains(&reason.as_str()) => {
                 Some(ObjectAction::Retry)
             }
@@ -933,9 +931,8 @@ fn album_grid(
         let kind = visual(row, object);
         tile_box = open_on_click(tile_box, kind, object, sink);
         if kind != Visual::Video
-            && let Some(object) = object.filter(|o| {
-                o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
-            })
+            && let Some(object) = object
+                .filter(|o| o.local_path.is_none() && matches!(o.transfer, TransferState::Queued))
         {
             let sink = sink.scoped(Scope::Block(BlockId::new("object-actions")));
             let object_id = object.id.clone();
@@ -957,9 +954,7 @@ fn album_grid(
     let queued: Vec<ObjectId> = visuals
         .iter()
         .filter_map(|(_, row)| refs.objects.get(&row.object_id))
-        .filter(|o| {
-            o.direction == Direction::Inbound && matches!(o.transfer, TransferState::Queued)
-        })
+        .filter(|o| o.local_path.is_none() && matches!(o.transfer, TransferState::Queued))
         .map(|o| o.id.clone())
         .collect();
     let status = lead.map(|object| {
@@ -1081,7 +1076,7 @@ fn transfer_actions(
     let id = |what: &str| SharedString::from(format!("message-media-{what}-{scope}"));
     let mut actions = h_flex().gap(space(2.)).flex_wrap();
     match &object.transfer {
-        TransferState::Queued if object.direction == Direction::Inbound => {
+        TransferState::Queued if object.local_path.is_none() => {
             actions = actions.child(
                 Button::new(id("download"))
                     .xsmall()

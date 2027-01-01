@@ -31,8 +31,8 @@ use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Task, Window, div};
 use ramflux_desktop_core::{
-    AgentAccess, AgentAccessMode, AgentPersona, AuraHostMode, Changes, Intent, IntentKind,
-    RuntimeActions, Store, methods,
+    AgentAccess, AgentAccessMode, AgentPersona, Changes, Intent, IntentKind, RuntimeActions, Store,
+    methods,
 };
 
 use crate::app::{StoreEvent, StoreHandle};
@@ -44,7 +44,6 @@ use crate::root::{Decline, IntentRoot, RootEvent};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Runtime,
-    AuraRuntime,
     Create,
     List,
 }
@@ -112,8 +111,6 @@ pub struct AgentsPanel {
     prompt_input: Entity<InputState>,
     /// The settings form's synthesis voice preset field.
     voice_preset_input: Entity<InputState>,
-    /// Selected workload mode for `aura.host.manage` model readiness checks.
-    aura_check_mode: AuraHostMode,
     /// In-flight settings submit `(agent_anchor, failures_total_before_send)`:
     /// only new `agent.update` refusals for this agent apply to the form.
     settings_sent: Option<(String, u64)>,
@@ -241,7 +238,6 @@ impl AgentsPanel {
                 |input| input,
             ),
             voice_preset_input,
-            aura_check_mode: AuraHostMode::AgentWork,
             settings_sent: None,
             settings_conflict_agent: None,
             catalog_probe: None,
@@ -266,7 +262,6 @@ impl AgentsPanel {
         let need_catalog = store.agent_catalog().is_none()
             || store.agent_roster() == ramflux_desktop_core::AgentRosterState::Loading;
         let need_host = store.agent_host().is_none() && store.agent_catalog().is_none();
-        let need_aura = store.aura_host().is_none();
         if need_catalog {
             if store.agent_catalog().is_none() {
                 self.catalog_probe = Some(store.failures_total());
@@ -295,11 +290,6 @@ impl AgentsPanel {
             };
             self.store.update(cx, |store, cx| {
                 store.dispatch(Intent::human(kind), cx);
-            });
-        }
-        if need_aura {
-            self.store.update(cx, |store, cx| {
-                store.dispatch(Intent::human(IntentKind::AuraRuntimeStatus), cx);
             });
         }
     }
@@ -551,7 +541,6 @@ impl AgentsPanel {
     fn render_part(&mut self, part: Part, cx: &mut Context<Self>) -> AnyElement {
         match part {
             Part::Runtime => self.render_runtime(cx),
-            Part::AuraRuntime => self.render_aura_runtime(cx),
             Part::Create => self.render_create(cx),
             Part::List => self.render_list(cx),
         }
@@ -572,9 +561,6 @@ pub fn page(panel: &Entity<AgentsPanel>) -> SettingPage {
             SettingGroup::new().title(tr("agents.runtime.title")).item(item(panel, Part::Runtime)),
         )
         .group(SettingGroup::new().item(item(panel, Part::Create)))
-        .group(
-            SettingGroup::new().title(tr("agents.aura.title")).item(item(panel, Part::AuraRuntime)),
-        )
         .group(
             SettingGroup::new()
                 .title(tr("agent.settings.list_title"))

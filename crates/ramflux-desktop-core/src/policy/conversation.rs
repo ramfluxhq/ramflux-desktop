@@ -404,11 +404,15 @@ pub(super) fn decide(p: &Policy<'_>, kind: &IntentKind) -> Option<Result<Decisio
             })
         }
         IntentKind::PullObject { object_id } => object(p, object_id).and_then(|object| {
-            let pullable = (object.direction == Direction::Inbound
-                && matches!(object.transfer, TransferState::Queued))
-                || (object.direction == Direction::Outbound
-                    && matches!(object.transfer, TransferState::Complete)
-                    && object.local_path.is_none());
+            let has_local_file = object
+                .local_path
+                .as_deref()
+                .is_some_and(|path| std::path::Path::new(path).is_file());
+            let pullable = !has_local_file
+                && matches!(
+                    object.transfer,
+                    TransferState::Queued | TransferState::Waiting | TransferState::Complete
+                );
             transfer(pullable, object_id, "be pulled", methods::OBJECT_PULL)
         }),
         IntentKind::SaveObject { object_id, path } => object(p, object_id).and_then(|object| {

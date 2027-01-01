@@ -30,6 +30,7 @@ pub mod about;
 pub(crate) mod account;
 pub mod agents;
 pub mod appearance;
+pub mod aura;
 pub mod backup;
 pub(crate) mod design;
 pub mod device_approval;
@@ -83,6 +84,8 @@ pub enum SettingsSection {
     Backup,
     /// Nodes.
     Nodes,
+    /// Local Aura voice runtime and live call translation models.
+    Aura,
     /// AI participants the open account custodies.
     Agents,
     /// MCP and A2I.
@@ -95,13 +98,14 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Every section in sidebar order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Account,
         Self::Appearance,
         Self::Notifications,
         Self::Devices,
         Self::Backup,
         Self::Nodes,
+        Self::Aura,
         Self::Agents,
         Self::Integrations,
         Self::Diagnostics,
@@ -114,6 +118,7 @@ impl SettingsSection {
             Self::Account => "account",
             Self::Backup => "backup",
             Self::Agents => "agents",
+            Self::Aura => "aura",
             Self::Devices => "devices",
             Self::Nodes => "nodes",
             Self::Integrations => "integrations",
@@ -124,8 +129,22 @@ impl SettingsSection {
         }
     }
 
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    /// Sections exposed in keyboard section cycling (excludes hidden sections).
+    const STEP_ORDER: [Self; 10] = [
+        Self::Account,
+        Self::Appearance,
+        Self::Notifications,
+        Self::Devices,
+        Self::Backup,
+        Self::Nodes,
+        Self::Aura,
+        Self::Agents,
+        Self::Diagnostics,
+        Self::About,
+    ];
+
+    fn step_index(self) -> usize {
+        Self::STEP_ORDER.iter().position(|s| *s == self).unwrap_or(0)
     }
 }
 
@@ -155,6 +174,7 @@ pub struct SettingsPage {
     inputs: account::AccountInputs,
     backup: Entity<backup::BackupPanel>,
     agents: Entity<agents::AgentsPanel>,
+    aura: Entity<aura::AuraPanel>,
     launch_inputs: local_setup::LaunchInputs,
     section: SettingsSection,
     /// The typed inputs of the account section belong to this scope (the
@@ -304,12 +324,15 @@ impl SettingsPage {
             agents::AgentsPanel::new(store.clone(), root.clone(), launcher.clone(), window, cx)
         });
         subscriptions.push(cx.observe(&agents, |_, _, cx| cx.notify()));
+        let aura = cx.new(|cx| aura::AuraPanel::new(store.clone(), root.clone(), cx));
+        subscriptions.push(cx.observe(&aura, |_, _, cx| cx.notify()));
         let sink = IntentRoot::sink(&root).scoped(Scope::Panel("settings".into()));
         Self {
             context: SectionContext { store, sink, root, launcher },
             inputs,
             backup,
             agents,
+            aura,
             launch_inputs,
             section: SettingsSection::Account,
             secrets_scope: None,
@@ -348,6 +371,9 @@ impl SettingsPage {
         }
         if section == SettingsSection::Agents {
             self.agents.update(cx, |panel, cx| panel.on_open(cx));
+        }
+        if section == SettingsSection::Aura {
+            self.aura.update(cx, |panel, cx| panel.on_open(cx));
         }
         cx.notify();
     }
@@ -637,11 +663,11 @@ impl SettingsPage {
     /// Shows the section `step` places after (or, negative, before) the
     /// current one, wrapping around (keyboard section navigation).
     pub fn step_section(&mut self, step: isize, cx: &mut Context<Self>) {
-        let count = SettingsSection::ALL.len();
-        let current = isize::try_from(self.section.index()).unwrap_or(0);
+        let count = SettingsSection::STEP_ORDER.len();
+        let current = isize::try_from(self.section.step_index()).unwrap_or(0);
         let len = isize::try_from(count).unwrap_or(1);
         let next = usize::try_from((current + step.rem_euclid(len)).rem_euclid(len)).unwrap_or(0);
-        if let Some(section) = SettingsSection::ALL.get(next) {
+        if let Some(section) = SettingsSection::STEP_ORDER.get(next) {
             self.show(*section, cx);
         }
     }
@@ -697,6 +723,7 @@ impl Render for SettingsPage {
             SettingsSection::Account => account::page(context, &self.inputs, cx),
             SettingsSection::Backup => backup::page(&self.backup, cx),
             SettingsSection::Agents => agents::page(&self.agents),
+            SettingsSection::Aura => aura::page(&self.aura),
             SettingsSection::Devices => devices::page(context, &self.errors, on_link_device, cx),
             SettingsSection::Nodes => nodes::page(context, cx),
             SettingsSection::Integrations => integrations::page(context, cx),
@@ -768,11 +795,16 @@ impl Render for SettingsPage {
             .flex_shrink_0()
             .border_color(palette.line)
             .bg(palette.nav)
-            // Agents live in their own section of the rail (design 04 / D01);
-            // their management page opens from there, not from this list.
+            // Agents live in their own section of the rail (design 04 / D01),
+            // and Integrations (MCP & A2I read-only view) is hidden from settings
+            // navigation while keeping its underlying page and SDK reads intact.
             .children(
-                SettingsSection::ALL.into_iter().filter(|s| *s != SettingsSection::Agents).map(
-                    |section| {
+                SettingsSection::ALL
+                    .into_iter()
+                    .filter(|s| {
+                        !matches!(s, SettingsSection::Agents | SettingsSection::Integrations)
+                    })
+                    .map(|section| {
                         let selected = self.section == section;
                         let accent = crate::style::active_accent(cx);
                         Button::new(SharedString::from(format!(
@@ -807,8 +839,7 @@ impl Render for SettingsPage {
                         // Focus stays on the pressed button, so keyboard users keep
                         // their ring and Tab position.
                         .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
-                    },
-                ),
+                    }),
             );
         v_flex()
             .id("settings")

@@ -261,6 +261,12 @@ pub struct Translator {
     voice_transcripts: BTreeMap<(ContextId, String), ramflux_desktop_core::VoiceTranscriptView>,
     /// Voice note targets currently awaiting an active `conversation.transcribe_voice` RPC reply.
     transcribing_in_flight: BTreeSet<(ContextId, String)>,
+    /// Eligible voice-note object IDs (`<= 16 MiB`) tracked for offline-to-online precache re-arming.
+    voice_precache_candidates: BTreeSet<ObjectId>,
+    /// Voice-note object IDs already scheduled for background precache in the current connectivity epoch.
+    voice_precache_attempted: BTreeSet<ObjectId>,
+    /// Newly queued background voice-note precache import jobs waiting for the bridge task.
+    pending_voice_precaches: Vec<crate::plan::media::ImportJob>,
     /// What a reply, edit or delete names of each listed message: the
     /// daemon's id and the revision shown.
     message_targets: BTreeMap<MomentId, crate::plan::message::MessageTarget>,
@@ -423,6 +429,9 @@ impl Translator {
             voice_played: BTreeSet::new(),
             voice_transcripts: BTreeMap::new(),
             transcribing_in_flight: BTreeSet::new(),
+            voice_precache_candidates: BTreeSet::new(),
+            voice_precache_attempted: BTreeSet::new(),
+            pending_voice_precaches: Vec::new(),
             message_targets: BTreeMap::new(),
             newest_peer: BTreeMap::new(),
             own_messages: BTreeMap::new(),
@@ -965,7 +974,7 @@ impl Known for Translator {
     }
 
     fn media_file(&self, object: &ObjectId) -> Option<&std::path::Path> {
-        self.media_files.get(object).map(std::path::PathBuf::as_path)
+        self.media_files.get(object).map(std::path::PathBuf::as_path).filter(|p| p.is_file())
     }
 
     fn media_meta(&self, object: &ObjectId) -> Option<(Option<&str>, Option<&str>)> {

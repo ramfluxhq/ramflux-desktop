@@ -120,6 +120,61 @@ const KNOWN_CODES: [&str; 27] = [
 /// publishes its own figure (`attachment.limits`).
 pub const MAX_DEVICES: u32 = 64;
 
+/// Maximum voice-note payload size eligible for automatic background pre-caching (`16 MiB`).
+pub const MAX_AUTO_PRECACHE_VOICE_BYTES: u64 = 16 * 1024 * 1024;
+
+fn is_offline_import_error(error: &BusError) -> bool {
+    match error {
+        BusError::Transport(_) => true,
+        BusError::Daemon { code, message, reason_code, details, .. } => {
+            let matches_token = |raw: &str| {
+                matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "networking_pending"
+                        | "networkingpending"
+                        | "offline"
+                        | "unavailable"
+                        | "authority_unavailable"
+                        | "authorityunavailable"
+                        | "attachment_unavailable_offline"
+                        | "host_unreachable"
+                        | "hostunreachable"
+                        | "home_node_unreachable"
+                        | "not_ready"
+                        | "notready"
+                        | "stream_closed"
+                        | "streamclosed"
+                )
+            };
+            matches_token(code)
+                || reason_code.as_deref().is_some_and(matches_token)
+                || details
+                    .as_ref()
+                    .and_then(|d| d["code"].as_str().or_else(|| d["reason_code"].as_str()))
+                    .is_some_and(matches_token)
+                || details.as_ref().and_then(|d| d["reason"].as_str()).is_some_and(matches_token)
+                || message.split([':', ' ']).next().is_some_and(matches_token)
+        }
+        BusError::Timeout => false,
+    }
+}
+
+fn is_expired_import_error(error: &BusError) -> bool {
+    let BusError::Daemon { code, message, reason_code, details, .. } = error else {
+        return false;
+    };
+    let matches_token = |raw: &str| {
+        matches!(raw.trim().to_ascii_lowercase().as_str(), "expired" | "attachment_expired")
+    };
+    matches_token(code)
+        || reason_code.as_deref().is_some_and(matches_token)
+        || details
+            .as_ref()
+            .and_then(|d| d["code"].as_str().or_else(|| d["reason_code"].as_str()))
+            .is_some_and(matches_token)
+        || message.split([':', ' ']).next().is_some_and(matches_token)
+}
+
 /// The attachment refusal code of a failure: from the typed reason, the
 /// error code, `details.code`, or a known code at the start of the message.
 pub fn media_code(error: &BusError) -> Option<String> {
@@ -305,9 +360,12 @@ impl Translator {
         let Some(items) = items.as_array() else { return (Vec::new(), Vec::new()) };
         let mut views = Vec::new();
         let mut events = Vec::new();
+        let has_top_voice_note = row["voice_note"].is_object() || row["voiceNote"].is_object();
         for (index, item) in items.iter().enumerate() {
             let index = u64::try_from(index).unwrap_or(u64::MAX);
             let id = object_id(message, index);
+            let canonical_id =
+                (!daemon.is_empty() && daemon != message).then(|| object_id(daemon, index));
             let name = either(item, "fileName", "file_name").as_str().unwrap_or_default();
             let mime = either(item, "mimeType", "mime_type").as_str().unwrap_or_default();
             let manifest = either(item, "largeManifest", "large_manifest");
@@ -320,24 +378,35 @@ impl Translator {
                     MediaRef::Listed { message_id: daemon.to_owned(), index, expires_at: expires },
                 );
             }
-            // A file downloaded before (another run of the desktop) is in
-            // the private media folder under its object id; its content is
-            // checked once, when it is found.
+            let name_opt = (!name.is_empty()).then_some(name);
+            let mime_lower = (!mime.is_empty()).then(|| mime.to_ascii_lowercase());
+            let is_voice_item = item["voice_note"].as_bool() == Some(true)
+                || item["voiceNote"].as_bool() == Some(true)
+                || (index == 0 && has_top_voice_note);
+            // A file downloaded or sent before (another run of the desktop) is
+            // verified fail-closed via `voice-media-index.v1.json` (BLAKE3 +
+            // byte length + audio container magic) before admission.
             let mut found = None;
+            if let Some(existing) = self.media_files.get(&id).cloned()
+                && !existing.is_file()
+            {
+                self.media_files.remove(&id);
+            }
             if !self.media_files.contains_key(&id)
-                && let Some(kept) = self
-                    .media_folder
-                    .as_ref()
-                    .map(|dir| dir.join(crate::bridge::file_safe(id.as_str())))
-                    .filter(|path| path.is_file())
+                && let Some(kept) = self.probe_cached_media_file(
+                    &id,
+                    canonical_id.as_ref(),
+                    size,
+                    name_opt,
+                    mime_lower.as_deref(),
+                    is_voice_item,
+                )
             {
                 found = Some(received::is_playable(&kept));
                 self.media_files.insert(id.clone(), kept);
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
-            let name_opt = (!name.is_empty()).then_some(name);
-            let mime_lower = (!mime.is_empty()).then(|| mime.to_ascii_lowercase());
             let playable = match (&local, found) {
                 (None, _) => false,
                 (Some(_), Some(ok)) => ok,
@@ -371,7 +440,6 @@ impl Translator {
             let transfer = match (held, &local) {
                 (Some(object), _) => object.transfer.clone(),
                 (None, Some(_)) => TransferState::Complete,
-                (None, None) if own => TransferState::Complete,
                 (None, None) if expires.is_some_and(|at| at <= now_seconds()) => {
                     TransferState::Expired
                 }
@@ -410,6 +478,12 @@ impl Translator {
     /// where the user keeps it.
     pub(super) fn purge_message_media(&mut self, message: &str) -> Vec<DomainEvent> {
         let prefix = format!("{message}#");
+        if let Some(folder) = &self.media_folder {
+            crate::local::media_index::purge_prefix(folder, &prefix);
+        }
+        self.voice_precache_candidates.retain(|id| !id.as_str().starts_with(&prefix));
+        self.voice_precache_attempted.retain(|id| !id.as_str().starts_with(&prefix));
+        self.pending_voice_precaches.retain(|j| !j.object.as_str().starts_with(&prefix));
         let ids: Vec<ObjectId> =
             self.objects.keys().filter(|id| id.as_str().starts_with(&prefix)).cloned().collect();
         let mut events = Vec::new();
@@ -421,6 +495,7 @@ impl Translator {
                 self.media_files.remove(&id);
             }
             if let Some(folder) = &self.media_folder {
+                crate::local::media_index::remove_entry(folder, id.as_str());
                 received::forget(folder, id.as_str());
             }
             if let Some(mut object) = self.objects.get(&id).cloned() {
@@ -587,7 +662,72 @@ impl Translator {
 
     fn set_transfer(&mut self, object: &ObjectId, transfer: TransferState) -> Vec<DomainEvent> {
         let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
+        if matches!(
+            transfer,
+            TransferState::Queued | TransferState::Waiting | TransferState::Failed { .. }
+        ) && known
+            .local_path
+            .as_deref()
+            .is_some_and(|path| !std::path::Path::new(path).is_file())
+        {
+            self.media_files.remove(object);
+            if let Some(folder) = &self.media_folder {
+                crate::local::media_index::remove_entry(folder, object.as_str());
+            }
+            known.local_path = None;
+            known.playable = false;
+            known.safe_open = false;
+        }
         known.transfer = transfer;
+        self.put_object(known)
+    }
+
+    /// Clears any stale `local_path` whose backing file no longer exists on
+    /// disk and demotes `TransferState::Complete` back to `Queued` so a new
+    /// pull/import can cleanly proceed.
+    pub fn clear_missing_local_file(&mut self, object: &ObjectId) -> Vec<DomainEvent> {
+        let cached_missing = self.media_files.get(object).is_some_and(|p| !p.is_file());
+        if cached_missing {
+            self.media_files.remove(object);
+            if let Some(folder) = &self.media_folder {
+                crate::local::media_index::remove_entry(folder, object.as_str());
+            }
+        }
+        let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
+        let path_missing =
+            known.local_path.as_deref().is_some_and(|path| !std::path::Path::new(path).is_file());
+        let complete_without_file = matches!(known.transfer, TransferState::Complete)
+            && (known.local_path.is_none() || path_missing);
+        if !path_missing && !complete_without_file {
+            return Vec::new();
+        }
+        if path_missing {
+            self.media_files.remove(object);
+            if let Some(folder) = &self.media_folder {
+                crate::local::media_index::remove_entry(folder, object.as_str());
+            }
+        }
+        known.local_path = None;
+        known.playable = false;
+        known.safe_open = false;
+        if matches!(known.transfer, TransferState::Complete) {
+            known.transfer = TransferState::Queued;
+        }
+        self.put_object(known)
+    }
+
+    /// Updates the local staging file path of an outgoing item once the
+    /// importer copies or re-encodes it into the private outbox.
+    pub fn media_prepared_path(&mut self, object: &ObjectId, path: PathBuf) -> Vec<DomainEvent> {
+        if path.as_os_str().is_empty() || !path.is_file() {
+            return Vec::new();
+        }
+        self.media_files.insert(object.clone(), path.clone());
+        let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
+        known.local_path = Some(path.display().to_string());
+        known.playable = received::is_playable(&path);
+        known.safe_open =
+            received::is_safe_open(&path, known.name.as_deref(), known.mime.as_deref());
         self.put_object(known)
     }
 
@@ -714,11 +854,11 @@ impl Translator {
         {
             self.sent_as(&job.message, cmi);
         }
-        if let Some(daemon) = answer["message_id"]
+        let wire_daemon_id = answer["message_id"]
             .as_str()
             .or_else(|| answer["post_id"].as_str())
-            .filter(|id| !id.is_empty())
-        {
+            .filter(|id| !id.is_empty());
+        if let Some(daemon) = wire_daemon_id {
             if is_mls {
                 self.sent_as(&job.message, daemon);
             } else {
@@ -729,6 +869,7 @@ impl Translator {
                     &job.caption,
                 );
                 events.extend(dedup_events);
+                events.extend(self.persist_outbound_dm_items(job, daemon));
             }
         }
         if answer["delivery_state"].as_str() == Some("pending") {
@@ -755,13 +896,34 @@ impl Translator {
             });
             for (index, item) in job.items.iter().enumerate() {
                 self.upload_marks.remove(&item.object);
+                let source_candidate =
+                    self.media_files.get(&item.object).cloned().filter(|p| p.is_file()).or_else(
+                        || {
+                            (!item.source.as_os_str().is_empty() && item.source.is_file())
+                                .then(|| item.source.clone())
+                        },
+                    );
                 if let Some((group_id, post_id)) = mls_post
-                    && let Some(path) = self.media_files.get(&item.object).cloned()
+                    && let Some(src_path) = source_candidate
                 {
                     let mls_id = ramflux_desktop_core::mls_group::attachment_object_id(
                         group_id, post_id, index,
                     );
+                    let path = self
+                        .media_folder
+                        .as_ref()
+                        .and_then(|folder| {
+                            crate::local::media_index::persist_outbound_file(
+                                folder,
+                                mls_id.as_str(),
+                                &src_path,
+                                Some(&item.mime),
+                            )
+                        })
+                        .unwrap_or(src_path);
                     self.media_files.insert(mls_id.clone(), path.clone());
+                    self.media_files.insert(item.object.clone(), path.clone());
+                    self.voice_precache_candidates.remove(&mls_id);
                     self.media.insert(
                         mls_id.clone(),
                         MediaRef::MlsGroup {
@@ -781,6 +943,18 @@ impl Translator {
                             known.mime.as_deref(),
                         );
                         events.extend(self.put_object(known));
+                    }
+                    if !already_projected
+                        && let Some(mut staged_known) = self.objects.get(&item.object).cloned()
+                    {
+                        staged_known.local_path = Some(path.display().to_string());
+                        staged_known.playable = received::is_playable(&path);
+                        staged_known.safe_open = received::is_safe_open(
+                            &path,
+                            staged_known.name.as_deref(),
+                            staged_known.mime.as_deref(),
+                        );
+                        events.extend(self.put_object(staged_known));
                     }
                 }
                 if !already_projected {
@@ -1052,13 +1226,7 @@ impl Translator {
         self.set_transfer(object, TransferState::Failed { reason: reason.to_owned() })
     }
 
-    /// A download was refused with `error`: removed, not on this device,
-    /// expired, or failed with the reason (rule table of the clients).
-    pub fn media_import_refused(
-        &mut self,
-        object: &ObjectId,
-        error: &BusError,
-    ) -> Vec<DomainEvent> {
+    fn resolved_import_refusal_state(&self, object: &ObjectId, error: &BusError) -> TransferState {
         let expires = match self.media.get(object) {
             Some(MediaRef::Listed { expires_at, .. } | MediaRef::MlsGroup { expires_at, .. }) => {
                 *expires_at
@@ -1066,20 +1234,75 @@ impl Translator {
             _ => None,
         };
         let code = media_code(error);
-        let state = match (code.as_deref(), error) {
+        match (code.as_deref(), error) {
             (None, BusError::Daemon { code, .. }) if code == "io" => {
                 TransferState::Failed { reason: error.message() }
             }
+            (None, err) if is_expired_import_error(err) => {
+                if expires.is_none_or(|at| at <= now_seconds()) {
+                    TransferState::Expired
+                } else {
+                    TransferState::Failed { reason: key::MEDIA_DOWNLOAD_FAILED.to_owned() }
+                }
+            }
+            (None, err) if is_offline_import_error(err) => {
+                TransferState::Failed { reason: key::MEDIA_WAITING.to_owned() }
+            }
             (code, _) => download_state(code, expires),
-        };
-        if matches!(state, TransferState::Removed)
-            && let Some(path) = self.media_files.remove(object)
-            && let Some(folder) = self.media_folder.as_ref().filter(|f| path.starts_with(f))
+        }
+    }
+
+    fn scrub_removed_media(&mut self, object: &ObjectId) {
+        self.voice_precache_candidates.remove(object);
+        self.voice_precache_attempted.remove(object);
+        if let Some(path) = self.media_files.remove(object)
+            && self.media_folder.as_ref().is_some_and(|f| path.starts_with(f))
         {
             let _ = std::fs::remove_file(path);
+        }
+        if let Some(folder) = &self.media_folder {
+            crate::local::media_index::remove_entry(folder, object.as_str());
             received::forget(folder, object.as_str());
         }
+    }
+
+    /// A download was refused with `error`: removed, not on this device,
+    /// expired, or failed with the reason (rule table of the clients).
+    pub fn media_import_refused(
+        &mut self,
+        object: &ObjectId,
+        error: &BusError,
+    ) -> Vec<DomainEvent> {
+        let state = self.resolved_import_refusal_state(object, error);
+        if matches!(state, TransferState::Removed) {
+            self.scrub_removed_media(object);
+        } else if state.is_final() {
+            self.voice_precache_candidates.remove(object);
+            self.voice_precache_attempted.remove(object);
+        }
         self.set_transfer(object, state)
+    }
+
+    /// Handles a silent background auto-precache refusal: applies terminal
+    /// states (`Expired`, `Removed`, `NotOnThisDevice`) while leaving transient
+    /// or offline failures in `Queued` until the user explicitly taps Play or
+    /// connectivity returns.
+    pub fn media_auto_precache_refused(
+        &mut self,
+        object: &ObjectId,
+        error: &BusError,
+    ) -> Vec<DomainEvent> {
+        let state = self.resolved_import_refusal_state(object, error);
+        if matches!(state, TransferState::Removed) {
+            self.scrub_removed_media(object);
+            return self.set_transfer(object, state);
+        }
+        if state.is_final() {
+            self.voice_precache_candidates.remove(object);
+            self.voice_precache_attempted.remove(object);
+            return self.set_transfer(object, state);
+        }
+        Vec::new()
     }
 
     /// A download was cancelled: back to not downloaded.
@@ -1095,7 +1318,17 @@ impl Translator {
         path: PathBuf,
         saved: Option<String>,
     ) -> Vec<DomainEvent> {
+        self.voice_precache_candidates.remove(object);
+        self.voice_precache_attempted.remove(object);
         let Some(mut known) = self.objects.get(object).cloned() else { return Vec::new() };
+        if let Some(folder) = self.media_folder.as_ref().filter(|f| path.starts_with(f)) {
+            let _ = crate::local::media_index::record_verified_file(
+                folder,
+                object.as_str(),
+                &path,
+                known.mime.as_deref(),
+            );
+        }
         known.transfer = TransferState::Complete;
         known.local_path = Some(path.display().to_string());
         // Only the content (and safe allowlist) decides whether it may be opened elsewhere.
@@ -1240,15 +1473,28 @@ impl Translator {
             self.seen_mls_posts.insert(key.clone());
             if let Some((ctx, local_msg, staged_objs)) = self.mls_staged_sends.remove(&key) {
                 if let PostBody::Attachment { attachments, .. } = &post.body {
-                    for (index, _) in attachments.iter().enumerate() {
+                    for (index, att) in attachments.iter().enumerate() {
                         if let Some(staged_obj) = staged_objs.get(index)
-                            && let Some(path) = self.media_files.get(staged_obj).cloned()
+                            && let Some(src_path) =
+                                self.media_files.get(staged_obj).cloned().filter(|p| p.is_file())
                         {
                             let mls_id = ramflux_desktop_core::mls_group::attachment_object_id(
                                 group_id,
                                 &post.post_id,
                                 index,
                             );
+                            let path = self
+                                .media_folder
+                                .as_ref()
+                                .and_then(|folder| {
+                                    crate::local::media_index::persist_outbound_file(
+                                        folder,
+                                        mls_id.as_str(),
+                                        &src_path,
+                                        Some(&att.mime),
+                                    )
+                                })
+                                .unwrap_or(src_path);
                             self.media_files.entry(mls_id).or_insert(path);
                         }
                     }
@@ -1293,21 +1539,29 @@ impl Translator {
                     },
                 );
             }
+            let name_opt = (!att.name.is_empty()).then_some(att.name.as_str());
+            let mime_lower = (!att.mime.is_empty()).then(|| att.mime.to_ascii_lowercase());
             let mut found = None;
+            if let Some(existing) = self.media_files.get(&id).cloned()
+                && !existing.is_file()
+            {
+                self.media_files.remove(&id);
+            }
             if !self.media_files.contains_key(&id)
-                && let Some(kept) = self
-                    .media_folder
-                    .as_ref()
-                    .map(|dir| dir.join(crate::bridge::file_safe(id.as_str())))
-                    .filter(|path| path.is_file())
+                && let Some(kept) = self.probe_cached_media_file(
+                    &id,
+                    None,
+                    (att.size > 0).then_some(att.size),
+                    name_opt,
+                    mime_lower.as_deref(),
+                    att.voice_note,
+                )
             {
                 found = Some(received::is_playable(&kept));
                 self.media_files.insert(id.clone(), kept);
             }
             let local = self.media_files.get(&id).map(|p| p.display().to_string());
             let known = self.objects.get(&id);
-            let name_opt = (!att.name.is_empty()).then_some(att.name.as_str());
-            let mime_lower = (!att.mime.is_empty()).then(|| att.mime.to_ascii_lowercase());
             let playable = match (&local, found) {
                 (None, _) => false,
                 (Some(_), Some(ok)) => ok,
@@ -1342,9 +1596,13 @@ impl Translator {
                 (Some(object), _) => object.transfer.clone(),
                 (None, Some(_)) => TransferState::Complete,
                 (None, None) if att.state == "expired" => TransferState::Expired,
-                (None, None) if own => TransferState::Complete,
                 (None, None) => TransferState::Queued,
             };
+            let should_precache = att.voice_note
+                && local.is_none()
+                && !transfer.is_final()
+                && att.size <= MAX_AUTO_PRECACHE_VOICE_BYTES;
+            let precache_id = id.clone();
             let object = Object {
                 id,
                 name: name_opt.map(str::to_owned),
@@ -1359,6 +1617,9 @@ impl Translator {
                 safe_open,
             };
             events.extend(self.put_object(object));
+            if should_precache {
+                self.schedule_voice_precache(&precache_id, att.size);
+            }
         }
         events
     }
@@ -1371,12 +1632,249 @@ impl Translator {
     }
 
     /// Where this account's downloaded files are kept. Links handed to
-    /// another app by an earlier run are cleared.
+    /// another app by an earlier run are cleared, and indexed cache files
+    /// are BLAKE3-verified fail-closed on startup.
     pub fn set_media_folder(&mut self, folder: Option<std::path::PathBuf>) {
         if let Some(folder) = &folder {
             received::clear(folder);
+            crate::local::media_index::verify_and_prune_folder(folder);
         }
         self.media_folder = folder;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn probe_cached_media_file(
+        &self,
+        id: &ObjectId,
+        canonical_alt: Option<&ObjectId>,
+        declared_size: Option<u64>,
+        declared_name: Option<&str>,
+        declared_mime: Option<&str>,
+        is_voice_note: bool,
+    ) -> Option<PathBuf> {
+        let folder = self.media_folder.as_ref()?;
+        crate::local::media_index::probe_verified_cached_file(
+            folder,
+            id.as_str(),
+            declared_size,
+            declared_name,
+            declared_mime,
+            is_voice_note,
+        )
+        .or_else(|| {
+            let alt = canonical_alt?;
+            crate::local::media_index::probe_verified_cached_file(
+                folder,
+                alt.as_str(),
+                declared_size,
+                declared_name,
+                declared_mime,
+                is_voice_note,
+            )
+        })
+    }
+
+    fn persist_outbound_dm_items(&mut self, job: &SendJob, daemon: &str) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        if daemon.is_empty() {
+            return events;
+        }
+        for (index, item) in job.items.iter().enumerate() {
+            let index_u64 = u64::try_from(index).unwrap_or(u64::MAX);
+            let canonical_id = object_id(daemon, index_u64);
+            let source_candidate =
+                self.media_files.get(&item.object).cloned().filter(|p| p.is_file()).or_else(|| {
+                    (!item.source.as_os_str().is_empty() && item.source.is_file())
+                        .then(|| item.source.clone())
+                });
+            let Some(src_path) = source_candidate else { continue };
+            let persisted = self
+                .media_folder
+                .as_ref()
+                .and_then(|folder| {
+                    crate::local::media_index::persist_outbound_file(
+                        folder,
+                        canonical_id.as_str(),
+                        &src_path,
+                        Some(&item.mime),
+                    )
+                })
+                .unwrap_or(src_path);
+            self.media_files.insert(canonical_id.clone(), persisted.clone());
+            self.media_files.insert(item.object.clone(), persisted.clone());
+            self.voice_precache_candidates.remove(&canonical_id);
+            self.voice_precache_candidates.remove(&item.object);
+            for target_oid in [&item.object, &canonical_id] {
+                if let Some(mut known) = self.objects.get(target_oid).cloned() {
+                    known.local_path = Some(persisted.display().to_string());
+                    known.playable = received::is_playable(&persisted);
+                    known.safe_open = received::is_safe_open(
+                        &persisted,
+                        known.name.as_deref(),
+                        known.mime.as_deref(),
+                    );
+                    events.extend(self.put_object(known));
+                }
+            }
+        }
+        events
+    }
+
+    pub(super) fn voice_precache_allowed(
+        &self,
+        context: &ContextId,
+        origin: &ParticipantId,
+        own: bool,
+    ) -> bool {
+        if own
+            || ramflux_desktop_core::is_notepad_id(context)
+            || ramflux_desktop_core::mls_group::group_of(context).is_some()
+            || self.inline_thumbnails
+            || self.contexts.get(context).is_some_and(|c| {
+                matches!(
+                    c.kind,
+                    ramflux_desktop_core::ContextKind::Notepad
+                        | ramflux_desktop_core::ContextKind::MlsGroup
+                        | ramflux_desktop_core::ContextKind::Group
+                )
+            })
+        {
+            return true;
+        }
+        let is_blocked_or_pending_stranger = |pid: &ParticipantId| {
+            self.links.get(pid).is_some_and(|l| {
+                matches!(
+                    l.state,
+                    ContactLink::Blocked
+                        | ContactLink::Incoming
+                        | ContactLink::Rejected
+                        | ContactLink::Removed
+                )
+            })
+        };
+        if is_blocked_or_pending_stranger(origin) {
+            return false;
+        }
+        let trusted_peer = |pid: &ParticipantId| {
+            self.reported_people.get(pid).is_some_and(|p| {
+                p.contact
+                    || p.kind == ramflux_desktop_core::ParticipantKind::Agent
+                    || matches!(
+                        p.kind_claim,
+                        ramflux_desktop_core::KindClaim::Verified(
+                            ramflux_desktop_core::PeerKind::HeadlessAi
+                                | ramflux_desktop_core::PeerKind::Bot
+                        ) | ramflux_desktop_core::KindClaim::Asserted(
+                            ramflux_desktop_core::PeerKind::HeadlessAi
+                                | ramflux_desktop_core::PeerKind::Bot
+                        )
+                    )
+            }) || self.links.get(pid).is_some_and(|l| l.state == ContactLink::Accepted)
+                || self.directory.identities.get(pid.as_str()).is_some_and(|id| id.is_self)
+        };
+        if trusted_peer(origin) {
+            return true;
+        }
+        let self_origin = self.own_origin();
+        self.contexts.get(context).is_some_and(|c| {
+            let mut has_non_self = false;
+            for p in &c.participants {
+                if p == &self_origin {
+                    continue;
+                }
+                has_non_self = true;
+                if is_blocked_or_pending_stranger(p) {
+                    return false;
+                }
+                if trusted_peer(p) {
+                    return true;
+                }
+            }
+            // Active direct conversation already listed in `conversation.directory`
+            // with no blocked/pending-incoming stranger flag.
+            has_non_self && self.directory.conversations.contains_key(context)
+        })
+    }
+
+    pub(super) fn schedule_voice_precache(&mut self, object_id: &ObjectId, size: u64) {
+        if size > MAX_AUTO_PRECACHE_VOICE_BYTES {
+            return;
+        }
+        if self.media_files.get(object_id).is_some_and(|p| p.is_file()) {
+            self.voice_precache_candidates.remove(object_id);
+            return;
+        }
+        if self.objects.get(object_id).is_some_and(|o| {
+            o.transfer.is_final()
+                || (matches!(o.transfer, TransferState::Complete) && o.local_path.is_some())
+        }) {
+            self.voice_precache_candidates.remove(object_id);
+            return;
+        }
+        let Some(import_job) = self.build_auto_precache_job(object_id) else { return };
+        self.voice_precache_candidates.insert(object_id.clone());
+        if self.voice_precache_attempted.insert(object_id.clone()) {
+            self.pending_voice_precaches.push(import_job);
+        }
+    }
+
+    fn build_auto_precache_job(
+        &self,
+        object_id: &ObjectId,
+    ) -> Option<crate::plan::media::ImportJob> {
+        let now_s = now_seconds();
+        match self.media.get(object_id)? {
+            MediaRef::Listed { message_id, index, expires_at } => {
+                if message_id.is_empty() || expires_at.is_some_and(|at| at <= now_s) {
+                    return None;
+                }
+                Some(crate::plan::media::ImportJob {
+                    object: object_id.clone(),
+                    target: crate::plan::media::ImportTarget::Direct {
+                        message_id: message_id.clone(),
+                    },
+                    index: *index,
+                    expires_at: *expires_at,
+                    save_to: None,
+                })
+            }
+            MediaRef::MlsGroup { group_id, post_id, index, expires_at } => {
+                if group_id.is_empty()
+                    || post_id.is_empty()
+                    || expires_at.is_some_and(|at| at <= now_s)
+                {
+                    return None;
+                }
+                Some(crate::plan::media::ImportJob {
+                    object: object_id.clone(),
+                    target: crate::plan::media::ImportTarget::MlsGroup {
+                        group_id: group_id.clone(),
+                        post_id: post_id.clone(),
+                    },
+                    index: *index,
+                    expires_at: *expires_at,
+                    save_to: None,
+                })
+            }
+            MediaRef::Outgoing(_) => None,
+        }
+    }
+
+    /// Drains newly queued background voice-note precache jobs.
+    pub(crate) fn take_voice_precaches(&mut self) -> Vec<crate::plan::media::ImportJob> {
+        std::mem::take(&mut self.pending_voice_precaches)
+    }
+
+    /// Clears per-session offline auto-precache attempt latches when node
+    /// connectivity transitions back to live and re-arms uncached candidates.
+    pub(crate) fn rearm_voice_precaches(&mut self) -> Vec<crate::plan::media::ImportJob> {
+        self.voice_precache_attempted.clear();
+        let candidates: Vec<ObjectId> = self.voice_precache_candidates.iter().cloned().collect();
+        for oid in candidates {
+            let size = self.objects.get(&oid).and_then(|o| o.size).unwrap_or(0);
+            self.schedule_voice_precache(&oid, size);
+        }
+        self.take_voice_precaches()
     }
 
     /// Emits the object when it differs from what was reported.
@@ -1688,8 +2186,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let mut t = translator();
         t.set_media_folder(Some(dir.clone()));
+        let sample = crate::importer::sample_video();
+        let sample_size = sample.len().to_string();
         let row = serde_json::json!({ "content": { "message": { "media": [
-            { "fileName": "clip.mp4", "mimeType": "video/mp4", "size": "10" },
+            { "fileName": "clip.mp4", "mimeType": "video/mp4", "size": sample_size },
             { "fileName": "clip2.mp4", "mimeType": "video/mp4", "size": "10" },
         ] } } });
         t.row_media("m-1", "d-1", (false, false), &row);
@@ -1972,5 +2472,69 @@ mod tests {
                 TransferState::Failed { reason: expected_reason.to_owned() }
             );
         }
+    }
+
+    #[test]
+    fn clear_missing_local_file_evicts_stale_path_and_demotes_complete_to_queued() {
+        let dir =
+            std::env::temp_dir().join(format!("ramflux-stale-local-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let missing = dir.join("gone.ogg");
+
+        let mut t = translator();
+        t.set_media_folder(Some(dir.clone()));
+        let oid = ObjectId::new("m-stale#0");
+        t.media_files.insert(oid.clone(), missing.clone());
+        t.put_object(Object {
+            id: oid.clone(),
+            name: Some("voice.ogg".to_owned()),
+            size: Some(64),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: Some(missing.display().to_string()),
+            playable: true,
+            safe_open: true,
+        });
+
+        // Known::media_file refuses non-existent paths immediately.
+        assert!(crate::plan::Known::media_file(&t, &oid).is_none());
+
+        // Clearing stale local file demotes Complete -> Queued and clears local_path.
+        let events = t.clear_missing_local_file(&oid);
+        assert_eq!(events.len(), 1);
+        let obj = t.objects.get(&oid).expect("object kept");
+        assert_eq!(obj.transfer, TransferState::Queued);
+        assert_eq!(obj.local_path, None);
+        assert!(!obj.playable);
+        assert!(!obj.safe_open);
+        assert!(!t.media_files.contains_key(&oid));
+
+        // Negative control: existing regular file is NOT cleared or demoted.
+        let present = dir.join("present.ogg");
+        std::fs::write(&present, b"OggS\x00\x02dummy").expect("write present");
+        let oid_ok = ObjectId::new("m-present#0");
+        t.media_files.insert(oid_ok.clone(), present.clone());
+        t.put_object(Object {
+            id: oid_ok.clone(),
+            name: Some("present.ogg".to_owned()),
+            size: Some(11),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: Some(present.display().to_string()),
+            playable: true,
+            safe_open: true,
+        });
+        assert!(t.clear_missing_local_file(&oid_ok).is_empty());
+        assert_eq!(t.objects.get(&oid_ok).expect("present").transfer, TransferState::Complete);
+        assert!(crate::plan::Known::media_file(&t, &oid_ok).is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

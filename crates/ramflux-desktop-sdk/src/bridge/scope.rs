@@ -712,6 +712,11 @@ impl Task {
         {
             self.media_networking(live);
         }
+        if self.alive && self.scope.account().is_some() {
+            for job in self.translator.take_voice_precaches() {
+                self.enqueue_auto_precache(job);
+            }
+        }
         any
     }
 

@@ -49,6 +49,67 @@ pub(crate) const DISPLAY_BARS: usize = 44;
 const PILL_PX: f32 = 24.0;
 const UNHEARD_DOT_PX: f32 = 7.0;
 
+fn is_offline_transfer_reason(reason: &str) -> bool {
+    let trimmed = reason.trim();
+    if matches!(
+        trimmed,
+        "backend.media.waiting" | "backend.failure.networking_pending" | "backend.failure.network"
+    ) {
+        return true;
+    }
+    let head = trimmed.split([':', ' ']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        head.as_str(),
+        "networking_pending"
+            | "networkingpending"
+            | "offline"
+            | "authority_unavailable"
+            | "authorityunavailable"
+            | "attachment_unavailable_offline"
+            | "unavailable"
+            | "host_unreachable"
+            | "home_node_unreachable"
+            | "not_ready"
+            | "stream_closed"
+    )
+}
+
+fn is_transcribe_expired_code(code: Option<&str>) -> bool {
+    let Some(raw) = code.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let head = raw.split([':', ' ']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(head.as_str(), "expired" | "attachment_expired" | "backend.media.expired")
+}
+
+fn is_transcribe_offline_code(code: Option<&str>) -> bool {
+    let Some(raw) = code.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if matches!(
+        raw,
+        "backend.media.waiting" | "backend.failure.networking_pending" | "backend.failure.network"
+    ) {
+        return true;
+    }
+    let head = raw.split([':', ' ']).next().unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        head.as_str(),
+        "attachment_unavailable_offline"
+            | "networking_pending"
+            | "networkingpending"
+            | "offline"
+            | "authority_unavailable"
+            | "authorityunavailable"
+            | "unavailable"
+            | "host_unreachable"
+            | "home_node_unreachable"
+            | "transport"
+            | "not_ready"
+            | "stream_closed"
+    )
+}
+
 /// Pools `bars` (amplitudes `0..=100` on an absolute scale) into `count`
 /// display bars, each the loudest of its slice. The scale is kept: a quiet
 /// clip stays a row of low dots and is never stretched to the clip's own
@@ -84,13 +145,29 @@ pub fn render(
     let snap = playback.update(cx, |p, _| p.bubble_state(&row.moment.id, &vn.object_id));
 
     let object = row.refs.objects.get(&vn.object_id);
-    let local_path = object.and_then(|o| o.local_path.clone());
-    let transfer_moving = object.is_some_and(|o| {
+    let local_path =
+        object.and_then(|o| o.local_path.clone()).filter(|p| std::path::Path::new(p).is_file());
+    let has_local_file = local_path.is_some();
+    let transfer_in_flight = object.is_some_and(|o| {
         matches!(o.transfer, TransferState::Preparing { .. } | TransferState::Transferring { .. })
     });
+    let transfer_moving =
+        transfer_in_flight || object.is_some_and(|o| matches!(o.transfer, TransferState::Waiting));
+    let transfer_paused =
+        object.is_some_and(|o| matches!(o.transfer, TransferState::Paused { .. }));
     let transfer_failed =
         object.is_some_and(|o| matches!(o.transfer, TransferState::Failed { .. }));
-    let loading = snap.awaiting_download || (transfer_moving && local_path.is_none());
+    let uncached_expired =
+        !has_local_file && object.is_some_and(|o| matches!(o.transfer, TransferState::Expired));
+    let uncached_terminal = !has_local_file
+        && object.is_some_and(|o| {
+            matches!(
+                o.transfer,
+                TransferState::Expired | TransferState::Removed | TransferState::NotOnThisDevice
+            )
+        });
+    let loading =
+        !uncached_terminal && (snap.awaiting_download || (transfer_moving && local_path.is_none()));
 
     // Contrast-verified semantic tokens for Light and Dark themes on both
     // outgoing (`palette.outgoing`, dark slate) and incoming (`palette.incoming`) shells:
@@ -118,7 +195,11 @@ pub fn render(
     };
 
     let pill_hover = if outbound { palette.outgoing_quote.opacity(0.82) } else { palette.selected };
-    let play_a11y = if loading {
+    let play_a11y = if uncached_expired {
+        tr("moment.voice_note.expired")
+    } else if uncached_terminal {
+        object.map_or_else(|| tr("moment.voice_note.play"), |o| crate::i18n::transfer(&o.transfer))
+    } else if loading {
         tr("moment.voice_note.loading")
     } else if snap.playing {
         tr("moment.voice_note.pause")
@@ -145,23 +226,30 @@ pub fn render(
         let moment_id = moment_id.clone();
         let object_id = object_id.clone();
         let local_path = local_path.clone();
-        gpui_kit::base::Button::new("voice-note-play")
+        let disc_bg = if uncached_terminal { play_bg.opacity(0.45) } else { play_bg };
+        let disc_fg = if uncached_terminal { play_fg.opacity(0.75) } else { play_fg };
+        let btn = gpui_kit::base::Button::new("voice-note-play")
+            .disabled(uncached_terminal)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(design_px(PLAY_BUTTON_PX))
             .rounded_full()
-            .bg(play_bg)
-            .text_color(play_fg)
-            .cursor_pointer()
-            .hover(move |s| s.bg(play_bg.opacity(0.88)))
+            .bg(disc_bg)
+            .text_color(disc_fg)
+            .when(!uncached_terminal, |b| {
+                b.cursor_pointer().hover(move |s| s.bg(play_bg.opacity(0.88)))
+            })
             .focus_visible(|s| s.border_2().border_color(palette.focus))
             .accessibility_label(play_a11y.clone())
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(play_a11y.clone()).build(window, cx)
-            })
-            .on_click(move |_, window, cx| {
+            });
+        let btn = if uncached_terminal {
+            btn
+        } else {
+            btn.on_click(move |_, window, cx| {
                 let outcome = playback.update(cx, |p, cx| {
                     p.toggle_play(
                         PlayRequest {
@@ -170,18 +258,22 @@ pub fn render(
                             object_id: object_id.clone(),
                             local_path: local_path.clone(),
                             in_active_call,
+                            already_in_flight: transfer_in_flight,
                         },
                         cx,
                     )
                 });
-                if matches!(outcome, ToggleOutcome::Playing | ToggleOutcome::AwaitingDownload)
-                    && unplayed_incoming
-                {
+                if outcome == ToggleOutcome::Playing && unplayed_incoming {
                     sink.emit(UiEventKind::VoiceNotePlayed, window, cx);
                 }
-                if outcome == ToggleOutcome::AwaitingDownload {
-                    let action =
-                        if transfer_failed { ObjectAction::Retry } else { ObjectAction::Pull };
+                if outcome == ToggleOutcome::AwaitingDownload && !transfer_in_flight {
+                    let action = if transfer_failed {
+                        ObjectAction::Retry
+                    } else if transfer_paused {
+                        ObjectAction::Resume
+                    } else {
+                        ObjectAction::Pull
+                    };
                     sink.scoped(Scope::Block(BlockId::new("object-actions"))).emit(
                         UiEventKind::ObjectActionPressed { object_id: object_id.clone(), action },
                         window,
@@ -189,13 +281,14 @@ pub fn render(
                     );
                 }
             })
-            // The play triangle's mass sits left of its box: nudge it so it
-            // reads centred in the disc.
-            .child(
-                div()
-                    .when(matches!(play_icon, IconName::Play), |glyph| glyph.pad_start(px(2.0)))
-                    .child(Icon::new(play_icon).small().text_color(play_fg)),
-            )
+        };
+        // The play triangle's mass sits left of its box: nudge it so it
+        // reads centred in the disc.
+        btn.child(
+            div()
+                .when(matches!(play_icon, IconName::Play), |glyph| glyph.pad_start(px(2.0)))
+                .child(Icon::new(play_icon).small().text_color(disc_fg)),
+        )
     };
 
     let bars = display_bars(&normalize_waveform_bars(&vn.waveform), DISPLAY_BARS);
@@ -564,10 +657,20 @@ pub fn render(
                     .into_any_element(),
             )
         }
-        Some(VoiceTranscriptView::Failed { .. }) => {
-            let failed_copy = tr("moment.voice_note.transcribe_failed");
+        Some(VoiceTranscriptView::Failed { error_code }) => {
+            let expired_err = is_transcribe_expired_code(error_code.as_deref());
+            let offline_err = !expired_err && is_transcribe_offline_code(error_code.as_deref());
+            let failed_copy = if expired_err {
+                tr("moment.voice_note.transcribe_expired")
+            } else if offline_err {
+                tr("moment.voice_note.transcribe_offline")
+            } else {
+                tr("moment.voice_note.transcribe_failed")
+            };
             let retry_copy = tr("moment.voice_note.retry");
-            let failed_fg = if outbound {
+            let failed_fg = if expired_err {
+                meta_fg
+            } else if outbound {
                 palette.outgoing_text
             } else {
                 crate::tone::text(cx.theme().danger, cx)
@@ -590,49 +693,74 @@ pub fn render(
                             .text_color(failed_fg)
                             .child(failed_copy),
                     )
-                    .child(
-                        gpui_kit::base::Button::new("voice-note-transcript-retry")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .px(design_px(7.0))
-                            .py(design_px(1.5))
-                            .rounded_full()
-                            .bg(pill_bg)
-                            .text_color(pill_fg)
-                            .design_text(style::caption().line(16.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(pill_hover))
-                            .focus_visible(|s| s.border_2().border_color(palette.focus))
-                            .accessibility_label(retry_copy.clone())
-                            .on_click(move |_, window, cx| {
-                                retry_sink.emit(
-                                    UiEventKind::TranscribeVoice { force: true },
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(retry_copy),
-                    )
+                    .when(!expired_err, |row_el| {
+                        row_el.child(
+                            gpui_kit::base::Button::new("voice-note-transcript-retry")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .px(design_px(7.0))
+                                .py(design_px(1.5))
+                                .rounded_full()
+                                .bg(pill_bg)
+                                .text_color(pill_fg)
+                                .design_text(style::caption().line(16.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(pill_hover))
+                                .focus_visible(|s| s.border_2().border_color(palette.focus))
+                                .accessibility_label(retry_copy.clone())
+                                .on_click(move |_, window, cx| {
+                                    retry_sink.emit(
+                                        UiEventKind::TranscribeVoice { force: true },
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child(retry_copy),
+                        )
+                    })
                     .into_any_element(),
             )
         }
     };
 
-    let send_fail_reason = object.and_then(|o| match &o.transfer {
-        TransferState::Failed { reason } if !reason.trim().is_empty() => {
-            Some(crate::i18n::backend_text(reason))
+    let transfer_status_reason = object.and_then(|o| {
+        if has_local_file {
+            return None;
         }
-        _ => None,
+        match &o.transfer {
+            TransferState::Expired => Some((tr("moment.voice_note.expired"), true)),
+            TransferState::Removed => Some((crate::i18n::transfer(&TransferState::Removed), true)),
+            TransferState::NotOnThisDevice => {
+                Some((crate::i18n::transfer(&TransferState::NotOnThisDevice), true))
+            }
+            TransferState::Failed { reason } => {
+                if reason.trim().is_empty() {
+                    Some((tr("moment.voice_note.decode_failed"), false))
+                } else {
+                    let is_send_fail =
+                        matches!(payload.receipt, ramflux_desktop_core::Receipt::Failed { .. });
+                    if !is_send_fail && is_offline_transfer_reason(reason) {
+                        Some((tr("moment.voice_note.offline_uncached"), false))
+                    } else {
+                        Some((crate::i18n::backend_text(reason), false))
+                    }
+                }
+            }
+            _ => None,
+        }
     });
-    let error_text = snap
-        .failure
-        .map(|kind| match kind {
-            VoicePlayFailure::InCall => tr("moment.voice_note.in_call"),
-            VoicePlayFailure::DecodeOrDevice => tr("moment.voice_note.decode_failed"),
-        })
-        .or(send_fail_reason);
+    let error_state = match snap.failure {
+        Some(VoicePlayFailure::InCall) => Some((tr("moment.voice_note.in_call"), false)),
+        Some(VoicePlayFailure::DecodeOrDevice) => {
+            Some((tr("moment.voice_note.decode_failed"), false))
+        }
+        Some(VoicePlayFailure::TransferFailed) => {
+            transfer_status_reason.or_else(|| Some((tr("moment.voice_note.decode_failed"), false)))
+        }
+        None => transfer_status_reason,
+    };
 
     let spoken_summary = tr_args(
         "moment.voice_note.with_duration",
@@ -695,7 +823,14 @@ pub fn render(
             col.child(div().w_full().h(px(0.5)).my(design_px(6.0)).bg(meta_fg.opacity(0.3)))
                 .child(block)
         })
-        .when_some(error_text, |col, err| {
+        .when_some(error_state, |col, (err, muted_notice)| {
+            let err_fg = if muted_notice {
+                meta_fg
+            } else if outbound {
+                palette.outgoing_text
+            } else {
+                crate::tone::text(cx.theme().danger, cx)
+            };
             col.child(
                 div()
                     .id("voice-note-error")
@@ -703,7 +838,7 @@ pub fn render(
                     .aria_label(err.clone())
                     .test_support()
                     .text_size(text_caption())
-                    .text_color(crate::tone::text(cx.theme().danger, cx))
+                    .text_color(err_fg)
                     .child(err),
             )
         })

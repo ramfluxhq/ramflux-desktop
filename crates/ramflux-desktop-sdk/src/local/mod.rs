@@ -27,6 +27,7 @@ pub mod credentials;
 pub mod daemon_process;
 pub mod identity;
 pub mod launch;
+pub mod media_index;
 pub mod notifications;
 pub mod owned_daemon;
 pub mod paths;

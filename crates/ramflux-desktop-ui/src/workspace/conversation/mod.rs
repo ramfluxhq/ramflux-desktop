@@ -170,7 +170,7 @@ impl Conversation {
                     playback.update(cx, |p, cx| p.stop_all(cx));
                 } else {
                     let store_ref = store.read(cx).store().clone();
-                    playback.update(cx, |p, cx| p.reconcile_store(&store_ref, cx));
+                    playback.update(cx, |p, cx| p.reconcile_store(&store_ref, Some(changes), cx));
                 }
                 let Some(context_id) = this.context_id.clone() else {
                     // The placeholder tells loading from no conversations.
@@ -1100,6 +1100,20 @@ impl Render for Conversation {
         // advance to the next chronological voice note in this conversation.
         if let Some(context_id) = self.context_id.clone() {
             let playback = crate::voice_playback::playback_entity(cx);
+            if let Some(started_mid) =
+                playback.update(cx, |p, _| p.take_started_after_download(&context_id))
+                && let Some(cand) = rows.iter().find(|r| r.moment.id == started_mid)
+                && let ramflux_desktop_core::MomentKind::Message(p) = &cand.moment.kind
+                && !cand.outbound
+                && !p.voice_played
+            {
+                let ctx_sink = self.root_sink.scoped(Scope::Context(context_id.clone()));
+                let this_weak = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    let moment_sink = Self::moment_sink(this_weak, &ctx_sink, &started_mid);
+                    moment_sink.emit(UiEventKind::VoiceNotePlayed, window, cx);
+                });
+            }
             let completed = playback.update(cx, |p, _| p.take_auto_advance(&context_id));
             if let Some(done_id) = completed
                 && let Some(pos) = rows.iter().position(|r| r.moment.id == done_id)
@@ -1115,9 +1129,24 @@ impl Render for Conversation {
                     }
                     let vn = p.voice_note.as_ref()?;
                     let obj = cand.refs.objects.get(&vn.object_id);
-                    let local_path = obj.and_then(|o| o.local_path.clone());
+                    let local_path = obj
+                        .and_then(|o| o.local_path.clone())
+                        .filter(|p| std::path::Path::new(p).is_file());
+                    if local_path.is_none() && obj.is_some_and(|o| o.transfer.is_final()) {
+                        return None;
+                    }
                     let failed = obj.is_some_and(|o| {
                         matches!(o.transfer, ramflux_desktop_core::TransferState::Failed { .. })
+                    });
+                    let paused = obj.is_some_and(|o| {
+                        matches!(o.transfer, ramflux_desktop_core::TransferState::Paused { .. })
+                    });
+                    let in_flight = obj.is_some_and(|o| {
+                        matches!(
+                            o.transfer,
+                            ramflux_desktop_core::TransferState::Preparing { .. }
+                                | ramflux_desktop_core::TransferState::Transferring { .. }
+                        )
                     });
                     Some((
                         cand.moment.id.clone(),
@@ -1125,9 +1154,20 @@ impl Render for Conversation {
                         local_path,
                         !cand.outbound && !p.voice_played,
                         failed,
+                        paused,
+                        in_flight,
                     ))
                 });
-                if let Some((next_mid, next_oid, next_path, mark_played, failed)) = next_voice {
+                if let Some((
+                    next_mid,
+                    next_oid,
+                    next_path,
+                    mark_played,
+                    failed,
+                    paused,
+                    in_flight,
+                )) = next_voice
+                {
                     let outcome = playback.update(cx, |p, cx| {
                         p.start_or_queue(
                             crate::voice_playback::PlayRequest {
@@ -1136,6 +1176,7 @@ impl Render for Conversation {
                                 object_id: next_oid.clone(),
                                 local_path: next_path,
                                 in_active_call,
+                                already_in_flight: in_flight,
                             },
                             cx,
                         )
@@ -1144,18 +1185,16 @@ impl Render for Conversation {
                     let this_weak = cx.weak_entity();
                     window.defer(cx, move |window, cx| {
                         let moment_sink = Self::moment_sink(this_weak, &ctx_sink, &next_mid);
-                        if mark_played
-                            && matches!(
-                                outcome,
-                                crate::voice_playback::ToggleOutcome::Playing
-                                    | crate::voice_playback::ToggleOutcome::AwaitingDownload
-                            )
-                        {
+                        if mark_played && outcome == crate::voice_playback::ToggleOutcome::Playing {
                             moment_sink.emit(UiEventKind::VoiceNotePlayed, window, cx);
                         }
-                        if outcome == crate::voice_playback::ToggleOutcome::AwaitingDownload {
+                        if outcome == crate::voice_playback::ToggleOutcome::AwaitingDownload
+                            && !in_flight
+                        {
                             let action = if failed {
                                 ramflux_desktop_core::ObjectAction::Retry
+                            } else if paused {
+                                ramflux_desktop_core::ObjectAction::Resume
                             } else {
                                 ramflux_desktop_core::ObjectAction::Pull
                             };

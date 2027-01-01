@@ -14,10 +14,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
-use ramflux_desktop_core::{CallState, ContextId, MomentId, ObjectId, Store, TransferState};
+use ramflux_desktop_core::{
+    CallState, ContextId, MomentId, ObjectId, Store, TransferState, methods,
+};
 use ramflux_desktop_media::voice_note::{
     CpalVoiceBackend, PlaybackRate, PlayerSnapshot, VoiceAudioBackend, VoicePlayer,
 };
+
+use crate::app::ChangeSet;
 
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(40);
 
@@ -34,6 +38,8 @@ pub enum VoicePlayFailure {
     InCall,
     /// Audio file or speaker device could not be opened/decoded.
     DecodeOrDevice,
+    /// Pulling or retrying the voice message failed or was refused.
+    TransferFailed,
 }
 
 /// Request to toggle or start playback of a specific voice message bubble.
@@ -49,6 +55,9 @@ pub struct PlayRequest {
     pub local_path: Option<String>,
     /// True if a live 1:1 call is currently running.
     pub in_active_call: bool,
+    /// True when a download for this object is already actively in flight
+    /// (`Preparing` or `Transferring`), so no new `PullObject` intent is emitted.
+    pub already_in_flight: bool,
 }
 
 /// Parameters identifying a voice message scrub operation.
@@ -107,11 +116,24 @@ struct ActiveClip {
     player: VoicePlayer,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingStage {
+    /// Queued by play tap; awaiting synchronous `IntentRoot` dispatch acknowledgement.
+    AwaitingDispatch,
+    /// `PullObject`, `RetryTransfer`, or `ResumeTransfer` was accepted by policy;
+    /// awaiting the object's next `ObjectUpserted` or bridge `EffectFailed`.
+    Submitted,
+    /// Active transfer progress (`Preparing`, `Transferring`, or `Waiting`) was observed.
+    InFlight,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingClip {
     context_id: ContextId,
     moment_id: MomentId,
     object_id: ObjectId,
+    stage: PendingStage,
+    failures_seen: u64,
 }
 
 /// GPUI entity managing voice message playback for one application context.
@@ -121,6 +143,7 @@ pub struct VoicePlayback {
     active: Option<ActiveClip>,
     pending: Option<PendingClip>,
     auto_advance_from: Option<(ContextId, MomentId)>,
+    started_after_download: Option<(ContextId, MomentId)>,
     failure: Option<(MomentId, VoicePlayFailure)>,
     poll_task: Option<Task<()>>,
 }
@@ -180,6 +203,7 @@ impl VoicePlayback {
             active: None,
             pending: None,
             auto_advance_from: None,
+            started_after_download: None,
             failure: None,
             poll_task: None,
         }
@@ -204,11 +228,14 @@ impl VoicePlayback {
 
     /// Stops any playing clip and clears pending auto-play state.
     pub fn stop_all(&mut self, cx: &mut Context<Self>) {
-        let changed =
-            self.active.is_some() || self.pending.is_some() || self.auto_advance_from.is_some();
+        let changed = self.active.is_some()
+            || self.pending.is_some()
+            || self.auto_advance_from.is_some()
+            || self.started_after_download.is_some();
         self.active = None;
         self.pending = None;
         self.auto_advance_from = None;
+        self.started_after_download = None;
         self.poll_task = None;
         if changed {
             cx.notify();
@@ -323,6 +350,12 @@ impl VoicePlayback {
                 context_id: req.context_id,
                 moment_id: req.moment_id,
                 object_id: req.object_id,
+                stage: if req.already_in_flight {
+                    PendingStage::InFlight
+                } else {
+                    PendingStage::AwaitingDispatch
+                },
+                failures_seen: u64::MAX,
             });
             cx.notify();
             ToggleOutcome::AwaitingDownload
@@ -347,10 +380,47 @@ impl VoicePlayback {
                 context_id: req.context_id,
                 moment_id: req.moment_id,
                 object_id: req.object_id,
+                stage: if req.already_in_flight {
+                    PendingStage::InFlight
+                } else {
+                    PendingStage::AwaitingDispatch
+                },
+                failures_seen: u64::MAX,
             });
             cx.notify();
             ToggleOutcome::AwaitingDownload
         }
+    }
+
+    /// Records that `IntentRoot` accepted and submitted a `PullObject`,
+    /// `RetryTransfer`, or `ResumeTransfer` for `object_id`.
+    pub fn transfer_request_submitted(
+        &mut self,
+        object_id: &ObjectId,
+        failures_total: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending.as_mut() else { return };
+        if &pending.object_id != object_id {
+            return;
+        }
+        pending.stage = PendingStage::Submitted;
+        pending.failures_seen = failures_total;
+        cx.notify();
+    }
+
+    /// Records that `IntentRoot` refused a `PullObject`, `RetryTransfer`, or
+    /// `ResumeTransfer` for `object_id`, immediately clearing `pending` and
+    /// surfacing a visible playback failure rather than leaving a stuck spinner.
+    pub fn transfer_request_refused(&mut self, object_id: &ObjectId, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.as_ref() else { return };
+        if &pending.object_id != object_id {
+            return;
+        }
+        let moment_id = pending.moment_id.clone();
+        self.pending = None;
+        self.failure = Some((moment_id, VoicePlayFailure::TransferFailed));
+        cx.notify();
     }
 
     fn start_from_file(
@@ -411,7 +481,12 @@ impl VoicePlayback {
     }
 
     /// Reconciles pending downloads and live-call interruptions against `store`.
-    pub fn reconcile_store(&mut self, store: &Store, cx: &mut Context<Self>) {
+    pub fn reconcile_store(
+        &mut self,
+        store: &Store,
+        changes: Option<&ChangeSet>,
+        cx: &mut Context<Self>,
+    ) {
         if !ramflux_desktop_core::projection::conversations::is_visible(store)
             || has_live_call(store)
         {
@@ -419,30 +494,92 @@ impl VoicePlayback {
             return;
         }
 
-        let Some(pending) = self.pending.clone() else { return };
-        let Some(obj) = store.object(&pending.object_id) else { return };
+        let Some(mut pending) = self.pending.clone() else { return };
+        let object_changed = changes
+            .is_none_or(|set| set.is_reset() || set.domain().objects.contains(&pending.object_id));
+
+        if pending.failures_seen < store.failures_total() {
+            let pull_failed = store.failures_since(pending.failures_seen).iter().any(|failure| {
+                matches!(failure.method.as_str(), methods::OBJECT_PULL | methods::OBJECT_RETRY)
+            });
+            if pull_failed {
+                self.pending = None;
+                self.failure = Some((pending.moment_id, VoicePlayFailure::TransferFailed));
+                cx.notify();
+                return;
+            }
+        }
+
+        let Some(obj) = store.object(&pending.object_id) else {
+            if pending.stage != PendingStage::AwaitingDispatch && object_changed {
+                self.pending = None;
+                self.failure = Some((pending.moment_id, VoicePlayFailure::TransferFailed));
+                cx.notify();
+            }
+            return;
+        };
+
+        if matches!(
+            obj.transfer,
+            TransferState::Preparing { .. }
+                | TransferState::Transferring { .. }
+                | TransferState::Waiting
+        ) {
+            if pending.stage != PendingStage::InFlight {
+                pending.stage = PendingStage::InFlight;
+                self.pending = Some(pending);
+            }
+            return;
+        }
+
         match &obj.transfer {
             TransferState::Complete => {
                 if let Some(path) = obj.local_path.as_deref().filter(|p| Path::new(p).is_file()) {
                     self.pending = None;
-                    let _ = self.start_from_file(
-                        pending.context_id,
-                        pending.moment_id,
+                    let outcome = self.start_from_file(
+                        pending.context_id.clone(),
+                        pending.moment_id.clone(),
                         pending.object_id,
                         Path::new(path),
                         cx,
                     );
+                    if outcome == ToggleOutcome::Playing {
+                        self.started_after_download = Some((pending.context_id, pending.moment_id));
+                    }
+                } else if pending.stage != PendingStage::Submitted || object_changed {
+                    // Never leave a spinner stuck on `Complete` without a readable file on disk.
+                    self.pending = None;
+                    self.failure = Some((pending.moment_id, VoicePlayFailure::DecodeOrDevice));
+                    cx.notify();
                 }
             }
-            TransferState::Failed { .. }
-            | TransferState::Expired
-            | TransferState::Removed
-            | TransferState::NotOnThisDevice => {
+            TransferState::Expired | TransferState::Removed | TransferState::NotOnThisDevice => {
                 self.pending = None;
-                self.failure = Some((pending.moment_id, VoicePlayFailure::DecodeOrDevice));
+                cx.notify();
+            }
+            TransferState::Failed { .. } => {
+                if pending.stage == PendingStage::Submitted && !object_changed {
+                    return;
+                }
+                self.pending = None;
+                self.failure = Some((pending.moment_id, VoicePlayFailure::TransferFailed));
                 cx.notify();
             }
             _ => {}
+        }
+    }
+
+    /// Consumes and returns `moment_id` once when a queued download completed
+    /// and started playing in `expected_context`, allowing `Conversation` to
+    /// mark incoming voice notes as played only when audio actually plays.
+    pub fn take_started_after_download(
+        &mut self,
+        expected_context: &ContextId,
+    ) -> Option<MomentId> {
+        if self.started_after_download.as_ref().is_some_and(|(ctx, _)| ctx == expected_context) {
+            self.started_after_download.take().map(|(_, mid)| mid)
+        } else {
+            None
         }
     }
 

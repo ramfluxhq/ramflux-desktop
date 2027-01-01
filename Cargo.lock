@@ -65,7 +65,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -415,7 +415,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -669,7 +669,7 @@ dependencies = [
  "enumflags2",
  "serde",
  "static_assertions",
- "zbus 5.19.2",
+ "zbus 5.19.3",
  "zbus-lockstep",
  "zbus-lockstep-macros",
  "zbus_names 4.3.5",
@@ -684,7 +684,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
 dependencies = [
  "atspi-common",
  "serde",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -813,7 +813,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cexpr",
  "clang-sys",
- "itertools 0.11.0",
+ "itertools 0.13.0",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -2231,7 +2231,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2530,7 +2530,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6351,7 +6351,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -6378,7 +6378,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6992,8 +6992,8 @@ dependencies = [
  "serde_bytes",
  "sha2 0.10.9",
  "subtle",
- "zbus 5.19.2",
- "zbus_macros 5.19.2",
+ "zbus 5.19.3",
+ "zbus_macros 5.19.3",
  "zeroize",
  "zvariant 5.15.2",
 ]
@@ -7823,7 +7823,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.11.0",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -7988,7 +7988,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8001,7 +8001,7 @@ dependencies = [
  "libc",
  "log",
  "socket2",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8028,7 +8028,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "ramflux-card"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -8047,7 +8047,7 @@ dependencies = [
 [[package]]
 name = "ramflux-core"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -8057,7 +8057,7 @@ dependencies = [
 [[package]]
 name = "ramflux-crypto"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "aes-gcm 0.10.3",
  "aes-gcm 0.11.1",
@@ -8165,6 +8165,7 @@ name = "ramflux-desktop-sdk"
 version = "0.2.8"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "chrono",
  "image",
  "keyring",
@@ -8231,13 +8232,13 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "unicode-segmentation 1.13.3",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
 name = "ramflux-media"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -8245,7 +8246,7 @@ dependencies = [
 [[package]]
 name = "ramflux-mls"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -8267,7 +8268,7 @@ dependencies = [
 [[package]]
 name = "ramflux-protocol"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -8303,7 +8304,7 @@ dependencies = [
 [[package]]
 name = "ramflux-prx-client"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "ramflux-protocol",
  "reqwest",
@@ -8316,7 +8317,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sdk"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -8377,7 +8378,7 @@ dependencies = [
 [[package]]
 name = "ramflux-storage"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "blake3",
  "caseless",
@@ -8404,7 +8405,7 @@ dependencies = [
 [[package]]
 name = "ramflux-sync"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "ramflux-core",
@@ -8419,7 +8420,7 @@ dependencies = [
 [[package]]
 name = "ramflux-transport"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -8448,7 +8449,7 @@ dependencies = [
 [[package]]
 name = "ramflux-webrtc"
 version = "0.2.9"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "async-trait",
  "bytes",
@@ -9219,7 +9220,7 @@ dependencies = [
 [[package]]
 name = "rtc-media"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "byteorder",
  "bytes",
@@ -9242,7 +9243,7 @@ dependencies = [
 [[package]]
 name = "rtc-rtp"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "bytes",
  "memchr",
@@ -9486,7 +9487,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10628,10 +10629,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10785,7 +10786,7 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 
 [[package]]
 name = "tinystr"
@@ -11748,7 +11749,7 @@ dependencies = [
 [[package]]
 name = "webrtc"
 version = "0.21.1"
-source = "git+https://github.com/ramfluxhq/ramflux.git?rev=93ae3bf88e0cd551c0158144f348bf81625a9c5c#93ae3bf88e0cd551c0158144f348bf81625a9c5c"
+source = "git+https://github.com/ramfluxhq/ramflux.git?rev=7b39271cff01de8dda269ba79709990e2ff45f29#7b39271cff01de8dda269ba79709990e2ff45f29"
 dependencies = [
  "async-broadcast",
  "async-channel",
@@ -12795,7 +12796,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -13117,9 +13118,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -13145,7 +13146,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
- "zbus_macros 5.19.2",
+ "zbus_macros 5.19.3",
  "zbus_names 4.3.5",
  "zvariant 5.15.2",
 ]
@@ -13189,9 +13190,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

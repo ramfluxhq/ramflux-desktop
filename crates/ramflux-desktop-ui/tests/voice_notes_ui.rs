@@ -409,3 +409,673 @@ fn voice_note_bubble_unheard_dot_speed_cycle_sequential_autoplay_and_localized_p
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[gpui_kit::test]
+fn voice_offline_cached_playback_and_uncached_offline_vs_expired_play_and_transcribe_ux(
+    cx: &mut TestAppContext,
+) {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use ramflux_desktop_sdk::SdkConfig;
+    use ramflux_desktop_test::fake_bus::{FakeBus, Reply, socket_path};
+    use ramflux_desktop_ui::i18n::{self, tr};
+    use ramflux_desktop_ui::shell::{ShellOptions, SourceChoice};
+    use ramflux_desktop_ui::workspace::PrefsStore;
+    use serde_json::{Value, json};
+
+    let _locale = locale_guard();
+    let scratch = temp_ui_voice_dir("offline-ux");
+    let (cached_ogg_path, cached_bars) = write_test_ogg(&scratch, "cached.ogg", 900, 440.0);
+    let cached_ogg_bytes = std::fs::read(&cached_ogg_path).expect("read cached ogg");
+
+    let frames: BTreeMap<String, Value> = serde_json::from_str(include_str!(
+        "../../ramflux-desktop-sdk/tests/fixtures/rfd_frames.json"
+    ))
+    .expect("rfd_frames fixture");
+
+    let import_begin_calls = Arc::new(AtomicUsize::new(0));
+    let import_begin_calls_bus = Arc::clone(&import_begin_calls);
+    let bars_for_bus = cached_bars.clone();
+    let cached_len = cached_ogg_bytes.len();
+
+    let path = socket_path("ui-vn-offline-ux");
+    let state_dir = path.with_extension("state");
+    let _ = std::fs::remove_dir_all(&state_dir);
+    let media_folder = state_dir.join("media").join("acct-main");
+    std::fs::create_dir_all(&media_folder).expect("create media folder");
+
+    // Pre-populate the verified BLAKE3 disk cache for `m-vn-cached#0` to simulate
+    // a voice note downloaded or sent in a prior Desktop session before going offline.
+    let persisted = ramflux_desktop_sdk::local::media_index::persist_outbound_file(
+        &media_folder,
+        "m-vn-cached#0",
+        &cached_ogg_path,
+        Some("audio/ogg"),
+    )
+    .expect("persist cached voice note");
+    assert!(persisted.is_file());
+
+    let fake = FakeBus::start(&path, move |method, _, body| match method {
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "account.list" => {
+            let mut list = frames["account.list"].clone();
+            if let Some(details) = list["account_details"].as_array_mut() {
+                for row in details {
+                    row["networking"] = json!("pending");
+                }
+            }
+            Reply::Ok(list)
+        }
+        "account.status" => {
+            let mut st = frames["account.status"].clone();
+            st["state"] = json!("unlocked");
+            st["networking"] = json!("pending");
+            Reply::Ok(st)
+        }
+        "message.read" if body["conversation_id"] == "dm-ana" => {
+            let mut page = frames["message.read"].clone();
+            let base = page["messages"][1].clone();
+
+            let mut cached = base.clone();
+            cached["id"] = json!("m-vn-cached");
+            cached["is_own"] = json!(true);
+            cached["text"] = json!("");
+            cached["hlc_ms"] = json!(1_790_200_100_000_u64);
+            cached["voice_note"] = json!({
+                "mime_type": "audio/ogg",
+                "size": cached_len,
+                "duration_ms": 900,
+                "waveform": bars_for_bus
+            });
+
+            let mut offline_uncached = base.clone();
+            offline_uncached["id"] = json!("m-vn-offline");
+            offline_uncached["is_own"] = json!(false);
+            offline_uncached["text"] = json!("");
+            offline_uncached["hlc_ms"] = json!(1_790_200_200_000_u64);
+            offline_uncached["voice_played"] = json!(false);
+            offline_uncached["voice_note"] = json!({
+                "mime_type": "audio/ogg",
+                "size": 2048,
+                "duration_ms": 3400,
+                "waveform": [20, 55, 80, 35],
+                "expires_at": 4_102_444_800_u64
+            });
+
+            let mut expired_uncached = base;
+            expired_uncached["id"] = json!("m-vn-expired");
+            expired_uncached["is_own"] = json!(false);
+            expired_uncached["text"] = json!("");
+            expired_uncached["hlc_ms"] = json!(1_700_000_000_000_u64);
+            expired_uncached["voice_played"] = json!(false);
+            expired_uncached["voice_note"] = json!({
+                "mime_type": "audio/ogg",
+                "size": 2048,
+                "duration_ms": 4800,
+                "waveform": [15, 45, 70, 25],
+                "expires_at": 1_700_086_400_u64
+            });
+
+            page["messages"] = json!([offline_uncached, cached, expired_uncached]);
+            page["snapshot_sequence"] = json!(30);
+            Reply::Ok(page)
+        }
+        "attachment.enable" => {
+            Reply::Error("NetworkingPending", "networking_pending: node unreachable".to_owned())
+        }
+        "attachment.import.begin" => {
+            import_begin_calls_bus.fetch_add(1, Ordering::SeqCst);
+            let mid = body["message_id"].as_str().unwrap_or_default();
+            if mid == "m-vn-expired" {
+                Reply::Error("ValidationFailed", "expired: relay retention ended".to_owned())
+            } else {
+                Reply::Error(
+                    "NetworkingPending",
+                    "networking_pending: voice message not cached locally".to_owned(),
+                )
+            }
+        }
+        "conversation.transcribe_voice" => {
+            let mid = body["message_id"].as_str().unwrap_or_default();
+            if mid == "m-vn-expired" {
+                Reply::Error("ValidationFailed", "attachment_expired: retention ended".to_owned())
+            } else {
+                Reply::Error(
+                    "NetworkingPending",
+                    "attachment_unavailable_offline: offline and uncached".to_owned(),
+                )
+            }
+        }
+        _ => Reply::Ok(frames.get(method).cloned().unwrap_or_else(|| json!({}))),
+    });
+    fake.enable_stream();
+
+    let mut cfg = SdkConfig::new(&path);
+    cfg.call_api = false;
+    cfg.backup_api = false;
+    cfg.settings_path = Some(state_dir.join("desktop-settings.json"));
+    let options = ShellOptions {
+        source: SourceChoice::Rfd(cfg),
+        scenario: String::new(),
+        start_clock: true,
+        wall_clock: false,
+        prefs: PrefsStore::in_memory(),
+        launch: ramflux_desktop_ui::launch::LaunchOptions::in_memory(),
+    };
+    let (handle, shell) = open_sized(cx, options, 1180.);
+    cx.update(|cx| i18n::select_locale("en", cx));
+
+    let backend = Arc::new(MemoryVoiceBackend::new());
+    cx.update(|cx| {
+        install_voice_backend(backend.clone(), cx);
+    });
+
+    fn wait_for(
+        cx: &mut TestAppContext,
+        what: &str,
+        mut cond: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        let limit = Instant::now() + WAIT_LIMIT;
+        while !cond(cx) {
+            assert!(Instant::now() < limit, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            advance(cx, 50);
+        }
+    }
+    let label_in = |cx: &mut TestAppContext, scope: &str, id: &'static str| -> Option<String> {
+        let scope = scope.to_owned();
+        in_window(cx, handle, move |window, _| {
+            window.within(scope).try_find(id).and_then(|el| el.label().map(str::to_owned))
+        })
+    };
+
+    wait_for_workspace(cx, &shell);
+    wait_for(cx, "stream active", |_| fake.streaming("acct-main"));
+
+    let ws = workspace(cx, &shell);
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |w, cx| w.select_context(Some(ContextId::new("dm-ana")), window, cx));
+    });
+
+    let cached_scope = "moment-msg:dm-ana:m-vn-cached";
+    let offline_scope = "moment-msg:dm-ana:m-vn-offline";
+    let expired_scope = "moment-msg:dm-ana:m-vn-expired";
+
+    wait_for(cx, "all 3 voice note rows painted", |cx| {
+        exists_in(cx, handle, cached_scope, "voice-note-play")
+            && exists_in(cx, handle, offline_scope, "voice-note-play")
+            && exists_in(cx, handle, expired_scope, "voice-note-play")
+    });
+
+    // 1. POSITIVE OFFLINE PLAYBACK CONTROL: `m-vn-cached` plays immediately from BLAKE3-verified disk cache
+    // with ZERO `attachment.import.begin` calls for `m-vn-cached`!
+    assert!(
+        !fake
+            .seen()
+            .iter()
+            .any(|r| r.method == "attachment.import.begin" && r.body["message_id"] == "m-vn-cached"),
+        "BLAKE3-verified cached voice note must NEVER trigger attachment.import.begin"
+    );
+    click_in(cx, handle, cached_scope, "voice-note-play");
+    advance(cx, 60);
+    let cached_playing = cx.update(|cx| {
+        let p = playback_entity(cx);
+        p.update(cx, |p, _| {
+            p.bubble_state(
+                &MomentId::new("msg:dm-ana:m-vn-cached"),
+                &ObjectId::new("m-vn-cached#0"),
+            )
+            .playing
+        })
+    });
+    assert!(cached_playing, "cached voice note plays 100% offline immediately after restart");
+    assert!(
+        !exists_in(cx, handle, cached_scope, "voice-note-error"),
+        "cached offline playback must render zero error text"
+    );
+    // Pause cached playback before testing uncached error states.
+    click_in(cx, handle, cached_scope, "voice-note-play");
+    advance(cx, 40);
+
+    // 2. EXPIRED ANCIENT VOICE NOTE CONTROL (`expires_at < now`, uncached):
+    // Immediately displays inline expired notice, Play is disabled/muted, and `->A` renders expired transcribe copy without Retry!
+    assert_eq!(
+        label_in(cx, expired_scope, "voice-note-error").as_deref(),
+        Some("Voice message expired and isn't cached on this device")
+    );
+    let imports_before_expired_click = import_begin_calls.load(Ordering::SeqCst);
+    click_in(cx, handle, expired_scope, "voice-note-play");
+    advance(cx, 80);
+    assert_eq!(
+        import_begin_calls.load(Ordering::SeqCst),
+        imports_before_expired_click,
+        "clicking disabled Play on an expired uncached voice note must issue zero import RPCs"
+    );
+    let expired_snap = cx.update(|cx| {
+        let p = playback_entity(cx);
+        p.update(cx, |p, _| {
+            p.bubble_state(
+                &MomentId::new("msg:dm-ana:m-vn-expired"),
+                &ObjectId::new("m-vn-expired#0"),
+            )
+        })
+    });
+    assert!(!expired_snap.awaiting_download && !expired_snap.playing);
+
+    click_in(cx, handle, expired_scope, "voice-note-transcribe");
+    wait_for(cx, "expired transcribe notice rendered", |cx| {
+        exists_in(cx, handle, expired_scope, "voice-note-transcript-error")
+    });
+    assert_eq!(
+        label_in(cx, expired_scope, "voice-note-transcript-error").as_deref(),
+        Some("Voice message expired and can't be transcribed")
+    );
+    assert!(
+        !exists_in(cx, handle, expired_scope, "voice-note-transcript-retry"),
+        "expired uncached voice note transcript error must omit pointless Retry button"
+    );
+
+    // 3. UNCACHED OFFLINE VOICE NOTE CONTROL (`NetworkingPending` / `attachment_unavailable_offline`):
+    // Clicking Play cancels `awaiting_download` spinner immediately on offline refusal, keeps unheard dot intact,
+    // and renders distinct offline playback & offline transcribe notices (with `[Retry]` on transcribe)!
+    click_in(cx, handle, offline_scope, "voice-note-play");
+    wait_for(cx, "offline uncached playback notice rendered and spinner stopped", |cx| {
+        label_in(cx, offline_scope, "voice-note-error").as_deref()
+            == Some("Offline \u{2014} voice message isn't cached on this device")
+    });
+    let offline_snap = cx.update(|cx| {
+        let p = playback_entity(cx);
+        p.update(cx, |p, _| {
+            p.bubble_state(
+                &MomentId::new("msg:dm-ana:m-vn-offline"),
+                &ObjectId::new("m-vn-offline#0"),
+            )
+        })
+    });
+    assert!(
+        !offline_snap.awaiting_download,
+        "Play loading spinner MUST stop immediately when offline download fails"
+    );
+    assert!(
+        exists_in(cx, handle, offline_scope, "voice-note-unheard"),
+        "failed offline Play attempt MUST NOT clear the unheard indicator"
+    );
+
+    click_in(cx, handle, offline_scope, "voice-note-transcribe");
+    wait_for(cx, "offline transcribe notice rendered", |cx| {
+        exists_in(cx, handle, offline_scope, "voice-note-transcript-error")
+    });
+    assert_eq!(
+        label_in(cx, offline_scope, "voice-note-transcript-error").as_deref(),
+        Some("Offline \u{2014} download this voice message when back online to transcribe")
+    );
+    assert!(
+        exists_in(cx, handle, offline_scope, "voice-note-transcript-retry"),
+        "offline transcribe failure must retain Retry button for reconnection"
+    );
+
+    // 4. Switch to `zh-CN` live and verify exact canonical `zh-CN` contract copy on all 4 surfaces!
+    cx.update(|cx| i18n::select_locale("zh-CN", cx));
+    in_window(cx, handle, |window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+    assert_eq!(
+        label_in(cx, offline_scope, "voice-note-error").as_deref(),
+        Some(tr("moment.voice_note.offline_uncached").as_ref())
+    );
+    assert_eq!(
+        tr("moment.voice_note.offline_uncached").as_ref(),
+        "\u{5f53}\u{524d}\u{79bb}\u{7ebf}\u{ff0c}\u{6b64}\u{8bed}\u{97f3}\u{672a}\u{5728}\u{672c}\u{5730}\u{7f13}\u{5b58}"
+    );
+    assert_eq!(
+        label_in(cx, expired_scope, "voice-note-error").as_deref(),
+        Some(
+            "\u{8bed}\u{97f3}\u{5df2}\u{8fc7}\u{671f}\u{ff0c}\u{4e14}\u{672a}\u{5728}\u{672c}\u{5730}\u{7f13}\u{5b58}"
+        )
+    );
+    assert_eq!(
+        label_in(cx, offline_scope, "voice-note-transcript-error").as_deref(),
+        Some(
+            "\u{5f53}\u{524d}\u{79bb}\u{7ebf}\u{4e14}\u{8bed}\u{97f3}\u{672a}\u{7f13}\u{5b58}\u{ff0c}\u{6062}\u{590d}\u{8054}\u{7f51}\u{540e}\u{53ef}\u{8f6c}\u{6587}\u{5b57}"
+        )
+    );
+    assert_eq!(
+        label_in(cx, expired_scope, "voice-note-transcript-error").as_deref(),
+        Some(
+            "\u{8bed}\u{97f3}\u{5df2}\u{8fc7}\u{671f}\u{ff0c}\u{65e0}\u{6cd5}\u{8f6c}\u{6587}\u{5b57}"
+        )
+    );
+
+    cx.update(|cx| i18n::select_locale("en", cx));
+    fake.shutdown();
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[gpui_kit::test]
+fn voice_play_p0_p1_audit_inbound_missing_waiting_refused_and_empty_reason(
+    cx: &mut TestAppContext,
+) {
+    use ramflux_desktop_ui::i18n::{self, tr};
+    use ramflux_desktop_ui::voice_playback::VoicePlayFailure;
+
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s02_daily");
+    cx.update(|cx| i18n::select_locale("en", cx));
+    advance(cx, 3_000);
+
+    let backend = Arc::new(MemoryVoiceBackend::new());
+    cx.update(|cx| install_voice_backend(backend.clone(), cx));
+
+    let scratch = temp_ui_voice_dir("p0-p1-audit");
+    let (real_ogg, bars) = write_test_ogg(&scratch, "recovered.ogg", 900, 520.0);
+    let real_len = std::fs::metadata(&real_ogg).expect("ogg len").len();
+
+    let ctx_id = ContextId::new("c-team");
+    let base_at = with_store(cx, &shell, |s| {
+        s.context_moments(&ctx_id).next_back().map_or(2_000_000_000_000, |m| m.at.0)
+    });
+    let store = store_handle(cx, &shell);
+    let push = |cx: &mut TestAppContext, event: DomainEvent| {
+        cx.update(|cx| {
+            store.update(cx, |h, cx| {
+                h.mock_mut().expect("mock source").inject(0, event);
+                h.step(cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let sender = ParticipantId::new("p-ana");
+    let make_voice_moment = |id: &str, oid: &str, at: i64| {
+        DomainEvent::MomentAdded(Box::new(Moment {
+            id: MomentId::new(id),
+            context_id: ctx_id.clone(),
+            origin: sender.clone(),
+            at: Timestamp(at),
+            lifecycle: Lifecycle::Done,
+            journal: None,
+            order: None,
+            kind: MomentKind::Message(MessagePayload {
+                text: String::new(),
+                receipt: Receipt::Delivered,
+                tombstone: false,
+                attachment: None,
+                voice_note: Some(Box::new(VoiceNoteView {
+                    object_id: ObjectId::new(oid),
+                    mime_type: "audio/ogg".to_owned(),
+                    size: real_len,
+                    duration_ms: 900,
+                    waveform: bars.clone(),
+                    duration_text: None,
+                })),
+                voice_played: false,
+                ..Default::default()
+            }),
+        }))
+    };
+    let make_unrelated_object = |id: &str| {
+        DomainEvent::ObjectUpserted(Object {
+            id: ObjectId::new(id),
+            name: Some("other.bin".to_owned()),
+            size: Some(64),
+            direction: Direction::Inbound,
+            transfer: TransferState::Queued,
+            saved_to: None,
+            preview: None,
+            mime: Some("application/octet-stream".to_owned()),
+            local_path: None,
+            playable: false,
+            safe_open: false,
+        })
+    };
+
+    // Seed 4 audit-covered inbound voice notes into the open conversation:
+    // (1) Inbound Complete whose cached file vanished from disk (`!is_file()`)
+    // (2) Inbound Waiting (queued offline) with no local file
+    // (3) Inbound Deleting (policy refuses PullObject -> must immediately fail, never spin)
+    // (4) Inbound Failed { reason: "" } (empty reason must render generic failure, never silent)
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: ObjectId::new("o-vn-stale"),
+            name: Some("stale.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: Some(scratch.join("deleted-file.ogg").display().to_string()),
+            playable: true,
+            safe_open: true,
+        }),
+    );
+    push(cx, make_voice_moment("m-vn-stale", "o-vn-stale", base_at + 10_001));
+
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: ObjectId::new("o-vn-wait"),
+            name: Some("wait.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Waiting,
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: None,
+            playable: false,
+            safe_open: false,
+        }),
+    );
+    push(cx, make_voice_moment("m-vn-wait", "o-vn-wait", base_at + 10_002));
+
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: ObjectId::new("o-vn-refused"),
+            name: Some("refused.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Deleting,
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: None,
+            playable: false,
+            safe_open: false,
+        }),
+    );
+    push(cx, make_voice_moment("m-vn-refused", "o-vn-refused", base_at + 10_003));
+
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: ObjectId::new("o-vn-empty-fail"),
+            name: Some("empty-fail.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Failed { reason: String::new() },
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: None,
+            playable: false,
+            safe_open: false,
+        }),
+    );
+    push(cx, make_voice_moment("m-vn-empty-fail", "o-vn-empty-fail", base_at + 10_004));
+
+    in_window(cx, handle, |window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+
+    let label_in = |cx: &mut TestAppContext, scope: &str, id: &'static str| -> Option<String> {
+        let scope = scope.to_owned();
+        in_window(cx, handle, move |window, _| {
+            window.within(scope).try_find(id).and_then(|el| el.label().map(str::to_owned))
+        })
+    };
+
+    // --- Path 1: Inbound Complete + missing local file -> PullObject accepted, then plays on recovery ---
+    click_in(cx, handle, "moment-m-vn-stale", "voice-note-play");
+    assert_eq!(
+        last_body(cx, &shell, methods::OBJECT_PULL)["object_id"],
+        "o-vn-stale",
+        "Inbound Complete object whose cached file is missing MUST dispatch PullObject"
+    );
+    // Unrelated store event while PullObject is submitted must NOT cancel pending playback!
+    push(cx, make_unrelated_object("o-unrelated-1"));
+    let stale_mid = MomentId::new("m-vn-stale");
+    let stale_oid = ObjectId::new("o-vn-stale");
+    let still_pending = cx
+        .update(|cx| playback_entity(cx).update(cx, |p, _| p.bubble_state(&stale_mid, &stale_oid)));
+    assert!(
+        still_pending.awaiting_download,
+        "unrelated store update must not drop Submitted pending playback before object updates"
+    );
+    // Recovery delivers a real file -> playback begins automatically!
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: stale_oid.clone(),
+            name: Some("stale.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Complete,
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: Some(real_ogg.display().to_string()),
+            playable: true,
+            safe_open: true,
+        }),
+    );
+    let playing_snap = cx
+        .update(|cx| playback_entity(cx).update(cx, |p, _| p.bubble_state(&stale_mid, &stale_oid)));
+    assert!(playing_snap.playing && !playing_snap.awaiting_download);
+
+    // --- Path 2: Waiting (offline) -> PullObject accepted, offline failure stops spinner & shows offline notice ---
+    click_in(cx, handle, "moment-m-vn-wait", "voice-note-play");
+    assert_eq!(
+        last_body(cx, &shell, methods::OBJECT_PULL)["object_id"],
+        "o-vn-wait",
+        "Waiting object with no local file MUST dispatch PullObject"
+    );
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: ObjectId::new("o-vn-wait"),
+            name: Some("wait.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Failed { reason: "networking_pending".to_owned() },
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: None,
+            playable: false,
+            safe_open: false,
+        }),
+    );
+    in_window(cx, handle, |window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+    let wait_snap = cx.update(|cx| {
+        playback_entity(cx).update(cx, |p, _| {
+            p.bubble_state(&MomentId::new("m-vn-wait"), &ObjectId::new("o-vn-wait"))
+        })
+    });
+    assert!(!wait_snap.awaiting_download);
+    assert_eq!(wait_snap.failure, Some(VoicePlayFailure::TransferFailed));
+    assert_eq!(
+        label_in(cx, "moment-m-vn-wait", "voice-note-error").as_deref(),
+        Some(tr("moment.voice_note.offline_uncached").as_ref()),
+        "offline refusal must render localized offline notice rather than generic failure"
+    );
+
+    // --- Path 3: PullObject refused by policy -> IntentRoot feeds refusal back immediately ---
+    click_in(cx, handle, "moment-m-vn-refused", "voice-note-play");
+    in_window(cx, handle, |window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+    let refused_snap = cx.update(|cx| {
+        playback_entity(cx).update(cx, |p, _| {
+            p.bubble_state(&MomentId::new("m-vn-refused"), &ObjectId::new("o-vn-refused"))
+        })
+    });
+    assert!(
+        !refused_snap.awaiting_download,
+        "refused PullObject MUST clear pending immediately (never spin forever)"
+    );
+    assert_eq!(refused_snap.failure, Some(VoicePlayFailure::TransferFailed));
+    assert_eq!(
+        label_in(cx, "moment-m-vn-refused", "voice-note-error").as_deref(),
+        Some(tr("moment.voice_note.decode_failed").as_ref()),
+        "refused PullObject must surface visible play failure copy"
+    );
+
+    // --- Path 4: Failed { reason: "" } empty reason -> RetryTransfer accepted, immediate failure (no 500ms timer!) ---
+    assert_eq!(
+        label_in(cx, "moment-m-vn-empty-fail", "voice-note-error").as_deref(),
+        Some(tr("moment.voice_note.decode_failed").as_ref()),
+        "TransferState::Failed with empty reason must never render silently"
+    );
+    click_in(cx, handle, "moment-m-vn-empty-fail", "voice-note-play");
+    assert_eq!(
+        last_body(cx, &shell, methods::OBJECT_RETRY)["object_id"],
+        "o-vn-empty-fail",
+        "clicking Play on Failed voice note MUST dispatch RetryTransfer"
+    );
+    // An unrelated store change right after RetryTransfer must NOT abort the pending retry!
+    push(cx, make_unrelated_object("o-unrelated-2"));
+    let retry_mid = MomentId::new("m-vn-empty-fail");
+    let retry_oid = ObjectId::new("o-vn-empty-fail");
+    let retry_pending = cx
+        .update(|cx| playback_entity(cx).update(cx, |p, _| p.bubble_state(&retry_mid, &retry_oid)));
+    assert!(
+        retry_pending.awaiting_download,
+        "unrelated store update must not drop Submitted RetryTransfer (event-driven, zero 500ms timer)"
+    );
+    // As soon as the object itself updates to Failed { reason: "" } (0ms elapsed!), pending clears and failure surfaces!
+    push(
+        cx,
+        DomainEvent::ObjectUpserted(Object {
+            id: retry_oid.clone(),
+            name: Some("empty-fail.ogg".to_owned()),
+            size: Some(real_len),
+            direction: Direction::Inbound,
+            transfer: TransferState::Failed { reason: String::new() },
+            saved_to: None,
+            preview: None,
+            mime: Some("audio/ogg".to_owned()),
+            local_path: None,
+            playable: false,
+            safe_open: false,
+        }),
+    );
+    in_window(cx, handle, |window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+    });
+    let empty_fail_snap = cx
+        .update(|cx| playback_entity(cx).update(cx, |p, _| p.bubble_state(&retry_mid, &retry_oid)));
+    assert!(
+        !empty_fail_snap.awaiting_download,
+        "object-specific Failed update MUST clear pending immediately with zero 500ms delay"
+    );
+    assert_eq!(empty_fail_snap.failure, Some(VoicePlayFailure::TransferFailed));
+    assert_eq!(
+        label_in(cx, "moment-m-vn-empty-fail", "voice-note-error").as_deref(),
+        Some(tr("moment.voice_note.decode_failed").as_ref()),
+        "Failed with empty reason must display visible fallback failure text"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

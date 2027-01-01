@@ -2286,3 +2286,667 @@ fn voice_transcribe_hydration_dm_notepad_mls_stream_progress_toggle_and_negative
 
     fake.shutdown();
 }
+
+#[test]
+fn voice_offline_cache_restart_recovery_blake3_tamper_precache_and_offline_enable_fallthrough() {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::AtomicUsize;
+
+    let scratch = temp_voice_dir("offline-cache");
+    let (dm_out_ogg, waveform) = sample_ogg_voice_note(&scratch, "vn-out-dm", 1_500);
+    let (note_out_ogg, _) = sample_ogg_voice_note(&scratch, "vn-out-note", 1_800);
+    let (mls_out_ogg, _) = sample_ogg_voice_note(&scratch, "vn-out-mls", 1_300);
+    let (dm_in_ogg, _) = sample_ogg_voice_note(&scratch, "vn-in-dm", 2_100);
+    let (mls_in_ogg, _) = sample_ogg_voice_note(&scratch, "vn-in-mls", 1_700);
+
+    let dm_out_bytes = std::fs::read(&dm_out_ogg).expect("dm out bytes");
+    let note_out_bytes = std::fs::read(&note_out_ogg).expect("note out bytes");
+    let mls_out_bytes = std::fs::read(&mls_out_ogg).expect("mls out bytes");
+    let dm_in_bytes = std::fs::read(&dm_in_ogg).expect("dm in bytes");
+    let mls_in_bytes = std::fs::read(&mls_in_ogg).expect("mls in bytes");
+
+    const NOTEPAD_CID: &str = "notepad:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    let dm_ctx = ContextId::new("dm-ana");
+    let note_ctx = ContextId::new(NOTEPAD_CID);
+    let mls_ctx = mls::context_id("g-voice-cache");
+
+    // 0 = online; 1 = 100% offline (all enable & import RPCs fail NetworkingPending);
+    // 2 = offline enable (NetworkingPending) with local daemon Owned store serving `w-out-dm-1`.
+    let net_mode = Arc::new(AtomicUsize::new(0));
+    let net_mode_bus = Arc::clone(&net_mode);
+    let import_begins = Arc::new(AtomicUsize::new(0));
+    let import_begins_bus = Arc::clone(&import_begins);
+    let enable_calls = Arc::new(AtomicUsize::new(0));
+    let enable_calls_bus = Arc::clone(&enable_calls);
+
+    let dm_rows: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![
+        {
+            let mut r = frames()["message.read"]["messages"][1].clone();
+            r["id"] = json!("m-in-dm-1");
+            r["is_own"] = json!(false);
+            r["text"] = json!("");
+            r["hlc_ms"] = json!(1_790_100_100_000_u64);
+            r["voice_played"] = json!(false);
+            // Primary `row["voice_note"]` without `content.message.media` exercises
+            // `extract_dm_voice_note` disk verification & auto-precache!
+            r["voice_note"] = json!({
+                "mime_type": "audio/ogg",
+                "size": dm_in_bytes.len(),
+                "duration_ms": 2_100,
+                "waveform": waveform
+            });
+            r
+        },
+        {
+            let mut oversize = frames()["message.read"]["messages"][1].clone();
+            oversize["id"] = json!("m-in-oversize");
+            oversize["is_own"] = json!(false);
+            oversize["text"] = json!("");
+            oversize["hlc_ms"] = json!(1_790_100_110_000_u64);
+            oversize["voice_played"] = json!(false);
+            oversize["voice_note"] = json!({
+                "mime_type": "audio/ogg",
+                "size": 20 * 1024 * 1024,
+                "duration_ms": 60_000,
+                "waveform": waveform
+            });
+            oversize
+        },
+    ]));
+    let dm_rows_bus = Arc::clone(&dm_rows);
+
+    let note_rows: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let note_rows_bus = Arc::clone(&note_rows);
+
+    let mls_posts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![json!({
+        "log_seq": 1,
+        "post_id": "post-in-mls-1",
+        "author": { "anchor": "a-bo", "display": "Bo", "ai_flag": false, "is_me": false },
+        "kind": "attachment",
+        "body": "",
+        "mentions": [],
+        "state": "sent",
+        "appended_at": 1_790_100_120_000_u64,
+        "attachments": [{
+            "attachment_id": "att-in-mls-1",
+            "name": "voice-in.ogg",
+            "mime": "audio/ogg",
+            "size": mls_in_bytes.len(),
+            "duration_ms": 1_700,
+            "voice_note": true,
+            "voice_played": false,
+            "waveform": waveform
+        }]
+    })]));
+    let mls_posts_bus = Arc::clone(&mls_posts);
+
+    let import_blobs: Arc<Mutex<BTreeMap<String, Vec<u8>>>> =
+        Arc::new(Mutex::new(BTreeMap::from([
+            ("m-in-dm-1".to_owned(), dm_in_bytes.clone()),
+            ("post-in-mls-1".to_owned(), mls_in_bytes.clone()),
+            ("w-out-dm-1".to_owned(), dm_out_bytes.clone()),
+            ("w-out-note-1".to_owned(), note_out_bytes.clone()),
+            ("post-out-mls-1".to_owned(), mls_out_bytes.clone()),
+        ])));
+    let import_blobs_bus = Arc::clone(&import_blobs);
+    let active_imports: Arc<Mutex<BTreeMap<String, Vec<u8>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let active_imports_bus = Arc::clone(&active_imports);
+
+    let wf_for_bus = waveform.clone();
+    let dm_out_len = dm_out_bytes.len();
+    let note_out_len = note_out_bytes.len();
+    let mls_out_len = mls_out_bytes.len();
+
+    let bus_path = socket_path("vn-offline-cache");
+    let bus_path_cb = bus_path.clone();
+    let fake = FakeBus::start(&bus_path, move |method, _, body| {
+        let mode = net_mode_bus.load(Ordering::SeqCst);
+        match method {
+            "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+            "account.list" => {
+                let mut list = frames()["account.list"].clone();
+                let net_str = if mode == 0 { "live" } else { "pending" };
+                if let Some(details) = list["account_details"].as_array_mut() {
+                    for row in details {
+                        row["networking"] = json!(net_str);
+                    }
+                }
+                Reply::Ok(list)
+            }
+            "account.status" => {
+                let mut st = frames()["account.status"].clone();
+                st["state"] = json!("unlocked");
+                st["networking"] = json!(if mode == 0 { "live" } else { "pending" });
+                Reply::Ok(st)
+            }
+            "conversation.directory" => {
+                let mut dir = frames()["conversation.directory"].clone();
+                dir["conversations"].as_array_mut().expect("conversations").push(json!({
+                    "id": NOTEPAD_CID,
+                    "kind": "direct",
+                    "title": "Notepad",
+                    "is_notepad": true,
+                    "participants": ["principal-me"],
+                    "self_principal_id": "principal-me",
+                    "archived": false,
+                    "hidden": false,
+                    "unread_count": 0,
+                    "is_unread": false,
+                    "muted": true,
+                    "disappearing": null
+                }));
+                Reply::Ok(dir)
+            }
+            "message.read" if body["conversation_id"] == "dm-ana" => {
+                let mut page = frames()["message.read"].clone();
+                let mut rows = dm_rows_bus.lock().clone();
+                rows.reverse();
+                page["messages"] = Value::Array(rows);
+                page["snapshot_sequence"] = json!(20);
+                Reply::Ok(page)
+            }
+            "message.read" if body["conversation_id"] == NOTEPAD_CID => {
+                let mut page = frames()["message.read"].clone();
+                let mut rows = note_rows_bus.lock().clone();
+                rows.reverse();
+                page["conversation_id"] = json!(NOTEPAD_CID);
+                page["messages"] = Value::Array(rows);
+                page["snapshot_sequence"] = json!(21);
+                Reply::Ok(page)
+            }
+            "group.list" => Reply::Ok(json!({
+                "groups": [{
+                    "group_id": "g-voice-cache",
+                    "name": "Offline Voice Guild",
+                    "tier": 1000,
+                    "members": 3,
+                    "leaves": 0,
+                    "agents": 0,
+                    "approval": false,
+                    "my_role": "owner",
+                    "host_node": "vd2-rf.sylvode.org:8443",
+                    "push": "all",
+                    "catch_up": null,
+                    "privacy_delay": { "send_after": null },
+                    "quota": null,
+                    "last_log_seq": mls_posts_bus.lock().len(),
+                    "warnings": [],
+                    "last_activity_at": 1_790_100_200_000_u64,
+                    "unread": 0,
+                    "unread_mentions": 0,
+                    "read_log_seq": 1,
+                    "last_post": null
+                }],
+                "next_cursor": null
+            })),
+            "group.history" => {
+                let posts = mls_posts_bus.lock().clone();
+                let last_seq = posts.len() as u64;
+                Reply::Ok(json!({
+                    "group_id": "g-voice-cache",
+                    "posts": posts,
+                    "floor_log_seq": 1,
+                    "last_log_seq": last_seq.max(1),
+                    "more": false
+                }))
+            }
+            "attachment.enable" => {
+                enable_calls_bus.fetch_add(1, Ordering::SeqCst);
+                if mode == 0 {
+                    Reply::Ok(json!({ "enabled": true }))
+                } else {
+                    Reply::Error(
+                        "NetworkingPending",
+                        "networking_pending: home node offline".to_owned(),
+                    )
+                }
+            }
+            "attachment.transfer.list" => Reply::Ok(json!({ "transfers": [] })),
+            "attachment.prepare.begin" => Reply::Ok(json!({
+                "prepare_id": format!(
+                    "prep-{}",
+                    body["operation_id"].as_str().unwrap_or("op")
+                ),
+                "generation": 1,
+                "state": "accepting",
+                "accepted_through": 0,
+                "max_chunk": 65_536
+            })),
+            "attachment.prepare.chunk" => Reply::Ok(json!({ "accepted": true })),
+            "attachment.prepare.finish" => Reply::Ok(json!({ "ready": true, "state": "finished" })),
+            "conversation.send" => {
+                let cid = body["conversation_id"].as_str().unwrap_or_default();
+                if cid == "dm-ana" {
+                    let mut row = frames()["message.read"]["messages"][0].clone();
+                    row["id"] = json!("w-out-dm-1");
+                    row["is_own"] = json!(true);
+                    row["text"] = json!("");
+                    row["hlc_ms"] = json!(1_790_100_300_000_u64);
+                    row["voice_note"] = json!({
+                        "mime_type": "audio/ogg",
+                        "size": dm_out_len,
+                        "duration_ms": 1_500,
+                        "waveform": wf_for_bus
+                    });
+                    dm_rows_bus.lock().push(row);
+                    Reply::Ok(json!({
+                        "client_message_id": "cmi-out-dm-1",
+                        "conversation_id": "dm-ana",
+                        "delivery_state": "submitted",
+                        "message_id": "w-out-dm-1",
+                        "deliveries": []
+                    }))
+                } else {
+                    let mut row = frames()["message.read"]["messages"][0].clone();
+                    row["id"] = json!("w-out-note-1");
+                    row["conversation_id"] = json!(NOTEPAD_CID);
+                    row["is_own"] = json!(true);
+                    row["text"] = json!("");
+                    row["hlc_ms"] = json!(1_790_100_310_000_u64);
+                    row["voice_note"] = json!({
+                        "mime_type": "audio/ogg",
+                        "size": note_out_len,
+                        "duration_ms": 1_800,
+                        "waveform": wf_for_bus
+                    });
+                    note_rows_bus.lock().push(row);
+                    Reply::Ok(json!({
+                        "client_message_id": "cmi-out-note-1",
+                        "conversation_id": NOTEPAD_CID,
+                        "delivery_state": "submitted",
+                        "message_id": "w-out-note-1",
+                        "deliveries": []
+                    }))
+                }
+            }
+            "group.send" => {
+                let mut posts = mls_posts_bus.lock();
+                let seq = (posts.len() + 1) as u64;
+                posts.push(json!({
+                    "log_seq": seq,
+                    "post_id": "post-out-mls-1",
+                    "author": { "anchor": "a-me", "display": "Me", "ai_flag": false, "is_me": true },
+                    "kind": "attachment",
+                    "body": "",
+                    "mentions": [],
+                    "state": "sent",
+                    "appended_at": 1_790_100_320_000_u64,
+                    "attachments": [{
+                        "attachment_id": "att-out-mls-1",
+                        "name": "voice-out.ogg",
+                        "mime": "audio/ogg",
+                        "size": mls_out_len,
+                        "duration_ms": 1_300,
+                        "voice_note": true,
+                        "voice_played": true,
+                        "waveform": wf_for_bus
+                    }]
+                }));
+                Reply::Ok(json!({
+                    "group_id": "g-voice-cache",
+                    "post_id": "post-out-mls-1",
+                    "state": "sent",
+                    "log_seq": seq
+                }))
+            }
+            "attachment.import.begin" => {
+                import_begins_bus.fetch_add(1, Ordering::SeqCst);
+                let key = body["message_id"]
+                    .as_str()
+                    .or_else(|| body["post_id"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                if mode == 1 || (mode == 2 && key != "w-out-dm-1") {
+                    return Reply::Error(
+                        "NetworkingPending",
+                        "networking_pending: attachment not in local store while offline"
+                            .to_owned(),
+                    );
+                }
+                let Some(bytes) = import_blobs_bus.lock().get(&key).cloned() else {
+                    return Reply::Error("NotFound", format!("missing blob for {key}"));
+                };
+                let imp_id = format!("imp-{key}-{}", import_begins_bus.load(Ordering::SeqCst));
+                let len = bytes.len();
+                active_imports_bus.lock().insert(imp_id.clone(), bytes);
+                Reply::Ok(json!({
+                    "import_id": imp_id,
+                    "generation": 1,
+                    "state": "ready",
+                    "plaintext_length": len
+                }))
+            }
+            "attachment.import.read" => {
+                let imp_id = body["import_id"].as_str().unwrap_or_default();
+                let offset = usize::try_from(body["offset"].as_u64().unwrap_or(0)).unwrap_or(0);
+                let bytes = active_imports_bus
+                    .lock()
+                    .get(imp_id)
+                    .and_then(|b| b.get(offset..))
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default();
+                Reply::Ok(json!({
+                    "bytes": ramflux_protocol::encode_base64url(&bytes),
+                    "eof": true
+                }))
+            }
+            "attachment.import.finish" => Reply::Ok(json!({ "finished": true })),
+            _ => {
+                let _ = &bus_path_cb;
+                fixture(method)
+            }
+        }
+    });
+    fake.enable_stream();
+
+    let state_dir = bus_path.with_extension("state");
+    let media_folder = state_dir.join("media").join("acct-main");
+
+    // === RUN 1 (Online): Auto-precache inbound DM & MLS voice notes + send outbound DM, Notepad & MLS voice notes ===
+    {
+        let hub1 = hub(&bus_path);
+        let mut acct1 = Fed::new(hub1.account_source(AccountId::new("acct-main")));
+        acct1.until("stream live", |_, _| fake.streaming("acct-main"));
+
+        acct1.source.focus(Some(&dm_ctx));
+        for effect in handle_intent(
+            &acct1.store,
+            Intent::human(IntentKind::MlsGroupList { cursor: None }),
+            Timestamp(100),
+        )
+        .expect("list mls")
+        {
+            acct1.source.submit(effect);
+        }
+        acct1.until("mls listed", |s, _| s.context(&mls_ctx).is_some());
+        for effect in handle_intent(
+            &acct1.store,
+            Intent::human(IntentKind::MlsGroupHistory {
+                group_id: "g-voice-cache".to_owned(),
+                direction: mls::HistoryDirection::Newest,
+            }),
+            Timestamp(150),
+        )
+        .expect("mls history")
+        {
+            acct1.source.submit(effect);
+        }
+
+        // Verify R2 automatic background precaching completes for `m-in-dm-1` and `post-in-mls-1`
+        // WITHOUT marking `voice_played` and WITHOUT precaching oversized 20 MiB `m-in-oversize`!
+        let in_dm_oid = ramflux_desktop_core::ObjectId::new("m-in-dm-1#0");
+        let in_mls_oid = mls::attachment_object_id("g-voice-cache", "post-in-mls-1", 0);
+        let oversize_oid = ramflux_desktop_core::ObjectId::new("m-in-oversize#0");
+        acct1.until("inbound DM & MLS voice notes auto-precached to Complete", |s, _| {
+            s.object(&in_dm_oid)
+                .is_some_and(|o| o.transfer == TransferState::Complete && o.local_path.is_some())
+                && s.object(&in_mls_oid).is_some_and(|o| {
+                    o.transfer == TransferState::Complete && o.local_path.is_some()
+                })
+        });
+        assert_eq!(
+            acct1.store.object(&oversize_oid).map(|o| &o.transfer),
+            Some(&TransferState::Queued),
+            "NEGATIVE CONTROL: > 16 MiB voice note must NOT auto-precache in background"
+        );
+        let in_dm_moment =
+            acct1.store.moment(&MomentId::new("msg:dm-ana:m-in-dm-1")).expect("m-in-dm-1");
+        assert!(
+            matches!(&in_dm_moment.kind, MomentKind::Message(p) if !p.voice_played),
+            "auto-precache MUST NOT mark incoming DM voice note as voice_played"
+        );
+        assert!(
+            !fake.seen().iter().any(|r| matches!(
+                r.method.as_str(),
+                "message.voice_played" | "group.voice_played"
+            )),
+            "auto-precache MUST NOT emit any voice_played RPC"
+        );
+
+        // Send 3 outbound voice notes: 1:1 DM, Personal Notepad, and MLS Group!
+        for (target_ctx, clip_path, ts) in [
+            (dm_ctx.clone(), &dm_out_ogg, 200_i64),
+            (note_ctx.clone(), &note_out_ogg, 250_i64),
+            (mls_ctx.clone(), &mls_out_ogg, 300_i64),
+        ] {
+            for effect in handle_intent(
+                &acct1.store,
+                Intent::human(IntentKind::SendVoiceNote {
+                    context_id: target_ctx,
+                    path: clip_path.to_string_lossy().into_owned(),
+                    mime_type: "audio/ogg".to_owned(),
+                    duration_ms: 1_500,
+                    waveform: waveform.clone(),
+                    reply_to: None,
+                    caption: String::new(),
+                    mentions: Vec::new(),
+                }),
+                Timestamp(ts),
+            )
+            .expect("send voice note")
+            {
+                acct1.source.submit(effect);
+            }
+        }
+        acct1.source.focus(Some(&note_ctx));
+        let out_mls_oid = mls::attachment_object_id("g-voice-cache", "post-out-mls-1", 0);
+        acct1.until("all 3 outbound voice notes settled and persisted into media index", |s, _| {
+            let idx = ramflux_desktop_sdk::local::media_index::load_index(&media_folder);
+            idx.contains_key("w-out-dm-1_0")
+                && idx.contains_key("w-out-note-1_0")
+                && idx.contains_key("mls_g-voice-cache_post-out-mls-1_0")
+                && s.object(&out_mls_oid).is_some_and(|o| {
+                    o.transfer == TransferState::Complete
+                        && o.local_path
+                            .as_deref()
+                            .is_some_and(|p| std::path::Path::new(p).is_file())
+                })
+        });
+
+        let index_v1 = ramflux_desktop_sdk::local::media_index::load_index(&media_folder);
+        for (safe_key, expected_bytes) in [
+            ("w-out-dm-1_0", &dm_out_bytes),
+            ("w-out-note-1_0", &note_out_bytes),
+            ("mls_g-voice-cache_post-out-mls-1_0", &mls_out_bytes),
+            ("m-in-dm-1_0", &dm_in_bytes),
+            ("mls_g-voice-cache_post-in-mls-1_0", &mls_in_bytes),
+        ] {
+            let entry = index_v1.get(safe_key).unwrap_or_else(|| panic!("missing {safe_key}"));
+            assert_eq!(entry.byte_len, expected_bytes.len() as u64);
+            assert_eq!(entry.blake3, blake3::hash(expected_bytes).to_hex().as_str());
+            assert_eq!(entry.mime, "audio/ogg");
+        }
+    }
+
+    // Wait briefly for Drop teardown of `hub1` to release the media folder lock.
+    std::thread::sleep(std::time::Duration::from_millis(80));
+
+    // === RUN 2 (100% OFFLINE Restart): All 5 voice notes hydrate from disk with ZERO `attachment.import.begin` calls! ===
+    net_mode.store(1, Ordering::SeqCst);
+    import_begins.store(0, Ordering::SeqCst);
+    {
+        let hub2 = hub(&bus_path);
+        let mut acct2 = Fed::new(hub2.account_source(AccountId::new("acct-main")));
+        acct2.until("stream live offline", |_, _| fake.streaming("acct-main"));
+        acct2.source.focus(Some(&dm_ctx));
+        acct2.until("dm messages loaded after restart", |s, _| {
+            s.moment(&MomentId::new("msg:dm-ana:w-out-dm-1")).is_some()
+                && s.moment(&MomentId::new("msg:dm-ana:m-in-dm-1")).is_some()
+        });
+        acct2.source.focus(Some(&note_ctx));
+        acct2.until("notepad loaded after restart", |s, _| {
+            s.moment(&MomentId::new(format!("msg:{NOTEPAD_CID}:w-out-note-1"))).is_some()
+        });
+        for effect in handle_intent(
+            &acct2.store,
+            Intent::human(IntentKind::MlsGroupList { cursor: None }),
+            Timestamp(400),
+        )
+        .expect("list mls run 2")
+        {
+            acct2.source.submit(effect);
+        }
+        acct2.until("mls listed run 2", |s, _| s.context(&mls_ctx).is_some());
+        for effect in handle_intent(
+            &acct2.store,
+            Intent::human(IntentKind::MlsGroupHistory {
+                group_id: "g-voice-cache".to_owned(),
+                direction: mls::HistoryDirection::Newest,
+            }),
+            Timestamp(450),
+        )
+        .expect("mls history run 2")
+        {
+            acct2.source.submit(effect);
+        }
+        let out_dm_oid = ramflux_desktop_core::ObjectId::new("w-out-dm-1#0");
+        let out_note_oid = ramflux_desktop_core::ObjectId::new("w-out-note-1#0");
+        let out_mls_oid = mls::attachment_object_id("g-voice-cache", "post-out-mls-1", 0);
+        let in_dm_oid = ramflux_desktop_core::ObjectId::new("m-in-dm-1#0");
+        let in_mls_oid = mls::attachment_object_id("g-voice-cache", "post-in-mls-1", 0);
+
+        acct2.until("mls voice posts hydrated from disk after restart", |s, _| {
+            s.object(&out_mls_oid).is_some() && s.object(&in_mls_oid).is_some()
+        });
+
+        for (label, oid, expected_bytes) in [
+            ("outbound DM", &out_dm_oid, &dm_out_bytes),
+            ("outbound Notepad", &out_note_oid, &note_out_bytes),
+            ("outbound MLS", &out_mls_oid, &mls_out_bytes),
+            ("inbound DM", &in_dm_oid, &dm_in_bytes),
+            ("inbound MLS", &in_mls_oid, &mls_in_bytes),
+        ] {
+            let obj = acct2.store.object(oid).unwrap_or_else(|| panic!("missing {label}"));
+            assert_eq!(
+                obj.transfer,
+                TransferState::Complete,
+                "{label} must survive restart as Complete"
+            );
+            let path = obj.local_path.as_deref().unwrap_or_else(|| panic!("{label} local_path"));
+            assert_eq!(
+                &std::fs::read(path).expect("read cached bytes"),
+                expected_bytes,
+                "{label} cached bytes must match original audio bit-for-bit"
+            );
+        }
+        assert_eq!(
+            import_begins.load(Ordering::SeqCst),
+            0,
+            "restarted client with verified BLAKE3 disk cache MUST issue ZERO attachment.import.begin RPCs"
+        );
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(80));
+
+    // === RUN 3 (NEGATIVE CONTROL: 1-byte BLAKE3 tamper + 0-byte truncation + R3 Offline `attachment.enable` fall-through + R2 Reconnect Re-Arm) ===
+    let tampered_out_dm_file = media_folder.join("w-out-dm-1_0");
+    let mut mutated = std::fs::read(&tampered_out_dm_file).expect("read out dm file");
+    let mid_byte = mutated.len() / 2;
+    mutated[mid_byte] ^= 0x01;
+    std::fs::write(&tampered_out_dm_file, &mutated).expect("write 1-byte tampered file");
+
+    let truncated_in_dm_file = media_folder.join("m-in-dm-1_0");
+    std::fs::write(&truncated_in_dm_file, b"").expect("truncate in dm file to 0 bytes");
+
+    // Mode 1 (offline): auto-precache attempts `w-out-dm-1#0` & `m-in-dm-1#0` once and fails
+    // quietly without tight-looping, leaving both corrupted files deleted and `Queued` (`local_path == None`).
+    net_mode.store(1, Ordering::SeqCst);
+    {
+        let hub3 = hub(&bus_path);
+        let mut acct3 = Fed::new(hub3.account_source(AccountId::new("acct-main")));
+        acct3.until("stream live run 3", |_, _| fake.streaming("acct-main"));
+        acct3.source.focus(Some(&dm_ctx));
+        acct3.source.focus(Some(&note_ctx));
+        acct3.until("dm and notepad loaded run 3", |s, _| {
+            s.moment(&MomentId::new("msg:dm-ana:w-out-dm-1")).is_some()
+                && s.moment(&MomentId::new("msg:dm-ana:m-in-dm-1")).is_some()
+                && s.moment(&MomentId::new(format!("msg:{NOTEPAD_CID}:w-out-note-1"))).is_some()
+        });
+
+        let out_dm_oid = ramflux_desktop_core::ObjectId::new("w-out-dm-1#0");
+        let in_dm_oid = ramflux_desktop_core::ObjectId::new("m-in-dm-1#0");
+        let out_note_oid = ramflux_desktop_core::ObjectId::new("w-out-note-1#0");
+
+        assert!(
+            !tampered_out_dm_file.exists(),
+            "NEGATIVE CONTROL: 1-byte mutated BLAKE3 cached file must be deleted on restart"
+        );
+        assert!(
+            !truncated_in_dm_file.exists(),
+            "NEGATIVE CONTROL: 0-byte truncated cached file must be deleted on restart"
+        );
+        let out_dm_obj = acct3.store.object(&out_dm_oid).expect("out dm obj");
+        assert_eq!(out_dm_obj.local_path, None);
+        assert_eq!(
+            out_dm_obj.transfer,
+            TransferState::Queued,
+            "own voice note without a valid local file must NEVER report Complete"
+        );
+        let in_dm_obj = acct3.store.object(&in_dm_oid).expect("in dm obj");
+        assert_eq!(in_dm_obj.local_path, None);
+        assert_eq!(in_dm_obj.transfer, TransferState::Queued);
+
+        // Positive control beside tampered files: untouched Notepad file remained Complete!
+        let note_obj = acct3.store.object(&out_note_oid).expect("note obj");
+        assert_eq!(note_obj.transfer, TransferState::Complete);
+        assert!(note_obj.local_path.is_some());
+
+        // Verify zero tight-loop retry while offline!
+        acct3.settle(150);
+        let offline_imports_before = import_begins.load(Ordering::SeqCst);
+        acct3.settle(150);
+        assert_eq!(
+            import_begins.load(Ordering::SeqCst),
+            offline_imports_before,
+            "auto-precache MUST NOT tight-loop retry while disconnected"
+        );
+
+        // R3 POSITIVE CONTROL: Switch FakeBus to Mode 2 (`attachment.enable` returns `NetworkingPending`,
+        // while `attachment.import.begin` succeeds from local daemon `Owned` store for `w-out-dm-1`)!
+        net_mode.store(2, Ordering::SeqCst);
+        let enables_before = enable_calls.load(Ordering::SeqCst);
+        for effect in handle_intent(
+            &acct3.store,
+            Intent::human(IntentKind::PullObject { object_id: out_dm_oid.clone() }),
+            Timestamp(600),
+        )
+        .expect("pull own voice note offline from local daemon store")
+        {
+            acct3.source.submit(effect);
+        }
+        acct3.until("offline attachment.enable fall-through restores w-out-dm-1#0", |s, _| {
+            s.object(&out_dm_oid).is_some_and(|o| {
+                o.transfer == TransferState::Complete
+                    && o.local_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file())
+            })
+        });
+        assert!(
+            enable_calls.load(Ordering::SeqCst) > enables_before,
+            "attachment.enable was invoked and refused with NetworkingPending before falling through"
+        );
+
+        // R2 RECONNECT RE-ARM CONTROL: Transition networking back to `"live"` ->
+        // `m-in-dm-1#0` automatically re-arms and pre-caches without user intervention!
+        net_mode.store(0, Ordering::SeqCst);
+        fake.publish(
+            "acct-main",
+            "account.networking.changed",
+            json!({
+                "account_id": "acct-main",
+                "networking": "live",
+                "session": "live"
+            }),
+        );
+        acct3.until("reconnected auto-precache re-arms and caches m-in-dm-1#0", |s, _| {
+            s.object(&in_dm_oid).is_some_and(|o| {
+                o.transfer == TransferState::Complete
+                    && o.local_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file())
+            })
+        });
+    }
+
+    fake.shutdown();
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::remove_dir_all(&state_dir);
+}

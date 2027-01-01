@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Sylvode LLC
 
 //! GPUI UI adversarial tests for Aura Phase 3:
-//! 1. Settings · Agents Aura Voice Runtime card (`1,048,576` context baseline,
+//! 1. Dedicated Settings · Aura section (`1,048,576` context baseline,
 //!    fail-closed `Unready` when `problems` exist, `Check models`, confirmed
-//!    `Start`, and per-agent `Voice ready` chip + voice preset controls).
+//!    `Start`, strictly separated from Settings · Agents) and Settings · Agents
+//!    per-agent `Voice ready` chip + voice preset controls.
 //! 2. Agent DM Header & Contact Profile audio-call unlock (`voice_call_capable`)
 //!    while video call buttons remain strictly hidden for AI agents.
 //! 3. Inline Agent Voice Call Bar coexisting with live `NeedsMe` tool approval
@@ -82,6 +83,20 @@ fn aura_runtime_card_fails_closed_on_problems_and_manages_confirmed_start_and_ag
         shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Agents, cx));
     });
     cx.run_until_parked();
+    assert!(
+        !exists(cx, handle, "aura-runtime-card"),
+        "Settings · Agents must stay separate and must not embed the Aura runtime card"
+    );
+    assert!(
+        exists(cx, handle, "settings-section-aura"),
+        "Aura must have its own dedicated entry in the settings navigation sidebar"
+    );
+    click(cx, handle, "settings-section-aura");
+    assert_eq!(
+        cx.update(|cx| shell.read(cx).settings().read(cx).section()),
+        SettingsSection::Aura,
+        "clicking settings-section-aura opens the dedicated Aura settings section"
+    );
 
     // 1. Stopped/absent Aura runtime reporting `baseline_context_tokens: 0, pid: None`
     // renders the required `1,048,576` baseline target on `#aura-runtime-context-badge`
@@ -216,7 +231,12 @@ fn aura_runtime_card_fails_closed_on_problems_and_manages_confirmed_start_and_ag
         in_window(cx, handle, |w, _| w.find("aura-runtime-state").label().map(str::to_owned));
     assert_eq!(state_after.as_deref(), Some("Running"));
 
-    // 4. Per-agent `Voice ready` chip and Settings form voice toggle + preset validation:
+    // 4. Switch to Settings · Agents for per-agent `Voice ready` chip and voice preset controls:
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Agents, cx));
+    });
+    cx.run_until_parked();
+    assert!(!exists(cx, handle, "aura-runtime-card"));
     let owner = with_store(cx, &shell, |s| {
         s.bound_account()
             .cloned()

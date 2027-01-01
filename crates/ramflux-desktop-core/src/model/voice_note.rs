@@ -306,7 +306,9 @@ impl VoiceTranscriptView {
             "failed" | "error" => Some(Self::Failed {
                 error_code: opt_str("error_code")
                     .or_else(|| opt_str("errorCode"))
-                    .or_else(|| opt_str("reason_code")),
+                    .or_else(|| opt_str("reason_code"))
+                    .or_else(|| opt_str("code"))
+                    .or_else(|| opt_str("reason")),
             }),
             _ => None,
         }

@@ -307,6 +307,9 @@ pub(super) struct MediaJobs {
     /// Downloads stopped when the account closed; they start again at the
     /// next open.
     stopped_imports: Vec<ImportJob>,
+    /// Background automatic voice-note precache downloads (`<= 16 MiB`) that
+    /// run silently unless promoted by an explicit user Pull/Retry action.
+    pub(super) auto_precaching: std::collections::BTreeSet<ObjectId>,
     /// The object each prepare id stands for (transfer events name prepares).
     prepares: BTreeMap<String, ObjectId>,
     /// The epoch whose open pass ran.
@@ -377,6 +380,7 @@ pub(super) enum Note {
         message: String,
         index: usize,
         prepare: Prepare,
+        path: PathBuf,
     },
     /// Every file is staged; the message send was sent.
     Uploading {
@@ -528,16 +532,74 @@ impl Task {
             Job::Pause { object } => self.pause_media(&account, &object),
             Job::Resume { object } => self.resume_media_job(&account, &object),
             Job::Import(job) => {
-                if self.media_jobs.imports.contains_key(&job.object)
-                    || self.media_jobs.waiting_imports.iter().any(|j| j.object == job.object)
+                let stale = self.translator.clear_missing_local_file(&job.object);
+                if !stale.is_empty() {
+                    self.emit(stale);
+                }
+                let is_auto = self.media_jobs.auto_precaching.contains(&job.object);
+                if self.media_jobs.imports.contains_key(&job.object) {
+                    if !is_auto {
+                        let events = self.translator.media_progress(&job.object, 0);
+                        if !events.is_empty() {
+                            self.emit(events);
+                        }
+                    }
+                    return;
+                }
+                if let Some(pos) =
+                    self.media_jobs.waiting_imports.iter().position(|j| j.object == job.object)
                 {
+                    if !is_auto {
+                        // Promote an explicit user click ahead of background auto-precaches.
+                        if let Some(promoted) = self.media_jobs.waiting_imports.remove(pos) {
+                            if self.media_jobs.imports.len() < MAX_IMPORTS {
+                                self.start_import(&account, promoted);
+                            } else {
+                                self.media_jobs.waiting_imports.push_front(promoted);
+                                let events = self.translator.media_import_waiting(&job.object);
+                                if !events.is_empty() {
+                                    self.emit(events);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+                if let Some(pos) =
+                    self.media_jobs.stopped_imports.iter().position(|j| j.object == job.object)
+                {
+                    if !is_auto {
+                        let stopped = self.media_jobs.stopped_imports.remove(pos);
+                        if self.gated(&account).is_some() {
+                            if self.media_jobs.imports.len() < MAX_IMPORTS {
+                                self.start_import(&account, stopped);
+                            } else {
+                                self.media_jobs.waiting_imports.push_front(stopped);
+                                let events = self.translator.media_import_waiting(&job.object);
+                                if !events.is_empty() {
+                                    self.emit(events);
+                                }
+                            }
+                        } else {
+                            let events = self
+                                .translator
+                                .media_import_failed(&job.object, key::MEDIA_WAITING);
+                            if !events.is_empty() {
+                                self.emit(events);
+                            }
+                        }
+                    }
                     return;
                 }
                 if self.media_jobs.imports.len() >= MAX_IMPORTS {
                     // Its turn comes when one of the running three ends.
-                    let events = self.translator.media_import_waiting(&job.object);
-                    self.emit(events);
-                    self.media_jobs.waiting_imports.push_back(job);
+                    if !is_auto {
+                        let events = self.translator.media_import_waiting(&job.object);
+                        self.emit(events);
+                        self.media_jobs.waiting_imports.push_front(job);
+                    } else {
+                        self.media_jobs.waiting_imports.push_back(job);
+                    }
                     return;
                 }
                 self.start_import(&account, job);
@@ -977,8 +1039,10 @@ impl Task {
     }
 
     /// The node connection changed: a send refused for a missing authority
-    /// goes once more when it is live.
+    /// goes once more when it is live, and pending voice-note precaches
+    /// re-arm cleanly upon transition back to live connectivity.
     pub(super) fn media_networking(&mut self, live: bool) {
+        let was_live = self.media_jobs.node_live;
         self.media_jobs.node_live = live;
         if !live {
             return;
@@ -1013,6 +1077,24 @@ impl Task {
                 self.media_jobs.sends.insert(message, run);
             }
         }
+        if !was_live {
+            for job in self.translator.rearm_voice_precaches() {
+                self.enqueue_auto_precache(job);
+            }
+        }
+    }
+
+    /// Schedules a background voice-note precache import without clobbering any
+    /// active or explicit transfer state.
+    pub(super) fn enqueue_auto_precache(&mut self, job: ImportJob) {
+        if self.media_jobs.imports.contains_key(&job.object)
+            || self.media_jobs.waiting_imports.iter().any(|j| j.object == job.object)
+            || self.media_jobs.stopped_imports.iter().any(|j| j.object == job.object)
+        {
+            return;
+        }
+        self.media_jobs.auto_precaching.insert(job.object.clone());
+        self.media(Job::Import(job));
     }
 
     /// Whether the account is connected: the stream is live and its node
@@ -1166,7 +1248,9 @@ impl Task {
             self.cancel_send(account, &message);
             return;
         }
+        self.media_jobs.auto_precaching.remove(object);
         self.media_jobs.waiting_imports.retain(|job| &job.object != object);
+        self.media_jobs.stopped_imports.retain(|job| &job.object != object);
         let held = self.media_jobs.imports.remove(object);
         if let Some(run) = &held {
             run.task.abort();
@@ -1383,22 +1467,29 @@ impl Task {
     }
 
     fn start_import(&mut self, account: &str, job: ImportJob) {
+        let is_auto = self.media_jobs.auto_precaching.contains(&job.object);
         let Some(folder) = self.media_folder(account) else {
-            let reason = crate::translate::reason::keyed(
-                key::FILE,
-                &[("reason", "no folder for downloaded files")],
-            );
-            let events = self.translator.media_import_failed(&job.object, &reason);
-            self.emit(events);
+            self.media_jobs.auto_precaching.remove(&job.object);
+            if !is_auto {
+                let reason = crate::translate::reason::keyed(
+                    key::FILE,
+                    &[("reason", "no folder for downloaded files")],
+                );
+                let events = self.translator.media_import_failed(&job.object, &reason);
+                self.emit(events);
+            }
             return;
         };
         let Some(gated) = self.gated(account) else {
             self.media_jobs.stopped_imports.push(job);
             return;
         };
-        // Started: "Downloading" until its first share arrives.
-        let events = self.translator.media_progress(&job.object, 0);
-        self.emit(events);
+        // Explicit pulls show "Downloading" until the first share arrives;
+        // background voice-note precaches run silently until completed.
+        if !is_auto {
+            let events = self.translator.media_progress(&job.object, 0);
+            self.emit(events);
+        }
         let handle = Arc::new(Mutex::new(None));
         let (internal, held) = (self.internal.clone(), handle.clone());
         let object = job.object.clone();
@@ -1484,15 +1575,16 @@ impl Task {
                 let Some(object) = self.send_object(&message, index) else { return };
                 self.translator.media_staged(&object, fraction)
             }
-            Note::Prepared { message, index, prepare } => {
+            Note::Prepared { message, index, prepare, path } => {
                 let Some(object) = self.send_object(&message, index) else { return };
-                self.media_jobs.prepares.insert(prepare.id.clone(), object);
+                self.media_jobs.prepares.insert(prepare.id.clone(), object.clone());
+                let events = self.translator.media_prepared_path(&object, path);
                 if let Some(run) = self.media_jobs.sends.get(&message)
                     && run.delete.is_none()
                 {
                     let _ = self.persist_send(&account, run);
                 }
-                return;
+                events
             }
             Note::Uploading { message } => {
                 let Some(run) = self.media_jobs.sends.get(&message) else { return };
@@ -1547,20 +1639,27 @@ impl Task {
             }
             Note::Erased { .. } => return,
             Note::Progress(object, done) => {
-                if !self.media_jobs.imports.get(&object).is_some_and(|run| !run.paused) {
+                if self.media_jobs.auto_precaching.contains(&object)
+                    || !self.media_jobs.imports.get(&object).is_some_and(|run| !run.paused)
+                {
                     return;
                 }
                 self.translator.media_progress(&object, done)
             }
             Note::Imported(object, result) => {
+                let was_auto = self.media_jobs.auto_precaching.remove(&object);
                 if self.media_jobs.imports.remove(&object).is_none() {
                     return;
                 }
                 let events = match result {
                     Ok((path, saved)) => self.translator.media_imported(&object, path, saved),
                     Err(error) => {
-                        tracing_code(&error);
-                        self.translator.media_import_refused(&object, &error)
+                        if was_auto {
+                            self.translator.media_auto_precache_refused(&object, &error)
+                        } else {
+                            tracing_code(&error);
+                            self.translator.media_import_refused(&object, &error)
+                        }
                     }
                 };
                 self.next_import(&account);
@@ -1774,6 +1873,16 @@ impl Task {
         None
     }
 
+    fn sync_prepared_paths(&mut self, run: &SendRun) -> Vec<DomainEvent> {
+        let mut events = Vec::new();
+        if let Some(prepared) = run.prepared.lock().clone() {
+            for (item, prep) in run.job.items.iter().zip(prepared) {
+                events.extend(self.translator.media_prepared_path(&item.object, prep.path));
+            }
+        }
+        events
+    }
+
     fn apply_send_changed(&mut self, account: &str, body: &Value) -> Vec<DomainEvent> {
         let Some(message) = self.send_by_event(body) else { return Vec::new() };
         let state = body["delivery_state"].as_str().unwrap_or_default();
@@ -1782,6 +1891,7 @@ impl Task {
             // keep the send cleanly in-flight; never fail. Reconcile wire
             // `message_id` immediately if already allocated.
             let mut pending_job = None;
+            let mut prep_paths = Vec::new();
             if let Some(run) = self.media_jobs.sends.get_mut(&message) {
                 if let Some(cmi) = body["client_message_id"].as_str().filter(|s| !s.is_empty())
                     && run.client_message_id.is_none()
@@ -1791,11 +1901,21 @@ impl Task {
                 if run.delete.is_none()
                     && body["message_id"].as_str().is_some_and(|s| !s.is_empty())
                 {
+                    if let Some(prepared) = run.prepared.lock().clone() {
+                        for (item, prep) in run.job.items.iter().zip(prepared) {
+                            prep_paths.push((item.object.clone(), prep.path));
+                        }
+                    }
                     pending_job = Some(run.job.clone());
                 }
             }
             if let Some(job) = pending_job {
-                return self.translator.media_sent(&job, body, now());
+                let mut events = Vec::new();
+                for (oid, path) in prep_paths {
+                    events.extend(self.translator.media_prepared_path(&oid, path));
+                }
+                events.extend(self.translator.media_sent(&job, body, now()));
+                return events;
             }
             return Vec::new();
         }
@@ -1824,7 +1944,8 @@ impl Task {
         }
         run.pending_submit = false;
         let job = run.job.clone();
-        let events = self.translator.media_sent(&job, body, now());
+        let mut events = self.sync_prepared_paths(&run);
+        events.extend(self.translator.media_sent(&job, body, now()));
         if state == "submitted" {
             self.forget_send(account, &run);
         } else {
@@ -1893,7 +2014,8 @@ impl Task {
                         Some("sent" | "posted" | "queued" | "delayed_privacy" | "committed")
                     );
                 let submitted = state == Some("submitted") || mls_submitted;
-                let events = self.translator.media_sent(&job, &answer, now());
+                let mut events = self.sync_prepared_paths(&run);
+                events.extend(self.translator.media_sent(&job, &answer, now()));
                 if submitted {
                     self.forget_send(account, &run);
                 } else {
@@ -2402,6 +2524,7 @@ async fn erase_account_media(client: &BusClient, account: &str, folder: &Path) {
             }
         }
     }
+    crate::local::media_index::clear_index(folder);
     if let Err(error) = std::fs::remove_dir_all(folder)
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -2488,6 +2611,43 @@ pub(crate) fn file_safe(text: &str) -> String {
 
 fn request(account: &str, method: &str, body: Value) -> BusRequest {
     BusRequest::new(Some(account), "attachment", method.to_owned(), body)
+}
+
+/// Whether an `attachment.enable` refusal is an offline or transient readiness
+/// error that must fall through to `attachment.import.begin` so locally cached
+/// or owned SDK attachments export 100% offline.
+fn is_offline_or_transient_enable_error(error: &BusError) -> bool {
+    match error {
+        BusError::Transport(_) | BusError::Timeout => true,
+        BusError::Daemon { code, message, reason_code, details, .. } => {
+            let matches_token = |raw: &str| {
+                matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "networking_pending"
+                        | "networkingpending"
+                        | "offline"
+                        | "unavailable"
+                        | "authority_unavailable"
+                        | "authorityunavailable"
+                        | "not_ready"
+                        | "notready"
+                        | "stream_closed"
+                        | "streamclosed"
+                        | "host_unreachable"
+                        | "hostunreachable"
+                        | "home_node_unreachable"
+                )
+            };
+            matches_token(code)
+                || reason_code.as_deref().is_some_and(matches_token)
+                || details
+                    .as_ref()
+                    .and_then(|d| d["code"].as_str().or_else(|| d["reason_code"].as_str()))
+                    .is_some_and(matches_token)
+                || details.as_ref().and_then(|d| d["reason"].as_str()).is_some_and(matches_token)
+                || message.split([':', ' ']).next().is_some_and(matches_token)
+        }
+    }
 }
 
 /// Pins the account's attachment authority from its node, once; a pin
@@ -2638,7 +2798,12 @@ async fn send(context: &SendContext, job: &SendJob) -> Result<Value, BusError> {
         if let Some(slot) = context.prepares.lock().get_mut(index) {
             *slot = Some(prepare.clone());
         }
-        context.note(Note::Prepared { message: job.message.clone(), index, prepare });
+        context.note(Note::Prepared {
+            message: job.message.clone(),
+            index,
+            prepare,
+            path: item.path.clone(),
+        });
     }
     // The body is made once per operation and kept as it went (before the
     // commit point, so a delete that follows it has the body).
@@ -2914,7 +3079,11 @@ async fn import(
     handle: &Mutex<Option<(String, u64)>>,
     internal: &tokio::sync::mpsc::UnboundedSender<Internal>,
 ) -> Result<(PathBuf, Option<String>), BusError> {
-    enable(gated).await?;
+    if let Err(error) = enable(gated).await
+        && !is_offline_or_transient_enable_error(&error)
+    {
+        return Err(error);
+    }
     let first = import_once(gated, job, folder, handle, internal).await;
     let result = match first {
         Err(error)
@@ -2989,8 +3158,8 @@ async fn import_once(
     let target = folder.join(file_safe(job.object.as_str()));
     let partial = folder.join(format!("{}.part", file_safe(job.object.as_str())));
     let written = copy_out(gated, (&id, generation), &partial, &job.object, internal).await;
-    let total = match written {
-        Ok(total) => total,
+    let (total, blake3_hex) = match written {
+        Ok(pair) => pair,
         Err(error) => {
             let _ = std::fs::remove_file(&partial);
             return Err(error);
@@ -3006,6 +3175,13 @@ async fn import_once(
         return Err(closed());
     }
     std::fs::rename(&partial, &target).map_err(|e| io_error(&e))?;
+    let _ = crate::local::media_index::record_digest(
+        folder,
+        job.object.as_str(),
+        total,
+        &blake3_hex,
+        None,
+    );
     let _ =
         gated.call(&gated.request("attachment.import.finish", json!({ "import_id": id }))).await;
     let saved = match &job.save_to {
@@ -3018,17 +3194,17 @@ async fn import_once(
     Ok((target, saved))
 }
 
-/// Reads an import handle into `partial`; answers the bytes written. (The
-/// daemon revision the desktop pins has no export of a ready file yet.)
+/// Reads an import handle into `partial`; answers `(bytes_written, blake3_hex)`.
 async fn copy_out(
     gated: &Gated,
     (id, generation): (&str, u64),
     partial: &Path,
     object: &ObjectId,
     internal: &tokio::sync::mpsc::UnboundedSender<Internal>,
-) -> Result<u64, BusError> {
+) -> Result<(u64, String), BusError> {
     let mut file = std::fs::File::create(partial).map_err(|e| io_error(&e))?;
     restrict(partial, 0o600);
+    let mut hasher = blake3::Hasher::new();
     let mut offset = 0_u64;
     loop {
         let read = gated
@@ -3047,11 +3223,12 @@ async fn copy_out(
             return Err(BusError::daemon("layout_invalid", "an empty chunk before the end"));
         }
         file.write_all(&bytes).map_err(|e| io_error(&e))?;
+        hasher.update(&bytes);
         offset += bytes.len() as u64;
         let _ = internal.send(Internal::Media(Note::Progress(object.clone(), offset)));
         if eof {
             file.sync_all().map_err(|e| io_error(&e))?;
-            return Ok(offset);
+            return Ok((offset, hasher.finalize().to_hex().to_string()));
         }
     }
 }

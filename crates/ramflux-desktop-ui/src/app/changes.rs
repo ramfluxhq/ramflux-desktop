@@ -147,6 +147,9 @@ impl ChangeSet {
             match &moment.kind {
                 MomentKind::Message(p) if has_objects => {
                     if p.attachment.as_ref().is_some_and(|id| self.changes.objects.contains(id))
+                        || p.voice_note
+                            .as_ref()
+                            .is_some_and(|vn| self.changes.objects.contains(&vn.object_id))
                         || p.media.iter().any(|m| self.changes.objects.contains(&m.object_id))
                     {
                         return true;
@@ -549,6 +552,45 @@ mod tests {
         o_set.merge(apply(&mut store, DomainEvent::ObjectUpserted(obj)));
         assert!(!o_set.touches_row_refs(&store, &ContextId::new("c-a")));
         assert!(o_set.touches_row_refs(&store, &ContextId::new("c-b")));
+
+        // Voice-note object change referenced only by a voice message in c-b.
+        apply(
+            &mut store,
+            DomainEvent::MomentAdded(Box::new(Moment {
+                journal: None,
+                order: None,
+                id: MomentId::new("m-b-vn"),
+                context_id: ContextId::new("c-b"),
+                origin: ParticipantId::new("p-b"),
+                at: Timestamp(11),
+                kind: MomentKind::Message(MessagePayload {
+                    voice_note: Some(Box::new(ramflux_desktop_core::VoiceNoteView {
+                        object_id: ObjectId::new("obj-vn-b"),
+                        mime_type: "audio/ogg".to_owned(),
+                        size: 2048,
+                        duration_ms: 2500,
+                        waveform: vec![20, 50, 80],
+                        duration_text: None,
+                    })),
+                    ..Default::default()
+                }),
+                lifecycle: Lifecycle::Done,
+            })),
+        );
+        let vn_obj: Object = serde_json::from_value(serde_json::json!({
+            "id": "obj-vn-b",
+            "name": "voice-message.ogg",
+            "size": 2048,
+            "direction": "Inbound",
+            "transfer": "Complete",
+        }))
+        .expect("voice object");
+        let mut vn_set = ChangeSet::default();
+        vn_set.merge(apply(&mut store, DomainEvent::ObjectUpserted(vn_obj)));
+        assert!(!vn_set.touches_row_refs(&store, &ContextId::new("c-a")));
+        assert!(!vn_set.touches_context(&store, &ContextId::new("c-a")));
+        assert!(vn_set.touches_row_refs(&store, &ContextId::new("c-b")));
+        assert!(vn_set.touches_context(&store, &ContextId::new("c-b")));
 
         // Call change belonging only to c-b.
         let mut c_set = ChangeSet::default();

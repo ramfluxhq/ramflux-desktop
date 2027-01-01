@@ -275,7 +275,13 @@ impl Task {
                     })]);
                 }
             }
-            Plan::Media(job) => self.media(job),
+            Plan::Media(job) => {
+                if let crate::plan::media::Job::Import(ref import_job) = job {
+                    // Explicit user Pull/Retry/Save promotes any silent auto-precache.
+                    self.media_jobs.auto_precaching.remove(&import_job.object);
+                }
+                self.media(job);
+            }
             Plan::CardImage(mut job) => {
                 // The verified bytes are kept in the account's private media
                 // folder; without one there is no image to show.

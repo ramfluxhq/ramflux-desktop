@@ -24,6 +24,7 @@ pub(crate) const fn prefixes(section: SettingsSection) -> &'static [&'static str
         SettingsSection::Backup => &["backup."],
         SettingsSection::Devices => &["device."],
         SettingsSection::Nodes => &["node."],
+        SettingsSection::Aura => &["aura."],
         SettingsSection::Agents => &["agent.", "identity."],
         SettingsSection::Integrations
         | SettingsSection::Diagnostics
@@ -105,6 +106,7 @@ impl ErrorScope {
             (SettingsSection::Account, !domain.accounts.is_empty()),
             (SettingsSection::Backup, !domain.backup_jobs.is_empty()),
             (SettingsSection::Nodes, !domain.nodes.is_empty()),
+            (SettingsSection::Aura, domain.agents),
             (SettingsSection::Agents, domain.agents),
         ];
         for (section, changed) in succeeded {

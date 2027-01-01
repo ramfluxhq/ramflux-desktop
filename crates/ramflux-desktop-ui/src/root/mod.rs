@@ -242,6 +242,13 @@ impl IntentRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (String, bool) {
+        let voice_transfer_object = match &intent.kind {
+            IntentKind::PullObject { object_id }
+            | IntentKind::RetryTransfer { object_id }
+            | IntentKind::ResumeTransfer { object_id } => Some(object_id.clone()),
+            _ => None,
+        };
+        let failures_before = self.store.read(cx).store().failures_total();
         let request = ConfirmRequest::describe(self.store.read(cx).store(), &intent);
         // The session the intent is decided on, taken before it is.
         let binding = bound.clone().or_else(|| self.store.read(cx).binding());
@@ -251,6 +258,12 @@ impl IntentRoot {
         });
         let result = match outcome {
             DispatchOutcome::Submitted(labels) => {
+                if let Some(object_id) = voice_transfer_object {
+                    let playback = crate::voice_playback::playback_entity(cx);
+                    playback.update(cx, |p, cx| {
+                        p.transfer_request_submitted(&object_id, failures_before, cx);
+                    });
+                }
                 return (format!("{SUBMITTED} {}", labels.join(", ")), true);
             }
             DispatchOutcome::NeedsConfirmation(intent) => {
@@ -276,13 +289,29 @@ impl IntentRoot {
                 CONFIRMATION_REQUIRED.to_owned()
             }
             DispatchOutcome::Refused(error) => {
+                if let Some(object_id) = voice_transfer_object {
+                    let playback = crate::voice_playback::playback_entity(cx);
+                    playback.update(cx, |p, cx| p.transfer_request_refused(&object_id, cx));
+                }
                 if let IntentError::SurfaceChanged(moment) = &error {
                     cx.emit(RootEvent::SurfaceChanged(moment.clone()));
                 }
                 format!("refused: {error}")
             }
-            DispatchOutcome::NoAccount => "no account".to_owned(),
-            DispatchOutcome::SessionChanged => "refused: session changed".to_owned(),
+            DispatchOutcome::NoAccount => {
+                if let Some(object_id) = voice_transfer_object {
+                    let playback = crate::voice_playback::playback_entity(cx);
+                    playback.update(cx, |p, cx| p.transfer_request_refused(&object_id, cx));
+                }
+                "no account".to_owned()
+            }
+            DispatchOutcome::SessionChanged => {
+                if let Some(object_id) = voice_transfer_object {
+                    let playback = crate::voice_playback::playback_entity(cx);
+                    playback.update(cx, |p, cx| p.transfer_request_refused(&object_id, cx));
+                }
+                "refused: session changed".to_owned()
+            }
         };
         (result, false)
     }
