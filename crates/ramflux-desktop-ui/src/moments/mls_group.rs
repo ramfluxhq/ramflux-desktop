@@ -141,20 +141,26 @@ pub fn render(
         UndoOffer::Offer { log_seq } | UndoOffer::Busy { log_seq } => {
             let sink = sink.clone();
             let busy = matches!(undo, UndoOffer::Busy { .. });
-            // A small inline link at the caption's size (D5), not a 32 px
-            // button that outweighs the sentence it belongs to.
+            // A calm inline tonal pill at caption scale: readable,
+            // bounded, and free of raw HTML underlines.
             let label = tr("group.void.action");
-            let link = palette.text;
+            let hover_bg = palette.selected;
             Some(
                 gpui_kit::base::Button::new("mls-undo-change")
                     .accessibility_label(label.clone())
                     .disabled(busy)
                     .flex_none()
-                    .px(design_px(4.0))
-                    .rounded(design_px(4.0))
-                    .design_text(style::meta().weight(gpui_kit::FontWeight::MEDIUM))
-                    .text_color(if busy { muted } else { link })
-                    .when(!busy, |b| b.cursor_pointer().underline())
+                    .flex()
+                    .items_center()
+                    .h(design_px(22.0))
+                    .px(design_px(8.0))
+                    .rounded_full()
+                    .bg(palette.surface)
+                    .border_1()
+                    .border_color(palette.line_soft)
+                    .design_text(style::meta().line(16.0).weight(gpui_kit::FontWeight::MEDIUM))
+                    .text_color(if busy { muted } else { palette.text })
+                    .when(!busy, |b| b.cursor_pointer().hover(move |s| s.bg(hover_bg)))
                     .focus_visible(move |s| s.border_1().border_color(palette.focus))
                     .child(label)
                     .on_click(move |_, window, cx| {

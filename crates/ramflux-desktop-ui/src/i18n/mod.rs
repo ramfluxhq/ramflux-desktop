@@ -188,6 +188,7 @@ impl Global for LocaleSwitch {}
 /// every window. The switch applies at once; no restart is needed.
 pub fn select_locale(locale: &str, cx: &mut App) {
     set_locale(locale);
+    crate::preferences::sync_with_active_locale(locale::current().tag, cx);
     cx.set_global(LocaleSwitch);
     cx.refresh_windows();
 }

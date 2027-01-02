@@ -560,10 +560,23 @@ impl Render for MlsMembers {
                                 let actions = item.actions;
                                 let chosen = this.menu.as_deref() == Some(anchor.as_str());
                                 let menu_anchor = anchor.clone();
+                                let member_avatar = crate::avatar::avatar_sized_with_image(
+                                    ramflux_desktop_navigation::row::initial(&label),
+                                    if ai {
+                                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent
+                                    } else {
+                                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Person
+                                    },
+                                    None,
+                                    28.0,
+                                    ramflux_desktop_navigation::palette(cx),
+                                )
+                                .text_size(text_caption());
                                 let content = h_flex()
                                     .h(gpui_kit::rems(ROW_PX / 15.0))
                                     .gap(space(2.))
                                     .px(space(2.))
+                                    .child(member_avatar)
                                     .child(div().text_size(text_secondary()).child(label.clone()))
                                     .children(
                                         ai.then(|| crate::identity::ai_mark("mls-member-ai", cx)),

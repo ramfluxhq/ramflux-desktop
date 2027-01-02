@@ -233,25 +233,13 @@ fn answer_button(id: &'static str, accept: bool, name: &str, cx: &App) -> Button
 }
 
 /// The design's avatar of a directory row: a circle for a person, a
-/// rounded square for an agent.
+/// rounded square (squircle) for an agent.
 pub fn avatar(
     initial: SharedString,
     kind: ramflux_desktop_navigation::generated::catalog::AvatarKind,
     cx: &App,
 ) -> gpui_kit::Div {
-    let palette = ramflux_desktop_navigation::palette(cx);
-    let agent = matches!(kind, ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent);
-    div()
-        .flex_none()
-        .size(rem(40.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(if agent { rem(10.0) } else { rem(palette.radius_full) })
-        .bg(if agent { palette.agent_av } else { palette.avatar_person })
-        .text_color(if agent { palette.on_agent_av } else { palette.on_avatar_person })
-        .font_semibold()
-        .child(initial)
+    crate::avatar::avatar(initial, kind, ramflux_desktop_navigation::palette(cx))
 }
 
 /// The short id line under a name: monospace, secondary colour, in the

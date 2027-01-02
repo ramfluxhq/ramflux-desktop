@@ -28,10 +28,9 @@
 use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Hsla, IntoElement, SharedString, div};
+use gpui_kit::{AnyElement, App, Hsla, IntoElement, SharedString, div, px, relative};
 use ramflux_desktop_core::selectors::TaskEndingKind;
 use ramflux_desktop_core::{
     Actor, BlockId, Grant, GrantState, MomentId, NeedsMe, Scope, StepState, Task, TaskState,
@@ -53,6 +52,7 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
     let Some(task) = refs.task.clone() else {
         return v_flex()
             .id("task-progress")
+            .test_support()
             .text_size(text_secondary())
             .text_color(cx.theme().muted_foreground)
             .child(tr("moment.task.missing"));
@@ -73,17 +73,20 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
         })
         .map(|(ix, step)| step_row(ix, step, &assignee, refs, sink, cx))
         .collect();
-    // Lossy by design: the bar is only displayed.
+    // Lossy by design: the hairline bar is only displayed for active states.
     #[allow(clippy::cast_precision_loss)]
-    let percent = if total == 0 { 0.0 } else { done as f32 / total as f32 * 100.0 };
+    let fraction = if total == 0 { 0.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) };
+    let show_bar = show_progress_bar(task.state);
     let attention = matches!(task.state, TaskState::NeedsMe | TaskState::Proposed);
     let stalled = task.flags.stalled && !task.state.is_terminal();
-    // RVT-2 rule 6: a white card at the card radius with a soft hairline
-    // (the warning tone while it needs someone), 12 px inside.
+    // Proportional white card with soft hairline border and single status badge.
+    // hairline border, no bulky progress bar on completed tasks, and status
+    // shown exactly once.
     let palette = ramflux_desktop_navigation::palette(cx);
     let (_, tone) = state_tone(task.state, cx);
     v_flex()
         .id("task-progress")
+        .test_support()
         .w_full()
         .min_w_0()
         .overflow_hidden()
@@ -102,14 +105,22 @@ pub fn render(refs: &RowRefs, sink: &EventSink, state: &RowState, cx: &App) -> i
                     .child(tr_args("moment.task.proposal_hint", &[("name", &assignee)])),
             )
         })
-        // A cancelled task did not get through its skipped steps: no bar.
-        .when(!proposal && task.state != TaskState::Cancelled, |col| {
+        // Omit the progress bar for proposed, cancelled, and completed tasks;
+        // render a subtle 2 px hairline track while active or awaiting action.
+        .when(show_bar, |col| {
             col.child(
-                Progress::new("task-bar")
-                    .xsmall()
-                    .color(tone)
-                    .value(percent)
-                    .accessibility_label(task.title.clone()),
+                div()
+                    .id("task-bar")
+                    .test_support()
+                    .aria_label(task.title.clone())
+                    .w_full()
+                    .h(px(2.0))
+                    .rounded_full()
+                    .bg(palette.surface)
+                    .overflow_hidden()
+                    .child(
+                        div().h_full().w(relative(fraction)).rounded_full().bg(tone.opacity(0.75)),
+                    ),
             )
         })
         .when(stalled, |col| col.child(super::task_status::stalled(&assignee, mine, cx)))
@@ -199,7 +210,12 @@ fn header(task: &Task, assignee: &SharedString, cx: &App) -> impl IntoElement {
                         ))
                         .child(
                             div()
+                                .id("row-state")
+                                .test_support()
+                                .flex()
+                                .items_center()
                                 .flex_none()
+                                .h(design_px(20.0))
                                 .px(design_px(7.0))
                                 .rounded_full()
                                 .bg(pill_bg)
@@ -350,6 +366,32 @@ fn requester(task: &Task, refs: &RowRefs) -> SharedString {
     }
 }
 
+/// Whether the hairline progress bar should be shown for `state`.
+/// Completed, proposed, and cancelled tasks omit the bar cleanly.
+fn show_progress_bar(state: TaskState) -> bool {
+    matches!(state, TaskState::Running | TaskState::NeedsMe | TaskState::Failed)
+}
+
+/// Whether `text` merely echoes the task's own status badge (for example
+/// `"done"` on a `Done` task) rather than adding a meaningful result summary.
+fn is_redundant_status_result(state: TaskState, text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let localized = i18n::task_state(state);
+    if trimmed.eq_ignore_ascii_case(localized.as_ref()) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match state {
+        TaskState::Done => matches!(lower.as_str(), "done" | "completed" | "ok" | "success"),
+        TaskState::Failed => matches!(lower.as_str(), "failed" | "error"),
+        TaskState::Cancelled => matches!(lower.as_str(), "cancelled" | "canceled"),
+        _ => false,
+    }
+}
+
 fn result(
     task: &Task,
     surface: Option<MomentId>,
@@ -357,6 +399,9 @@ fn result(
     cx: &App,
 ) -> Option<AnyElement> {
     let text = task.result.clone()?;
+    if surface.is_none() && is_redundant_status_result(task.state, &text) {
+        return None;
+    }
     let (icon, color) = match task.state {
         TaskState::Done => (IconName::CircleCheck, cx.theme().success),
         TaskState::Cancelled => (IconName::Dash, cx.theme().muted_foreground),
@@ -573,4 +618,34 @@ fn decision(ix: usize, grant: &Grant, sink: &EventSink, cx: &App) -> AnyElement 
         })
         .test_support()
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_bar_omits_completed_proposed_and_cancelled_tasks() {
+        assert!(!show_progress_bar(TaskState::Done));
+        assert!(!show_progress_bar(TaskState::Proposed));
+        assert!(!show_progress_bar(TaskState::Cancelled));
+        // Negative controls: active/attention/failed tasks retain the hairline bar.
+        assert!(show_progress_bar(TaskState::Running));
+        assert!(show_progress_bar(TaskState::NeedsMe));
+        assert!(show_progress_bar(TaskState::Failed));
+    }
+
+    #[test]
+    fn redundant_status_result_is_suppressed_while_meaningful_results_remain() {
+        assert!(is_redundant_status_result(TaskState::Done, "done"));
+        assert!(is_redundant_status_result(TaskState::Done, "Done"));
+        assert!(is_redundant_status_result(TaskState::Done, " completed "));
+        assert!(is_redundant_status_result(TaskState::Done, ""));
+        assert!(is_redundant_status_result(TaskState::Failed, "Failed"));
+        assert!(is_redundant_status_result(TaskState::Cancelled, "cancelled"));
+        // Negative controls: real summaries are preserved.
+        assert!(!is_redundant_status_result(TaskState::Done, "Booked flight for 10:00"));
+        assert!(!is_redundant_status_result(TaskState::Failed, "Timed out waiting for node"));
+        assert!(!is_redundant_status_result(TaskState::Running, "done"));
+    }
 }

@@ -313,20 +313,11 @@ pub fn render(
         // An agent's private conversation (design 04): its avatar leads.
         // Its profile is the rail's Profile entry, the one way to it.
         .when(peer_agent, |row| {
-            row.child(
-                div()
-                    .flex_none()
-                    .size(gpui_kit::rems(40.0 / 15.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(gpui_kit::rems(10.0 / 15.0))
-                    .bg(palette.agent_av)
-                    .text_color(palette.on_agent_av)
-                    .child(ramflux_desktop_navigation::row::initial(&selectors::context_title(
-                        store, context,
-                    ))),
-            )
+            row.child(crate::avatar::avatar(
+                ramflux_desktop_navigation::row::initial(&selectors::context_title(store, context)),
+                ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent,
+                palette,
+            ))
         })
         .when_some(peer_avatar, |row, path| {
             row.child(crate::avatar::avatar_with_image(

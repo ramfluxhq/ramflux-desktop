@@ -25,7 +25,7 @@ use crate::style::DesignButton as _;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, Render,
@@ -509,14 +509,21 @@ impl Render for MlsConfirm {
         // only: the wrapper takes the focus, the click and the keyboard press
         // (the kit button keeps its focus handle to itself).
         let cancel_focused = self.cancel_focus.is_focused(window);
+        let palette = ramflux_desktop_navigation::palette(cx);
         let cancel = div()
             .id("mls-confirm-cancel")
             .role(Role::Button)
             .aria_label(text.cancel.clone())
             .test_support()
             .track_focus(&self.cancel_focus)
-            .rounded(cx.theme().radius)
-            .when(cancel_focused, |control| control.focus_ring_style(window, cx))
+            .p(gpui_kit::px(2.0))
+            .rounded(ramflux_desktop_navigation::scale::design_px(palette.radius_button + 2.0))
+            .border_1()
+            .border_color(if cancel_focused {
+                palette.focus.opacity(0.45)
+            } else {
+                cx.theme().transparent
+            })
             .child(
                 Button::new("mls-confirm-cancel-face")
                     .design_secondary(cx)

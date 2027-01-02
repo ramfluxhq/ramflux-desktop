@@ -15,7 +15,6 @@ mod rows;
 mod selection;
 mod view_state;
 
-use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 use std::rc::Rc;
 
 use crate::style::{ButtonKind, DesignButton as _};
@@ -32,7 +31,10 @@ use ramflux_desktop_core::{
     AgentApproval, ContextId, ContextKind, Listing, MomentId, Scope, Store, UiEvent, UiEventKind,
     selectors,
 };
-use ramflux_desktop_navigation::direction::h_flex;
+use ramflux_desktop_navigation::direction::{DirectionalExt as _, h_flex};
+use ramflux_desktop_navigation::scale::{
+    DesignText as _, design_px, space, style, text_caption, text_secondary,
+};
 
 use crate::app::{ChangeSet, StoreEvent, StoreHandle, wall_clock_now};
 use crate::bubble::EventSink;
@@ -156,8 +158,11 @@ impl Conversation {
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let voice_playback = crate::voice_playback::playback_entity(cx);
+        let reaction_overlay = crate::moments::reaction_bar::overlay_entity(cx);
         let subscriptions = vec![
+            cx.observe(&scroller, |_, _, cx| cx.notify()),
             cx.observe(&voice_playback, |_, _, cx| cx.notify()),
+            cx.observe(&reaction_overlay, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
                 let StoreEvent::Changed(changes) = event else { return };
                 let playback = crate::voice_playback::playback_entity(cx);
@@ -456,6 +461,7 @@ impl Conversation {
         if self.context_id == context_id {
             return;
         }
+        crate::moments::reaction_bar::close_quick_and_clear_anchors(cx);
         self.context_id = context_id;
         self.view = ViewState::default();
         self.highlighted = None;
@@ -1350,7 +1356,71 @@ impl Render for Conversation {
                 let this = cx.weak_entity();
                 let store = self.store.downgrade();
                 let visible = Rc::new(std::cell::RefCell::new(std::collections::BTreeSet::new()));
-                MessageScroller::new(
+                let palette = ramflux_desktop_navigation::palette(cx);
+                let scrolled_up = self.scroller.read(cx).is_scrolled_up();
+                let unread = context.filter(|c| !c.is_notepad()).map_or(0, |c| c.unread);
+                let jump_scroller = self.scroller.clone();
+                let jump_label = tr("conversation.jump_latest");
+                let jump_tip = jump_label.clone();
+                let jump_hover = palette.selected;
+                let jump_button = scrolled_up.then(|| {
+                    let unread_badge = (unread > 0).then(|| {
+                        let count: gpui_kit::SharedString =
+                            if unread > 99 { "99+".into() } else { unread.to_string().into() };
+                        div()
+                            .id("conversation-jump-unread")
+                            .test_support()
+                            .absolute()
+                            .top(design_px(-7.0))
+                            .inset_end(design_px(-4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(design_px(18.0))
+                            .min_w(design_px(18.0))
+                            .px(design_px(5.0))
+                            .rounded_full()
+                            .bg(palette.badge)
+                            .text_color(palette.on_badge)
+                            .design_text(
+                                style::caption().line(14.0).weight(gpui_kit::FontWeight::SEMIBOLD),
+                            )
+                            .child(count)
+                    });
+                    div().absolute().bottom(design_px(16.0)).inset_end(design_px(24.0)).child(
+                        gpui_kit::base::Button::new("conversation-jump-to-latest")
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(design_px(36.0))
+                            .rounded_full()
+                            .bg(palette.overlay)
+                            .border_1()
+                            .border_color(palette.overlay_border)
+                            .shadow_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(jump_hover))
+                            .focus_visible(move |s| s.border_1().border_color(palette.focus))
+                            .accessibility_label(jump_label)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(jump_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .child(
+                                gpui_kit::component::Icon::new(
+                                    gpui_kit::assets::IconName::ArrowDown,
+                                )
+                                .small()
+                                .text_color(palette.text),
+                            )
+                            .children(unread_badge)
+                            .on_click(move |_, _, cx| {
+                                jump_scroller.update(cx, |state, cx| state.scroll_to_end(cx));
+                            }),
+                    )
+                });
+                let scroller_el = MessageScroller::new(
                     "conversation",
                     self.scroller.clone(),
                     move |ix, window, cx| {
@@ -1513,14 +1583,24 @@ impl Render for Conversation {
                             .into_any_element()
                     },
                 )
-                .with_jump_button_label(tr("conversation.jump_latest"))
+                .jump_button(false)
                 // The rows own their spacing (4 px inside a turn or a run of
                 // events, 16 px between turns); Kit's default 32 px gap after
                 // every row pulled grouped bubbles and events far apart.
                 .with_row_style(gpui_kit::StyleRefinement::default().pb(gpui_kit::px(0.)))
-                .flex_1()
-                .min_h_0()
-                .into_any_element()
+                .size_full();
+                div()
+                    .id("conversation-scroller-host")
+                    .test_support()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(scroller_el)
+                    .children(crate::moments::reaction_bar::viewport_bounds_canvas(cx))
+                    .children(jump_button)
+                    .children(crate::moments::reaction_bar::render_quick_popover(window, cx))
+                    .into_any_element()
             }
         };
         let root = self.root.read(cx);

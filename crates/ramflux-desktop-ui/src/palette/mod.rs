@@ -223,6 +223,8 @@ impl Render for CommandPalette {
             .on_action(cx.listener(Self::close))
             .absolute()
             .inset_0()
+            .occlude()
+            .p(space(4.))
             .bg(palette.scrim)
             .flex()
             .justify_center()

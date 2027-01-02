@@ -112,6 +112,7 @@ impl Rows {
         for moment in store.context_moments(context) {
             rows.push(day_row(store, moment, me.as_ref(), &audit, now, &mut last_day));
         }
+        rows = coalesce_mls_settings_events(rows);
         self.index = rows.iter().enumerate().map(|(ix, r)| (r.moment.id.clone(), ix)).collect();
         self.stateful =
             rows.iter().enumerate().filter(|(_, r)| is_stateful(r)).map(|(ix, _)| ix).collect();
@@ -166,6 +167,11 @@ impl Rows {
                     changed.push((ix, moment));
                 }
             }
+        }
+        if changed.iter().any(|(_, moment)| is_mls_settings_event(&moment.kind))
+            || added.iter().any(|moment| is_mls_settings_event(&moment.kind))
+        {
+            return None;
         }
         if changed
             .iter()
@@ -255,6 +261,136 @@ impl Rows {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MlsSettingsDimension {
+    Renamed,
+    Approval,
+    Updated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MlsSettingsSignature {
+    dimension: MlsSettingsDimension,
+    actor: Option<(bool, Option<String>)>,
+    value: String,
+}
+
+fn is_mls_settings_event(kind: &MomentKind) -> bool {
+    mls_settings_signature(kind).is_some()
+}
+
+fn mls_settings_signature(kind: &MomentKind) -> Option<MlsSettingsSignature> {
+    use ramflux_desktop_core::mls_group::MlsServiceLine;
+    let MomentKind::MlsService(line) = kind else { return None };
+    let inner = match line {
+        MlsServiceLine::Commit { line, voided, .. } => {
+            if *voided {
+                return None;
+            }
+            line.as_ref()
+        }
+        other => other,
+    };
+    let actor_of = |by: Option<&ramflux_desktop_core::mls_group::MlsName>| {
+        by.map(|who| (who.is_me, who.display.clone()))
+    };
+    match inner {
+        MlsServiceLine::Renamed { by, name } => Some(MlsSettingsSignature {
+            dimension: MlsSettingsDimension::Renamed,
+            actor: actor_of(by.as_ref()),
+            value: name.clone(),
+        }),
+        MlsServiceLine::Approval { by, on } => Some(MlsSettingsSignature {
+            dimension: MlsSettingsDimension::Approval,
+            actor: actor_of(by.as_ref()),
+            value: if *on { "1".to_owned() } else { "0".to_owned() },
+        }),
+        MlsServiceLine::Updated => Some(MlsSettingsSignature {
+            dimension: MlsSettingsDimension::Updated,
+            actor: None,
+            value: String::new(),
+        }),
+        _ => None,
+    }
+}
+
+fn undo_offer_seq(kind: &MomentKind) -> Option<u64> {
+    use ramflux_desktop_core::mls_group::{MlsServiceLine, UndoOffer};
+    let MomentKind::MlsService(MlsServiceLine::Commit { undo, .. }) = kind else {
+        return None;
+    };
+    match *undo {
+        UndoOffer::No => None,
+        UndoOffer::Offer { log_seq }
+        | UndoOffer::Busy { log_seq }
+        | UndoOffer::Undoing { log_seq } => Some(log_seq),
+    }
+}
+
+fn clear_undo_offer(kind: &mut MomentKind) {
+    use ramflux_desktop_core::mls_group::{MlsServiceLine, UndoOffer};
+    if let MomentKind::MlsService(MlsServiceLine::Commit { undo, .. }) = kind {
+        *undo = UndoOffer::No;
+    }
+}
+
+/// Coalesces consecutive identical same-day MLS group settings service lines
+/// (including alternating dual-field `Renamed` + `Approval` repeats from the
+/// same settings commit family) while preserving every distinct state change,
+/// voided history, and the latest `UndoOffer` (shown at most once per commit).
+fn coalesce_mls_settings_events(rows: Vec<MomentRow>) -> Vec<MomentRow> {
+    let mut slots: Vec<Option<MomentRow>> = rows.into_iter().map(Some).collect();
+    let mut run_seen: HashMap<MlsSettingsDimension, (usize, MlsSettingsSignature)> = HashMap::new();
+    let mut dropped_day_headers: Vec<(usize, gpui_kit::SharedString)> = Vec::new();
+
+    for ix in 0..slots.len() {
+        let Some(row) = slots[ix].as_ref() else { continue };
+        if row.day_header.is_some() {
+            run_seen.clear();
+        }
+        let Some(sig) = mls_settings_signature(&row.moment.kind) else {
+            run_seen.clear();
+            continue;
+        };
+        if let Some((prev_ix, prev_sig)) = run_seen.get(&sig.dimension)
+            && *prev_sig == sig
+        {
+            let prev_ix = *prev_ix;
+            if let Some(dropped) = slots[prev_ix].take()
+                && let Some(header) = dropped.day_header
+            {
+                dropped_day_headers.push((prev_ix, header));
+            }
+        }
+        run_seen.insert(sig.dimension, (ix, sig));
+    }
+
+    // Re-attach any day header carried by a coalesced row to the earliest
+    // surviving row after it (same local day).
+    for (from_ix, header) in dropped_day_headers {
+        if let Some(target) = slots[from_ix + 1..].iter_mut().find_map(Option::as_mut)
+            && target.day_header.is_none()
+        {
+            target.day_header = Some(header);
+        }
+    }
+
+    let mut out: Vec<MomentRow> = slots.into_iter().flatten().collect();
+
+    // When a single settings commit emits multiple surviving lines (e.g. name +
+    // approval at the same `log_seq`), keep the undo action only on the last
+    // surviving line of that commit.
+    let mut seen_undo_seq = std::collections::BTreeSet::new();
+    for row in out.iter_mut().rev() {
+        if let Some(seq) = undo_offer_seq(&row.moment.kind)
+            && !seen_undo_seq.insert(seq)
+        {
+            clear_undo_offer(&mut row.moment.kind);
+        }
+    }
+    out
 }
 
 /// Local calendar day of a real (positive) timestamp.
@@ -834,5 +970,139 @@ mod tests {
         assert_eq!(rows.sync_store(&store, now, &ctx, Some(&promoted)), RowUpdate::Reset);
         let expected_today = i18n::day_label(now, now).to_string();
         assert_eq!(day_headers(&rows), vec![None, Some(expected_today)]);
+    }
+
+    #[test]
+    fn mls_settings_events_coalesce_consecutive_duplicates_and_preserve_distinct_history() {
+        use ramflux_desktop_core::mls_group::{MlsName, UndoOffer};
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 24).expect("date");
+        let now = local_noon(today);
+        let ctx = context_id("g-settings");
+        let mut store = Store::new();
+        let mut seq = 0_u64;
+        apply_with_changes(
+            &mut store,
+            &mut seq,
+            now,
+            DomainEvent::ContextUpserted(test_context(ctx.as_str())),
+        );
+        let me = || Some(MlsName { display: Some("You".to_owned()), is_me: true });
+        let settings_moment = |id: &str, hlc: u64, line: MlsServiceLine| Moment {
+            journal: None,
+            order: Some(OrderKey { hlc, author: "mls".to_owned(), device_sequence: hlc }),
+            id: MomentId::new(id),
+            context_id: ctx.clone(),
+            origin: ParticipantId::new("mls-service"),
+            at: Timestamp(now.0 + (hlc as i64) * 1_000),
+            kind: MomentKind::MlsService(line),
+            lifecycle: Lifecycle::Done,
+        };
+        let commit = |inner: MlsServiceLine, voided: bool, undo: UndoOffer| {
+            MlsServiceLine::Commit { line: Box::new(inner), voided, undo }
+        };
+
+        // 3 consecutive identical dual-field settings commits (Approval=off + Renamed="QA-Group-R4")
+        // -> must coalesce 6 alternating spam lines down to 2 latest lines with ONE UndoOffer!
+        for (i, log_seq) in [10_u64, 11, 12].into_iter().enumerate() {
+            let base = (i as u64 + 1) * 10;
+            let undo = if log_seq == 12 { UndoOffer::Offer { log_seq } } else { UndoOffer::No };
+            apply_with_changes(
+                &mut store,
+                &mut seq,
+                now,
+                DomainEvent::MomentAdded(Box::new(settings_moment(
+                    &format!("mls:g-settings:{log_seq}:a"),
+                    base,
+                    commit(MlsServiceLine::Approval { by: me(), on: false }, false, undo),
+                ))),
+            );
+            apply_with_changes(
+                &mut store,
+                &mut seq,
+                now,
+                DomainEvent::MomentAdded(Box::new(settings_moment(
+                    &format!("mls:g-settings:{log_seq}:n"),
+                    base + 1,
+                    commit(
+                        MlsServiceLine::Renamed { by: me(), name: "QA-Group-R4".to_owned() },
+                        false,
+                        undo,
+                    ),
+                ))),
+            );
+        }
+
+        let mut rows = Rows::default();
+        assert_eq!(rows.sync_store(&store, now, &ctx, None), RowUpdate::Reset);
+        let ids: Vec<&str> = rows.as_slice().iter().map(|r| r.moment.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["mls:g-settings:12:a", "mls:g-settings:12:n"],
+            "6 alternating duplicate settings events must coalesce to the latest pair"
+        );
+        // Day header dropped from seq 10 must transfer to first surviving row (12:a).
+        let expected_today = i18n::day_label(now, now).to_string();
+        assert_eq!(day_headers(&rows), vec![Some(expected_today.clone()), None]);
+        // Same-commit UndoOffer must appear ONLY on the final surviving line of seq 12.
+        assert_eq!(undo_offer_seq(&rows.as_slice()[0].moment.kind), None);
+        assert_eq!(undo_offer_seq(&rows.as_slice()[1].moment.kind), Some(12));
+
+        // Negative control 1: a distinct value (approval turned ON) MUST NOT coalesce away the OFF line.
+        let c_on = apply_with_changes(
+            &mut store,
+            &mut seq,
+            now,
+            DomainEvent::MomentAdded(Box::new(settings_moment(
+                "mls:g-settings:13:a",
+                40,
+                commit(
+                    MlsServiceLine::Approval { by: me(), on: true },
+                    false,
+                    UndoOffer::Offer { log_seq: 13 },
+                ),
+            ))),
+        );
+        assert_eq!(rows.sync_store(&store, now, &ctx, Some(&c_on)), RowUpdate::Reset);
+        let ids_after_distinct: Vec<&str> =
+            rows.as_slice().iter().map(|r| r.moment.id.as_str()).collect();
+        assert_eq!(
+            ids_after_distinct,
+            vec!["mls:g-settings:12:a", "mls:g-settings:12:n", "mls:g-settings:13:a"],
+            "distinct setting value must be preserved"
+        );
+
+        // Negative control 2: an intervening chat message breaks the run so a later
+        // identical approval=true is preserved as a separate historical event.
+        apply_with_changes(
+            &mut store,
+            &mut seq,
+            now,
+            DomainEvent::MomentAdded(Box::new(text_moment("m-between", &ctx, now, 50))),
+        );
+        let c_after_msg = apply_with_changes(
+            &mut store,
+            &mut seq,
+            now,
+            DomainEvent::MomentAdded(Box::new(settings_moment(
+                "mls:g-settings:14:a",
+                60,
+                commit(MlsServiceLine::Approval { by: me(), on: true }, false, UndoOffer::No),
+            ))),
+        );
+        assert_eq!(rows.sync_store(&store, now, &ctx, Some(&c_after_msg)), RowUpdate::Reset);
+        let ids_after_msg: Vec<&str> =
+            rows.as_slice().iter().map(|r| r.moment.id.as_str()).collect();
+        assert_eq!(
+            ids_after_msg,
+            vec![
+                "mls:g-settings:12:a",
+                "mls:g-settings:12:n",
+                "mls:g-settings:13:a",
+                "m-between",
+                "mls:g-settings:14:a",
+            ],
+            "intervening non-settings message must break coalescing run"
+        );
     }
 }

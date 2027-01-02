@@ -776,9 +776,10 @@ pub fn render(
         .gap(space(1.))
         .child(
             h_flex().w_full().items_center().gap(space(2.5)).child(play_button).child(
-                v_flex().flex_1().min_w_0().gap(space(1.)).child(waveform_scrubber).child(
+                v_flex().flex_1().min_w_0().gap(space(1.5)).child(waveform_scrubber).child(
                     h_flex()
                         .w_full()
+                        .h(design_px(PILL_PX))
                         .items_center()
                         .justify_between()
                         .gap(space(2.))
@@ -811,7 +812,7 @@ pub fn render(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(space(1.))
+                                .gap(space(1.5))
                                 .child(speed_pill)
                                 .child(transcribe_control),
                         ),
@@ -819,9 +820,9 @@ pub fn render(
             ),
         )
         .when_some(transcript_block, |col, block| {
-            // RVT-2 rule 5: a 0.5 px hairline in the meta colour at 30 %.
-            col.child(div().w_full().h(px(0.5)).my(design_px(6.0)).bg(meta_fg.opacity(0.3)))
-                .child(block)
+            let divider_color =
+                if outbound { palette.outgoing_text.opacity(0.22) } else { palette.line };
+            col.child(div().w_full().h(px(1.0)).my(design_px(6.0)).bg(divider_color)).child(block)
         })
         .when_some(error_state, |col, (err, muted_notice)| {
             let err_fg = if muted_notice {

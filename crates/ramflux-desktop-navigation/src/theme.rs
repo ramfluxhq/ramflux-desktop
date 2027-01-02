@@ -439,6 +439,8 @@ mod tests {
                 ("on_primary/primary", p.on_primary, p.primary, 18.0),
                 ("on_badge/badge", p.on_badge, p.badge, 15.0),
                 ("outgoing_text/outgoing", p.outgoing_text, p.outgoing, 4.5),
+                ("outgoing_meta/outgoing", p.outgoing_meta, p.outgoing, 4.5),
+                ("on_agent_av/agent_av", p.on_agent_av, p.agent_av, 7.0),
                 ("text/incoming", p.text, p.incoming, 4.5),
                 ("on_danger/danger", p.on_danger, p.danger, 4.5),
                 ("on_success/success", p.on_success, p.success, 4.5),
@@ -464,5 +466,31 @@ mod tests {
                 "{mode} bubble radius must exceed joined radius"
             );
         }
+    }
+
+    #[test]
+    fn outgoing_bubbles_and_agent_avatars_use_warm_neutral_monochrome() {
+        fn hex(color: Hsla) -> String {
+            let rgba = Rgba::from(color);
+            let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("#{:02X}{:02X}{:02X}", ch(rgba.r), ch(rgba.g), ch(rgba.b))
+        }
+        let light = RFTheme::light();
+        let dark = RFTheme::dark();
+        assert_eq!(hex(light.outgoing), "#161920", "light outgoing bubble must be #161920");
+        assert_eq!(hex(dark.outgoing), "#252A36", "dark outgoing bubble must be #252A36");
+        assert_ne!(hex(light.outgoing), "#2B3550", "must not regress to slate-indigo");
+        assert_ne!(hex(dark.outgoing), "#2E3A5C", "must not regress to slate-indigo");
+        assert_eq!(hex(light.outgoing_quote), "#242934");
+        assert_eq!(hex(dark.outgoing_quote), "#343B4B");
+        assert_eq!(hex(light.outgoing_meta), "#A7AEBC");
+        assert_eq!(hex(dark.outgoing_meta), "#9CA4B3");
+        // Agent avatars stay calm Warm Neutral charcoal in both modes (not pitch-black or pure white).
+        assert_eq!(hex(light.agent_av), "#2C3038");
+        assert_eq!(hex(light.on_agent_av), "#F7F8FA");
+        assert_eq!(hex(dark.agent_av), "#363C49");
+        assert_eq!(hex(dark.on_agent_av), "#F5F7FA");
+        assert_ne!(hex(light.agent_av), "#161920");
+        assert_ne!(hex(dark.agent_av), "#F5F7FA");
     }
 }

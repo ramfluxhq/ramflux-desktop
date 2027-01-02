@@ -221,8 +221,8 @@
    "name": "rf-outgoing",
    "type": "color",
    "themed": true,
-   "light": "#2B3550",
-   "dark": "#2E3A5C"
+   "light": "#161920",
+   "dark": "#252A36"
   },
   {
    "name": "rf-outgoing-text",
@@ -235,29 +235,29 @@
    "name": "rf-outgoing-meta",
    "type": "color",
    "themed": true,
-   "light": "#B4BDD2",
-   "dark": "#B4BED6"
+   "light": "#A7AEBC",
+   "dark": "#9CA4B3"
   },
   {
    "name": "rf-outgoing-quote",
    "type": "color",
    "themed": true,
-   "light": "#38425F",
-   "dark": "#36426A"
+   "light": "#242934",
+   "dark": "#343B4B"
   },
   {
    "name": "rf-agent-av",
    "type": "color",
    "themed": true,
-   "light": "#161920",
-   "dark": "#F5F7FA"
+   "light": "#2C3038",
+   "dark": "#363C49"
   },
   {
    "name": "rf-on-agent-av",
    "type": "color",
    "themed": true,
-   "light": "#FFFFFF",
-   "dark": "#0A0B0E"
+   "light": "#F7F8FA",
+   "dark": "#F5F7FA"
   },
   {
    "name": "rf-avatar-person",

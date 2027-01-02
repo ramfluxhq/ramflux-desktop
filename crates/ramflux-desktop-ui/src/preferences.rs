@@ -63,11 +63,24 @@ impl LanguageChoice {
     }
 
     /// Reads a stored or picked value; an unknown locale follows the
-    /// system.
+    /// system. Accepts canonical BCP-47 tags and aliases for shipped
+    /// languages (for example `zh-Hans` -> `zh-CN`, `en_US` -> `en`).
     pub fn parse(value: &str) -> Self {
-        i18n::locales()
-            .find(|locale| locale.tag == value)
-            .map_or(Self::System, |l| Self::Locale(l.tag))
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(FOLLOW_SYSTEM) {
+            return Self::System;
+        }
+        if let Some(exact) = i18n::locales().find(|locale| locale.tag.eq_ignore_ascii_case(trimmed))
+        {
+            return Self::Locale(exact.tag);
+        }
+        let normalized = trimmed.split(['.', '@']).next().unwrap_or_default().replace('_', "-");
+        let primary = normalized.split('-').next().unwrap_or_default();
+        let ships_language = !primary.is_empty()
+            && i18n::locales().any(|locale| {
+                locale.tag.split('-').next().is_some_and(|lang| lang.eq_ignore_ascii_case(primary))
+            });
+        if ships_language { Self::Locale(i18n::resolve_locale(trimmed)) } else { Self::System }
     }
 
     /// The locale this choice selects now.
@@ -117,9 +130,10 @@ fn install_with(
     language: LanguageChoice,
     cx: &mut App,
 ) {
+    let target_locale = language.locale();
     cx.set_global(Preferences { store, theme, language, unsaved: None });
     apply_theme(cx);
-    i18n::set_locale(language_choice(cx).locale());
+    i18n::select_locale(target_locale, cx);
 }
 
 /// The theme choice in effect.
@@ -128,8 +142,29 @@ pub fn theme_choice(cx: &App) -> ThemeChoice {
 }
 
 /// The language choice in effect.
+///
+/// Reconciles against [`i18n::current_locale`] as the single source of truth so
+/// the language selector can never claim a different locale from the UI.
 pub fn language_choice(cx: &App) -> LanguageChoice {
-    cx.try_global::<Preferences>().map_or(LanguageChoice::System, |p| p.language.clone())
+    let active = i18n::current_locale().tag;
+    match cx.try_global::<Preferences>().map(|p| p.language.clone()) {
+        Some(choice) if choice.locale() == active => choice,
+        Some(_) => LanguageChoice::Locale(active),
+        None if i18n::system_locale() == active => LanguageChoice::System,
+        None => LanguageChoice::Locale(active),
+    }
+}
+
+/// Keeps the in-memory language preference aligned whenever [`i18n::select_locale`]
+/// is called directly (for example from capture harnesses or runtime switches)
+/// without overwriting the user's saved settings file on disk.
+pub(crate) fn sync_with_active_locale(active: &'static str, cx: &mut App) {
+    if cx.has_global::<Preferences>() {
+        let prefs = cx.global_mut::<Preferences>();
+        if prefs.language.locale() != active {
+            prefs.language = LanguageChoice::Locale(active);
+        }
+    }
 }
 
 /// Why the last change could not be saved on this device, if it could not.
@@ -222,5 +257,19 @@ mod tests {
         assert_eq!(LanguageChoice::Locale("en").locale(), "en");
         let system = LanguageChoice::System.locale();
         assert!(i18n::locales().any(|l| l.tag == system), "always a shipped locale");
+    }
+
+    #[test]
+    fn language_parse_accepts_bcp47_aliases_for_shipped_locales_only() {
+        assert_eq!(LanguageChoice::parse("zh-Hans"), LanguageChoice::Locale("zh-CN"));
+        assert_eq!(LanguageChoice::parse("zh-Hans-CN"), LanguageChoice::Locale("zh-CN"));
+        assert_eq!(LanguageChoice::parse("zh_CN"), LanguageChoice::Locale("zh-CN"));
+        assert_eq!(LanguageChoice::parse("zh-Hant"), LanguageChoice::Locale("zh-TW"));
+        assert_eq!(LanguageChoice::parse("zh-HK"), LanguageChoice::Locale("zh-TW"));
+        assert_eq!(LanguageChoice::parse("en-US"), LanguageChoice::Locale("en"));
+        assert_eq!(LanguageChoice::parse("EN"), LanguageChoice::Locale("en"));
+        assert_eq!(LanguageChoice::parse("  zh-CN  "), LanguageChoice::Locale("zh-CN"));
+        assert_eq!(LanguageChoice::parse(""), LanguageChoice::System);
+        assert_eq!(LanguageChoice::parse("tlh"), LanguageChoice::System);
     }
 }

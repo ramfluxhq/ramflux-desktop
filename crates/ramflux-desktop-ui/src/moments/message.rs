@@ -330,6 +330,7 @@ pub fn render(
                     reactions: &payload.reactions,
                     reactors: &refs.reaction_actors,
                     can_toggle,
+                    outbound,
                     target,
                 },
                 cx,

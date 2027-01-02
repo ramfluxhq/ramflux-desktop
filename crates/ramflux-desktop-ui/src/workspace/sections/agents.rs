@@ -255,18 +255,13 @@ fn group_row(group: &AgentGroup<'_>, cx: &App) -> gpui_kit::AnyElement {
             h_flex()
                 .gap(space(3.))
                 .items_center()
-                .child(
-                    div()
-                        .flex_none()
-                        .size(gpui_kit::rems(32.0 / 15.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(cx.theme().radius)
-                        .bg(ramflux_desktop_navigation::palette(cx).agent_av)
-                        .text_color(ramflux_desktop_navigation::palette(cx).on_agent_av)
-                        .child(initial),
-                )
+                .child(crate::avatar::avatar_sized_with_image(
+                    initial.into(),
+                    ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent,
+                    None,
+                    32.0,
+                    ramflux_desktop_navigation::palette(cx),
+                ))
                 .child(
                     v_flex()
                         .flex_1()
@@ -405,20 +400,13 @@ impl Render for AgentRoster {
                                 h_flex()
                                     .w_full()
                                     .gap(space(3.))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .size(rem(32.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(rem(palette.radius_md))
-                                            .bg(palette.agent_av)
-                                            .text_color(palette.on_agent_av)
-                                            .child(ramflux_desktop_navigation::row::initial(
-                                                &entry.name,
-                                            )),
-                                    )
+                                    .child(crate::avatar::avatar_sized_with_image(
+                                        ramflux_desktop_navigation::row::initial(&entry.name),
+                                        ramflux_desktop_navigation::generated::catalog::AvatarKind::Agent,
+                                        None,
+                                        32.0,
+                                        palette,
+                                    ))
                                     .child(
                                         v_flex()
                                             .flex_1()

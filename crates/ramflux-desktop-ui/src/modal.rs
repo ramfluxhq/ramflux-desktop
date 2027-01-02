@@ -125,7 +125,12 @@ impl Modal {
         let close_button = self.on_close;
         let card_id = ElementId::Name(format!("{:?}-card", self.id).into());
         let footer = (!self.footer.is_empty()).then(|| {
-            h_flex().id("modal-buttons").gap(space(2.)).child(div().flex_1()).children(self.footer)
+            h_flex()
+                .id("modal-buttons")
+                .pt(space(1.))
+                .gap(space(2.))
+                .child(div().flex_1())
+                .children(self.footer)
         });
         div()
             .id(self.id)
@@ -135,6 +140,7 @@ impl Modal {
             .absolute()
             .inset_0()
             .occlude()
+            .p(space(4.))
             .bg(palette.scrim)
             .flex()
             .justify_center()
@@ -162,17 +168,23 @@ impl Modal {
                         h_flex()
                             .id("modal-title-row")
                             .h(gpui_kit::px(34.0))
+                            .items_center()
+                            .gap(space(2.))
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(rems(palette.size_subheading / 15.0))
                                     .font_semibold()
+                                    .text_color(palette.text)
                                     .child(self.title),
                             )
                             .when(self.closable, |row| {
                                 row.child(
                                     Button::new("modal-close")
                                         .ghost()
+                                        .small()
                                         .icon(IconName::Close)
                                         .accessibility_label(tr("common.close"))
                                         .tooltip(tr("common.close"))
@@ -211,6 +223,7 @@ pub struct InspectorDrawer {
     focus: FocusHandle,
     on_back: Option<OnClose>,
     on_close: OnClose,
+    header_actions: Vec<AnyElement>,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     fill_body: bool,
@@ -231,10 +244,17 @@ impl InspectorDrawer {
             focus: focus.clone(),
             on_back: None,
             on_close: Rc::new(on_close),
+            header_actions: Vec::new(),
             body: Vec::new(),
             footer: Vec::new(),
             fill_body: false,
         }
+    }
+
+    /// Adds a trailing utility icon button in the drawer header beside Close.
+    pub fn header_action(mut self, element: impl IntoElement) -> Self {
+        self.header_actions.push(element.into_any_element());
+        self
     }
 
     /// Lets the body flex-fill the drawer height without an outer scroll view
@@ -324,6 +344,7 @@ impl InspectorDrawer {
                     .child(
                         h_flex()
                             .id("inspector-title-row")
+                            .test_support()
                             .gap(space(2.))
                             .items_center()
                             .px(rems(20.0 / 15.0))
@@ -351,6 +372,7 @@ impl InspectorDrawer {
                                     .text_color(palette.text)
                                     .child(self.title),
                             )
+                            .children(self.header_actions)
                             .child(
                                 Button::new("modal-close")
                                     .ghost()

@@ -634,8 +634,10 @@ impl RenderOnce for MomentView {
         // 02 / H07): the sender's avatar beside the block, own files on the
         // right.
         if matches!(moment.kind, MomentKind::ObjectTransfer(_)) {
-            let palette = ramflux_desktop_navigation::palette(cx);
             let initial = ramflux_desktop_navigation::row::initial(&row.author);
+            let is_agent_sender = row.refs.people.get(&moment.origin).is_some_and(|p| {
+                p.kind == ramflux_desktop_core::ParticipantKind::Agent || p.ai_flag
+            });
             return v_flex()
                 .id(domain_id("moment", &moment.id))
                 .role(Role::ListItem)
@@ -656,19 +658,13 @@ impl RenderOnce for MomentView {
                         .when(row.outbound, |line| line.justify_row_end())
                         .when(!row.outbound, |line| {
                             line.child(
-                                div()
-                                    .id("transfer-avatar")
-                                    .flex_none()
-                                    .size(gpui_kit::rems(32.0 / 15.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(gpui_kit::rems(palette.radius_full / 15.0))
-                                    .bg(palette.avatar_person)
-                                    .text_color(palette.on_avatar_person)
-                                    .text_size(gpui_kit::rems(palette.size_secondary / 15.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(initial),
+                                div().id("transfer-avatar").test_support().flex_none().child(
+                                    crate::message_shell::message_avatar(
+                                        initial,
+                                        is_agent_sender,
+                                        cx,
+                                    ),
+                                ),
                             )
                         })
                         .child(
@@ -714,6 +710,7 @@ impl RenderOnce for MomentView {
                     v_flex()
                         .id("agent-card-surface")
                         .test_support()
+                        .relative()
                         .w_full()
                         .min_w_0()
                         .max_w(design_px(640.0))
@@ -729,24 +726,25 @@ impl RenderOnce for MomentView {
                         })
                         .when(submitting, |r| r.opacity(0.6))
                         .when(focused, |r| r.focus_ring_style(window, cx))
-                        .child(match card_actions {
-                            Some(actions) => h_flex()
+                        .child(
+                            h_flex()
                                 .w_full()
+                                .min_h(design_px(reaction_bar::TRIGGER_CIRCLE_PX + 4.0))
                                 .items_center()
                                 .justify_between()
                                 .gap(space(2.))
                                 .child(header(&row, cx))
-                                .child(actions)
-                                .into_any_element(),
-                            None => header(&row, cx).into_any_element(),
-                        })
+                                .children(card_actions),
+                        )
                         .children(reply_quote)
                         .child(body)
                         .children(reactions)
-                        .children(mls_status),
+                        .children(mls_status)
+                        .children(reaction_bar::anchor_bounds_canvas(moment.id.clone(), cx)),
                 )
                 .into_any_element();
         }
+        let is_task_card = matches!(moment.kind, MomentKind::TaskProgress(_));
         v_flex()
             .id(domain_id("moment", &moment.id))
             .role(Role::ListItem)
@@ -762,6 +760,7 @@ impl RenderOnce for MomentView {
                 v_flex()
                     .w_full()
                     .min_w_0()
+                    .when(is_task_card, |col| col.max_w(design_px(480.0)))
                     .gap(space(1.))
                     .px(space(2.))
                     .when(compact, |col| col.py(design_px(1.)))
@@ -883,8 +882,13 @@ impl StateTone {
 
 fn header(row: &MomentRow, cx: &App) -> impl IntoElement {
     let moment = &row.moment;
+    // TaskProgress cards own their single crisp `#row-state` badge inside the
+    // card header so status (e.g. `Done`) is never repeated in the outer row.
     let (label, tone) = state_label(row);
-    let marker = tone.map(|tone| (label, crate::tone::text(tone.color(cx), cx)));
+    let marker = (!matches!(moment.kind, MomentKind::TaskProgress(_)))
+        .then_some(tone)
+        .flatten()
+        .map(|tone| (label, crate::tone::text(tone.color(cx), cx)));
     // An agent's card says so beside its name, as its messages do.
     let agent = row
         .refs
@@ -1277,6 +1281,7 @@ fn surface_reactions(
             reactions: &payload.reactions,
             reactors: &row.refs.reaction_actors,
             can_toggle,
+            outbound: false,
             target,
         },
         cx,
@@ -1289,6 +1294,9 @@ fn card_actions_bar(
     sink: &EventSink,
     cx: &App,
 ) -> Option<gpui_kit::AnyElement> {
+    if reaction_bar::is_quick_open_for(&row.moment.id, cx) {
+        return None;
+    }
     let mls = is_mls(&row.moment);
     let notepad = ramflux_desktop_core::is_notepad_id(&row.moment.context_id);
     let reply_enabled = !row.refs.reply_gated && Mutation::Reply.check().is_ok();
@@ -1310,9 +1318,8 @@ fn card_actions_bar(
             outbound: row.outbound,
         };
         let react_button = can_act.then(|| {
-            reaction_bar::hover_react_popover(
+            reaction_bar::hover_react_trigger(
                 domain_id("card-react-trigger", &row.moment.id),
-                domain_id("card-react-popover", &row.moment.id),
                 react_target.clone(),
                 cx,
             )
@@ -1395,9 +1402,8 @@ fn card_actions_bar(
         outbound: row.outbound,
     };
     let react_button = can_react.then(|| {
-        reaction_bar::hover_react_popover(
+        reaction_bar::hover_react_trigger(
             domain_id("card-react-trigger", &row.moment.id),
-            domain_id("card-react-popover", &row.moment.id),
             react_target.clone(),
             cx,
         )

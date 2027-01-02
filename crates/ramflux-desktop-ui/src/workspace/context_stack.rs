@@ -427,11 +427,9 @@ fn entry(store: &Store, row: ConversationRow<'_>, filter: ListFilter) -> Option<
     };
     let is_notepad = row.context.is_notepad();
     let agent = row.context.kind == ContextKind::Direct
-        && row
-            .context
-            .participants
-            .iter()
-            .any(|id| store.participant(id).is_some_and(|p| p.kind == ParticipantKind::Agent));
+        && row.context.participants.iter().any(|id| {
+            store.participant(id).is_some_and(|p| p.kind == ParticipantKind::Agent || p.ai_flag)
+        });
     let mls_mentions = mls_summary.map_or(0, |g| g.unread_mentions);
     let title = if is_notepad {
         tr("notepad.title")
@@ -555,6 +553,7 @@ impl Render for ContextStack {
         let new_menu = Button::new("stack-new")
             .ghost()
             .small()
+            .size(ramflux_desktop_navigation::scale::design_px(28.0))
             .icon(IconName::Plus)
             .accessibility_label(tr("stack.new"))
             .tooltip(tr("stack.new"))
@@ -574,6 +573,7 @@ impl Render for ContextStack {
                     }
                 };
                 let menu = menu
+                    .min_w(gpui_kit::px(210.0))
                     .item(
                         PopupMenuItem::new(tr("notepad.title"))
                             .icon(IconName::FileText)

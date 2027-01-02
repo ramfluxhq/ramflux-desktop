@@ -20,7 +20,7 @@
 //! is view-local; nothing in it reaches the store.
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, EventEmitter, IntoElement, Render, Role, SharedString, Subscription, Window,
@@ -234,8 +234,8 @@ fn refusal(store: &Store, participant: &ParticipantId, error: &IntentError) -> S
 impl Render for NewConversation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx).store();
-        let theme = cx.theme();
-        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+        let palette = ramflux_desktop_navigation::palette(cx);
+        let (muted, danger, border) = (palette.secondary, palette.danger, palette.line);
         let title = self.draft.as_ref().map_or_else(
             || tr("conversation.new.title_unknown"),
             |d| tr_args("conversation.new.title", &[("name", &name(store, &d.participant))]),

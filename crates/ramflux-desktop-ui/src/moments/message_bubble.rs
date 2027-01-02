@@ -301,6 +301,7 @@ pub(crate) fn render(
         );
         content.child(rendered_body).child(meta_pill)
     } else {
+        let is_voice_note = payload.voice_note.is_some();
         content.child(
             // The body and its time follow the message's own direction, not
             // the interface's.
@@ -314,11 +315,10 @@ pub(crate) fn render(
                     h_flex()
                         .flex_none()
                         .items_center()
-                        .relative()
-                        .top(design_px(1.))
+                        .when(!is_voice_note, |el| el.relative().top(design_px(1.)))
                         .gap(space(1.))
-                        // The time shares the body line's 24 px box, so it
-                        // sits on the line's middle as on the boards.
+                        // The time shares the body line's 24 px box (matching
+                        // the 24 px voice-note pill row midline as well).
                         .design_text(style::caption().line(24.0))
                         .text_color(if row.outbound {
                             theme.outgoing_meta
@@ -438,12 +438,7 @@ pub(crate) fn render(
         delete_gated: row.refs.delete_gated,
     };
     let react_button = can_react.then(|| {
-        super::reaction_bar::hover_react_popover(
-            "message-react-trigger",
-            domain_id("reaction-popover", &row.moment.id),
-            react_target,
-            cx,
-        )
+        super::reaction_bar::hover_react_trigger("message-react-trigger", react_target, cx)
     });
     let save_button = can_save_to_notepad.then(|| {
         let save_sink = sink.clone();
@@ -486,25 +481,31 @@ pub(crate) fn render(
     let menu_shown = focused
         || state.highlighted
         || state.menu_focus.as_ref().is_some_and(|f| f.is_focused(window));
+    let quick_react_open = super::reaction_bar::is_quick_open_for(&row.moment.id, cx);
     let indicator = failed_indicator(payload, row, sink, cx);
     // Design 02 + WA/TG reaction bar, as one elevated capsule (D4). It sits
     // on the inner side of the bubble (left of an own message, right of a
     // peer's), so it never collides with the scrollbar, and level with the
-    // bubble's first line.
-    let action_slot = h_flex()
-        .flex_none()
-        .pt(design_px(4.0))
-        .when(!menu_shown, |slot| {
-            slot.opacity(0.).group_hover("moment-row", |style| style.opacity(1.))
-        })
-        .child(
-            super::reaction_bar::hover_action_bar(cx)
-                .children(react_button)
-                .children(save_button)
-                .child(menu),
-        );
+    // bubble's first line. When the quick-reaction capsule is open for this
+    // message, hide the hover action bar so the two pills never double-stack.
+    let action_slot = (!quick_react_open).then(|| {
+        h_flex()
+            .id("message-hover-bar")
+            .test_support()
+            .flex_none()
+            .pt(design_px(4.0))
+            .when(!menu_shown, |slot| {
+                slot.opacity(0.).group_hover("moment-row", |style| style.opacity(1.))
+            })
+            .child(
+                super::reaction_bar::hover_action_bar(cx)
+                    .children(react_button)
+                    .children(save_button)
+                    .child(menu),
+            )
+    });
     let (lead_actions, trail_actions) =
-        if row.outbound { (Some(action_slot), None) } else { (None, Some(action_slot)) };
+        if row.outbound { (action_slot, None) } else { (None, action_slot) };
     v_flex()
         .id(domain_id("moment", &row.moment.id))
         .group("moment-row")
@@ -547,7 +548,7 @@ pub(crate) fn render(
                             .when(!state.joined, |avatar| {
                                 avatar.child(crate::message_shell::message_avatar(
                                     ramflux_desktop_navigation::row::initial(&row.author),
-                                    agent,
+                                    is_agent_sender,
                                     cx,
                                 ))
                             }),
@@ -566,6 +567,7 @@ pub(crate) fn render(
                                     v_flex()
                                         .id("message-bubble")
                                         .test_support()
+                                        .relative()
                                         .context_menu({
                                             let actions = actions.clone();
                                             move |menu, window, cx| actions.build(menu, window, cx)
@@ -579,7 +581,11 @@ pub(crate) fn render(
                                                 .rounded(design_px(theme.radius_bubble))
                                         })
                                         .when(focused, |col| col.focus_ring_style(window, cx))
-                                        .child(shell),
+                                        .child(shell)
+                                        .children(super::reaction_bar::anchor_bounds_canvas(
+                                            row.moment.id.clone(),
+                                            cx,
+                                        )),
                                 ),
                         )
                         .children(receipt_line(payload, row, sink, cx))

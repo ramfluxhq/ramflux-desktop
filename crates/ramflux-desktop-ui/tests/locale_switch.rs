@@ -96,6 +96,7 @@ fn expected() -> Vec<SharedString> {
 
 #[gpui_kit::test]
 fn window_strings_follow_a_language_switch_both_ways(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
     let (handle, shell) = open(cx, "s02_daily");
     advance(cx, 1_000);
     assert_eq!(page(cx, &shell), Page::Workspace);
@@ -120,4 +121,60 @@ fn window_strings_follow_a_language_switch_both_ways(cx: &mut TestAppContext) {
     pick_language(cx, handle, "zh-CN");
     assert_eq!(placeholders(cx, &shell), chinese, "switched back to Chinese");
     assert_eq!(day_headers(cx, &shell), chinese_days);
+}
+
+#[gpui_kit::test]
+fn language_selector_stays_in_sync_with_active_locale(cx: &mut TestAppContext) {
+    let _locale = locale_guard();
+    let (handle, shell) = open(cx, "s02_daily");
+    advance(cx, 1_000);
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.open_settings_at(SettingsSection::Appearance, cx))
+    });
+    cx.run_until_parked();
+
+    let shows = |cx: &mut TestAppContext, label: &str| {
+        let label = label.to_owned();
+        in_window(cx, handle, move |window, _| window.try_find_by_label(&label).is_some())
+    };
+    let field = |value: &str| format!("{}: {value}", tr("settings.language"));
+
+    // Positive control: zh-CN active -> UI renders Chinese and dropdown shows zh-CN endonym.
+    assert_eq!(i18n::locale(), "zh-CN");
+    assert!(
+        shows(cx, &field(&tr("locale.name.zh_cn"))),
+        "zh-CN must render Simplified Chinese selector label"
+    );
+
+    // Negative control 1: direct i18n::select_locale("en", cx) must NOT leave
+    // the Settings language selector stuck on zh-CN while the UI renders English.
+    cx.update(|cx| i18n::select_locale("en", cx));
+    cx.run_until_parked();
+    assert_eq!(i18n::locale(), "en");
+    assert_eq!(
+        cx.update(|cx| ramflux_desktop_ui::preferences::language_choice(cx)),
+        ramflux_desktop_ui::preferences::LanguageChoice::Locale("en"),
+        "preferences::language_choice must reconcile with active i18n locale"
+    );
+    assert!(
+        shows(cx, "Interface language: English"),
+        "English UI must display English in the language selector"
+    );
+    let wrong_zh_label = format!("Interface language: {}", tr("locale.name.zh_cn"));
+    assert!(
+        !shows(cx, &wrong_zh_label),
+        "selector must never show the zh-CN endonym while the UI renders English"
+    );
+
+    // Negative control 2: even a bare i18n::set_locale("zh-CN") without cx must not
+    // let preferences::language_choice disagree with i18n::current_locale().
+    i18n::set_locale("zh-CN");
+    cx.update(|cx| cx.refresh_windows());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| ramflux_desktop_ui::preferences::language_choice(cx)),
+        ramflux_desktop_ui::preferences::LanguageChoice::Locale("zh-CN"),
+        "single source of truth must reconcile bare i18n::set_locale"
+    );
+    assert!(shows(cx, &field(&tr("locale.name.zh_cn"))));
 }
