@@ -48,6 +48,116 @@ use ramflux_desktop_navigation::scale::{space, text_caption};
 use crate::app::StoreHandle;
 use crate::i18n::{self, tr};
 
+/// Freshness window for deduplicating rapid repeated MLS group metadata and
+/// sub-panel fetches while no MLS mutation has occurred for the group.
+pub const MLS_FETCH_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Kind of MLS panel metadata read tracked by [`MlsFetchCache`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MlsFetchKind {
+    /// `group.info`
+    Info,
+    /// `group.requests.list` (first page)
+    Requests,
+    /// `group.avatar.get`
+    Avatar,
+    /// `group.members` (first page)
+    Members,
+    /// `group.invite.list`
+    Invites,
+    /// `group.bans.list` (first page)
+    Bans,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MlsFetchEntry {
+    fetched_at: std::time::Instant,
+    mutation_gen: u64,
+}
+
+/// Workspace-shared freshness tracker for MLS group info and admin panels.
+///
+/// Scoped to `(active_account, mls_epoch)` and invalidated immediately on
+/// account/epoch switches, MLS domain mutations (`Store::mls_mutation_gen`),
+/// explicit user `Refresh` clicks, or [`MLS_FETCH_FRESHNESS`] expiry.
+#[derive(Debug, Default)]
+pub struct MlsFetchCache {
+    scope: (Option<ramflux_desktop_core::AccountId>, u64),
+    entries: std::collections::BTreeMap<(MlsFetchKind, String), MlsFetchEntry>,
+}
+
+/// Shared handle to the workspace's [`MlsFetchCache`] (UI thread only).
+pub type SharedMlsFetchCache = std::rc::Rc<std::cell::RefCell<MlsFetchCache>>;
+
+impl MlsFetchCache {
+    /// Creates a new shared cache for `scope`.
+    pub fn shared(scope: (Option<ramflux_desktop_core::AccountId>, u64)) -> SharedMlsFetchCache {
+        std::rc::Rc::new(std::cell::RefCell::new(Self {
+            scope,
+            entries: std::collections::BTreeMap::new(),
+        }))
+    }
+
+    /// Clears cached timestamps if the active account or MLS epoch changed.
+    pub fn sync_scope(&mut self, scope: (Option<ramflux_desktop_core::AccountId>, u64)) {
+        if self.scope != scope {
+            self.scope = scope;
+            self.entries.clear();
+        }
+    }
+
+    /// Invalidates all cached read timestamps for `group_id`.
+    pub fn invalidate_group(&mut self, group_id: &str) {
+        self.entries.retain(|(_, group), _| group != group_id);
+    }
+
+    /// Returns whether `(kind, group_id)` should fire a read at `now` given
+    /// the group's current `mutation_gen`.
+    pub fn should_fetch(
+        &self,
+        kind: MlsFetchKind,
+        group_id: &str,
+        now: std::time::Instant,
+        mutation_gen: u64,
+    ) -> bool {
+        match self.entries.get(&(kind, group_id.to_owned())) {
+            Some(entry) => {
+                entry.mutation_gen != mutation_gen
+                    || now.saturating_duration_since(entry.fetched_at) >= MLS_FETCH_FRESHNESS
+            }
+            None => true,
+        }
+    }
+
+    /// Records that `(kind, group_id)` was fetched at `(now, mutation_gen)`.
+    pub fn mark_fetched(
+        &mut self,
+        kind: MlsFetchKind,
+        group_id: &str,
+        now: std::time::Instant,
+        mutation_gen: u64,
+    ) {
+        self.entries
+            .insert((kind, group_id.to_owned()), MlsFetchEntry { fetched_at: now, mutation_gen });
+    }
+
+    /// Checks [`Self::should_fetch`] and records the fetch when due.
+    pub fn should_fetch_and_mark(
+        &mut self,
+        kind: MlsFetchKind,
+        group_id: &str,
+        now: std::time::Instant,
+        mutation_gen: u64,
+    ) -> bool {
+        if self.should_fetch(kind, group_id, now, mutation_gen) {
+            self.mark_fetched(kind, group_id, now, mutation_gen);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Navigation actions emitted by an MLS group inspector view to its single
 /// right-side drawer host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

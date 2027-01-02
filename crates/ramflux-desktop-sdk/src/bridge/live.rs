@@ -133,6 +133,7 @@ fn read_key(fetch: &Fetch) -> Fetch {
     match fetch {
         Fetch::Page(paged, _) => Fetch::first(*paged),
         Fetch::Surfaces(context, _) => Fetch::Surfaces(context.clone(), None),
+        Fetch::Tasks(context, _) => Fetch::Tasks(context.clone(), None),
         other => other.clone(),
     }
 }
@@ -147,6 +148,9 @@ impl Task {
             self.sync.open_at = Some(Instant::now());
         }
         let reads = self.translator.watched_reads();
+        for fetch in &reads {
+            self.read_recovery.prioritize(fetch);
+        }
         self.request_reads(reads);
     }
 
@@ -612,6 +616,7 @@ impl Task {
     /// Starts the reads, coalescing those already running: a list being
     /// read is read once more after that read ends.
     pub(super) fn request_reads(&mut self, reads: Vec<Fetch>) {
+        let mut seen = BTreeSet::new();
         let mut fresh = Vec::new();
         for fetch in reads {
             // A queued read has not captured a snapshot yet, so an action
@@ -620,6 +625,12 @@ impl Task {
                 continue;
             }
             let key = read_key(&fetch);
+            // Deduplicate within a single batch so two copies of the same read
+            // in one trigger do not mark `stale` and cause an immediate
+            // redundant follow-up read.
+            if !seen.insert(key.clone()) {
+                continue;
+            }
             if self.sync.reading.contains(&key) {
                 self.sync.stale.insert(key);
             } else {
@@ -642,7 +653,7 @@ impl Task {
 /// Whether a read's answer was its last page.
 pub(super) fn last_page(fetch: &Fetch, answer: &Result<Value, BusError>) -> bool {
     match (fetch, answer) {
-        (Fetch::Page(..) | Fetch::Surfaces(..), Ok(value)) => {
+        (Fetch::Page(..) | Fetch::Surfaces(..) | Fetch::Tasks(..), Ok(value)) => {
             value.get("next_cursor").and_then(Value::as_str).is_none_or(str::is_empty)
         }
         _ => true,
@@ -676,8 +687,45 @@ mod tests {
         assert_eq!(read_key(&next), Fetch::first(Paged::Conversations));
         assert!(!last_page(&next, &Ok(json!({ "next_cursor": "d" }))));
         assert!(last_page(&next, &Ok(json!({ "next_cursor": null }))));
+        let task_next = Fetch::Tasks(ramflux_desktop_core::ContextId::new("c-1"), Some("t".into()));
+        assert_eq!(
+            read_key(&task_next),
+            Fetch::Tasks(ramflux_desktop_core::ContextId::new("c-1"), None)
+        );
+        assert!(!last_page(&task_next, &Ok(json!({ "next_cursor": "t2" }))));
+        assert!(last_page(&task_next, &Ok(json!({ "next_cursor": "" }))));
         assert!(last_page(&Fetch::Grants, &Ok(json!({}))));
         assert!(last_page(&next, &Err(BusError::Timeout)));
+    }
+
+    #[test]
+    fn request_reads_deduplicates_same_batch_without_marking_stale() {
+        runtime().block_on(async {
+            let (outbox, _deliveries) = std_mpsc::channel();
+            let (mut task, _inbox) = build(
+                SdkConfig::new("/nonexistent/rfd.sock"),
+                Scope::Account(AccountId::new("acct-main")),
+                outbox,
+                ceremonies(),
+            );
+            task.link = Link::Live;
+            task.open_gate_for_tests();
+
+            // Positive: duplicate fetches inside one trigger batch must NOT mark `stale`.
+            task.request_reads(vec![Fetch::ContactList, Fetch::ContactList]);
+            assert!(task.sync.reading.contains(&Fetch::ContactList));
+            assert!(
+                !task.sync.stale.contains(&Fetch::ContactList),
+                "same-batch duplicate must not trigger a redundant stale re-fetch"
+            );
+
+            // Negative control: a second distinct trigger while in flight DOES mark `stale`.
+            task.request_reads(vec![Fetch::ContactList]);
+            assert!(
+                task.sync.stale.contains(&Fetch::ContactList),
+                "a later trigger while in flight must schedule one follow-up read"
+            );
+        });
     }
 
     fn ceremonies() -> crate::bridge::scope::Ceremonies {

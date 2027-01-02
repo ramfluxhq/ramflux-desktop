@@ -54,6 +54,20 @@ pub fn cache_dir(media_folder: &Path) -> PathBuf {
     media_folder.join(AVATAR_DIR)
 }
 
+/// Returns the cached avatar file path if the exact `(account_id, subject,
+/// writer_epoch, seq)` entry already exists on disk.
+pub fn lookup(
+    media_folder: &Path,
+    account_id: &str,
+    subject: &str,
+    writer_epoch: &str,
+    seq: u64,
+) -> Option<PathBuf> {
+    let target =
+        cache_dir(media_folder).join(cache_filename(account_id, subject, writer_epoch, seq));
+    target.is_file().then_some(target)
+}
+
 fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]

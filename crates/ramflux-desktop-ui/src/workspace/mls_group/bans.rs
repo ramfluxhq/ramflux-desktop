@@ -21,7 +21,7 @@ use ramflux_desktop_core::{AccountId, Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{InspectorNav, name_text};
+use super::{InspectorNav, MlsFetchKind, SharedMlsFetchCache, name_text};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::tr;
@@ -39,6 +39,7 @@ pub enum AdminAuxMode {
 pub struct MlsAdminAuxPanel {
     store: Entity<StoreHandle>,
     sink: EventSink,
+    fetches: SharedMlsFetchCache,
     group: Option<String>,
     mode: AdminAuxMode,
     focus: FocusHandle,
@@ -63,6 +64,7 @@ impl MlsAdminAuxPanel {
     pub fn new(
         store: Entity<StoreHandle>,
         sink: EventSink,
+        fetches: SharedMlsFetchCache,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -81,6 +83,7 @@ impl MlsAdminAuxPanel {
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_admin_aux".to_owned())),
+            fetches,
             group: None,
             mode: AdminAuxMode::Bans,
             focus: cx.focus_handle(),
@@ -102,20 +105,39 @@ impl MlsAdminAuxPanel {
         window.focus(&self.focus, cx);
     }
 
-    /// Opens the banned members panel for `group_id` and requests the first page.
+    /// Opens the banned members panel for `group_id` from cache immediately
+    /// and requests a fresh page when stale or invalidated.
     pub fn open_bans(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = AdminAuxMode::Bans;
         self.group = Some(group_id.clone());
-        self.sink.emit(UiEventKind::MlsBansRequested { group_id, cursor: None }, window, cx);
+        let now = cx.background_executor().now();
+        let (scope, mutation_gen) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            (
+                (handle.active_account().cloned(), store.mls_epoch()),
+                store.mls_mutation_gen(&group_id),
+            )
+        };
+        let should_fetch = {
+            let mut cache = self.fetches.borrow_mut();
+            cache.sync_scope(scope);
+            cache.should_fetch_and_mark(MlsFetchKind::Bans, &group_id, now, mutation_gen)
+        };
+        if should_fetch {
+            self.sink.emit(UiEventKind::MlsBansRequested { group_id, cursor: None }, window, cx);
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Opens the hosted group agents panel for `group_id`.
+    /// Opens the hosted group agents panel for `group_id` from cache
+    /// immediately and refreshes invites/members when stale or invalidated.
     pub fn open_agents(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = AdminAuxMode::Agents;
         self.group = Some(group_id.clone());
-        let (seq, needs_daemon_refresh) = {
+        let now = cx.background_executor().now();
+        let (scope, mutation_gen, seq, needs_daemon_refresh, members_failed) = {
             let handle = self.store.read(cx);
             let store = handle.store();
             let owner = handle.active_account().or_else(|| store.bound_account());
@@ -124,17 +146,40 @@ impl MlsAdminAuxPanel {
                     resolve_local_agent_id(handle, owner, &agent.agent_anchor).is_none()
                 })
             });
-            (store.mls_agent_group_seq(), missing_local_id)
+            (
+                (handle.active_account().cloned(), store.mls_epoch()),
+                store.mls_mutation_gen(&group_id),
+                store.mls_agent_group_seq(),
+                missing_local_id,
+                store.mls_members(&group_id).is_some_and(|p| p.failed.is_some()),
+            )
         };
         self.agent_feedback_since = seq;
         self.agent_pending_since = None;
         self.agent_pending_group = None;
-        self.sink.emit(
-            UiEventKind::MlsInviteListRequested { group_id: group_id.clone() },
-            window,
-            cx,
-        );
-        self.sink.emit(UiEventKind::MlsMembersRequested { group_id, cursor: None }, window, cx);
+        let (fetch_invites, fetch_members) = {
+            let mut cache = self.fetches.borrow_mut();
+            cache.sync_scope(scope);
+            let fetch_invites =
+                cache.should_fetch_and_mark(MlsFetchKind::Invites, &group_id, now, mutation_gen);
+            let fetch_members = if members_failed {
+                cache.mark_fetched(MlsFetchKind::Members, &group_id, now, mutation_gen);
+                true
+            } else {
+                cache.should_fetch_and_mark(MlsFetchKind::Members, &group_id, now, mutation_gen)
+            };
+            (fetch_invites, fetch_members)
+        };
+        if fetch_invites {
+            self.sink.emit(
+                UiEventKind::MlsInviteListRequested { group_id: group_id.clone() },
+                window,
+                cx,
+            );
+        }
+        if fetch_members {
+            self.sink.emit(UiEventKind::MlsMembersRequested { group_id, cursor: None }, window, cx);
+        }
         if needs_daemon_refresh {
             self.store.read(cx).refresh_daemon();
         }

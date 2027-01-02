@@ -183,6 +183,8 @@ fn account_task_with(
 fn settled(task: &Task) -> bool {
     task.snapshot_task.is_none()
         && task.read_recovery.running.is_empty()
+        && task.read_recovery.queued.is_empty()
+        && task.deferred_snapshot.is_empty()
         && task.batch_pending == 0
         && !task.gate.prerequisites_pending()
         && task.pending_markers == 0
@@ -303,17 +305,8 @@ fn answer(task: &mut Task, generation: serde_json::Value) {
 /// flight. A message-class read leaked ahead of the answer would be in the
 /// daemon's log by now.
 async fn status_held(task: &mut Task, inbox: &mut Inbox, fake: &FakeBus, held: usize) {
-    const BATCH: [&str; 9] = [
-        "daemon.status",
-        "node.list",
-        "device.list",
-        "identity.directory",
-        "contact.list",
-        "grant.list",
-        "mcp.approval.list",
-        "mcp.tool.list",
-        "mcp.server.list",
-    ];
+    const BATCH: [&str; 4] =
+        ["daemon.status", "identity.directory", "agent.list", "agent.approval.list"];
     pump(task, inbox, |t| {
         let seen = fake.seen();
         BATCH.iter().all(|method| seen.iter().any(|r| r.method == *method))
@@ -1895,4 +1888,203 @@ fn reads_and_requests_leave_the_bridge_only_at_known_sites() {
     let scope = modules.iter().find(|m| m.file == "scope.rs").expect("scope.rs");
     let epoch = scope.functions().into_iter().find(|(n, _)| n == "start_epoch_reads").expect("fn");
     assert!(epoch.1.contains("set_prerequisites("), "the epoch tracks its prerequisite batch");
+}
+
+#[tokio::test]
+async fn account_snapshot_prioritizes_critical_reads_ahead_of_secondary_wave_and_converges() {
+    let mcp_hold = Arc::new(Latch::new());
+    let mcp_hold_handler = mcp_hold.clone();
+    let path = socket_path("snapshot-priority-waves");
+    let fake = FakeBus::start(&path, move |method, _, _| match method {
+        "daemon.status" => Reply::Ok(json!({ "schema_generation": 0 })),
+        "account.status" => {
+            Reply::Ok(json!({ "local_account_id": "acct-main", "state": "unlocked" }))
+        }
+        "identity.directory" => Reply::Ok(json!({ "identities": [], "next_cursor": null })),
+        "group.list" => Reply::Ok(json!({ "groups": [], "next_cursor": null })),
+        "conversation.directory" => Reply::Ok(json!({ "conversations": [], "next_cursor": null })),
+        "agent.list" => Reply::Ok(json!({ "agents": [], "next": null, "journal_cursor": "" })),
+        "agent.approval.list" => Reply::Ok(json!({ "approvals": [] })),
+        "call.list" => Reply::Ok(json!({ "calls": [] })),
+        "conversation.send.pending" => Reply::Ok(json!({ "sends": [] })),
+        "mcp.server.list" => {
+            mcp_hold_handler.wait();
+            Reply::Ok(json!({ "server_details": [], "next_cursor": null }))
+        }
+        "mcp.tool.list" => Reply::Ok(json!({ "tools": [] })),
+        "mcp.approval.list" => Reply::Ok(json!({ "approvals": [], "next_cursor": null })),
+        "grant.list" => Reply::Ok(json!({ "grants": [], "approvals": [] })),
+        "grant.list_standing_approvals" => Reply::Ok(json!({ "standing_approvals": [] })),
+        "contact.list" => Reply::Ok(json!({ "contacts": [] })),
+        "contact.requests.list" => Reply::Ok(json!({ "requests": [] })),
+        "node.list" => Reply::Ok(json!({ "nodes": [] })),
+        "device.list" => Reply::Ok(json!({ "devices": [] })),
+        "username.status" => Reply::Ok(json!({ "binding": {} })),
+        "account.reach.get" => Reply::Ok(json!({ "mode": "contacts_only", "revision": 1 })),
+        "call.settings.get" => Reply::Ok(json!({ "always_relay": false })),
+        "account.backup.jobs" => Reply::Ok(json!({ "jobs": [] })),
+        _ => Reply::Ok(json!({})),
+    });
+
+    // Hold a slow Priority 2 read (`mcp.server.list`) to prove Priority 1
+    // lands completely and emits first-screen listings before Priority 2 finishes.
+    mcp_hold.close();
+    let (mut task, mut inbox, delivered) = account_task(&path, "acct-main", SchemaSupport::Legacy);
+    task.config.call_api = true;
+    task.config.backup_api = true;
+
+    // Static wave contract: Priority 1 contains all first-screen critical reads
+    // with `Identities` before `Groups` and `Conversations`; Priority 2 holds
+    // secondary lists.
+    let (primary, secondary) = task.snapshot_waves();
+    let id_pos = primary
+        .iter()
+        .position(|f| *f == Fetch::first(Paged::Identities))
+        .expect("Identities in Priority 1");
+    let groups_pos = primary
+        .iter()
+        .position(|f| *f == Fetch::first(Paged::Groups))
+        .expect("Groups in Priority 1");
+    let convs_pos = primary
+        .iter()
+        .position(|f| *f == Fetch::first(Paged::Conversations))
+        .expect("Conversations in Priority 1");
+    assert!(id_pos < groups_pos && id_pos < convs_pos, "Identities precedes Groups/Conversations");
+    for expected in [
+        Fetch::DaemonStatus,
+        Fetch::AccountStatus(AccountId::new("acct-main")),
+        Fetch::AgentList,
+        Fetch::AgentApprovals,
+        Fetch::Calls,
+        Fetch::PendingSends,
+    ] {
+        assert!(primary.contains(&expected), "Priority 1 must include {expected:?}");
+    }
+    for deferred in [
+        Fetch::ContactList,
+        Fetch::ContactRequests,
+        Fetch::NodeList,
+        Fetch::DeviceList,
+        Fetch::first(Paged::Approvals),
+        Fetch::Grants,
+        Fetch::StandingApprovals,
+        Fetch::McpTools,
+        Fetch::first(Paged::McpServers),
+        Fetch::UsernameStatus(None),
+        Fetch::AccountReach,
+        Fetch::CallSettings,
+        Fetch::BackupJobs,
+    ] {
+        assert!(secondary.contains(&deferred), "Priority 2 must include {deferred:?}");
+        assert!(!primary.contains(&deferred), "Priority 1 must not include {deferred:?}");
+    }
+
+    attach(&mut task, &mut inbox).await;
+
+    // Wait until Priority 1 has landed and Priority 2 has reached the slow `mcp.server.list`.
+    pump(&mut task, &mut inbox, |_| fake.seen().iter().any(|r| r.method == "mcp.server.list"))
+        .await;
+
+    // First-screen listings (`Contexts`, `Objects`) already arrived while
+    // `mcp.server.list` is still held.
+    let mut store = ramflux_desktop_core::Store::new();
+    let mut seq = 0u64;
+    for delivery in delivered.try_iter() {
+        seq += 1;
+        store
+            .apply(&ramflux_desktop_core::EventEnvelope::new(seq, delivery.at, delivery.event))
+            .expect("apply priority-1 event");
+    }
+    assert!(
+        store.is_listed(ramflux_desktop_core::Listing::Contexts),
+        "first-screen contexts must converge while slow Priority 2 reads are still in flight"
+    );
+
+    // Release slow Priority 2 read and confirm full account convergence.
+    mcp_hold.release();
+    settle(&mut task, &mut inbox).await;
+    for delivery in delivered.try_iter() {
+        seq += 1;
+        store
+            .apply(&ramflux_desktop_core::EventEnvelope::new(seq, delivery.at, delivery.event))
+            .expect("apply priority-2 event");
+    }
+    for listing in [
+        ramflux_desktop_core::Listing::Contexts,
+        ramflux_desktop_core::Listing::Contacts,
+        ramflux_desktop_core::Listing::Devices,
+        ramflux_desktop_core::Listing::Nodes,
+        ramflux_desktop_core::Listing::Approvals,
+        ramflux_desktop_core::Listing::BackupJobs,
+    ] {
+        assert!(store.is_listed(listing), "Priority 2 listing {listing:?} must converge");
+    }
+
+    // Wire ordering proof: every Priority 1 read was dispatched strictly ahead
+    // of every Priority 2 read.
+    let methods: Vec<String> = fake.seen().into_iter().map(|r| r.method).collect();
+    let p1_methods = [
+        "daemon.status",
+        "account.status",
+        "identity.directory",
+        "agent.list",
+        "agent.approval.list",
+        "group.list",
+        "conversation.directory",
+        "conversation.send.pending",
+        "call.list",
+    ];
+    let p2_methods = [
+        "contact.list",
+        "contact.requests.list",
+        "node.list",
+        "device.list",
+        "mcp.approval.list",
+        "grant.list",
+        "grant.list_standing_approvals",
+        "mcp.tool.list",
+        "mcp.server.list",
+        "username.status",
+        "account.reach.get",
+        "call.settings.get",
+        "account.backup.jobs",
+    ];
+    let first_p1 = |m: &str| methods.iter().position(|seen| seen == m).expect(m);
+    let first_p2 = |m: &str| methods.iter().position(|seen| seen == m).expect(m);
+    let latest_p1 = p1_methods.iter().map(|m| first_p1(m)).max().expect("max p1");
+    let earliest_p2 = p2_methods.iter().map(|m| first_p2(m)).min().expect("min p2");
+    assert!(
+        latest_p1 < earliest_p2,
+        "all Priority 1 reads (last idx {latest_p1}) must precede Priority 2 (first idx {earliest_p2}): {methods:?}"
+    );
+    assert!(
+        first_p1("identity.directory") < first_p1("group.list")
+            && first_p1("identity.directory") < first_p1("conversation.directory"),
+        "Identities must still precede Groups and Conversations: {methods:?}"
+    );
+    fake.shutdown();
+
+    // Negative control: when the schema gate resolves non-open (`OlderDaemon`),
+    // message reads stay blocked while Priority 2 non-message reads still flush
+    // and settle cleanly.
+    let shared = daemon(Status::Field(json!(0)));
+    let _teardown = Teardown(shared.clone());
+    let (fake_gated, path_gated) = start("snapshot-priority-gated", &shared);
+    let (mut gated_task, mut gated_inbox, _) =
+        account_task(&path_gated, "acct-main", SchemaSupport::V1);
+    attach(&mut gated_task, &mut gated_inbox).await;
+    pump(&mut gated_task, &mut gated_inbox, |t| verdict(t) == SchemaGate::OlderDaemon).await;
+    settle(&mut gated_task, &mut gated_inbox).await;
+    assert!(
+        message_requests(&fake_gated).is_empty(),
+        "non-open schema gate must still block all message-class reads"
+    );
+    let gated_methods: Vec<String> = fake_gated.seen().into_iter().map(|r| r.method).collect();
+    for secondary_method in ["contact.list", "node.list", "device.list", "mcp.tool.list"] {
+        assert!(
+            gated_methods.iter().any(|m| m == secondary_method),
+            "non-open schema gate must still flush non-message Priority 2 read {secondary_method}: {gated_methods:?}"
+        );
+    }
+    fake_gated.shutdown();
 }

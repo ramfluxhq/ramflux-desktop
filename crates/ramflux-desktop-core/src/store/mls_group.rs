@@ -94,6 +94,9 @@ pub(crate) struct MlsState {
     avatars: BTreeMap<String, String>,
     /// `avatar_id` matching the currently cached `avatars` entry per group.
     avatar_ids: BTreeMap<String, String>,
+    /// `avatar_id` for which `group.avatar.get` already returned `path: None`,
+    /// preventing repeated re-fetches on subsequent listings for the same id.
+    avatar_checked_empty: BTreeMap<String, String>,
     /// Groups whose `group.avatar.get` needs to be fetched or re-fetched.
     avatar_wanted: BTreeSet<String>,
     /// Groups whose `group.avatar.get` request is currently in flight.
@@ -115,6 +118,10 @@ pub(crate) struct MlsState {
     agent_group_seq: u64,
     /// Most recent settled `agent.group.{join,leave}` outcome (including failures).
     agent_group_outcome: Option<mls::AgentGroupOutcomeRecord>,
+    /// Monotonic per-group counter incremented on real MLS domain mutations and
+    /// state-changing events (never on plain metadata reads), used by inspector
+    /// views to invalidate cached-first freshness windows immediately.
+    mutation_gen: BTreeMap<String, u64>,
 }
 
 /// Dismissible non-fatal mutation refusal notices (view-dismissible through `&Store`).
@@ -313,6 +320,9 @@ impl Store {
         else {
             return false;
         };
+        if self.mls.avatar_checked_empty.get(group_id).map(String::as_str) == Some(expected) {
+            return false;
+        }
         self.mls_avatar_path(group_id).is_none() || self.mls_avatar_id(group_id) != Some(expected)
     }
 
@@ -324,6 +334,22 @@ impl Store {
     /// Monotonic sequence number of settled group avatar mutations for `group_id`.
     pub fn mls_avatar_mutation_seq(&self, group_id: &str) -> u64 {
         self.mls.avatar_mutation_seq.get(group_id).copied().unwrap_or(0)
+    }
+
+    /// Whether a `group.avatar.get` request is currently in flight for `group_id`.
+    pub fn mls_avatar_in_flight(&self, group_id: &str) -> bool {
+        self.mls.avatar_in_flight.contains(group_id)
+    }
+
+    /// Monotonic per-group mutation counter incremented on MLS domain mutations
+    /// and state-changing group events (never on plain read responses).
+    pub fn mls_mutation_gen(&self, group_id: &str) -> u64 {
+        self.mls.mutation_gen.get(group_id).copied().unwrap_or(0)
+    }
+
+    pub(super) fn bump_mls_mutation_gen(&mut self, group_id: &str) {
+        let seq = self.mls.mutation_gen.entry(group_id.to_owned()).or_insert(0);
+        *seq = seq.wrapping_add(1);
     }
 
     /// Monotonic sequence number of settled `agent.group.{join,leave}` outcomes.
@@ -846,15 +872,19 @@ impl Store {
                 self.mls_requests_page(page, changes);
             }
             DomainEvent::MlsAdminOutcome { epoch, action_id, group_id, result, .. } => {
+                self.bump_mls_mutation_gen(group_id);
                 self.mls_admin_outcome(*epoch, *action_id, group_id, result, changes);
             }
             DomainEvent::MlsDeclineOutcome { epoch, group_id, request_id, result } => {
+                self.bump_mls_mutation_gen(group_id);
                 self.mls_decline_outcome(*epoch, group_id, request_id, result, changes);
             }
             DomainEvent::MlsPushOutcome { epoch, group_id, result } => {
+                self.bump_mls_mutation_gen(group_id);
                 self.mls_push_outcome(*epoch, group_id, result, changes);
             }
             DomainEvent::MlsSkipOutcome { epoch, group_id, from_seq, result } => {
+                self.bump_mls_mutation_gen(group_id);
                 self.mls_skip_outcome(*epoch, group_id, *from_seq, result, changes);
             }
             DomainEvent::MlsMembersPage { group_id, rows, cursor, failed } => {
@@ -882,6 +912,7 @@ impl Store {
                 self.mls_group_event(at, *seq, group_id, kind, changes);
             }
             DomainEvent::MlsCreated { group_id, name, description, approval, invite } => {
+                self.bump_mls_mutation_gen(group_id);
                 self.mls.create.in_flight = false;
                 self.mls.create.seq += 1;
                 self.mls.create.outcome = Some(Ok(group_id.clone()));
@@ -901,6 +932,7 @@ impl Store {
                 changes.mls.insert(String::new());
             }
             DomainEvent::MlsInviteCreated { group_id, invite } => {
+                self.bump_mls_mutation_gen(group_id);
                 let list = self.mls.invites.entry(group_id.clone()).or_default();
                 list.retain(|i| i.invite_id != invite.invite_id);
                 list.insert(0, invite.clone());
@@ -919,6 +951,7 @@ impl Store {
                 changes.mls.insert(group_id.clone());
             }
             DomainEvent::MlsInviteRevoked { group_id, invite_id } => {
+                self.bump_mls_mutation_gen(group_id);
                 if let Some(invite) = self
                     .mls
                     .invites
@@ -956,7 +989,10 @@ impl Store {
             DomainEvent::MlsDeleteOutcome { group_id, post_id, result } => {
                 self.mls_delete_outcome(group_id, post_id, result, changes);
             }
-            DomainEvent::MlsLeft { group_id, result } => self.mls_left(group_id, result, changes),
+            DomainEvent::MlsLeft { group_id, result } => {
+                self.bump_mls_mutation_gen(group_id);
+                self.mls_left(group_id, result, changes);
+            }
             DomainEvent::MlsRefreshed { group_id, last_log_seq, readiness } => {
                 self.mls.refreshed_at.insert(group_id.clone(), at);
                 if let Some(readiness) = readiness
@@ -1006,6 +1042,7 @@ impl Store {
                 self.mls.avatar_in_flight.remove(group_id);
                 match result {
                     mls::AvatarResult::Path { avatar_id, path: Some(path) } => {
+                        self.mls.avatar_checked_empty.remove(group_id);
                         self.mls.avatars.insert(group_id.clone(), path.clone());
                         let resolved_id = avatar_id.clone().or_else(|| {
                             self.mls
@@ -1022,13 +1059,27 @@ impl Store {
                         }
                         self.mls.avatar_errors.remove(group_id);
                     }
-                    mls::AvatarResult::Path { path: None, .. } => {
+                    mls::AvatarResult::Path { avatar_id, path: None } => {
+                        let checked_id = avatar_id.clone().or_else(|| {
+                            self.mls
+                                .groups
+                                .get(group_id)
+                                .and_then(|g| g.avatar.as_ref())
+                                .map(|a| a.avatar_id.clone())
+                        });
+                        if let Some(id) = checked_id.filter(|id| !id.is_empty()) {
+                            self.mls.avatar_checked_empty.insert(group_id.clone(), id);
+                        } else {
+                            self.mls.avatar_checked_empty.remove(group_id);
+                        }
                         self.mls.avatars.remove(group_id);
                         self.mls.avatar_ids.remove(group_id);
                         self.mls.avatar_wanted.remove(group_id);
                         self.mls.avatar_errors.remove(group_id);
                     }
                     mls::AvatarResult::Set { avatar, .. } => {
+                        self.bump_mls_mutation_gen(group_id);
+                        self.mls.avatar_checked_empty.remove(group_id);
                         if let Some(summary) = self.mls.groups.get_mut(group_id)
                             && avatar.is_some()
                         {
@@ -1043,6 +1094,8 @@ impl Store {
                         *seq = seq.wrapping_add(1);
                     }
                     mls::AvatarResult::Cleared { .. } => {
+                        self.bump_mls_mutation_gen(group_id);
+                        self.mls.avatar_checked_empty.remove(group_id);
                         self.mls.avatars.remove(group_id);
                         self.mls.avatar_ids.remove(group_id);
                         self.mls.avatar_wanted.remove(group_id);
@@ -1180,6 +1233,7 @@ impl Store {
                 ) {
                     self.mls.list_wanted = true;
                     if let Some(gid) = &resolved_group {
+                        self.bump_mls_mutation_gen(gid);
                         self.mls.info_wanted.insert(gid.clone());
                     }
                 }
@@ -1313,11 +1367,22 @@ impl Store {
             }
             // A page later in the listing replaces a stored row only when it
             // is not older.
-            if let Some(stored) = self.mls.groups.get(&row.group_id)
-                && !first_page
-                && row.last_activity_at < stored.last_activity_at
-            {
-                continue;
+            if let Some(stored) = self.mls.groups.get(&row.group_id) {
+                if !first_page && row.last_activity_at < stored.last_activity_at {
+                    continue;
+                }
+                if stored.name != row.name
+                    || stored.description != row.description
+                    || stored.members != row.members
+                    || stored.agents != row.agents
+                    || stored.approval != row.approval
+                    || stored.my_role != row.my_role
+                    || stored.avatar != row.avatar
+                    || stored.dissolved != row.dissolved
+                    || stored.push != row.push
+                {
+                    self.bump_mls_mutation_gen(&row.group_id);
+                }
             }
             self.mls_upsert_group(row, changes);
         }
@@ -1425,16 +1490,24 @@ impl Store {
         }
         match summary.avatar.as_ref().map(|a| a.avatar_id.as_str()).filter(|id| !id.is_empty()) {
             Some(expected_id) => {
-                let stale =
-                    self.mls.avatar_ids.get(&group).map(String::as_str) != Some(expected_id);
-                if stale || !self.mls.avatars.contains_key(&group) {
-                    if stale {
-                        self.mls.avatar_in_flight.remove(&group);
+                if self.mls.avatar_checked_empty.get(&group).map(String::as_str)
+                    != Some(expected_id)
+                {
+                    self.mls.avatar_checked_empty.remove(&group);
+                    let stale =
+                        self.mls.avatar_ids.get(&group).map(String::as_str) != Some(expected_id);
+                    if stale || !self.mls.avatars.contains_key(&group) {
+                        if stale {
+                            self.mls.avatar_in_flight.remove(&group);
+                        }
+                        if !self.mls.avatar_in_flight.contains(&group) {
+                            self.mls.avatar_wanted.insert(group.clone());
+                        }
                     }
-                    self.mls.avatar_wanted.insert(group.clone());
                 }
             }
             None => {
+                self.mls.avatar_checked_empty.remove(&group);
                 if self.mls.avatars.remove(&group).is_some() {
                     changes.mls.insert(group.clone());
                 }
@@ -1765,6 +1838,16 @@ impl Store {
             GroupEventKind::Post(post)
             | GroupEventKind::Membership(post)
             | GroupEventKind::Settings(post) => {
+                if matches!(kind, GroupEventKind::Membership(_) | GroupEventKind::Settings(_))
+                    || matches!(
+                        post.body,
+                        PostBody::Membership { .. }
+                            | PostBody::Settings { .. }
+                            | PostBody::Void { .. }
+                    )
+                {
+                    self.bump_mls_mutation_gen(group);
+                }
                 self.mls_post_event(at, group, post, kind, changes);
             }
             GroupEventKind::PostState { post_id, state } => {
@@ -1774,19 +1857,26 @@ impl Store {
                 self.mls_tombstone(group, post_id, *post_log_seq, changes);
             }
             GroupEventKind::JoinResult { request_id, group_id, result } => {
+                self.bump_mls_mutation_gen(group_id);
                 self.mls_join_result(request_id, group_id, result, changes);
             }
             GroupEventKind::Read { read_log_seq, unread, unread_mentions } => {
                 self.mls_set_read(group, *read_log_seq, *unread, *unread_mentions, changes);
             }
-            GroupEventKind::PendingJoin(request) => self.mls_pending_join(group, request, changes),
+            GroupEventKind::PendingJoin(request) => {
+                self.bump_mls_mutation_gen(group);
+                self.mls_pending_join(group, request, changes);
+            }
             GroupEventKind::CatchUp { state, done, total } => {
+                self.bump_mls_mutation_gen(group);
                 self.mls_catch_up_event(group, *state, *done, *total, changes);
             }
             GroupEventKind::Warning { code, cleared } => {
+                self.bump_mls_mutation_gen(group);
                 self.mls_warning_event(group, code, *cleared, changes);
             }
             GroupEventKind::Void(post) => {
+                self.bump_mls_mutation_gen(group);
                 self.mls_post_event(at, group, post, kind, changes);
             }
             GroupEventKind::PostEdited { post_id, text, revision, edited_at, log_seq } => {
@@ -1868,6 +1958,7 @@ impl Store {
                 changes.mls.insert(group.to_owned());
             }
             GroupEventKind::Dissolved { dissolved_at_log_seq, by, closer_unverified } => {
+                self.bump_mls_mutation_gen(group);
                 if let Some(by) = by {
                     self.mls_learn_author(group, by);
                 }
@@ -1986,14 +2077,21 @@ impl Store {
                     match avatar.as_ref().map(|a| a.avatar_id.as_str()).filter(|id| !id.is_empty())
                     {
                         Some(new_id) => {
-                            if self.mls.avatar_ids.get(group).map(String::as_str) != Some(new_id)
-                                || !self.mls.avatars.contains_key(group)
+                            if self.mls.avatar_checked_empty.get(group).map(String::as_str)
+                                != Some(new_id)
                             {
-                                self.mls.avatar_in_flight.remove(group);
-                                self.mls.avatar_wanted.insert(group.to_owned());
+                                self.mls.avatar_checked_empty.remove(group);
+                                if self.mls.avatar_ids.get(group).map(String::as_str)
+                                    != Some(new_id)
+                                    || !self.mls.avatars.contains_key(group)
+                                {
+                                    self.mls.avatar_in_flight.remove(group);
+                                    self.mls.avatar_wanted.insert(group.to_owned());
+                                }
                             }
                         }
                         None => {
+                            self.mls.avatar_checked_empty.remove(group);
                             self.mls.avatars.remove(group);
                             self.mls.avatar_ids.remove(group);
                             self.mls.avatar_wanted.remove(group);

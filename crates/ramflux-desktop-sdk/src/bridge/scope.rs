@@ -289,11 +289,17 @@ pub(super) struct Task {
     /// The request-connection generation the current epoch's status was
     /// read on; a newer generation starts a new epoch.
     gate_connection: Option<u64>,
+    /// Whether a `SchemaStatus` RPC for the current `(epoch, read_attempt)` is
+    /// already in flight (prevents duplicate `daemon.status` calls on resync).
+    schema_status_in_flight: bool,
     /// Epoch markers not yet seen in the internal channel: while any is
     /// pending, a completion is an older epoch's.
     pending_markers: u32,
     /// Snapshot batches of this epoch still in flight.
     pub(super) batch_pending: u32,
+    /// Priority 2 (deferred secondary wave) snapshot reads held until Priority 1
+    /// critical path reads complete (or the gate settles non-open).
+    pub(super) deferred_snapshot: Vec<Fetch>,
     /// The creation requests whose `agent.operation.get` is in flight: a
     /// new read of one waits for the answer to the previous one.
     pub(super) operations_in_flight: super::effects::ReadsInFlight,
@@ -491,8 +497,10 @@ pub(super) fn build(
         app_lock_watch: super::app_lock::AppLockWatch::default(),
         app_lock_code: super::app_lock::AppLockCode::default(),
         gate_connection: None,
+        schema_status_in_flight: false,
         pending_markers: 0,
         batch_pending: 0,
+        deferred_snapshot: Vec::new(),
         operations_in_flight: super::effects::ReadsInFlight::default(),
         card_calls: super::effects::CardCalls::default(),
         read_attempt: 0,
@@ -795,7 +803,8 @@ impl Task {
 
     /// Reads the daemon status for the gate of `epoch`, remembering which
     /// connection carried it.
-    fn spawn_schema_status(&self, epoch: u64) {
+    fn spawn_schema_status(&mut self, epoch: u64) {
+        self.schema_status_in_flight = true;
         let (client, internal) = (self.client.clone(), self.internal.clone());
         let request = Fetch::SchemaStatus(epoch).request(None);
         let stamp = Stamp { epoch, attempt: self.read_attempt };
@@ -821,6 +830,7 @@ impl Task {
         if self.pending_markers > 0 || epoch != self.gate.epoch() {
             return;
         }
+        self.schema_status_in_flight = false;
         if generation > 0 && generation != self.client.connections_opened() {
             // The connection changed under the status read (its answer or its
             // failure is the old connection's). It decides nothing: the
@@ -846,6 +856,7 @@ impl Task {
             self.client.approval().revoke();
         }
         self.gate_changed();
+        self.maybe_flush_deferred_snapshot();
     }
 
     /// Tells the store the gate's verdict when it changed; closing drops what
@@ -1010,40 +1021,62 @@ impl Task {
         }
     }
 
-    pub(super) fn reads_for_snapshot(&self) -> Vec<Fetch> {
+    /// Splits the scope's snapshot reads into Priority 1 (first-screen
+    /// critical path) and Priority 2 (deferred secondary wave).
+    pub(super) fn snapshot_waves(&self) -> (Vec<Fetch>, Vec<Fetch>) {
         match &self.scope {
             Scope::Daemon => {
-                let mut reads = Fetch::daemon_snapshot();
+                let mut primary = Fetch::daemon_snapshot();
                 // Jobs are the daemon's: a restore runs with no account open
                 // (the entry page). The answer also says whether the daemon
                 // has the full backup job API.
                 if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
-                    reads.push(Fetch::BackupJobs);
+                    primary.push(Fetch::BackupJobs);
                 }
-                reads
+                (primary, Vec::new())
             }
             Scope::Account(id) => {
-                let mut reads = Fetch::account_snapshot(id);
-                // Calls and call records come back with every snapshot;
-                // the answer also says whether the daemon has the call API.
+                let mut primary = Fetch::account_snapshot_primary(id);
+                // Calls and call records come back with Priority 1 so active
+                // or ringing calls surface immediately; the answer also says
+                // whether the daemon has the call API.
                 if self.config.call_api {
-                    reads.push(Fetch::Calls);
+                    primary.push(Fetch::Calls);
                 }
-                // Pending contact requests and the request setting; the
-                // answer also says whether the daemon has requests.
-                reads.push(Fetch::ContactRequests);
-                // Jobs come back with every snapshot too; the answer also
-                // says whether the daemon has the full backup job API.
+                let mut secondary = Fetch::account_snapshot_secondary();
+                // Jobs come back in Priority 2 so backup queries never stall
+                // first-screen conversations; the answer also says whether the
+                // daemon has the full backup job API.
                 if self.config.backup_api && !self.backup_denied && !self.jobs_yield() {
-                    reads.push(Fetch::BackupJobs);
+                    secondary.push(Fetch::BackupJobs);
                 }
-                // Reconcile unfinished prepare sends and named-agent approvals on reconnect/unlock.
-                reads.push(Fetch::PendingSends);
-                reads.push(Fetch::AgentList);
-                reads.push(Fetch::AgentApprovals);
-                reads
+                (primary, secondary)
             }
         }
+    }
+
+    pub(super) fn reads_for_snapshot(&self) -> Vec<Fetch> {
+        let (mut primary, secondary) = self.snapshot_waves();
+        primary.extend(secondary);
+        primary
+    }
+
+    /// Launches deferred Priority 2 snapshot reads once Priority 1 critical
+    /// batches finish (or once the schema gate resolves non-open so secondary
+    /// non-message reads still converge).
+    fn maybe_flush_deferred_snapshot(&mut self) {
+        if self.deferred_snapshot.is_empty()
+            || matches!(self.link, Link::Locked | Link::Lost)
+            || self.batch_pending > 0
+            || self.gate.prerequisites_pending()
+        {
+            return;
+        }
+        if self.gate.enabled() && self.gate.verdict() == SchemaGate::Unresolved {
+            return;
+        }
+        let deferred = std::mem::take(&mut self.deferred_snapshot);
+        self.spawn_fetches(deferred);
     }
 
     /// Whether the daemon has the call API, as its `call.list` answer
@@ -1154,24 +1187,29 @@ impl Task {
     }
 
     /// A new epoch's reads: its status, the local account state at once, the
-    /// other non-message reads as a batch, and the message-class reads held
-    /// until the gate opens and that batch is in.
+    /// Priority 1 non-message prerequisites as a batch, Priority 1 message-class
+    /// reads held until the gate opens and that batch is in, and Priority 2
+    /// secondary reads deferred until Priority 1 lands.
     fn start_epoch_reads(&mut self, new_epoch: bool) {
         if new_epoch {
             self.begin_gate_epoch();
         } else {
             // The same epoch reads again.
-            if self.gate.enabled() && self.gate.verdict() == SchemaGate::Unresolved {
+            if self.gate.enabled()
+                && self.gate.verdict() == SchemaGate::Unresolved
+                && !self.schema_status_in_flight
+            {
                 self.spawn_schema_status(self.gate.epoch());
             }
         }
-        let mut reads = self.reads_for_snapshot();
+        let (mut reads, secondary) = self.snapshot_waves();
         // Local unlocked state opens the workspace before unrelated lists finish.
         if let Some(account) = self.scope.account().cloned() {
             reads.retain(|fetch| !matches!(fetch, Fetch::AccountStatus(_)));
             self.spawn_fetches(vec![Fetch::AccountStatus(account)]);
         }
         reads.extend(self.translator.recovery_reads());
+        self.deferred_snapshot = secondary;
         // Message-class reads wait for the schema gate and for the
         // prerequisite batch (held in its queue, in order, and read as a
         // batch of their own once both are done).
@@ -1182,6 +1220,7 @@ impl Task {
         self.gate.set_prerequisites(!reads.is_empty());
         self.run_batch(reads);
         self.flush_gate();
+        self.maybe_flush_deferred_snapshot();
     }
 
     /// Reads `reads` together; they are translated in this order.
@@ -1721,6 +1760,7 @@ impl Task {
         if self.batch_pending == 0 {
             self.gate.set_prerequisites(false);
             self.flush_gate();
+            self.maybe_flush_deferred_snapshot();
         }
     }
 
@@ -1876,6 +1916,7 @@ impl Task {
         {
             self.gate.reset_required();
             self.gate_changed();
+            self.maybe_flush_deferred_snapshot();
             return false;
         }
         if let Err(error) = &result
@@ -2048,7 +2089,9 @@ impl Task {
         // Completions already queued by the reads being cancelled belong to
         // the attempt that ends here.
         self.read_attempt += 1;
+        self.schema_status_in_flight = false;
         self.read_recovery.cancel();
+        self.deferred_snapshot.clear();
         self.sync.clear_reads();
         if let Some(task) = self.snapshot_task.take() {
             task.abort();

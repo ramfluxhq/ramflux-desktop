@@ -30,7 +30,7 @@ use ramflux_desktop_core::{INVITE_TTLS, INVITE_USES, Scope, Timestamp, UiEventKi
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{InspectorNav, when};
+use super::{InspectorNav, MlsFetchKind, SharedMlsFetchCache, when};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -55,6 +55,7 @@ pub fn truncated(link: &str) -> String {
 pub struct MlsInvites {
     store: Entity<StoreHandle>,
     sink: EventSink,
+    fetches: SharedMlsFetchCache,
     group: Option<String>,
     ttl: usize,
     uses: usize,
@@ -72,6 +73,7 @@ impl MlsInvites {
     pub fn new(
         store: Entity<StoreHandle>,
         sink: EventSink,
+        fetches: SharedMlsFetchCache,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -90,6 +92,7 @@ impl MlsInvites {
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_invites".to_owned())),
+            fetches,
             group: None,
             ttl: 1,
             uses: 2,
@@ -110,14 +113,32 @@ impl MlsInvites {
         window.focus(&self.focus, cx);
     }
 
-    /// Opens the panel of `group_id`, reading its invites once.
+    /// Opens the panel of `group_id`, rendering cached invites immediately and
+    /// deduplicating rapid repeated list fetches.
     pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.group = Some(group_id.clone());
         self.copied = None;
         window.focus(&self.focus, cx);
+        let now = cx.background_executor().now();
+        let (scope, mutation_gen, empty) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            (
+                (handle.active_account().cloned(), store.mls_epoch()),
+                store.mls_mutation_gen(&group_id),
+                store.mls_invites(&group_id).is_empty(),
+            )
+        };
         // Right after a create the one invite is known; otherwise the list
-        // of this account's invites is read once.
-        if self.store.read(cx).store().mls_invites(&group_id).is_empty() {
+        // of this account's invites is read once per freshness window.
+        let should_fetch = if empty {
+            let mut cache = self.fetches.borrow_mut();
+            cache.sync_scope(scope);
+            cache.should_fetch_and_mark(MlsFetchKind::Invites, &group_id, now, mutation_gen)
+        } else {
+            false
+        };
+        if should_fetch {
             self.sink.emit(UiEventKind::MlsInviteListRequested { group_id }, window, cx);
         }
         cx.notify();

@@ -335,6 +335,17 @@ impl Task {
                 {
                     self.emit(vec![started]);
                 }
+                if method == methods::MLS_GROUP_AVATAR_GET
+                    && let Some(group_id) = body["group_id"].as_str().filter(|s| !s.is_empty())
+                {
+                    let fetch = Fetch::GroupAvatar(group_id.to_owned());
+                    if !self.read_recovery.running.contains_key(&fetch)
+                        && !self.read_recovery.queued.contains(&fetch)
+                    {
+                        self.spawn_fetches(vec![fetch]);
+                    }
+                    return;
+                }
                 if method == methods::AGENT_APPROVAL_DECIDE {
                     let approval_id = text(&body, "approval_id");
                     if !approval_id.is_empty() {

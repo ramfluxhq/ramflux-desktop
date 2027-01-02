@@ -226,6 +226,15 @@ impl Store {
                 self.devices.insert(device.id.clone(), device.clone());
             }
             DomainEvent::ParticipantUpserted(participant) => {
+                let identity_mutated = self.participants.get(&participant.id).is_some_and(|prev| {
+                    prev.identity != participant.identity
+                        || prev.pending_change != participant.pending_change
+                        || prev.root_commitment != participant.root_commitment
+                        || prev.root_source != participant.root_source
+                });
+                if identity_mutated {
+                    self.bump_identity_change_gen(&participant.id);
+                }
                 changes.participants.insert(participant.id.clone());
                 self.participants.insert(participant.id.clone(), participant.clone());
             }

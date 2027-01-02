@@ -31,7 +31,9 @@ use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
 use super::banners::warning_text;
-use super::{InspectorNav, group_initial, group_name, privacy_armed};
+use super::{
+    InspectorNav, MlsFetchKind, SharedMlsFetchCache, group_initial, group_name, privacy_armed,
+};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -40,6 +42,7 @@ use crate::i18n::{self, tr, tr_args, tr_count};
 pub struct MlsInfo {
     store: Entity<StoreHandle>,
     sink: EventSink,
+    fetches: SharedMlsFetchCache,
     group: Option<String>,
     focus: FocusHandle,
     can_go_back: bool,
@@ -69,6 +72,7 @@ impl MlsInfo {
     pub fn new(
         store: Entity<StoreHandle>,
         sink: EventSink,
+        fetches: SharedMlsFetchCache,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -110,6 +114,7 @@ impl MlsInfo {
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_info".to_owned())),
+            fetches,
             group: None,
             focus: cx.focus_handle(),
             can_go_back: false,
@@ -139,33 +144,83 @@ impl MlsInfo {
         window.focus(&self.focus, cx);
     }
 
-    /// Opens the panel of `group_id` and reads the group.
+    /// Opens the panel of `group_id` immediately from cached store state and
+    /// refreshes metadata asynchronously when stale or invalidated.
     pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.avatar_busy = false;
         self.avatar_picking = false;
         self.avatar_error = None;
         self.avatar_fetch_pending = false;
         self.clear_staged_avatar();
-        self.sink.emit(UiEventKind::MlsInfoRequested { group_id: group_id.clone() }, window, cx);
-        // An owner or admin of an approval group gets the first page of
-        // requests too, once (not while it is loaded or loading).
-        let (wanted, need_avatar, baseline_seq) = {
-            let store = self.store.read(cx).store();
-            let wanted = store.mls_is_admin(&group_id)
+        let now = cx.background_executor().now();
+        let (
+            scope,
+            mutation_gen,
+            has_cached,
+            info_failed,
+            requests_wanted,
+            need_avatar,
+            baseline_seq,
+        ) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            let scope = (handle.active_account().cloned(), store.mls_epoch());
+            let mutation_gen = store.mls_mutation_gen(&group_id);
+            let has_cached = store.mls_group(&group_id).is_some();
+            let info_failed = store
+                .mls_failure(ramflux_desktop_core::methods::MLS_GROUP_INFO, Some(&group_id))
+                .is_some();
+            let requests_wanted = store.mls_is_admin(&group_id)
                 && store.mls_group(&group_id).is_some_and(|g| g.approval)
                 && store.mls_requests(&group_id).is_none_or(|p| !p.loaded && !p.loading);
-            let need_avatar = store.mls_avatar_needs_fetch(&group_id);
-            (wanted, need_avatar, store.mls_avatar_mutation_seq(&group_id))
+            let need_avatar =
+                store.mls_avatar_needs_fetch(&group_id) && !store.mls_avatar_in_flight(&group_id);
+            (
+                scope,
+                mutation_gen,
+                has_cached,
+                info_failed,
+                requests_wanted,
+                need_avatar,
+                store.mls_avatar_mutation_seq(&group_id),
+            )
+        };
+        let (fetch_info, fetch_requests, fetch_avatar) = {
+            let mut cache = self.fetches.borrow_mut();
+            cache.sync_scope(scope);
+            let fetch_info = if !has_cached || info_failed {
+                cache.mark_fetched(MlsFetchKind::Info, &group_id, now, mutation_gen);
+                true
+            } else {
+                cache.should_fetch_and_mark(MlsFetchKind::Info, &group_id, now, mutation_gen)
+            };
+            let fetch_requests = requests_wanted
+                && cache.should_fetch_and_mark(
+                    MlsFetchKind::Requests,
+                    &group_id,
+                    now,
+                    mutation_gen,
+                );
+            let fetch_avatar = need_avatar
+                && cache.should_fetch_and_mark(MlsFetchKind::Avatar, &group_id, now, mutation_gen);
+            (fetch_info, fetch_requests, fetch_avatar)
         };
         self.avatar_baseline_seq = baseline_seq;
-        if wanted {
+        if fetch_info {
+            self.sink.emit(
+                UiEventKind::MlsInfoRequested { group_id: group_id.clone() },
+                window,
+                cx,
+            );
+        }
+        if fetch_requests {
             self.sink.emit(
                 UiEventKind::MlsRequestsRequested { group_id: group_id.clone(), cursor: None },
                 window,
                 cx,
             );
         }
-        if need_avatar {
+        if fetch_avatar {
             self.sink.emit(
                 UiEventKind::MlsAvatarGetRequested { group_id: group_id.clone() },
                 window,
@@ -286,11 +341,15 @@ impl Render for MlsInfo {
         };
         if self.avatar_fetch_pending {
             self.avatar_fetch_pending = false;
-            let sink = self.sink.clone();
-            let group_id = group.clone();
-            window.defer(cx, move |window, cx| {
-                sink.emit(UiEventKind::MlsAvatarGetRequested { group_id }, window, cx);
-            });
+            if self.store.read(cx).store().mls_avatar_needs_fetch(&group)
+                && !self.store.read(cx).store().mls_avatar_in_flight(&group)
+            {
+                let sink = self.sink.clone();
+                let group_id = group.clone();
+                window.defer(cx, move |window, cx| {
+                    sink.emit(UiEventKind::MlsAvatarGetRequested { group_id }, window, cx);
+                });
+            }
         }
         let palette = ramflux_desktop_navigation::palette(cx);
         let store = self.store.read(cx).store();
@@ -798,6 +857,21 @@ impl Render for MlsInfo {
             .on_click({
                 let group = group.clone();
                 cx.listener(move |this, _, window, cx| {
+                    let now = cx.background_executor().now();
+                    let (scope, mutation_gen) = {
+                        let handle = this.store.read(cx);
+                        let store = handle.store();
+                        (
+                            (handle.active_account().cloned(), store.mls_epoch()),
+                            store.mls_mutation_gen(&group),
+                        )
+                    };
+                    {
+                        let mut cache = this.fetches.borrow_mut();
+                        cache.sync_scope(scope);
+                        cache.invalidate_group(&group);
+                        cache.mark_fetched(MlsFetchKind::Info, &group, now, mutation_gen);
+                    }
                     this.sink.emit(
                         UiEventKind::MlsRefreshPressed { group_id: group.clone() },
                         window,

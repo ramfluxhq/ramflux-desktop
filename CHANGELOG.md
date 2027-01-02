@@ -7,6 +7,11 @@ Versioning.
 
 ## [Unreleased]
 
+- Accelerate desktop startup, reconnect, conversation switching, and details/drawer rendering with prioritized snapshots, freshness-scoped reads, and warm avatar cache hydration:
+  - Split `Fetch::account_snapshot` and `Scope::Account` recovery into a first-screen critical wave (`DaemonStatus`, `AccountStatus`, `Identities`, `Groups`, `Conversations`, `AgentList`, `AgentApprovals`, `PendingSends`, and `Calls`) followed by a deferred secondary wave (`ContactList`, `ContactRequests`, `NodeList`, `DeviceList`, `Approvals`, `Grants`, `StandingApprovals`, `McpTools`, `McpServers`, `UsernameStatus`, `AccountReach`, `CallSettings`, and `BackupJobs`) while preserving identity-before-conversation translation order and deduplicating same-batch `Fetch` triggers.
+  - Add per-`(ContextId, ParticipantId)` freshness tracking (`30 s` TTL, invalidated on `Store::identity_change_gen`, epoch/device changes, resets, or explicit profile/identity-review opens) in `Workspace::read_identity` to eliminate redundant `ReadIdentityState` and `ReadConversationSecurity` RPCs on rapid direct-chat switches.
+  - Guarantee frame-0 cached rendering across `MlsInfo`, `ProfileDock`, and MLS admin panels (`requests`, `members`, `invite`, `bans`, `agents`) backed by shared `MlsFetchCache` (`20 s` TTL, invalidated on `Store::mls_mutation_gen` and bypassed on explicit `#mls-info-refresh`), hydrate warm-disk MLS group avatars without redundant `group.avatar.get` RPCs, and narrow `ObjectsDock` store subscriptions to object/listing changes.
+
 - Restore canonical Warm Neutral monochrome outgoing bubbles (`#161920` light / `#252A36` dark, synced across design tokens, generated palette, Pencil variables, and manifests) and polish desktop conversation, settings, group info, and overlay interactions:
   - Anchor the scroll-to-bottom jump button (`#conversation-jump-to-latest`) to the bottom-right corner above the composer so it never overlaps centered timeline system events.
   - Synchronize `Preferences.language` and the Settings › Appearance › Interface language dropdown directly with `i18n::current_locale()` (including BCP-47 alias resolution for shipped locales) so the selector always matches the rendered UI language.

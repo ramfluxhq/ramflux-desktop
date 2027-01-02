@@ -197,7 +197,9 @@ impl ObjectsDock {
         let table = cx.new(|cx| TableState::new(ObjectsDelegate { rows, sink }, window, cx));
         let subscription = cx.subscribe(&store, |this, store, event: &StoreEvent, cx| {
             if let StoreEvent::Changed(changes) = event
-                && changes.touches_docks()
+                && (changes.is_reset()
+                    || changes.touches_listings()
+                    || !changes.domain().objects.is_empty())
             {
                 let rows: Vec<Object> =
                     selectors::objects(store.read(cx).store()).into_iter().cloned().collect();

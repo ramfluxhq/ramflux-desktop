@@ -81,6 +81,19 @@ use docks::profile::ProfileDock;
 /// Dock engine panel name of the conversation field.
 const CONVERSATION_PANEL: &str = "Conversation";
 
+/// Freshness window for per-chat identity state and conversation security reads
+/// when switching between already-loaded direct conversations.
+const IDENTITY_READ_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Last identity & security read metadata for one `(ContextId, ParticipantId)`.
+#[derive(Debug, Clone, Copy)]
+struct IdentityFreshness {
+    fetched_at: std::time::Instant,
+    identity_gen: u64,
+    security_epoch: Option<u64>,
+    context_epoch: Option<u64>,
+}
+
 /// Centered MLS modal flows that legitimately sit over a dimmed window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MlsModalLayer {
@@ -136,6 +149,8 @@ struct MlsViews {
     /// lock, a removal or an account switch changes it, and every panel,
     /// dialog and confirmation closes with its state.
     scope: (Option<ramflux_desktop_core::AccountId>, u64),
+    /// Shared freshness cache deduplicating rapid MLS panel and info reads.
+    fetches: mls_group::SharedMlsFetchCache,
     /// The oldest loaded position the last older page of a seek was asked
     /// before: the same page is not asked for twice.
     seek_asked: Option<u64>,
@@ -318,6 +333,15 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     /// The status banner shown at the top of the content column.
     status: Option<Entity<status_strip::StatusStrip>>,
+    /// Active `(account, mls_epoch)` scope of `identity_freshness`.
+    identity_freshness_scope: (Option<ramflux_desktop_core::AccountId>, u64),
+    /// Whether `Listing::Devices` was already loaded for the active scope so
+    /// initial Priority 2 startup `device.list` arrival does not wipe warm
+    /// chat freshness while subsequent device changes still invalidate it.
+    devices_listed_seen: bool,
+    /// Per-`(context_id, participant_id)` freshness tracking for direct chat
+    /// `ReadIdentityState` / `ReadConversationSecurity` reads.
+    identity_freshness: std::collections::BTreeMap<(ContextId, ParticipantId), IdentityFreshness>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -342,6 +366,14 @@ impl Workspace {
         let new_conversation = cx.new(|cx| NewConversation::new(store.clone(), cx));
         let identity_sheet = cx
             .new(|cx| identity_change::IdentitySheet::new(store.clone(), sink.clone(), window, cx));
+        let (mls_scope, devices_listed_seen) = {
+            let handle = store.read(cx);
+            (
+                (handle.active_account().cloned(), handle.store().mls_epoch()),
+                handle.store().is_listed(ramflux_desktop_core::Listing::Devices),
+            )
+        };
+        let mls_fetches = mls_group::MlsFetchCache::shared(mls_scope.clone());
         let mls = MlsViews {
             section: cx.new(|cx| {
                 mls_group::section::MlsGroupsSection::new(store.clone(), sink.clone(), window, cx)
@@ -352,35 +384,64 @@ impl Workspace {
             join: cx
                 .new(|cx| mls_group::join::MlsJoin::new(store.clone(), sink.clone(), window, cx)),
             invites: cx.new(|cx| {
-                mls_group::invite::MlsInvites::new(store.clone(), sink.clone(), window, cx)
+                mls_group::invite::MlsInvites::new(
+                    store.clone(),
+                    sink.clone(),
+                    mls_fetches.clone(),
+                    window,
+                    cx,
+                )
             }),
             members: cx.new(|cx| {
-                mls_group::members::MlsMembers::new(store.clone(), sink.clone(), window, cx)
+                mls_group::members::MlsMembers::new(
+                    store.clone(),
+                    sink.clone(),
+                    mls_fetches.clone(),
+                    window,
+                    cx,
+                )
             }),
-            info: cx
-                .new(|cx| mls_group::info::MlsInfo::new(store.clone(), sink.clone(), window, cx)),
+            info: cx.new(|cx| {
+                mls_group::info::MlsInfo::new(
+                    store.clone(),
+                    sink.clone(),
+                    mls_fetches.clone(),
+                    window,
+                    cx,
+                )
+            }),
             confirm: cx.new(|cx| {
                 mls_group::confirm::MlsConfirm::new(store.clone(), sink.clone(), window, cx)
             }),
             requests: cx.new(|cx| {
-                mls_group::requests::MlsRequests::new(store.clone(), sink.clone(), window, cx)
+                mls_group::requests::MlsRequests::new(
+                    store.clone(),
+                    sink.clone(),
+                    mls_fetches.clone(),
+                    window,
+                    cx,
+                )
             }),
             settings: cx.new(|cx| {
                 mls_group::settings::MlsSettings::new(store.clone(), sink.clone(), window, cx)
             }),
             notice: cx.new(|cx| mls_group::info::MlsHostNotice::new(store.clone(), cx)),
             admin_aux: cx.new(|cx| {
-                mls_group::bans::MlsAdminAuxPanel::new(store.clone(), sink.clone(), window, cx)
+                mls_group::bans::MlsAdminAuxPanel::new(
+                    store.clone(),
+                    sink.clone(),
+                    mls_fetches.clone(),
+                    window,
+                    cx,
+                )
             }),
             noticed: std::collections::BTreeSet::new(),
             mark_read_in_flight: std::collections::BTreeMap::new(),
             mark_read_confirmed: std::collections::BTreeMap::new(),
             modal_order: vec![MlsModalLayer::Create, MlsModalLayer::Join],
             inspector_stack: Vec::new(),
-            scope: {
-                let handle = store.read(cx);
-                (handle.active_account().cloned(), handle.store().mls_epoch())
-            },
+            scope: mls_scope.clone(),
+            fetches: mls_fetches,
             seek_asked: None,
         };
         let stack = cx.new(|cx| ContextStack::new(store.clone(), window, cx));
@@ -487,11 +548,54 @@ impl Workspace {
                         (handle.active_account().cloned(), handle.store().mls_epoch())
                     };
                     if scope != this.mls.scope {
-                        this.mls.scope = scope;
+                        this.mls.scope = scope.clone();
+                        this.mls.fetches.borrow_mut().sync_scope(scope.clone());
                         this.mls.mark_read_in_flight.clear();
                         this.mls.mark_read_confirmed.clear();
                         this.mls.close_all(window, cx);
                         this.conversation.update(cx, |field, cx| field.cancel_seek(cx));
+                    }
+                    let devices_listed_now = this
+                        .store
+                        .read(cx)
+                        .store()
+                        .is_listed(ramflux_desktop_core::Listing::Devices);
+                    let had_devices_listed = this.devices_listed_seen;
+                    if scope != this.identity_freshness_scope {
+                        this.identity_freshness_scope = scope;
+                        this.devices_listed_seen = devices_listed_now;
+                        this.identity_freshness.clear();
+                    } else if changes.is_reset()
+                        || (had_devices_listed && !changes.domain().devices.is_empty())
+                        || (changes.domain().source_status
+                            && this.store.read(cx).store().source_status()
+                                != ramflux_desktop_core::SourceStatus::Connected)
+                    {
+                        this.devices_listed_seen = devices_listed_now;
+                        this.identity_freshness.clear();
+                    } else {
+                        this.devices_listed_seen = devices_listed_now;
+                        if !this.identity_freshness.is_empty() {
+                            let store = this.store.read(cx).store();
+                            this.identity_freshness.retain(|(ctx, peer), entry| {
+                                if store.identity_change_gen(peer) != entry.identity_gen {
+                                    return false;
+                                }
+                                let current_ctx_epoch = store.context(ctx).and_then(|c| c.epoch);
+                                if current_ctx_epoch != entry.context_epoch {
+                                    return false;
+                                }
+                                let current_sec_epoch = store.security(ctx).map(|s| s.epoch);
+                                match (entry.security_epoch, current_sec_epoch) {
+                                    (None, Some(ep)) => {
+                                        entry.security_epoch = Some(ep);
+                                        true
+                                    }
+                                    (Some(prev), next) => next == Some(prev),
+                                    (None, None) => true,
+                                }
+                            });
+                        }
                     }
                     if let Some(unhiding) = this.unhiding.clone()
                         && this.store.read(cx).store().context(&unhiding).is_some_and(|c| !c.hidden)
@@ -865,6 +969,27 @@ impl Workspace {
                     RootEvent::ConfirmDeclined(_) => {}
                     RootEvent::ReviewIdentity(participant) => {
                         let participant = participant.clone();
+                        let direct_ctx = {
+                            let store = this.store.read(cx).store();
+                            selectors::contexts_with(store, &participant)
+                                .into_iter()
+                                .find(|c| c.kind == ContextKind::Direct)
+                                .map(|c| c.id.clone())
+                        };
+                        if let Some(ctx) = direct_ctx {
+                            this.read_identity(&ctx, true, cx);
+                        } else {
+                            this.store.update(cx, |store, cx| {
+                                store.dispatch(
+                                    ramflux_desktop_core::Intent::human(
+                                        ramflux_desktop_core::IntentKind::ReadIdentityState {
+                                            participant_id: participant.clone(),
+                                        },
+                                    ),
+                                    cx,
+                                );
+                            });
+                        }
                         this.identity_sheet.update(cx, |sheet, cx| {
                             sheet.open(participant, window, cx);
                         });
@@ -944,6 +1069,9 @@ impl Workspace {
             list_visible: true,
             focus_handle: cx.focus_handle(),
             status: None,
+            identity_freshness_scope: mls_scope,
+            devices_listed_seen,
+            identity_freshness: std::collections::BTreeMap::new(),
             _subscriptions: subscriptions,
         };
         workspace.ensure_current(window, cx);
@@ -1102,9 +1230,15 @@ impl Workspace {
         // Opening again lets a mark-read that failed or was dropped be sent once more.
         let account = self.store.read(cx).active_account().cloned();
         self.mls.mark_read_in_flight.remove(&(account, group.clone()));
-        let store = self.store.read(cx).store();
-        let kept = store.mls_timeline(&group).is_some_and(|tl| tl.loaded);
-        let read_only = store.mls_read_only(&group).is_some();
+        let (kept, read_only, mutation_gen, info_failed) = {
+            let store = self.store.read(cx).store();
+            (
+                store.mls_timeline(&group).is_some_and(|tl| tl.loaded),
+                store.mls_read_only(&group).is_some(),
+                store.mls_mutation_gen(&group),
+                store.mls_failure(methods::MLS_GROUP_INFO, Some(&group)).is_some(),
+            )
+        };
         if !kept {
             sink.emit(
                 UiEventKind::MlsHistoryRequested {
@@ -1116,7 +1250,25 @@ impl Workspace {
             );
         }
         if !read_only {
-            sink.emit(UiEventKind::MlsInfoRequested { group_id: group.clone() }, window, cx);
+            let now = cx.background_executor().now();
+            let fetch_info = {
+                let mut cache = self.mls.fetches.borrow_mut();
+                cache.sync_scope(self.mls.scope.clone());
+                if info_failed {
+                    cache.mark_fetched(mls_group::MlsFetchKind::Info, &group, now, mutation_gen);
+                    true
+                } else {
+                    cache.should_fetch_and_mark(
+                        mls_group::MlsFetchKind::Info,
+                        &group,
+                        now,
+                        mutation_gen,
+                    )
+                }
+            };
+            if fetch_info {
+                sink.emit(UiEventKind::MlsInfoRequested { group_id: group.clone() }, window, cx);
+            }
             sink.emit(UiEventKind::MlsRefreshPressed { group_id: group }, window, cx);
         }
         if kept {
@@ -1489,7 +1641,7 @@ impl Workspace {
         if changed {
             self.store.update(cx, |store, cx| store.focus(id.as_ref(), cx));
             if let Some(id) = &id {
-                self.read_identity(id, cx);
+                self.read_identity(id, false, cx);
             }
         }
         self.conversation.update(cx, |field, cx| field.set_context(id.clone(), cx));
@@ -1516,20 +1668,54 @@ impl Workspace {
 
     /// Opening a direct conversation reads its security and its peer's
     /// identity state (read only: nothing is accepted or sent).
-    fn read_identity(&mut self, context: &ContextId, cx: &mut Context<Self>) {
-        let peer = {
-            let store = self.store.read(cx).store();
-            store
-                .context(context)
-                .filter(|c| c.kind == ContextKind::Direct)
-                .and_then(|_| ramflux_desktop_core::call_peer(store, context))
+    ///
+    /// When `force` is false and cached identity & security state for
+    /// `(context, participant_id)` are already present and fresh within
+    /// [`IDENTITY_READ_FRESHNESS`] with unchanged identity/epoch generations,
+    /// redundant RPCs are skipped.
+    fn read_identity(&mut self, context: &ContextId, force: bool, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let (scope, peer, cached_present, identity_gen, security_epoch, context_epoch) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            let scope = (handle.active_account().cloned(), store.mls_epoch());
+            let ctx = store.context(context).filter(|c| c.kind == ContextKind::Direct);
+            let Some(participant_id) =
+                ctx.and_then(|_| ramflux_desktop_core::call_peer(store, context))
+            else {
+                return;
+            };
+            let cached_present =
+                store.security(context).is_some() && store.participant(&participant_id).is_some();
+            let identity_gen = store.identity_change_gen(&participant_id);
+            let security_epoch = store.security(context).map(|s| s.epoch);
+            let context_epoch = ctx.and_then(|c| c.epoch);
+            (scope, participant_id, cached_present, identity_gen, security_epoch, context_epoch)
         };
-        let Some(participant_id) = peer else { return };
+        if scope != self.identity_freshness_scope {
+            self.identity_freshness_scope = scope;
+            self.identity_freshness.clear();
+        }
+        let key = (context.clone(), peer.clone());
+        if !force
+            && cached_present
+            && let Some(entry) = self.identity_freshness.get(&key)
+            && entry.identity_gen == identity_gen
+            && entry.context_epoch == context_epoch
+            && (entry.security_epoch.is_none() || entry.security_epoch == security_epoch)
+            && now.saturating_duration_since(entry.fetched_at) < IDENTITY_READ_FRESHNESS
+        {
+            return;
+        }
+        self.identity_freshness.insert(
+            key,
+            IdentityFreshness { fetched_at: now, identity_gen, security_epoch, context_epoch },
+        );
         let context_id = context.clone();
         self.store.update(cx, |store, cx| {
             store.dispatch(
                 ramflux_desktop_core::Intent::human(
-                    ramflux_desktop_core::IntentKind::ReadIdentityState { participant_id },
+                    ramflux_desktop_core::IntentKind::ReadIdentityState { participant_id: peer },
                 ),
                 cx,
             );
@@ -1647,6 +1833,11 @@ impl Workspace {
                     cx,
                 );
             });
+        }
+        if tool == DockTool::Contacts
+            && let Some(context) = self.current.clone()
+        {
+            self.read_identity(&context, true, cx);
         }
         let panel = self.panel_id(tool, cx);
         self.dock_area.update(cx, |area, cx| {

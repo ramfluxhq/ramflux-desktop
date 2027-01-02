@@ -51,6 +51,18 @@ impl Store {
         self.send_blocked.get(context)
     }
 
+    /// Monotonic counter incremented when `participant`'s identity state,
+    /// commitment, or trust acceptance status changes (not on routine
+    /// unchanged reads).
+    pub fn identity_change_gen(&self, participant: &ParticipantId) -> u64 {
+        self.identity_change_gen.get(participant).copied().unwrap_or(0)
+    }
+
+    pub(super) fn bump_identity_change_gen(&mut self, participant: &ParticipantId) {
+        let seq = self.identity_change_gen.entry(participant.clone()).or_insert(0);
+        *seq = seq.wrapping_add(1);
+    }
+
     /// The direct conversations with `participant`.
     fn direct_contexts(&self, participant: &ParticipantId) -> Vec<ContextId> {
         self.contexts
@@ -90,6 +102,7 @@ impl Store {
         who.ai_flag = ai_flag;
         who.pending_change = Some(change);
         self.identity_failures.remove(participant);
+        self.bump_identity_change_gen(participant);
         changes.participants.insert(participant.clone());
         for context in self.direct_contexts(participant) {
             changes.contexts.insert(context.clone());
@@ -124,9 +137,13 @@ impl Store {
         // A state that is not `Changed` ends any change waiting; `Changed`
         // keeps the one the event named (or none, until an event names it).
         let pending = if state.is_changed() { who.pending_change.clone() } else { None };
+        let became_changed = state.is_changed() && !who.identity.is_changed();
         if who.identity != state || who.pending_change != pending {
             who.identity = state;
             who.pending_change = pending;
+            if became_changed {
+                self.bump_identity_change_gen(participant);
+            }
             changes.participants.insert(participant.clone());
             // The conversation list's badge follows the state.
             for context in self.direct_contexts(participant) {
@@ -163,6 +180,7 @@ impl Store {
         if who.identity.is_changed() {
             who.identity = IdentityState::Tofu;
         }
+        self.bump_identity_change_gen(participant);
         changes.participants.insert(participant.clone());
         self.identity_decided(participant, changes);
         let key = anchor.unwrap_or_else(|| at.0.to_string());
@@ -214,6 +232,7 @@ impl Store {
             participant.clone(),
             (reason, self.identity_failure_seq, attempted.map(str::to_owned)),
         );
+        self.bump_identity_change_gen(participant);
         for context in self.direct_contexts(participant) {
             changes.contexts.insert(context);
         }
@@ -292,6 +311,7 @@ impl Store {
             return Err(ApplyError::UnknownContext(context.clone()));
         }
         self.send_blocked.insert(context.clone(), (participant.clone(), moment.clone()));
+        self.bump_identity_change_gen(participant);
         changes.contexts.insert(context.clone());
         Ok(())
     }

@@ -119,6 +119,9 @@ pub struct Store {
     identity_failure_seq: u64,
     /// Direct conversations whose last send an identity change refused.
     send_blocked: BTreeMap<ContextId, (ParticipantId, Option<MomentId>)>,
+    /// Monotonic counter incremented when a participant's identity state,
+    /// root commitment, or trust acceptance changes.
+    identity_change_gen: BTreeMap<ParticipantId, u64>,
     /// Unfinished `conversation.send` operations reconciled on reconnect/unlock.
     pending_sends: BTreeMap<String, crate::model::PendingSend>,
     contexts: BTreeMap<ContextId, Context>,

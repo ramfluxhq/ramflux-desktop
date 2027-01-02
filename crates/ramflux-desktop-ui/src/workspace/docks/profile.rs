@@ -52,7 +52,9 @@ impl ProfileDock {
     ) -> Self {
         let subscription = cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
             if let StoreEvent::Changed(changes) = event
-                && (changes.touches_docks() || !changes.domain().mls.is_empty())
+                && (changes.touches_docks()
+                    || !changes.domain().mls.is_empty()
+                    || changes.domain().avatars)
             {
                 cx.notify();
             }
@@ -312,7 +314,7 @@ impl Render for ProfileDock {
             None
         };
         let open = self.technical_open;
-        let body = v_flex().id("dock-profile").size_full().overflow_y_scroll();
+        let body = v_flex().id("dock-profile").test_support().size_full().overflow_y_scroll();
         let Some(row) = content else {
             return body.child(empty_line("dock.profile.none", cx));
         };

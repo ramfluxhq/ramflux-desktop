@@ -198,7 +198,6 @@ impl Gate {
     }
 
     /// Whether message-class reads still wait for the prerequisite reads.
-    #[cfg(test)]
     pub(super) fn prerequisites_pending(&self) -> bool {
         self.prerequisites
     }

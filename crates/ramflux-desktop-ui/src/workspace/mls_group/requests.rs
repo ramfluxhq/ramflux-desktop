@@ -42,7 +42,7 @@ use ramflux_desktop_core::{Scope, Timestamp, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{InspectorNav, name_text, when};
+use super::{InspectorNav, MlsFetchKind, SharedMlsFetchCache, name_text, when};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{tr, tr_args};
@@ -81,6 +81,7 @@ struct Item {
 pub struct MlsRequests {
     store: Entity<StoreHandle>,
     sink: EventSink,
+    fetches: SharedMlsFetchCache,
     group: Option<String>,
     lines: Rc<Vec<Line>>,
     sizes: Rc<Vec<Size<Pixels>>>,
@@ -101,6 +102,7 @@ impl MlsRequests {
     pub fn new(
         store: Entity<StoreHandle>,
         sink: EventSink,
+        fetches: SharedMlsFetchCache,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -121,6 +123,7 @@ impl MlsRequests {
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_requests".to_owned())),
+            fetches,
             group: None,
             lines: Rc::new(Vec::new()),
             sizes: Rc::new(Vec::new()),
@@ -144,15 +147,31 @@ impl MlsRequests {
     }
 
     /// Opens the screen of `group_id`. The first page is asked once, and not
-    /// at all while it is loaded or loading, or when the group takes no
-    /// requests.
+    /// at all while it is loaded or loading, when fresh in cache, or when the
+    /// group takes no requests.
     pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.read(cx).store();
-        let wanted = store.mls_is_admin(&group_id)
-            && store.mls_group(&group_id).is_some_and(|g| g.approval)
-            && store.mls_requests(&group_id).is_none_or(|p| !p.loaded && !p.loading);
+        let now = cx.background_executor().now();
+        let (scope, mutation_gen, wanted) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            let wanted = store.mls_is_admin(&group_id)
+                && store.mls_group(&group_id).is_some_and(|g| g.approval)
+                && store.mls_requests(&group_id).is_none_or(|p| !p.loaded && !p.loading);
+            (
+                (handle.active_account().cloned(), store.mls_epoch()),
+                store.mls_mutation_gen(&group_id),
+                wanted,
+            )
+        };
+        let should_fetch = if wanted {
+            let mut cache = self.fetches.borrow_mut();
+            cache.sync_scope(scope);
+            cache.should_fetch_and_mark(MlsFetchKind::Requests, &group_id, now, mutation_gen)
+        } else {
+            false
+        };
         self.asked = None;
-        if wanted {
+        if should_fetch {
             self.sink.emit(
                 UiEventKind::MlsRequestsRequested { group_id: group_id.clone(), cursor: None },
                 window,
@@ -529,7 +548,7 @@ impl Render for MlsRequests {
                 },
             )
             .track_scroll(&self.scroll);
-        let first_loading = loading || (!loaded && error.is_none());
+        let first_loading = count == 0 && (loading || (!loaded && error.is_none()));
         let body = if !known {
             // The group's details are not known (yet, or again after a lock):
             // a neutral loading line, never a claim about its approval mode.

@@ -62,7 +62,7 @@ impl ContactProfile {
                 if changes.is_reset() {
                     this.participant = None;
                 }
-                if changes.touches_docks() || changes.touches_status() {
+                if changes.touches_docks() || changes.touches_status() || changes.domain().avatars {
                     cx.notify();
                 }
             }

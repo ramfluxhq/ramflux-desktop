@@ -34,7 +34,7 @@ use ramflux_desktop_core::{Scope, UiEventKind};
 use ramflux_desktop_navigation::direction::h_flex;
 use ramflux_desktop_navigation::scale::{space, text_caption, text_secondary};
 
-use super::{InspectorNav, member_name};
+use super::{InspectorNav, MlsFetchKind, SharedMlsFetchCache, member_name};
 use crate::app::{StoreEvent, StoreHandle};
 use crate::bubble::EventSink;
 use crate::i18n::{self, tr, tr_args, tr_count};
@@ -69,6 +69,7 @@ struct Item {
 pub struct MlsMembers {
     store: Entity<StoreHandle>,
     sink: EventSink,
+    fetches: SharedMlsFetchCache,
     group: Option<String>,
     search: Entity<InputState>,
     lines: Rc<Vec<Line>>,
@@ -93,6 +94,7 @@ impl MlsMembers {
     pub fn new(
         store: Entity<StoreHandle>,
         sink: EventSink,
+        fetches: SharedMlsFetchCache,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -117,6 +119,7 @@ impl MlsMembers {
         Self {
             store,
             sink: sink.scoped(Scope::Panel("mls_members".to_owned())),
+            fetches,
             group: None,
             search,
             lines: Rc::new(Vec::new()),
@@ -141,14 +144,38 @@ impl MlsMembers {
         window.focus(&self.focus, cx);
     }
 
-    /// Opens the member list of `group_id`; the first page is asked once.
+    /// Opens the member list of `group_id`; renders cached members immediately
+    /// and deduplicates rapid cold fetches within the freshness window.
     pub fn open(&mut self, group_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.asked = None;
         self.menu = None;
         self.details_open = false;
         self.search.update(cx, |search, cx| search.set_value("", window, cx));
-        let loaded = self.store.read(cx).store().mls_members(&group_id).is_some_and(|p| p.loaded);
-        if !loaded {
+        let now = cx.background_executor().now();
+        let (scope, mutation_gen, loaded, failed) = {
+            let handle = self.store.read(cx);
+            let store = handle.store();
+            let pages = store.mls_members(&group_id);
+            (
+                (handle.active_account().cloned(), store.mls_epoch()),
+                store.mls_mutation_gen(&group_id),
+                pages.is_some_and(|p| p.loaded),
+                pages.is_some_and(|p| p.failed.is_some()),
+            )
+        };
+        let should_fetch = if loaded {
+            false
+        } else {
+            let mut cache = self.fetches.borrow_mut();
+            cache.sync_scope(scope);
+            if failed {
+                cache.mark_fetched(MlsFetchKind::Members, &group_id, now, mutation_gen);
+                true
+            } else {
+                cache.should_fetch_and_mark(MlsFetchKind::Members, &group_id, now, mutation_gen)
+            }
+        };
+        if should_fetch {
             self.asked = Some(None);
             self.sink.emit(
                 UiEventKind::MlsMembersRequested { group_id: group_id.clone(), cursor: None },

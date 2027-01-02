@@ -231,13 +231,16 @@ impl Translator {
             }
             if let Some(event) = super::mls_group::group_event(&enriched) {
                 let extra = self.register_mls_events(std::slice::from_ref(&event));
-                for fetch in self.mls_avatar_fetches(std::slice::from_ref(&event)) {
+                let (cached_avatars, avatar_follow) =
+                    self.mls_avatar_sync(std::slice::from_ref(&event));
+                for fetch in avatar_follow {
                     if !follow.contains(&fetch) {
                         follow.push(fetch);
                     }
                 }
                 events.extend(extra);
                 events.push(event);
+                events.extend(cached_avatars);
             }
         }
         if topic == super::avatar::PROFILE_AVATAR_CHANGED {

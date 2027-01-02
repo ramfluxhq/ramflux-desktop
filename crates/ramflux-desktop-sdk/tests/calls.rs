@@ -233,10 +233,10 @@ fn an_incoming_call_rings_here_and_is_declined() {
 /// read still waiting for the schema gate: it joins that read instead of
 /// adding a second one, and the one read, sent after the stream opened, is
 /// the head recovery. The gate's schema read (the first `daemon.status`) is
-/// answered only once that recovery has started (its `node.list`). That one
-/// read is the first answer to say the daemon has the call API, so until it
-/// is back the calls are not yet supported. A call that rang before the
-/// stream's head is still listed.
+/// answered only once that recovery has started (its `identity.directory`).
+/// That one read is the first answer to say the daemon has the call API, so
+/// until it is back the calls are not yet supported. A call that rang before
+/// the stream's head is still listed.
 #[test]
 fn a_head_recovery_that_joins_the_waiting_calls_read_reads_them_once() {
     let world = World::start("joined", true);
@@ -248,7 +248,7 @@ fn a_head_recovery_that_joins_the_waiting_calls_read_reads_them_once() {
         let seen = world.fake.seen();
         seen.iter()
             .position(|s| s.method == "bus.subscribe" && s.account.as_deref() == Some(ACCOUNT))
-            .is_some_and(|at| seen[at..].iter().any(|s| s.method == "node.list"))
+            .is_some_and(|at| seen[at..].iter().any(|s| s.method == "identity.directory"))
     });
     assert!(world.fake.answer_held(), "the schema read waits");
     world.fake.release_held_answer();

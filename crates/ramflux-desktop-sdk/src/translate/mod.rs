@@ -794,7 +794,8 @@ impl Translator {
             Paged::Groups => {
                 let mut events = self.groups(rows, now);
                 events.extend(self.all_rename_moments());
-                let follow = self.mls_avatar_fetches(&events);
+                let (cached_avatars, follow) = self.mls_avatar_sync(&events);
+                events.extend(cached_avatars);
                 Translated { events, follow }
             }
             Paged::Conversations => {

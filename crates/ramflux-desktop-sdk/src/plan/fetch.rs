@@ -363,18 +363,32 @@ impl Fetch {
         vec![Self::DaemonStatus, Self::NodeList, Self::AccountList]
     }
 
-    /// The reads of an account's snapshot, in translation order:
-    /// identities before the conversations and groups that name them.
-    pub fn account_snapshot(account: &AccountId) -> Vec<Self> {
+    /// Priority 1 (first-screen critical path) account snapshot reads in
+    /// translation order: `Identities` before `Groups` and `Conversations` so
+    /// chat list, active conversation, agents, and pending sends render before
+    /// secondary account lists.
+    pub fn account_snapshot_primary(account: &AccountId) -> Vec<Self> {
         vec![
             Self::DaemonStatus,
-            Self::NodeList,
             Self::AccountStatus(account.clone()),
-            Self::DeviceList,
             Self::first(Paged::Identities),
             Self::first(Paged::Groups),
             Self::first(Paged::Conversations),
+            Self::AgentList,
+            Self::AgentApprovals,
+            Self::PendingSends,
+        ]
+    }
+
+    /// Priority 2 (deferred secondary wave) account snapshot reads dispatched
+    /// concurrently immediately after Priority 1 finishes so full account
+    /// state converges without stalling the first screen.
+    pub fn account_snapshot_secondary() -> Vec<Self> {
+        vec![
             Self::ContactList,
+            Self::ContactRequests,
+            Self::NodeList,
+            Self::DeviceList,
             Self::first(Paged::Approvals),
             Self::Grants,
             Self::StandingApprovals,
@@ -384,5 +398,14 @@ impl Fetch {
             Self::AccountReach,
             Self::CallSettings,
         ]
+    }
+
+    /// The reads of an account's snapshot, in priority and translation order:
+    /// Priority 1 critical reads (identities before conversations and groups)
+    /// followed by Priority 2 deferred secondary reads.
+    pub fn account_snapshot(account: &AccountId) -> Vec<Self> {
+        let mut reads = Self::account_snapshot_primary(account);
+        reads.extend(Self::account_snapshot_secondary());
+        reads
     }
 }
